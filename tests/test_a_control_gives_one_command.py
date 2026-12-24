@@ -21,7 +21,7 @@ from petritype import (
     BelowMinimumError,
     ControlSpec,
     EncapsulatedNetError,
-    HeldByBodyError,
+    HeldByFiringError,
     Key,
     Mutated,
     NestedNets,
@@ -46,6 +46,8 @@ from petritype import (
 from petritype.core.keys import Keys
 from petritype.runtime import Command, Extend, SetTokens, SwitchOn, by_control
 from tests.test_runner_owner import Harness, methods, result
+from tests.firing_helpers import HeldStarts
+from firing_helpers import refusals_told
 
 
 def tenfold(n: int) -> int:
@@ -151,7 +153,7 @@ class TestTheCommands:
         (lambda shelf_ids: Replace("Shelf", shelf_ids[0], "five"), ValueError,
          "token 'five' does not match place 'Shelf'"),
         (lambda shelf_ids: Replace("Shelf", shelf_ids[0], PassOn(5)), ValueError,
-         "a Replace at place 'Shelf' by a PassOn: a replacement is a new token"),
+         "a Replace at place 'Shelf' is refused: a PassOn is no new token, and a replacement is one"),
         (lambda _ids: Replace("Shelf", 99, "five"), ValueError, "token 'five' does not match", ),
     ], ids=[
         "unknown place", "subnet place", "a boolean for an id", "a text for an id", "Remove of no token",
@@ -164,7 +166,7 @@ class TestTheCommands:
         with pytest.raises(refusal) as refused:
             drained(net, by_control(make(ids(net))))
         assert words in str(refused.value)
-        assert marking(net) == before and net.drain_events() == []
+        assert marking(net) == before and refusals_told(net) == [refused.value]
 
     def test_a_removal_below_the_minimum_is_refused_and_a_token_a_firing_took_is_no_token(self):
         net = shelf()
@@ -182,7 +184,7 @@ class TestTheCommands:
             firing = await NetOperations.fire(net, "Look")
             assert firing is not None
             for command in (Remove("Seen", seen), Replace("Seen", seen, 8)):
-                with pytest.raises(HeldByBodyError, match=f"firing {firing.id} of transition 'Look' reads a token there"):
+                with pytest.raises(HeldByFiringError, match=f"firing {firing.id} of transition 'Look' reads a token there"):
                     drained(net, by_control(command))
             assert marking(net)["Seen"] == [(seen, 7)]
             await NetOperations.wait(net, [firing])
@@ -306,7 +308,7 @@ class TestAPress:
         first_id, second_id, third_id = ids(the_net(h))
         lines = await h.send("press", {"control": "take_first"})
         assert methods(lines) == ["removed", "result"] and lines[0]["params"]["id"] == str(first_id)
-        assert result(lines) == {"status": "pressed", "marking_version": 1}
+        assert result(lines) == {"status": "pressed", "marking_stamp": 1, "running": False, "running_stamp": 0}
         lines = await h.send("press", {"control": "double_last"})
         assert methods(lines) == ["mutated", "result"] and lines[0]["params"]["id"] == str(third_id)
         assert marking(the_net(h))["Shelf"] == [(second_id, 2), (third_id, 6)]
@@ -318,14 +320,14 @@ class TestAPress:
         ("subnet_place", "invalid_params",
          "'Level' is a subnet place, which holds no tokens of its own: name one of its ports"),
         ("another_type", "invalid_token",
-         "invalid command: token 'five' does not match place 'Shelf' type <class 'int'>"),
+         "token 'five' does not match place 'Shelf' type <class 'int'>"),
         ("no_token", "unknown_token", "place 'Shelf' holds no token 99"),
         ("full", "place_full",
          "place 'Box' has a capacity of 1 and holds 0, so it has room for 1 and not for 2"),
         ("below", "below_minimum", "place 'Shelf' keeps 1, and it would be left with 0 of the 3 present"),
         ("no_param", "invalid_params", "the net declares no parameter 'nope'"),
         ("another_kind", "invalid_params",
-         "invalid command: parameter 'speed' is a whole number, and was given a string: a parameter keeps the kind "
+         "parameter 'speed' is a whole number, and was given a string: a parameter keeps the kind "
          "it was declared or built with"),
         ("no_list", "internal", "Extend.tokens is a list, not 5"),
         ("no_id", "internal", "a Remove names its token by its id, a whole number, not '1'"),
@@ -338,7 +340,7 @@ class TestAPress:
         lines = await h.send("press", {"control": control})
         assert lines == [{"id": "3", "error": {"code": code, "message": f"a press of {control!r} is refused: {why}"}}]
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
     @pytest.mark.asyncio
     async def test_a_switch_of_no_transition_is_unknown_transition(self):
@@ -352,7 +354,7 @@ class TestAPress:
     async def test_no_command_answers_nothing_and_what_is_no_command_internal(self):
         h = await bench_loaded()
         assert result(await h.send("press", {"control": "idle"})) == {
-            "status": "nothing", "reason": "idle has nothing to do", "marking_version": 0,
+            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0, "running": False, "running_stamp": 0,
         }
         assert await h.send("press", {"control": "no_command"}) == [{"id": "3", "error": {
             "code": "internal",
@@ -360,9 +362,10 @@ class TestAPress:
         }}]
 
     @pytest.mark.asyncio
-    async def test_a_removal_of_a_token_a_firing_reads_is_tokens_being_read_until_it_lands(self):
+    async def test_a_removal_of_a_token_a_firing_reads_is_tokens_being_read_until_it_lands(self, monkeypatch):
         h = await bench_loaded()
         [seen] = ids(the_net(h), "Seen")
+        starts = HeldStarts(monkeypatch)
         await h.send("fire", {"transition": "Look"}, land=False)
         lines = await h.send("press", {"control": "read"})
         assert lines == [{"id": "3", "error": {"code": "tokens_being_read", "message": (
@@ -371,12 +374,13 @@ class TestAPress:
             "what it read is still true when it lands, and only a firing that has a token alone takes it. Make the "
             "change once that firing has landed."
         )}}]
+        starts.open.set()
         await h.land()
         lines = await h.send("press", {"control": "read"})
         assert methods(lines) == ["removed", "enabled", "result"] and lines[0]["params"]["id"] == str(seen)
 
     @pytest.mark.asyncio
-    async def test_a_net_with_a_firing_reserved_on_another_clock_is_held_by_firing(self):
+    async def test_a_net_with_a_firing_reserved_on_another_clock_is_carrier_busy(self):
         """A token that carries a net whose firing is reserved enters no net on
         another clock (``NetClocks.ensure_may_enter``), as for an ``inject``."""
         inner = NetOperations.build([
@@ -394,6 +398,6 @@ class TestAPress:
         h = Harness(dock)
         await h.loaded("dock")
         [line] = await h.send("press", {"control": "moor"})
-        assert line["error"]["code"] == "held_by_firing", line
+        assert line["error"]["code"] == "carrier_busy", line
         assert line["error"]["message"].startswith("a press of 'moor' at place 'Dock' on net 'Inner' (not loaded)")
         assert the_net(h).place("Dock").tokens == []

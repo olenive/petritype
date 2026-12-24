@@ -3,13 +3,13 @@ transitions and a net-time deadline on a clock that stands still, so that the tr
 show what the wire tells of time: each timing as declared, since when a transition has been
 enabled and when it is due, the next instant anything is due, a firing refused before it is
 due, ``advance`` refused while something is due, a parameter that moves a due instant, due
-order, a firing's due instant and deadline, and runs that go until an instant or stop to wait
-for the clock.
+order, a firing's due instant and deadline, runs that go until an instant or stop to wait
+for the clock, and the instant at which a transition that reads outside state is asked again.
 
 Its names, places, transitions, parameter, seed and timings match its Rust twin's (PROTOCOL.md
-§11). Every token is a string, every arc is named ``token``, and every body passes its
-token on to its output place. The net is declared exposed, so that a transcript injects into
-any place.
+§11). Every token is a string, every arc is named ``token``, and every transition function
+passes its token on to its output place. The net is declared exposed, so that a transcript
+injects into any place.
 
 - ``Rest`` takes from ``Kneaded`` to ``Rested``; its timing is the designer's ``rested``, due
   ``rising`` after its start.
@@ -19,23 +19,27 @@ any place.
 - ``Open`` takes from ``Door`` back to ``Door``, daily at 07:30 at +01:00, and waits for its
   launch.
 - ``Proof`` takes from ``Tray`` to ``Proofed``, and must land within ``proving`` of its launch
-  on the net's clock, its net-time deadline ``after(proving)``; its body, on a thread, is held
-  open until a ``Ring`` lets it go, so that a step that launches both lands both.
-- ``Ring`` takes from ``Bell`` to ``Rung``, untimed; its body lets one ``Proof`` go.
+  on the net's clock, its net-time deadline ``after(proving)``; its function, on a thread, is
+  held open until a ``Ring`` lets it go, so that a step that launches both lands both.
+- ``Ring`` takes from ``Bell`` to ``Rung``, untimed; its function lets one ``Proof`` go.
+- ``Look`` takes from ``Window`` to ``Lit``; its guard, the designer's ``dark``, is always
+  false, and reads outside state, ``the daylight``, asked again every 12 hours.
 
-Every body but ``Proof``'s is inline, so a step that launches several tells them in one order.
-``Shaped``, ``Starter`` and ``Door`` start with one token each; the others start empty.
-``rising`` and ``proving`` are lengths, an hour and five minutes unless the load says
-otherwise.
+Every transition function but ``Proof``'s is inline, so a step that launches several tells
+them in one order. ``Shaped``, ``Starter``, ``Door`` and ``Window`` start with one token each;
+the others start empty. ``rising`` and ``proving`` are lengths, an hour and five minutes unless the load
+says otherwise.
 """
 
 import threading
 from datetime import datetime, timedelta, timezone
 
-from petritype import Arcs, Net, NetOperations, Parameter, PassOn, Place, Timings, Transition, petri_net
+from petritype import (
+    Arcs, ExternalState, Guards, Net, NetOperations, Parameter, PassOn, Place, Timings, Transition, petri_net,
+)
 
-# How long ``Proof``'s body waits for a ``Ring`` before it gives up, in seconds of real time:
-# far longer than any transcript, so that only a ``Ring`` lets it go there.
+# How long ``Proof``'s function waits for a ``Ring`` before it gives up, in seconds of real
+# time: far longer than any transcript, so that only a ``Ring`` lets it go there.
 HELD_AT_MOST = 30.0
 
 
@@ -44,8 +48,13 @@ def rested(start: datetime, rising: timedelta) -> datetime:
     return start + rising
 
 
+def dark(token: str) -> bool:
+    """The guard of ``Look``: it never gets light."""
+    return False
+
+
 def passed_on(token: str) -> PassOn[str]:
-    """The body of every transition but ``Proof`` and ``Ring``."""
+    """The transition function of every transition but ``Proof`` and ``Ring``."""
     return PassOn(token)
 
 
@@ -75,6 +84,7 @@ def bakery(rising: timedelta = timedelta(hours=1), proving: timedelta = timedelt
         Place("Door", str, ["door"]),
         Place("Tray", str), Place("Proofed", str),
         Place("Bell", str), Place("Rung", str),
+        Place("Window", str, ["window"]), Place("Lit", str),
         Transition("Rest", passed_on, inputs=[Arcs.take("token", "Kneaded")],
                    outputs=[Arcs.output("token", "Rested", passes_on="token")],
                    inline=True, timing=Timings.function(rested)),
@@ -93,4 +103,7 @@ def bakery(rising: timedelta = timedelta(hours=1), proving: timedelta = timedelt
         Transition("Ring", ring, inputs=[Arcs.take("token", "Bell")],
                    outputs=[Arcs.output("token", "Rung", passes_on="token")],
                    inline=True),
+        Transition("Look", passed_on, inputs=[Arcs.take("token", "Window")],
+                   outputs=[Arcs.output("token", "Lit", passes_on="token")], guard=Guards.function(dark),
+                   inline=True, reads_external_state=ExternalState(what="the daylight", recheck_every=timedelta(hours=12))),
     ], params={"rising": rising, "proving": proving}, exposed=True)

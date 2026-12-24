@@ -16,7 +16,7 @@ from petritype import Arcs, NetOperations, Place, Transition
 def double(x: int) -> int:
     return x * 2
 
-# 2. Build the net: a transition declares its arcs, each input named by the body's argument
+# 2. Build the net: a transition declares its arcs, each input named by its function's argument
 net = NetOperations.build([
     Place('Input', int, [1, 2, 3]),
     Transition('Double', double, inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output('doubled', 'Output')]),

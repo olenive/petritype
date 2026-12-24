@@ -37,12 +37,11 @@ import asyncio
 
 from pydantic import BaseModel, ConfigDict
 
-from petritype import Results, petri_net
+from petritype import Results, TransitionStatuses, petri_net
 from petritype.core.net_components import (
     Arcs,
     Net,
     NestedNets,
-    NetCheck,
     NetOperations,
     Place,
     Transition,
@@ -124,7 +123,7 @@ def order(number: int, basket: str) -> Order:
     return Order(number=number, basket=basket, subtotal=BASKETS[basket], shipping=SHIPPING)
 
 
-# --- the body ---------------------------------------------------------------------------------
+# --- the transition function ------------------------------------------------------------------
 
 
 def price_order(order: Order, promotions: list[Promotion]) -> Results:
@@ -179,11 +178,7 @@ def put(net: Net, tokens: dict[str, list]) -> None:
 
 def enabled(net: Net) -> list[str]:
     """The transitions that could fire now, in declaration order."""
-    place_nodes, incoming, read = NetOperations.maps(net)
-    return [
-        transition.name for transition in net.transitions
-        if NetCheck.transition_is_enabled(transition, net, incoming, place_nodes, read)
-    ]
+    return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
 
 def step(net: Net) -> int:

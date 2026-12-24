@@ -18,14 +18,15 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from petritype import (
-    Arcs, ControlSpec, Results, HeldBack, NestedNets, Net, NetOperations, PassOn, Place, PlaceLimits, SubnetPlace, Transition,
-    UnknownTransitionError, petri_net,
+    Arcs, ControlSpec, Results, HeldBack, NestedNets, Net, NetOperations, PassOn, Place, PlaceLimits, SubnetPlace,
+    Transition, TransitionStatuses, UnknownTransitionError, petri_net,
 )
 from petritype.core.events import CarriedPlace, PathStep, Port
 from petritype.runner import protocol as wire
 from petritype.runner.translate import Topologies
 from petritype.runtime import Extend, SetTokens
 from tests.test_runner_owner import Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 
 
@@ -62,9 +63,9 @@ def build_pantry(**settings) -> Net:
     """``Stack`` takes all of ``Stock`` (minimum 2) into ``Shelf`` (capacity 3), and
     ``Tip`` all of ``Bucket`` into ``Pail`` (capacity 2), each waiting for its launch;
     ``Pour`` takes one of ``Jug`` into ``Cup`` (capacity 2), waiting for its launch,
-    three at a time; ``Spill`` takes one of ``Cup`` into ``Floor``. The bodies of
-    ``Pour`` and ``Spill`` run on a thread, so that a firing of either can be kept in
-    flight."""
+    three at a time; ``Spill`` takes one of ``Cup`` into ``Floor``. The transition
+    functions of ``Pour`` and ``Spill`` run on a thread, so that a firing of either
+    can be kept in flight."""
     return NetOperations.build([
         Place("Stock", int, [1, 2, 3, 4, 5], minimum=2),
         Place("Shelf", int, capacity=3),
@@ -285,7 +286,7 @@ class TestAReaderOfALimit:
         left = {"arc": "items", "left": 2, "place": "Shelf", "limit": "deadline"}
         firing = {"firing": 1, "reserved_at": "2026-12-12T09:00:00.000Z", "tokens": [], "left_behind": [left]}
         assert wire.FiringReserved.model_validate(firing).wire() == firing
-        notice = {"marking_version": 3, "running": False, "transition": "Stack", **firing}
+        notice = {"marking_stamp": 3, "running": False, "running_stamp": 0, "transition": "Stack", **firing}
         assert wire.Reserved.model_validate(notice).wire() == notice
         held = {"limit": "deadline", "arc": "shelf", "place": "Shelf", "nested_id": "4"}
         entry = {
@@ -301,7 +302,7 @@ class TestAReaderOfALimit:
 class TestTheState:
 
     @pytest.mark.asyncio
-    async def test_a_place_with_a_capacity_tells_out_and_coming_and_no_other_place_does(self):
+    async def test_a_place_with_a_capacity_tells_out_and_coming_and_no_other_place_does(self, monkeypatch):
         h = await loaded("pantry")
         places = result(await h.send("get_state"))["marking"]["places"]
         assert places["Cup"] == {"count": 0, "out": 0, "coming": 0, "tokens": []}, "0 included"
@@ -311,15 +312,17 @@ class TestTheState:
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 0, 2)
         await h.send("launch", {"transition": "Pour", "wait": True})
+        starts = HeldStarts(monkeypatch)
         await h.send("fire", {"transition": "Spill"}, land=False)
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 1, 1), "one taken out, one coming"
+        starts.open.set()
         await h.land()
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 0, 1), "the room it held freed as it landed"
 
     @pytest.mark.asyncio
-    async def test_a_reservation_holds_its_room_and_tells_it_and_the_second_is_held_back_by_it(self):
+    async def test_a_reservation_holds_its_room_and_tells_it_and_the_second_is_held_back_by_it(self, monkeypatch):
         h = await loaded("pantry")
         first, second = (await h.send("fire", {"transition": "Pour"}), await h.send("fire", {"transition": "Pour"}))
         [reserved] = told(first, "reserved")
@@ -334,6 +337,7 @@ class TestTheState:
         assert pour["enabled"] is False and pour["switched_on"] is True
         refused = error(await h.send("fire", {"transition": "Pour"}))
         assert refused["code"] == "not_enabled" and "no room in place 'Cup'" in refused["message"]
+        starts = HeldStarts(monkeypatch)
         launched = await h.send("launch", {"transition": "Pour"}, land=False)
         [entry] = told(launched, "launched")
         assert "tokens" not in entry and "room_reserved" not in entry and "left_behind" not in entry, (
@@ -341,6 +345,7 @@ class TestTheState:
         )
         flying = result(await h.send("get_state"))["transitions"]["Pour"]["in_flight"]
         assert flying[0]["room_reserved"] == [{"place": "Cup", "room": 1}], "held from its reservation on"
+        starts.open.set()
         await h.land()
 
     @pytest.mark.asyncio
@@ -389,15 +394,15 @@ class TestTheState:
         lines = await h.send("fire", {"transition": "Maybe"})
         [reserved] = told(lines, "reserved")
         assert reserved["room_reserved"] == [{"place": "Garage", "port": "Bay", "room": 1}]
-        assert reserved["subnet_marking_versions"] == {"Garage": 1}, "the subnet's version moves too"
+        assert reserved["subnet_marking_stamps"] == {"Garage": 1}, "the subnet's stamp moves too"
         outer = result(await h.send("get_state"))["marking"]["places"]["Garage"]["ports"]["Bay"]
         inner = result(await h.send("get_state", {"path": [{"place": "Garage"}]}))
-        assert inner["marking_version"] == 1 and state["marking_version"] + 1 == reserved["marking_version"]
+        assert inner["marking_stamp"] == 1 and state["marking_stamp"] + 1 == reserved["marking_stamp"]
         assert (outer["out"], outer["coming"]) == (inner["marking"]["places"]["Bay"]["out"],
                                                   inner["marking"]["places"]["Bay"]["coming"]) == (0, 1)
         lines = await h.send("launch", {"transition": "Maybe", "wait": True})
         [landed] = told(lines, "landed")
-        assert landed["produced"] == [] and landed["subnet_marking_versions"] == {"Garage": 2}, (
+        assert landed["produced"] == [] and landed["subnet_marking_stamps"] == {"Garage": 2}, (
             "the room freed, though nothing landed there"
         )
 
@@ -405,11 +410,12 @@ class TestTheState:
 class TestRoomInACarriedNet:
 
     @pytest.mark.asyncio
-    async def test_a_firing_names_the_carried_place_by_the_nets_nested_id_and_a_full_one_holds_it_back(self):
+    async def test_a_firing_names_the_carried_place_by_the_nets_nested_id_and_a_full_one_holds_it_back(self, monkeypatch):
         h = await loaded("trays")
         state = result(await h.send("get_state"))
         unit = state["marking"]["places"]["Field"]["tokens"][0]["nets"][0]["nested_id"]
         await h.send("inject", {"place": "Orders", "token": "a"})
+        starts = HeldStarts(monkeypatch)
         lines = await h.send("fire", {"transition": "Hand Over"}, land=False)
         [launched] = told(lines, "launched")
         assert launched["room_reserved"] == [{"place": "Orders In", "nested_id": unit, "room": 1}]
@@ -417,6 +423,7 @@ class TestRoomInACarriedNet:
         assert flying[0]["room_reserved"] == launched["room_reserved"]
         inner = result(await h.send("get_state", {"nested_id": unit}))["marking"]["places"]["Orders In"]
         assert (inner["count"], inner["out"], inner["coming"]) == (0, 0, 1)
+        starts.open.set()
         await h.land()
         lines = await h.send("inject", {"place": "Orders", "token": "b"})
         [enabled] = told(lines, "enabled")
@@ -480,10 +487,10 @@ class TestRefusedWrites:
         assert methods(refused) == ["error"] and error(refused)["code"] == "place_full"
         assert error(refused)["message"] == (
             "an inject at place 'Cup' is refused: place 'Cup' has a capacity of 2 and holds 2, 2 of them held by "
-            "firings reserved or in flight, so it has room for 0 and not for 1"
+            "firings reserved, in flight or between tries, so it has room for 0 and not for 1"
         )
         after = result(await h.send("get_state"))
-        assert after["marking_version"] == before["marking_version"] and after["marking"] == before["marking"]
+        assert after["marking_stamp"] == before["marking_stamp"] and after["marking"] == before["marking"]
 
     @pytest.mark.asyncio
     async def test_an_inject_at_a_port_into_a_full_place_is_place_full(self):
@@ -518,7 +525,7 @@ class TestRefusedWrites:
             "a press of 'clear' is refused: place 'Stock' keeps 2, and it would be left with 0 of the 5 present"
         )
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
     @pytest.mark.asyncio
     async def test_a_press_that_would_take_a_place_over_its_capacity_is_place_full(self):
@@ -548,7 +555,7 @@ class TestRefusedWrites:
             "a press of 'break_one' is refused: place 'Shelf' keeps 2, and it would be left with 1 of the 2 present"
         )
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
 
 # --- the library's reader ------------------------------------------------------------------------
@@ -558,12 +565,12 @@ class TestHeldBackAsAValue:
 
     def test_names_the_limit_the_arc_and_the_place(self):
         net = build_pantry()
-        assert PlaceLimits.held_back(net, "Stack") is None, "enabled"
+        assert TransitionStatuses.of(net, "Stack").held_back is None, "enabled"
         asyncio.run(NetOperations.fire(net, "Stack"))
-        assert PlaceLimits.held_back(net, "Stack") == HeldBack(limit="minimum", arc="items", place="Stock")
+        assert TransitionStatuses.of(net, "Stack").held_back == HeldBack(limit="minimum", arc="items", place="Stock")
         asyncio.run(NetOperations.fire(net, "Pour"))
         asyncio.run(NetOperations.fire(net, "Pour"))
-        assert PlaceLimits.held_back(net, "Pour") == HeldBack(limit="room", arc="cup", place="Cup")
+        assert TransitionStatuses.of(net, "Pour").held_back == HeldBack(limit="room", arc="cup", place="Cup")
         assert PlaceLimits.why_held_back(net, net.transition_named("Pour"), NetOperations.maps(net)) == (
             "no room in place 'Cup': it has room for 0 and the firing needs 1"
         ), "the words stay"
@@ -573,20 +580,20 @@ class TestHeldBackAsAValue:
         asyncio.run(NetOperations.fire(net, "Pour"))
         asyncio.run(NetOperations.fire(net, "Pour"))
         NetOperations.switch_off(net, "Pour")
-        assert PlaceLimits.held_back(net, "Pour") is None, "switched off"
+        assert TransitionStatuses.of(net, "Pour").held_back is None, "switched off"
         NetOperations.switch_on(net, "Pour")
-        assert PlaceLimits.held_back(net, "Pour") is not None
-        assert PlaceLimits.held_back(net, "Spill") is None, "no binding: Cup is empty"
+        assert TransitionStatuses.of(net, "Pour").held_back is not None
+        assert TransitionStatuses.of(net, "Spill").held_back is None, "no binding: Cup is empty"
         net = NetOperations.build([
             Place("Jug", int, [1]), Place("Cup", int, capacity=1),
             Transition("Pour", one, inputs=[Arcs.take("x", "Jug")], outputs=[Arcs.output("c", "Cup", passes_on="x")],
                        waits_for_launch=True),
         ])
         asyncio.run(NetOperations.fire(net, "Pour"))
-        assert PlaceLimits.held_back(net, "Pour") is None, "its auto-concurrency reached"
-        assert PlaceLimits.held_back(build_garage().place_named("Garage").subnet, "Leave") is None
+        assert TransitionStatuses.of(net, "Pour").held_back is None, "its auto-concurrency reached"
+        assert TransitionStatuses.of(build_garage().place_named("Garage").subnet, "Leave").held_back is None
         with pytest.raises(UnknownTransitionError):
-            PlaceLimits.held_back(net, "Nowhere")
+            TransitionStatuses.of(net, "Nowhere")
 
     def test_a_carried_net_s_place_is_named_by_the_path_of_the_oldest_token(self):
         from tests.protocol_nets.trays import trays
@@ -596,7 +603,7 @@ class TestHeldBackAsAValue:
         NestedNets.put(net, "Orders", ["a"])
         asyncio.run(NetOperations.fire(net, "Hand Over", wait=True))
         NestedNets.put(net, "Orders", ["b"])
-        assert PlaceLimits.held_back(net, "Hand Over") == HeldBack(
+        assert TransitionStatuses.of(net, "Hand Over").held_back == HeldBack(
             limit="room", arc="unit", place=CarriedPlace((PathStep("Field", unit_id, ""),), "Orders In"),
         )
 
@@ -717,7 +724,7 @@ class TestTheConformanceNetsDeclareAsTheirTwinsDo:
     def reaches(net: Net, transition: str) -> list[list[dict]]:
         return [arc["reaches"] for arc in arcs_of(net) if arc["transition"] == transition and "reaches" in arc]
 
-    def test_a_body_that_moves_its_token_into_a_carried_net_declares_passing_on(self):
+    def test_a_transition_function_that_moves_its_token_into_a_carried_net_declares_passing_on(self):
         from examples.tokens_as_nets.transit import build_city
         from tests.protocol_nets.post_office import post_office
         from tests.protocol_nets.trays import trays
@@ -733,7 +740,7 @@ class TestTheConformanceNetsDeclareAsTheirTwinsDo:
             [{"place": "Inbox", "count": {"as_many_as": "letter"}, "passes_on": "letter"}],
         ]
 
-    def test_a_body_that_only_removes_from_a_carried_net_states_its_removal_and_no_put(self):
+    def test_a_transition_function_that_only_removes_from_a_carried_net_states_its_removal_and_no_put(self):
         from examples.tokens_as_nets.transit import build_city
         from tests.protocol_nets.trays import trays
 
@@ -768,7 +775,8 @@ class TestANetThatArrivesWithNoRoomDeclared:
         assert unit_template().place_named("Orders In").capacity == 1
         h = Harness(hall)
         await h.loaded("hall")
-        unit = {"template": "Unit", "marking": {"Orders In": [], "Shots Out": []}, "params": {}}
+        unit = {"template": "Unit", "marking": {"Orders In": [], "Shots Out": []}, "params": {},
+                "switched_on": {"Fire": True}}
         refused = error(await h.send("inject", {"place": "Field", "token": unit}))
         assert refused["code"] == "invalid_token" and "declares no most" in refused["message"]
         assert result(await h.send("get_state"))["marking"]["places"]["Field"]["count"] == 0

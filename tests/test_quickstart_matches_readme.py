@@ -1,8 +1,8 @@
 """examples/quickstart.py is the executable copy of the README's Quickstart block.
 
-CI runs the file; nothing runs the README. Without this check the two can drift
-and the documented snippet silently stops being the tested one -- which is how
-the README came to claim an output of [6, 4, 2] that the code never produced.
+CI runs the file. Without this check the two can drift and the documented snippet
+silently stops being the tested one -- which is how the README came to claim an
+output of [6, 4, 2] that the code never produced.
 """
 
 import re
@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _readme_quickstart() -> str:
     md = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    match = re.search(r"## Quickstart\n\n```python\n(.*?)```", md, re.S)
+    match = re.search(r"## Quickstart\n\n```python[^\n]*\n(.*?)```", md, re.S)
     assert match, "README.md no longer has a '## Quickstart' python block"
     return match.group(1).rstrip("\n")
 

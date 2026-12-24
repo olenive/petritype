@@ -1,16 +1,16 @@
-"""The wire tells who holds a net, and a net's version counts it (PROTOCOL.md §4,
+"""The wire tells who holds a net, and a net's stamp counts it (PROTOCOL.md §4,
 §7.1, §7.2, §12.3, §12.7).
 
 A net that a token carries directly is told who holds it on its own stream: ``held``,
 ``nested``-wrapped, at each moment a firing of the net around takes or reads the
 token, launches the reservation that holds it, and lets it go, each raising that
-net's version by one, with the ``coming`` of each of its places where the firing's
+net's stamp by one, with the ``coming`` of each of its places where the firing's
 room changed. A reader that follows the net's stream alone, from a ``get_state``,
 keeps its state as a fresh ``get_state`` gives it. A net deeper inside a held net
 names no holder. A read at a port changes the port place for the net across it.
 ``enabled`` reaches every net whose transitions' entries changed: a net around one
 that fired, and a net a firing holds. In a net inside, waiting for a thread is a
-reading: the loaded net's ``capacity`` tells what is in use, and the net's next
+reading: the loaded net's ``threads`` tells what is in use, and the net's next
 ``enabled``, sent for another cause, carries its waiting as it stands then.
 """
 
@@ -26,6 +26,7 @@ from petritype import (
 )
 from petritype.core.events import Port
 from tests.test_runner_owner import NOW, Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 pytestmark = pytest.mark.asyncio
 
@@ -34,10 +35,10 @@ THREADS = 4
 # What ``enabled`` tells of a transition (§7.2), the keys a reader keeps from it.
 TOLD = (
     "enabling_degree", "waiting_for_free_token", "firable", "waiting_for_thread", "outranked_by", "held_back",
-    "priority_failed", "enabled_since", "due", "timing_failed",
+    "enabling_failed", "priority_failed", "enabled_since", "due", "timing_failed",
 )
 # Members of a state that are readings of the whole tree, told by the loaded net (§4).
-READINGS = ("clock", "capacity", "running")
+READINGS = ("clock", "threads", "running")
 
 
 def inside(lines, nested_id):
@@ -50,12 +51,12 @@ def inside(lines, nested_id):
 class Follower:
     """A reader that follows one inner net's stream alone, from its ``get_state``:
     it applies each of that net's lines, expects each state notification at one more
-    than the version it holds, and keeps the net's path from the wrappers."""
+    than the stamp it holds, and keeps the net's path from the wrappers."""
 
     def __init__(self, state: dict):
         self.state = copy.deepcopy(state)
         self.nested_id = state["nested_id"]
-        self.versions = [state["marking_version"]]
+        self.stamps = [state["marking_stamp"]]
 
     def follow(self, lines):
         for line in lines:
@@ -65,18 +66,18 @@ class Follower:
             event = line["params"]["event"]
             method, params = event["method"], event["params"]
             if method == "enabled":
-                assert params["marking_version"] == self.state["marking_version"], "enabled moves no version"
+                assert params["marking_stamp"] == self.state["marking_stamp"], "enabled moves no stamp"
                 for name, entry in params["transitions"].items():
                     transition = self.state["transitions"][name]
                     for key in TOLD:
                         transition.pop(key, None)
                     transition.update(entry)
                 continue
-            assert params["marking_version"] == self.state["marking_version"] + 1, (
-                f"{method} at {params['marking_version']}, after {self.state['marking_version']}"
+            assert params["marking_stamp"] == self.state["marking_stamp"] + 1, (
+                f"{method} at {params['marking_stamp']}, after {self.state['marking_stamp']}"
             )
-            self.state["marking_version"] = params["marking_version"]
-            self.versions.append(params["marking_version"])
+            self.state["marking_stamp"] = params["marking_stamp"]
+            self.stamps.append(params["marking_stamp"])
             places = self.state["marking"]["places"]
             if method == "held":
                 if params["held_by"]:
@@ -166,14 +167,14 @@ async def loaded_yard():
     return harness, token, held, state
 
 
-def held_line(version, *holders, places=None):
+def held_line(stamp, *holders, places=None):
     params = {"held_by": list(holders)}
     if places is not None:
         params["places"] = places
-    return {"method": "held", "params": {**params, "marking_version": version, "running": False}}
+    return {"method": "held", "params": {**params, "marking_stamp": stamp, "running": False, "running_stamp": 0}}
 
 
-async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_landing():
+async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_landing(monkeypatch):
     harness, token, held, state = await loaded_yard()
     follower = Follower(state)
     assert "held_by" not in state and state["transitions"]["Fill"]["enabling_degree"] == 1
@@ -194,6 +195,7 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
         "the held net's own transition is held back by the room its holder reserved there"
     )
 
+    starts = HeldStarts(monkeypatch)
     launched = await harness.send("launch", {"firing": 1}, land=False)
     follower.follow(launched)
     await follower.agrees(harness)
@@ -202,6 +204,7 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
         "a reservation launched: its holder is no longer reserved, and the room stays"
     )
 
+    starts.open.set()
     landed = await harness.land()
     follower.follow(landed)
     await follower.agrees(harness)
@@ -214,8 +217,8 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
     await follower.agrees(harness)
     assert [event["method"] for event in inside(delivered, held) if event["method"] != "enabled"] == [
         "held", "added", "held",
-    ], "taken, the body's write landing with its firing, let go"
-    assert follower.versions == [0, 1, 2, 3, 4, 5, 6], "every version one more than the last"
+    ], "taken, the transition function's write landing with its firing, let go"
+    assert follower.stamps == [0, 1, 2, 3, 4, 5, 6], "every stamp one more than the last"
 
 
 async def test_readers_are_told_as_they_come_and_go_within_one_batch():
@@ -247,7 +250,7 @@ async def test_a_net_deeper_inside_a_held_net_names_no_holder_and_is_told_nothin
     ]
     for nested_id in (deep, sub):
         inner = result(await harness.send("get_state", {"nested_id": nested_id}))
-        assert "held_by" not in inner and inner["marking_version"] == 0, "held because the net around it is"
+        assert "held_by" not in inner and inner["marking_stamp"] == 0, "held because the net around it is"
     [refused] = await harness.send("launch", {"nested_id": deep, "transition": "Tap"})
     assert refused["error"]["code"] == "held_by_firing", "and refused as before"
 
@@ -283,17 +286,19 @@ async def test_a_net_gone_with_its_token_is_told_nothing_at_the_landing():
 
 LIMIT = 0.03
 GATE = threading.Event()
-# Set as a body held by ``GATE`` begins. A body that has not begun when its firing runs out
-# of time never runs, so a test moves real time past the limit only once one has begun.
+# Set as a transition function held by ``GATE`` begins. A transition function that has not
+# begun when its firing runs out of time never runs, so a test moves real time past the
+# limit only once one has begun.
 BEGUN = threading.Event()
 
 
 async def run_out_of_time(harness: Harness, method: str, params: dict) -> list[dict]:
-    """``method`` that launches a firing held by ``GATE``; once its body has begun, real
-    time is moved past its limit: what was told, from the launch to the failure."""
+    """``method`` that launches a firing held by ``GATE``; once its transition function
+    has begun, real time is moved past its limit: what was told, from the launch to the
+    failure."""
     BEGUN.clear()
     sent = await harness.send(method, params, land=False)
-    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the transition function began"
     harness.real_time.move_on(timedelta(seconds=1))
     return [*sent, *await harness.land()]
 
@@ -383,37 +388,37 @@ async def loaded_house(real_time=None):
     return harness, outer, cellar_id
 
 
-async def cellar_version(harness, cellar_id):
-    return result(await harness.send("get_state", {"nested_id": cellar_id}))["marking_version"]
+async def cellar_stamp(harness, cellar_id):
+    return result(await harness.send("get_state", {"nested_id": cellar_id}))["marking_stamp"]
 
 
 async def test_a_read_at_a_port_from_outside_moves_the_subnet_at_each_moment():
     harness, outer, cellar_id = await loaded_house()
-    start = await cellar_version(harness, cellar_id)
+    start = await cellar_stamp(harness, cellar_id)
     reserved = await harness.send("fire", {"transition": "Inspect"})
     launched = await harness.send("launch", {"firing": 1}, land=False)
     landed = await harness.land()
     told = [next(line for line in lines if line.get("method") == method)["params"]
             for lines, method in ((reserved, "reserved"), (launched, "launched"), (landed, "landed"))]
-    assert [line["subnet_marking_versions"] for line in told] == [
+    assert [line["subnet_marking_stamps"] for line in told] == [
         {"Cellar": start + 1}, {"Cellar": start + 2}, {"Cellar": start + 3},
     ], "who holds the bottle changed in the cellar's marking each time"
-    assert [line["marking_version"] for line in told] == [
-        outer["marking_version"] + 1, outer["marking_version"] + 2, outer["marking_version"] + 3,
+    assert [line["marking_stamp"] for line in told] == [
+        outer["marking_stamp"] + 1, outer["marking_stamp"] + 2, outer["marking_stamp"] + 3,
     ]
-    assert await cellar_version(harness, cellar_id) == start + 3
+    assert await cellar_stamp(harness, cellar_id) == start + 3
 
 
 async def test_a_read_at_its_own_port_moves_the_net_around():
     harness, outer, cellar_id = await loaded_house()
-    version = outer["marking_version"]
+    stamp = outer["marking_stamp"]
     reserved = await harness.send("fire")  # a deep step: the cellar first, its Peek reading its own port
     launched = await harness.send("launch", {"nested_id": cellar_id, "firing": 1})
-    for lines, method, moved in ((reserved, "reserved", version + 1), (launched, "launched", version + 2)):
+    for lines, method, moved in ((reserved, "reserved", stamp + 1), (launched, "launched", stamp + 2)):
         [wrapper] = [line["params"] for line in lines if line.get("method") == "nested"
                      and line["params"]["event"]["method"] == method]
-        assert wrapper["event"]["params"]["outer_marking_version"] == moved, method
-        assert wrapper["marking_version"] == moved, "the house's version moved, told on the wrapper"
+        assert wrapper["event"]["params"]["outer_marking_stamp"] == moved, method
+        assert wrapper["marking_stamp"] == moved, "the house's stamp moved, told on the wrapper"
 
 
 async def test_an_abandoned_function_at_a_port_moves_the_subnet_at_its_return_not_at_its_failure():
@@ -421,15 +426,15 @@ async def test_an_abandoned_function_at_a_port_moves_the_subnet_at_its_return_no
     harness, _outer, cellar_id = await loaded_house(ManualTime(NOW))
     lines = await run_out_of_time(harness, "fire", {"transition": "Sip", "wait": True})
     failed = next(line for line in lines if line.get("method") == "failed")["params"]
-    assert failed["abandoned"] is True and "subnet_marking_versions" not in failed, (
+    assert failed["abandoned"] is True and "subnet_marking_stamps" not in failed, (
         "the function keeps the bottle: who holds it did not change"
     )
-    before = await cellar_version(harness, cellar_id)
+    before = await cellar_stamp(harness, cellar_id)
     GATE.set()
     lines = await harness.returned()
     returned = next(line for line in lines if line.get("method") == "function_returned")["params"]
-    assert returned["subnet_marking_versions"] == {"Cellar": before + 1}, "let go at its return"
-    assert await cellar_version(harness, cellar_id) == before + 1
+    assert returned["subnet_marking_stamps"] == {"Cellar": before + 1}, "let go at its return"
+    assert await cellar_stamp(harness, cellar_id) == before + 1
 
 
 async def test_a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_the_subnet_at_its_return():
@@ -437,12 +442,12 @@ async def test_a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_t
     harness, _outer, cellar_id = await loaded_house(ManualTime(NOW))
     lines = await run_out_of_time(harness, "fire", {"transition": "Pour", "wait": True})
     failed = next(line for line in lines if line.get("method") == "failed")["params"]
-    assert failed["abandoned"] is True and "subnet_marking_versions" in failed, "put back at the port"
-    before = await cellar_version(harness, cellar_id)
+    assert failed["abandoned"] is True and "subnet_marking_stamps" in failed, "put back at the port"
+    before = await cellar_stamp(harness, cellar_id)
     GATE.set()
     lines = await harness.returned()
     returned = next(line for line in lines if line.get("method") == "function_returned")["params"]
-    assert returned["subnet_marking_versions"] == {"Cellar": before + 1}, "the glass put back is let go at its return"
+    assert returned["subnet_marking_stamps"] == {"Cellar": before + 1}, "the glass put back is let go at its return"
 
 
 # --- enabled reaches every net whose entries changed -------------------------------------------
@@ -488,7 +493,7 @@ async def test_a_net_around_a_net_that_fired_is_told_its_entries():
     assert inside(lines, b) == [{"method": "enabled", "params": {
         "transitions": {"Use": {"enabling_degree": 0, "waiting_for_free_token": True, "firable": True,
                                 "waiting_for_thread": False}},
-        "marking_version": 0, "running": False,
+        "marking_stamp": 0, "running": False, "running_stamp": 0,
     }}], "the middle net's Use waits for its token, whose net has a firing in flight"
     order = [line["params"]["nested_id"] for line in lines if line.get("method") == "nested"
              and line["params"]["event"]["method"] == "enabled"]
@@ -519,7 +524,7 @@ def workshop_and_clock() -> Net:
     ], exposed=True)
 
 
-async def test_a_change_of_the_capacity_alone_sends_no_net_inside_an_enabled():
+async def test_a_change_of_the_threads_in_use_alone_sends_no_net_inside_an_enabled():
     GATE.clear()
     harness = Harness(workshop_and_clock)
     await harness.loaded("workshop-and-clock", threads=1)
@@ -532,9 +537,9 @@ async def test_a_change_of_the_capacity_alone_sends_no_net_inside_an_enabled():
                          "waiting_for_thread": waiting}}
 
     lines = await harness.send("fire", {"transition": "Work"}, land=False)
-    assert inside(lines, clock) == [], "the clock's net is told nothing: only the capacity in use moved"
+    assert inside(lines, clock) == [], "the clock's net is told nothing: only the threads in use moved"
     [told] = [line["params"] for line in lines if line.get("method") == "enabled"]
-    assert told["capacity"] == {"threads": 1, "in_use": [[1, 1]]}, "the loaded net tells what is in use"
+    assert told["threads"] == {"limit": 1, "in_use": [[1, 1]]}, "the loaded net tells what is in use"
     assert result(await harness.send("get_state", {"nested_id": clock}))["transitions"]["Tick"][
         "waiting_for_thread"
     ] is True, "the state reads it as it stands"

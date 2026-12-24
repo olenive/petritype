@@ -6,6 +6,7 @@ change and a save keeps."""
 
 import asyncio
 import dataclasses
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -17,17 +18,17 @@ from petritype import (
     Arcs,
     Counts,
     Enabling,
-    EnablingDegrees,
     ExecutionMode,
     Fire,
     FiringCounts,
+    FreeTokenWaiting,
     Guards,
     Key,
     Net,
-    NetCheck,
     NetJson,
     NetOperations,
     NotEnabledError,
+    PathStep,
     Place,
     RunContext,
     Runner,
@@ -35,9 +36,10 @@ from petritype import (
     SubnetPlace,
     SwitchOn,
     Transition,
+    TransitionStatuses,
     petri_net,
 )
-from petritype.core.net_components import Bindings, HeldTokens, NestedNets
+from petritype.core.net_components import Bindings, NestedNets
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 from tests.protocol_nets.harbour import harbour
@@ -68,22 +70,20 @@ def same(x: str) -> str:
     return x
 
 
-def worker(auto_concurrency: int = 1, tokens=(1, 2, 3, 4, 5), body=keep, **arc) -> Net:
+def worker(auto_concurrency: int = 1, tokens=(1, 2, 3, 4, 5), function=keep, **arc) -> Net:
     """``Work`` takes from ``In`` (by ``arc``, one token by default) into ``Out``."""
     return construct([
         Place("In", int, list(tokens), port=True),
         Place("Out", int),
         Transition(
-            "Work", body, inputs=[Arcs.take("x", "In", **arc)], outputs=[Arcs.output("out", "Out")],
+            "Work", function, inputs=[Arcs.take("x", "In", **arc)], outputs=[Arcs.output("out", "Out")],
             auto_concurrency=auto_concurrency,
         ),
     ], exposed=True)
 
 
 def standing(net: Net, name: str = "Work") -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 async def until(condition, timeout: float = 2.0) -> None:
@@ -107,7 +107,11 @@ class TestDeclared:
 
     @pytest.mark.parametrize("value", [0, -1, 1.5, 2.0, True, False, None, "2"])
     def test_anything_else_is_refused_at_build(self, value):
-        with pytest.raises(ValueError, match=r"the auto_concurrency of transition 'Work' is .*; it is a whole number, at least 1"):
+        said = (
+            rf"the auto_concurrency of transition 'Work' is {re.escape(repr(value))}; it is a whole number, at least 1: "
+            r"the most of its firings that may be reserved, in flight or between tries at once"
+        )
+        with pytest.raises(ValueError, match=said):
             Transition("Work", keep, auto_concurrency=value)
 
 
@@ -122,20 +126,19 @@ class TestTheEnablingDegree:
     def test_as_many_firings_as_the_tokens_allow_up_to_auto_concurrency(self, auto_concurrency, tokens, expected):
         net = worker(auto_concurrency, range(tokens))
         assert standing(net) == expected
-        place_nodes, incoming, read = NetOperations.maps(net)
-        assert NetCheck.transition_is_enabled(net.transitions[0], net, incoming, place_nodes, read) is expected.enabled
+        assert TransitionStatuses.of(net, "Work").enabling.enabled is expected.enabled
 
     def test_each_firing_counted_sets_aside_what_it_takes(self):
-        assert standing(worker(5, range(5), body=counted, list_of=2)) == degree(2), "two pairs of five"
-        assert standing(worker(3, range(4), body=counted, list_of="all", at_least=1)) == degree(1), "the first takes all"
+        assert standing(worker(5, range(5), function=counted, list_of=2)) == degree(2), "two pairs of five"
+        assert standing(worker(3, range(4), function=counted, list_of="all", at_least=1)) == degree(1), "the first takes all"
         assert standing(worker(3, range(4), filter=None)) == degree(3)
 
     def test_a_list_of_one_counts_as_one_token(self):
         """The enabling degree reads the arc weight, 1 for a list of one as for one
-        token: only what the body is handed differs."""
-        assert standing(worker(5, range(5), body=counted, list_of=1)) == degree(5)
-        assert standing(worker(3, range(2), body=counted, list_of=1)) == degree(2)
-        assert standing(worker(3, range(0), body=counted, list_of=1)) == NOT_ENABLED
+        token: only what the transition function is handed differs."""
+        assert standing(worker(5, range(5), function=counted, list_of=1)) == degree(5)
+        assert standing(worker(3, range(2), function=counted, list_of=1)) == degree(2)
+        assert standing(worker(3, range(0), function=counted, list_of=1)) == NOT_ENABLED
 
     def test_a_guard_is_asked_of_each_firing_counted(self):
         net = construct([
@@ -192,7 +195,7 @@ class TestTheEnablingDegree:
                        auto_concurrency=4),
             Transition("A", keep, inputs=[Arcs.take("x", "Out")], outputs=[Arcs.output("out", "In")]),
         ])
-        found = EnablingDegrees.of_net(net)
+        found = {name: status.enabling for name, status in TransitionStatuses.of_net(net).items()}
         assert list(found) == ["B", "A"] and found == {"B": degree(2), "A": NOT_ENABLED}
 
     @pytest.mark.parametrize("auto_concurrency, tokens, searches", [
@@ -226,7 +229,7 @@ class TestFiringsInFlight:
             running[0] -= 1
             return x
 
-        net = worker(auto_concurrency, body=work)
+        net = worker(auto_concurrency, function=work)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         await until(lambda: running[0] == auto_concurrency)
         await asyncio.sleep(0.01)
@@ -248,7 +251,7 @@ class TestFiringsInFlight:
             await gate.wait()
             return x
 
-        net = worker(3, body=work)
+        net = worker(3, function=work)
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
@@ -296,7 +299,7 @@ class TestFiringsInFlight:
                 hold.wait(2.0)
             return x
 
-        net = worker(auto_concurrency, body=work)
+        net = worker(auto_concurrency, function=work)
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
@@ -311,12 +314,12 @@ class TestFiringsInFlight:
         assert FiringCounts.in_flight(net, "Work") == auto_concurrency
         assert net.place_named("Out").tokens == [], "nothing lands within the input step"
         hold.set()
-        # The loop is held until every body has returned, so the run's next round lands them
-        # all, in launch order. Let go at once, the run could land the second body, which
-        # returns first, before the system has given the first body's thread its turn.
+        # The loop is held until every call has returned, so the run's next round lands them
+        # all, in launch order. Let go at once, the run could land the second call, which
+        # returns first, before the system has given the first call's thread its turn.
         deadline = time.monotonic() + 2.0
         while any(flight.done is None for flight in net._live.values()):
-            assert time.monotonic() < deadline, "a body never returned"
+            assert time.monotonic() < deadline, "a transition function never returned"
             time.sleep(0.001)
         await asyncio.wait_for(run, 2.0)
         assert net.place_named("Out").tokens == [1, 2][:auto_concurrency]
@@ -360,7 +363,7 @@ class TestWaitingForAFreeToken:
         assert standing(net, "Take") == WAITING
         place_nodes, incoming, read = NetOperations.maps(net)
         take = net.transitions[1]
-        assert NetCheck.transition_is_enabled(take, net, incoming, place_nodes, read), "a token being read is in its place"
+        assert TransitionStatuses.of(net, take.name).enabling.enabled, "a token being read is in its place"
         NestedNets.put(net, "P", ["b"])
         assert standing(net, "Take") == degree(1), "a free token counts, the one being read does not"
         gate.set()
@@ -420,11 +423,19 @@ class TestWaitingForAFreeToken:
         await asyncio.wait_for(filing.wait(), 2.0)
         assert standing(outer, "Grab") == WAITING
         assert await NetOperations.fire(outer) is None, "nothing launches it"
-        assert HeldTokens.waiting(outer) == (
-            f"transition 'Grab' of net '#{outer.net_id}' is enabled, but every token it fits is in use: a firing of "
-            f"transition 'File' is in flight in net '#{clerk.net_id}', a net inside net '#{post.net_id}', which a "
-            f"token it would take at place 'Posts' carries, until it lands"
+        found = NetOperations.waiting(outer)
+        assert isinstance(found, FreeTokenWaiting) and found.words == (
+            f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
+            f"'#{clerk.net_id}', a net inside net '#{post.net_id}', which a token it would take at place 'Posts' "
+            f"carries, until it lands, and every arc passes over a token whose net, at any depth, has a firing in "
+            f"flight, so that the firing lands in a net no firing of the net around it has. Fire it again once that "
+            f"firing has landed"
         )
+        down = PathStep("Desk") if inside == "subnet place" else PathStep(
+            "Clerks", post.place_named("Clerks").token_ids[0], "",
+        )
+        assert found.holder.path == (PathStep("Posts", outer.place_named("Posts").token_ids[0], ""), down)
+        assert (found.holder.firing, found.holder.state) == (filed.id, "in_flight")
         run = asyncio.ensure_future(Runner.run(RunContext(net=outer)))
         for _ in range(20):
             await asyncio.sleep(0)
@@ -611,7 +622,7 @@ class TestDrawn:
     def test_the_tooltip_says_what_each_row_is(self):
         assert NodeLabel.transition_tooltip(drawn(3)) == (
             "Load: the transition's name\\n"
-            "×3: auto-concurrency, up to 3 firings in flight at once\\n"
+            "×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\\n"
             "[even]: guard, which must pass for the transition to be enabled\\n"
             "(keep): the function the transition runs"
         )

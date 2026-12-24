@@ -26,7 +26,7 @@ from examples.tokens_as_nets import transit  # noqa: E402
 from examples.tokens_as_nets.transit import (  # noqa: E402
     PASSENGERS, WAITING, Vehicle, build_cabin, build_city, everyone_arrived, journey, step,
 )
-from petritype import Counts, FiringCounts, PassOn  # noqa: E402
+from petritype import Counts, FiringCounts, PassOn, TransitionStatuses  # noqa: E402
 from petritype.core.events import (  # noqa: E402
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, ParamChanged, PathStep,
     Removed,
@@ -34,7 +34,6 @@ from petritype.core.events import (  # noqa: E402
 from petritype.core.net_components import (  # noqa: E402
     Arcs,
     Net,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -68,9 +67,7 @@ async def until(net: Net, name, budget: int = 100) -> list:
 
 def enabled(net: Net) -> list[str]:
     """The names of the transitions of ``net`` itself that can fire now."""
-    place_nodes, incoming, read = NetOperations.maps(net)
-    return [t.name for t in net.transitions
-            if NetCheck.transition_is_enabled(t, net, incoming, place_nodes, read)]
+    return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
 
 def tokens(net: Net, place: str) -> list:
@@ -323,8 +320,9 @@ class TestRunningInnerNets:
         assert FiringCounts.by_transition(tokens(shelf, "Shelf")[0].inner) == {"Up": Counts(reserved=2, launched=2, landed=2)}
 
     def test_a_passive_place_leaves_its_nets_unfired_until_the_program_steps_them(self):
-        """A body steps no net it took, so a net in a passive place
-        fires only when the program steps it; ``Open`` then takes the box."""
+        """A transition function steps no net it took, so a net in a passive
+        place fires only when the program steps it; ``Open`` then takes the
+        box."""
         def open_box(box: Box) -> Box:
             return box
 
@@ -425,7 +423,7 @@ class TestReachingInside:
         )
         assert tokens(ferry.cabin, "Door") == ["Finn", "Gwen"]
 
-    def test_a_body_receives_a_net_parameter_by_name(self):
+    def test_a_transition_function_receives_a_net_parameter_by_name(self):
         city = build_city()
         assert city.params == {"destination": None}
         NetParams.set(city, "destination", "Airport")
@@ -460,7 +458,8 @@ class TestReachingInside:
             NestedNets.put(vehicle.cabin, "Door", [passenger])
             raise RuntimeError("doors jammed")
 
-        # The city built with this body for each Board, since a built transition cannot be changed.
+        # The city built with this transition function for each Board, since a built transition
+        # cannot be changed.
         monkeypatch.setattr(transit, "board", board_then_fail)
         city = build_city()
         depot = (tokens(city, "Depot"), list(city.place_named("Depot").token_ids))
@@ -478,7 +477,7 @@ class TestReachingInside:
             Launched(1, "Board Depot", ANY, (
                 LaunchedToken("passenger", "Platform@Depot", 3, "take"), LaunchedToken("vehicle", "Depot", 1, "take"),
             )),
-            Failed(1, "Board Depot", "body", "RuntimeError: doors jammed", (
+            Failed(1, "Board Depot", "transition_function", "RuntimeError: doors jammed", (
                 ArcToken("passenger", "Platform@Depot", 3), ArcToken("vehicle", "Depot", 1),
             )),
         ], "nothing told inside the cabin"
@@ -547,7 +546,7 @@ class TestObservability:
         city = build_city()
         assert firings(run(journey(city))) == JOURNEY
 
-    def test_what_a_body_did_inside_comes_between_its_launch_and_its_landing(self):
+    def test_what_a_transition_function_did_inside_comes_between_its_launch_and_its_landing(self):
         city = build_city()
         assert run(step(city)) == "Board Depot"
         bus = tokens(city, "Depot")[0]
@@ -556,7 +555,7 @@ class TestObservability:
             LaunchedToken("passenger", "Platform@Depot", 3, "take"), LaunchedToken("vehicle", "Depot", 1, "take"),
         ))
         assert inside == Nested(BUS_AT_DEPOT, bus.cabin.net_id, Added("Door", 2, firing=1)), (
-            "id 1 is the door token, Front; the write names the firing whose body made it"
+            "id 1 is the door token, Front; the write names the firing whose transition function made it"
         )
         assert isinstance(landed, Landed)
         assert (landed.firing, landed.transition, landed.produced) == (

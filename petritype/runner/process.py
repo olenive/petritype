@@ -44,11 +44,12 @@ While serving
   a request becomes a ``Malformed`` that the owner answers at once with
   ``invalid_params``, and so does a line longer than the cap, which is
   discarded up to its newline without being held (``Reading.lines``).
-- The **owner loop** takes one item at a time (a request, a body that returned
-  or a run's next turn, an abandoned function's return, end of file), calls
-  ``handle``/``completed``/``function_returned``, hands the batch to the
-  writer, runs each ``Launch`` as a task that posts its ``Landing`` back to the
-  queue, and awaits each ``returning`` as a task that posts its ``Returned``.
+- The **owner loop** takes one item at a time (a request, a transition function
+  that returned or a run's next turn, an abandoned function's return, end of
+  file), calls ``handle``/``completed``/``function_returned``, hands the batch
+  to the writer, runs each ``Launch`` as a task that posts its ``Landing`` back
+  to the queue, and awaits each ``returning`` as a task that posts its
+  ``Returned``.
 - The **writer**, ``ProtocolStream``, owns the protocol stream. It writes one
   batch as one ``write`` of newline-terminated JSON and one flush, under a
   lock, so a heartbeat can never land inside a request's batch.
@@ -58,16 +59,16 @@ While serving
   views into an immutable ``Gauges`` and hands it to the writer with the
   batch, under the same lock; the heartbeat reads the latest ``Gauges``
   there. So a heartbeat describes exactly the state the lines already written
-  describe, and it still goes out while an ``async`` body blocks the loop,
-  which a ``call_soon_threadsafe`` round trip would not.
+  describe, and it still goes out while an ``async`` transition function
+  blocks the loop, which a ``call_soon_threadsafe`` round trip would not.
 - ``SIGTERM`` and ``SIGINT`` count as end of file.
 
 Exit
 ----
 On ``shutdown``, end of file or a broken protocol stream the loop stops the
-heartbeat and flushes. A body still running is abandoned with the process, as
-``shutdown`` asks: the process ends with ``os._exit(0)``. Otherwise ``main``
-returns 0.
+heartbeat and flushes. A transition function that has not returned is
+abandoned with the process, as ``shutdown`` asks: the process ends with
+``os._exit(0)``. Otherwise ``main`` returns 0.
 """
 
 from __future__ import annotations
@@ -83,6 +84,9 @@ import traceback
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Callable, Iterator, Optional, Union
 
+from petritype.core.characters import Characters
+from petritype.core.events import PlaceKey, Port
+from petritype.core.net_components import _place_words
 from petritype.runner import protocol as wire
 from petritype.runner.owner import Beat, Landing, Launch, Owner, Returned
 from petritype.runner.protocol import Malformed, Request, Requests
@@ -159,10 +163,17 @@ class CommandLine:
         is a positive integer, else 30."""
         raw = environ.get(HEARTBEAT_ENV, "").strip()
         try:
-            ms = int(raw)
+            ms = CommandLine._whole_number(raw)
         except ValueError:
             return DEFAULT_HEARTBEAT_S
         return ms / 1000.0 if ms > 0 else DEFAULT_HEARTBEAT_S
+
+    @staticmethod
+    def _whole_number(text: str) -> int:
+        """``text`` as a whole number, in the digits 0 to 9; ``ValueError`` for any other."""
+        if not text.isascii():
+            raise ValueError(f"{text!r} is no whole number")
+        return int(text)
 
     @staticmethod
     def max_line_bytes(environ: Union[dict, os._Environ]) -> int:
@@ -171,7 +182,7 @@ class CommandLine:
         4 MiB."""
         raw = environ.get(MAX_LINE_ENV, "").strip()
         try:
-            limit = int(raw)
+            limit = CommandLine._whole_number(raw)
         except ValueError:
             return DEFAULT_MAX_LINE_BYTES
         return limit if limit > 0 else DEFAULT_MAX_LINE_BYTES
@@ -249,6 +260,8 @@ class Reading:
             value = json.loads(text)
         except ValueError as error:
             return Malformed("", f"a request line must be JSON: {error}")
+        except RecursionError:
+            return Malformed("", "a request line is nested too deep to be read")
         return Requests.parse(value)
 
 
@@ -260,13 +273,14 @@ class Gauges:
     """What a heartbeat reports, read off the owner on the loop after each call."""
 
     loaded: bool = False
-    marking_version: int = 0
+    marking_stamp: int = 0
     running: bool = False
+    running_stamp: int = 0
     beat: Optional[Beat] = None
 
     @classmethod
     def of(cls, owner: Owner) -> "Gauges":
-        return cls(owner.loaded, owner.marking_version, owner.running, owner.beat)
+        return cls(owner.loaded, owner.marking_stamp, owner.running, owner.running_stamp, owner.beat)
 
     def heartbeat(self) -> Optional[dict]:
         """The ``heartbeat`` line, or ``None`` when no net is loaded: the firings
@@ -278,7 +292,7 @@ class Gauges:
         return wire.Heartbeat(
             reserved=beat.reserved, between_tries=beat.between_tries, in_flight=beat.in_flight,
             abandoned=beat.abandoned, longest=beat.longest,
-            marking_version=self.marking_version, running=self.running,
+            marking_stamp=self.marking_stamp, running=self.running, running_stamp=self.running_stamp,
         ).line()
 
 
@@ -293,6 +307,54 @@ class Frames:
         return b"".join(
             (json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8") for line in lines
         )
+
+    @staticmethod
+    def errors_escaped(value: Any) -> Any:
+        """A copy of ``value``, a line or a part of one, with half a character written out
+        (``Characters.escaped``) in the text of each error it tells, ``error`` or
+        ``message`` at any depth: a function may raise an error with such a text, and a
+        failure is told whatever its text is."""
+        if isinstance(value, list):
+            return [Frames.errors_escaped(each) for each in value]
+        if not isinstance(value, dict):
+            return value
+        return {
+            key: Characters.escaped(each) if key in ("error", "message") and isinstance(each, str)
+            else Frames.errors_escaped(each)
+            for key, each in value.items()
+        }
+
+    @staticmethod
+    def half_in(line: dict) -> str:
+        """What of ``line`` holds half a character, to go after the error UTF-8 gives, the
+        way a line that will not encode is told: a token by its id, its place and, where the
+        line names one, the net inside, with the path within it; else the path in the line.
+        A landing judges no text, so a transition function may have made it, or a key
+        function, a token's ``fill`` or its ``repr``."""
+        found = Characters.half_at(line)
+        if found is None:
+            return ""
+        steps, _text = found
+        place: Optional[PlaceKey] = None
+        token, within, net = None, steps, ""
+        item: Any = line
+        for at, step in enumerate(steps):
+            before = steps[at - 1] if at else None
+            if before == "places" and isinstance(item, dict) and isinstance(step, str):
+                place = step  # a marking's places, and a subnet place's ports, are by name
+            elif before == "ports" and isinstance(place, str) and isinstance(step, str):
+                place = Port(place, step)
+            if isinstance(item, dict):
+                if isinstance(item.get("place"), str):
+                    place = Port(item["place"], item["port"]) if isinstance(item.get("port"), str) else item["place"]
+                if isinstance(item.get("nested_id"), str):
+                    net = f", in the net with nested_id {item['nested_id']},"
+                if at and isinstance(item.get("id"), str):  # the first ``id`` is the request's
+                    token, within = item["id"], steps[at:]
+            item = item[step]
+        if token is None or place is None:
+            return f"; half a character stands at {Characters.path_words(steps)}"
+        return f"; token {token!r} of {_place_words(place)}{net} holds half a character at {Characters.path_words(within)}"
 
 
 class ProtocolStream:
@@ -310,15 +372,16 @@ class ProtocolStream:
         """Write ``lines`` with one write and one flush, then record ``gauges``.
         False once the stream is broken (the host has gone).
 
-        A line that will not encode as JSON (``Frames.encode`` refuses a NaN or an
-        infinity, and anything ``json`` cannot write) costs that line and not the
+        An error's text that holds half a character is written with that half escaped
+        (``Frames.errors_escaped``). A line that will not encode as JSON for anything
+        else (``Frames.encode`` refuses a NaN or an infinity, and anything ``json`` cannot write, nested too deep say) costs that line and not the
         process: an answer is written as an ``internal`` error to its request, and
-        a notification is left out, which a host meets as a gap in the version
+        a notification is left out, which a host meets as a gap in the stamp
         (PROTOCOL.md §4) if it moved one. Either is reported on stderr. The owner
         keeps such values off its lines; this is for the one it missed."""
         try:
             data = Frames.encode(lines) if lines else b""
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             data = b"".join(ProtocolStream._encoded(line) for line in lines)
         with self._lock:
             if gauges is not None:
@@ -327,10 +390,16 @@ class ProtocolStream:
 
     @staticmethod
     def _encoded(line: dict) -> bytes:
-        """One line's bytes, or what stands in for a line that will not encode."""
+        """One line's bytes, its errors' texts escaped where they must be
+        (``Frames.errors_escaped``), or what stands in for a line that will not encode."""
         try:
-            return Frames.encode([line])
-        except (TypeError, ValueError) as error:
+            try:
+                return Frames.encode([line])
+            except UnicodeEncodeError:
+                line = Frames.errors_escaped(line)
+                return Frames.encode([line])
+        except (TypeError, ValueError, RecursionError) as failure:
+            error = f"{failure}{Frames.half_in(line) if isinstance(failure, UnicodeEncodeError) else ''}"
             request_id = line.get("id") if isinstance(line, dict) else None
             if isinstance(request_id, str) and ("result" in line or "error" in line):
                 print(f"petritype.runner: the answer to request {request_id!r} is not JSON ({error}); "
@@ -416,7 +485,7 @@ class Process:
         queue: asyncio.Queue = asyncio.Queue()
         owner = Owner(registry)
         stopping = threading.Event()
-        bodies: set[asyncio.Task] = set()
+        tasks: set[asyncio.Task] = set()
 
         def post(item: Any) -> None:
             try:
@@ -466,15 +535,17 @@ class Process:
                 else:
                     out = await owner.handle(item)
                 if not stream.write(out.lines, Gauges.of(owner)):
+                    for waiting in (*(launch.coroutine for launch in out.launches), *out.returning):
+                        waiting.close()  # the host has gone: nothing will await it
                     break
                 for launch in out.launches:
                     task = loop.create_task(fly(launch))
-                    bodies.add(task)
-                    task.add_done_callback(bodies.discard)
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 for returning in out.returning:
                     task = loop.create_task(wait(returning))
-                    bodies.add(task)
-                    task.add_done_callback(bodies.discard)
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 if out.exit:
                     break
         finally:
@@ -489,8 +560,9 @@ class Process:
     async def run(
         registry: Registry, stream: ProtocolStream, period: float, max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     ) -> None:
-        """``serve`` on stdin, then abandon a body still running: leaving
-        ``asyncio.run`` normally would wait for its executor thread."""
+        """``serve`` on stdin, then abandon a transition function that
+        has not returned: leaving ``asyncio.run`` normally would wait for
+        its executor thread."""
         if await Process.serve(registry, stream, 0, period, max_line_bytes):
             sys.stderr.flush()
             os._exit(0)

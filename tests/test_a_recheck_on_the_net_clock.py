@@ -8,13 +8,15 @@ transition has been asked again. A run that ends does not wait for a recheck. No
 here sleeps: the clock stands still or reads a source moved by hand."""
 
 import asyncio
+import copy
 import datetime
+import pickle
 
 import pytest
 
 from petritype import (
     Arcs, Clock, DueFirstError, ExecutionMode, ExternalState, Guards, ManualTime, Net, NetOperations, Place,
-    RunContext, Runner, Timings, Transition,
+    RunContext, Runner, Timings, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets
 from firing_helpers import until
@@ -26,7 +28,8 @@ SECOND = datetime.timedelta(seconds=1)
 
 async def turns(n: int = 50) -> None:
     """``n`` turns of the event loop: what a run does in them needs no timer, though a
-    body on a thread returns only once the system gives its thread a turn (``until``)."""
+    transition function on a thread returns only once the system gives its thread a turn
+    (``until``)."""
     for _ in range(n):
         await asyncio.sleep(0)
 
@@ -52,9 +55,17 @@ def watching(sky: Sky, clock: Clock, every: datetime.timedelta = 30 * SECOND) ->
     ], clock=clock)
 
 
+def never(x: int) -> bool:
+    return False
+
+
+def look(x: int) -> None:
+    pass
+
+
 def ask(net: Net) -> None:
     """A reading of the net, which asks the transition again and keeps its answer."""
-    NetOperations.priority_failed(net, "Look")
+    TransitionStatuses.of(net, "Look")
 
 
 # --- D1: the answer holds until an instant on the net's clock -------------------------------------
@@ -63,14 +74,14 @@ def ask(net: Net) -> None:
 def test_an_answer_holds_until_the_reading_when_it_was_given_plus_the_interval():
     net = watching(Sky(), Clock.simulated(NINE))
     ask(net)
-    assert NetOperations.recheck_in(net) == 30 * SECOND
+    assert NetOperations.next_due(net) == NINE + 30 * SECOND
     NetOperations.advance(net, by=10 * SECOND)
-    assert NetOperations.recheck_in(net) == 20 * SECOND
+    assert NetOperations.next_due(net) == NINE + 30 * SECOND
     source = ManualTime(NINE)
     real = watching(Sky(), Clock.real(source))
     ask(real)
     source.move_on(12 * SECOND)
-    assert NetOperations.recheck_in(real) == 18 * SECOND
+    assert NetOperations.next_due(real) == NINE + 30 * SECOND
 
 
 def test_an_interval_between_two_milliseconds_is_taken_as_the_next_so_nothing_is_early():
@@ -351,7 +362,7 @@ def test_among_equal_instants_the_net_comes_first_then_the_nets_inside_in_walk_o
     ], clock=Clock.simulated(NINE))
     for net in (second, first):
         for name in ("Second", "First"):
-            NetOperations.priority_failed(net, name)
+            TransitionStatuses.of(net, name)
     with pytest.raises(DueFirstError) as due:
         NetOperations.advance(outer, by=datetime.timedelta(minutes=1))
     assert (due.value.net, due.value.transition) == (f"#{first.net_id}", "First"), "the first place, the first declared"
@@ -455,7 +466,7 @@ def test_a_net_that_enters_another_clock_forgets_the_instants_of_its_own():
     ask(inner)
     outer = NetOperations.build([Place("Shelf", Net, nested=True, port=True)], clock=Clock.simulated(NINE))
     NestedNets.put(outer, "Shelf", [inner])
-    assert NetOperations.recheck_in(inner) is None, "an instant of another clock means nothing on this one"
+    assert NetOperations.next_due(inner) is None, "an instant of another clock means nothing on this one"
     assert NetOperations.advance(outer, by=SECOND) == NINE + SECOND
 
 
@@ -466,12 +477,12 @@ def test_a_new_clock_forgets_the_instants_of_the_old_one_in_the_net_and_every_ne
     net = watching(Sky(), Clock.simulated(NINE))
     ask(net)
     NetOperations.set_clock(net, Clock.simulated(NINE))
-    assert NetOperations.recheck_in(net) is None, "the same setting makes a new clock all the same"
+    assert NetOperations.next_due(net) is None, "the same setting makes a new clock all the same"
     inner = watching(Sky(), Clock.real())
     shelf = NetOperations.build([Place("Shelf", Net, [inner], nested=True)], clock=Clock.simulated(NINE))
     ask(inner)
     NetOperations.set_clock(shelf, Clock.simulated(NINE + datetime.timedelta(days=1)))
-    assert NetOperations.recheck_in(inner) is None
+    assert NetOperations.next_due(inner) is None
     with pytest.raises(ValueError, match="nothing is due"):
         NetOperations.advance(shelf)
 
@@ -539,3 +550,189 @@ def test_a_run_that_ends_does_not_wait_for_a_recheck(clock):
     net = watching(sky, clock)
     summary = asyncio.run(asyncio.wait_for(Runner.run(RunContext(net=net)), 5))
     assert summary.quiesced and sky.asked > 0
+
+
+# --- a recheck is due from the asking until the transition is next asked ----------------------------
+
+
+def lookout(sky: Sky, clock: Clock, **how) -> Net:
+    """``watching`` whose guard also names a parameter, beside a place it has no arc on."""
+    return NetOperations.build([
+        Place("Sky", int, [1]), Place("Seen", int), Place("Elsewhere", int),
+        Transition("Look", lambda x: x, guard=Guards.function(lambda x, lamp: sky.look(x), name="clear"),
+                   inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")],
+                   reads_external_state=ExternalState(what="the sky", recheck_every=30 * SECOND), **how),
+    ], clock=clock, params={"lamp": 1}, exposed=True)
+
+
+CHANGES = {
+    "a token on its place": lambda net: NestedNets.put(net, "Sky", [2]),
+    "a token elsewhere": lambda net: NestedNets.put(net, "Elsewhere", [2]),
+    "its parameter": lambda net: NestedNets.set_param(net, "lamp", 2),
+    "switched off and on": lambda net: (NetOperations.switch_off(net, "Look"), NetOperations.switch_on(net, "Look")),
+    "a load": lambda net: net.import_marking(net.export_marking()),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
+def test_a_change_of_the_net_does_not_end_a_recheck_that_is_due(change):
+    sky = Sky()
+    net = lookout(sky, Clock.simulated(NINE))
+    ask(net)
+    change(net)
+    asked = sky.asked
+    assert NetOperations.next_due(net) == NINE + 30 * SECOND
+    with pytest.raises(DueFirstError) as past:
+        NetOperations.advance(net, by=60 * SECOND)
+    assert (past.value.transition, past.value.due) == ("Look", NINE + 30 * SECOND)
+    assert NetOperations.advance(net) == NINE + 30 * SECOND
+    assert sky.asked == asked, "none of these asks it"
+    ask(net)
+    assert sky.asked > asked and NetOperations.next_due(net) == NINE + 60 * SECOND, "counted from the new asking"
+
+
+def test_a_net_taken_out_of_its_tree_keeps_its_recheck_on_the_copy_of_the_clock_it_goes_by():
+    inner = watching(Sky(), Clock.real())
+    outer = NetOperations.build([Place("Shelf", Net, [inner], nested=True, port=True)], clock=Clock.simulated(NINE))
+    ask(inner)
+    assert NestedNets.take(outer, "Shelf") == [inner]
+    assert NetOperations.advance(outer, by=60 * SECOND) == NINE + 60 * SECOND, "the net that left is due nothing here"
+    assert NetOperations.next_due(inner) == NINE + 30 * SECOND
+    assert NetOperations.advance(inner) == NINE + 30 * SECOND
+
+
+def test_a_wait_at_a_return_wakes_at_a_recheck_though_a_token_came_since_the_asking():
+    source = ManualTime(NINE)
+    net = lookout(Sky(), Clock.real(source))
+    ask(net)
+    NestedNets.put(net, "Sky", [2])
+
+    async def go():
+        waiting = asyncio.ensure_future(NetOperations.until_returned(net))
+        await turns()
+        source.move_on(29 * SECOND)
+        await turns()
+        assert not waiting.done(), "a second short of the recheck"
+        source.move_on(SECOND)
+        await asyncio.wait_for(waiting, 5)
+
+    asyncio.run(go())
+
+
+def test_an_asking_that_fails_ends_the_recheck_that_was_due_and_sets_none():
+    class Broken(Sky):
+        def look(self, x: int) -> bool:
+            if super().look(x):
+                raise RuntimeError("no view")
+            return False
+
+    sky = Broken()
+    net = lookout(sky, Clock.simulated(NINE))
+    ask(net)
+    NetOperations.advance(net)
+    sky.clear = True
+    ask(net)
+    assert NetOperations.next_due(net) is None, "it was asked again, and gave no answer to hold for a time"
+    assert NetOperations.advance(net, by=60 * SECOND) == NINE + 90 * SECOND
+
+
+@pytest.mark.parametrize("copied", [copy.deepcopy, lambda net: pickle.loads(pickle.dumps(net))], ids=["copy", "pickle"])
+def test_a_copy_has_asked_nothing_so_it_is_due_nothing(copied):
+    net = NetOperations.build([
+        Place("Sky", int, [1]),
+        Transition("Look", look, guard=Guards.function(never), inputs=[Arcs.take("x", "Sky")],
+                   reads_external_state=ExternalState(recheck_every=30 * SECOND)),
+    ], clock=Clock.simulated(NINE))
+    ask(net)
+    assert NetOperations.next_due(net) == NINE + 30 * SECOND
+    assert NetOperations.next_due(copied(net)) is None
+
+
+# --- a transition that cannot launch another firing has no recheck ----------------------------------
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["not read since", "read since"])
+def test_a_transition_switched_off_has_no_recheck(read):
+    sky = Sky()
+    net = lookout(sky, Clock.simulated(NINE))
+    ask(net)
+    NetOperations.switch_off(net, "Look")
+    asked = sky.asked
+    if read:
+        TransitionStatuses.of_net(net)
+        assert NetOperations.recheck_in(net) is None
+    assert NetOperations.next_due(net) is None and sky.asked == asked
+    assert NetOperations.advance(net, by=60 * SECOND) == NINE + 60 * SECOND
+    NetOperations.switch_on(net, "Look")
+    # Asked nothing while off, a reading then has ended the recheck; with none, it is as it was.
+    assert NetOperations.next_due(net) == (None if read else NINE + 30 * SECOND)
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["not read since", "read since"])
+def test_a_transition_with_no_room_for_another_firing_has_no_recheck(read):
+    net = lookout(Sky(clear=True), Clock.simulated(NINE), waits_for_launch=True)
+    NestedNets.put(net, "Sky", [2])
+
+    async def go():
+        await NetOperations.fire(net, "Look")
+        assert NetOperations.firings_reserved(net)
+        if read:
+            TransitionStatuses.of_net(net)
+        assert NetOperations.next_due(net) is None and NetOperations.recheck_in(net) is None
+        assert NetOperations.advance(net, by=60 * SECOND) == NINE + 60 * SECOND
+
+    asyncio.run(go())
+
+
+def test_a_recheck_of_a_transition_that_cannot_launch_does_not_hide_a_later_one_of_another():
+    guard = Guards.function(lambda x: False, name="never")
+    net = NetOperations.build([
+        Place("Sky", int, [1]),
+        *(Transition(name, lambda x: None, guard=guard, inputs=[Arcs.take("x", "Sky")],
+                     reads_external_state=ExternalState(recheck_every=every))
+          for name, every in (("Soon", 10 * SECOND), ("Late", 20 * SECOND))),
+    ], clock=Clock.simulated(NINE))
+    TransitionStatuses.of_net(net)
+    NetOperations.switch_off(net, "Soon")
+    assert NetOperations.next_due(net) == NINE + 20 * SECOND
+    assert NetOperations.recheck_in(net) == 20 * SECOND
+
+
+# --- how long until something is asked again is itself a reading, which asks ------------------------
+
+
+def test_how_long_until_a_recheck_asks_first_so_it_is_never_unknown_for_want_of_asking():
+    sky = Sky()
+    net = watching(sky, Clock.simulated(NINE))
+    assert NetOperations.next_due(net) is None and sky.asked == 0, "what is next due asks nothing"
+    assert NetOperations.recheck_in(net) == 30 * SECOND and sky.asked == 1
+    NetOperations.advance(net, by=10 * SECOND)
+    assert NetOperations.recheck_in(net) == 30 * SECOND and sky.asked == 2, "asked again, once"
+    assert NetOperations.next_due(net) == NINE + 40 * SECOND
+
+
+def test_how_long_until_a_recheck_asks_the_nets_a_step_enters_and_no_other():
+    skies = {name: Sky() for name in ("entered", "passive")}
+    inner = {name: watching(sky, Clock.real()) for name, sky in skies.items()}
+    outer = NetOperations.build([
+        Place("Shelf", Net, [inner["entered"]], nested=True),
+        Place("Store", Net, [inner["passive"]], nested=True, stepping="passive"),
+    ], clock=Clock.simulated(NINE))
+    assert NetOperations.recheck_in(outer) == 30 * SECOND
+    assert (skies["entered"].asked, skies["passive"].asked) == (1, 0)
+
+
+def test_how_long_until_a_recheck_passes_over_a_transition_whose_guard_fails():
+    def broken(x: int) -> bool:
+        raise RuntimeError("no view")
+
+    net = NetOperations.build([
+        Place("Sky", int, [1]),
+        *(Transition(name, lambda x: None, guard=guard, inputs=[Arcs.take("x", "Sky")],
+                     reads_external_state=ExternalState(recheck_every=every))
+          for name, guard, every in (
+              ("Broken", Guards.function(broken), 10 * SECOND),
+              ("Look", Guards.function(Sky().look), 30 * SECOND),
+          )),
+    ], clock=Clock.simulated(NINE))
+    assert NetOperations.recheck_in(net) == 30 * SECOND

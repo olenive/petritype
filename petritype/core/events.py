@@ -6,7 +6,8 @@ is handed each as it happens, and a caller reads the record back with
 ``Net.drain_events()``. They are the Python
 counterpart of the Rust crate's ``Event`` and map one to one onto the protocol's
 state notifications (PROTOCOL.md §7.1), except ``Resynced``, which becomes
-``reloaded {reason: "resync"}`` (§7.2). Python has none for ``mutated``, which
+``reloaded {reason: "resync"}`` (§7.2), and ``CommandRefused``, which changes nothing in
+the net and has no line on the wire. Python has none for ``mutated``, which
 only Rust's replace of a token sends.
 
 Tokens are named by ``(place, token_id)`` pairs, where ``token_id`` is the
@@ -22,8 +23,8 @@ transition that waits for its launch (``Transition.waits_for_launch``) is told
 ``Reserved`` when its tokens are taken, and ``Launched`` only when it is launched
 (``NetOperations.launch``). Every one carries the
 firing's id (``firing``), a whole number counted per net from 1, never used twice
-in one net, a reset included; a restored or duplicated net counts from 1. The
-fields are the protocol's, under the same names (PROTOCOL.md §7.1).
+in one net, a reset included; a restored or duplicated net goes on from its landed and
+failed firings. The fields are the protocol's, under the same names (PROTOCOL.md §7.1).
 
 An event inside an inner net (a net held by a token of a ``nested`` place, or
 the subnet of a subnet place, see ``NestedNets``) reaches the outer net's log
@@ -48,7 +49,7 @@ dictionary key, an event.
 
 import datetime
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, Optional, Union
+from typing import Any, Literal, NamedTuple, Optional, Union
 
 
 class Port(NamedTuple):
@@ -168,18 +169,19 @@ class LeftBehind:
 @dataclass(frozen=True)
 class Reserved:
     """A firing reserved: a firing of a transition that waits for its launch
-    (``Transition.waits_for_launch``) took its tokens and waits, its body not
-    started, until it is launched (``NetOperations.launch``) or cancelled.
-    ``firing`` is its id, ``reserved_at`` the time of its reservation on its net's
-    clock, the one ``NetOperations.firings_reserved`` gives for it, ``tokens`` every
-    token it took or read, as ``Launched`` lists them, and ``due_at`` the due instant
-    a firing of a timed transition was chosen for, ``None`` for an untimed one.
-    ``left_behind`` tells each arc that takes all and took fewer tokens than its
-    filter accepted, held back by a place's limit (``LeftBehind``), and
-    ``room_reserved`` the room it reserved for tokens coming, by place, as its
-    ``FiringReserved`` gives it: a reservation holds its room from the moment it is
-    made. ``times`` is how many times a batch firing does its transition, fixed
-    now (``Batches``), ``None`` for a firing of any other transition."""
+    (``Transition.waits_for_launch``) took its tokens and waits, its transition
+    function not started, until it is launched (``NetOperations.launch``) or
+    cancelled. ``firing`` is its id, ``reserved_at`` the time of its reservation on
+    its net's clock, the one ``NetOperations.firings_reserved`` gives for it,
+    ``tokens`` every token it took or read, as ``Launched`` lists them, and
+    ``due_at`` the due instant a firing of a timed transition was chosen for,
+    ``None`` for an untimed one. ``left_behind`` tells each arc that takes all and
+    took fewer tokens than its filter accepted, held back by a place's limit
+    (``LeftBehind``), and ``room_reserved`` the room it reserved for tokens coming,
+    by place, as its ``FiringReserved`` gives it: a reservation holds its room from
+    the moment it is made. ``times`` is how many times a batch firing does its
+    transition, fixed now (``Batches``), ``None`` for a firing of any other
+    transition."""
 
     firing: int
     transition: str
@@ -193,7 +195,7 @@ class Reserved:
 
 @dataclass(frozen=True)
 class Launched:
-    """A firing launched: its body is about to run.
+    """A firing launched: its transition function is about to run.
     ``firing`` is its id, and ``launched_at`` the time of its launch on its net's
     clock, the one ``NetOperations.firings_in_flight`` gives for it. ``tokens`` lists every
     token it took or read, input arc by input arc as declared, each arc's in the
@@ -224,12 +226,12 @@ class Launched:
 
 @dataclass(frozen=True)
 class Landed:
-    """A firing landed: its body returned and its outputs are placed. ``produced``
-    is in the order they were deposited, each with the output arc it went along.
-    A token passed on (``PassOn``) is in ``produced`` under the id it had, or under
-    its new id when it went into another net. ``duration_ms`` is the wall time of
-    the body, and ``note`` the note its body handed back (``FiringInfo.note``),
-    ``None`` when it set none."""
+    """A firing landed: its transition function returned and its outputs are
+    placed. ``produced`` is in the order they were deposited, each with the output
+    arc it went along. A token passed on (``PassOn``) is in ``produced`` under the
+    id it had, or under its new id when it went into another net. ``duration_ms``
+    is the wall time of the transition function, and ``note`` the note it handed
+    back (``FiringInfo.note``), ``None`` when it set none."""
 
     firing: int
     transition: str
@@ -241,33 +243,52 @@ class Landed:
 @dataclass(frozen=True)
 class Failed:
     """A firing failed after its launch, or a reservation was cancelled before its
-    launch (``Reserved``), as ``"cancelled"``. ``kind`` says how: ``"body"``, its body
-    (or what was done for it at the launch, a copy of a token or an observer told
-    of its ``Launched``) raised or did what it may not; ``"result"``, its result could
-    not be placed (given by an arc name it does not have, of the wrong type, a key
-    that could not be worked out, and the like); ``"timed_out"``, it ran past its
-    transition's real-time limit; ``"deadline_passed"``, it had not landed when its
-    net's clock read its net-time deadline (``Transition.net_time_deadline``);
-    ``"cancelled"``, its body was cancelled, or the run let go of it before it
-    landed. A deadline function that failed at the launch fails it as ``"body"``. A
-    function the engine let go of while it still ran runs on, abandoned, its result
-    and writes refused, until ``FunctionReturned``; ``abandoned`` says so, true only
-    then, so a ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` without it
-    left nothing running. ``put_back`` are the tokens it
+    launch (``Reserved``), as ``"cancelled"``. ``kind`` says how:
+    ``"transition_function"``, its transition's function raised or did what it may
+    not, also where it caught the refusal; ``"placement_function"``, its placement
+    function raised or did what it may not; ``"net_function"``, a function its net
+    was given failed during the firing: its deadline function at the launch, or its
+    wait between tries; ``"token_copy"``, a copy of a token it holds raised as a later
+    try launched; ``"parameter_copy"``, a copy of a net parameter its function reads
+    failed as a later try launched, which a Rust net alone tells and a Python net never
+    does; ``"result"``, its result could not be placed (given by an
+    arc name it does not have, of the wrong type, a key that could not be worked
+    out, and the like); ``"timed_out"``, it ran out of its transition's real-time
+    limit; ``"deadline_passed"``, it had not landed when its net's clock read its
+    net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its transition function
+    was cancelled, or the run let go of it before it landed. A function the engine
+    let go of while it still ran, or on a thread not yet called,
+    is abandoned, its result and its changes to its tree refused, until ``FunctionReturned``;
+    ``abandoned`` says so, true only then, so a ``"timed_out"``, ``"deadline_passed"``
+    or ``"cancelled"`` without it left nothing running. ``put_back`` are the tokens it
     took, every one of them back in its place with its id, where it was among the
     others, as the arc that took it names it; a token it read never left. Nothing
     it would have produced is anywhere. ``error`` names the original exception
-    (``"TypeName: message"``).
+    (``"TypeName: message"``). A firing that failed again before it ended, a write
+    refused to its function, or its limit passed, and then the function's own failure
+    say, is told by the first, whenever the net looked; a limit or a cancel goes first
+    of all, then a write refused, else the function's failure. The first sets
+    ``kind``, and ``error`` goes on with the later, ``"<first>; then its transition function failed:
+    <later>"``, ``<first>`` less a full stop that ends it, or its placement function
+    failed, or its result could not be placed. A wait between tries that fails is
+    ``"net_function"`` and leads, the try it followed after it as its ``TryFailed``
+    would have told it, ``"<wait's error>; its try had failed: <try's error>"``; so
+    does a deadline or a cancel that ends a firing between tries, and a copy of a token
+    that fails as its next try launches, its kind as ever, the try it last failed after
+    it as its ``TryFailed`` told it.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
-    ``UndeclaredReachError``, ``HeldByBodyError``, ``ReadOnlyError``), the library keeps it on the event too,
-    in a private attribute, so that the protocol runner names the net in ``error``
+    ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), or quoted one, the library keeps it on the event too,
+    in a private attribute, and so the later failure, so that the protocol runner names the net in ``error``
     as its requests address it. It is no field: it takes no part
     in equality or the repr, and a copy or a pickle leaves it out."""
 
     firing: int
     transition: str
-    kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
+    kind: Literal[
+        "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+        "timed_out", "deadline_passed", "cancelled",
+    ]
     error: str
     put_back: tuple[ArcToken, ...]
     abandoned: bool = False
@@ -275,6 +296,7 @@ class Failed:
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
         state.pop("_refusal", None)
+        state.pop("_later_words", None)
         return state
 
 
@@ -282,19 +304,27 @@ class Failed:
 class TryFailed:
     """A try of a firing failed and another follows (``Transition.tries``): the firing
     keeps its tokens and its room and waits between tries. ``try_number`` is the try
-    that failed, 1 for the first; ``kind`` how, ``"body"`` or ``"timed_out"``, and
+    that failed, 1 for the first; ``kind`` how, ``"transition_function"``,
+    ``"placement_function"`` or ``"timed_out"``, and
     ``error`` the original exception (``"TypeName: message"``), as ``Failed`` gives
     them; ``next_try_at`` the instant on its net's clock its next try is due; and
-    ``abandoned`` whether its function runs on (``FunctionReturned``). The last try's
-    failure is told as ``Failed`` alone."""
+    ``abandoned`` whether its function was abandoned (``FunctionReturned``). The last try's
+    failure is told as ``Failed`` alone. A refusal that names a net, and a later failure,
+    are kept on it privately as on ``Failed``, for the protocol runner."""
 
     firing: int
     transition: str
     try_number: int
-    kind: Literal["body", "timed_out"]
+    kind: Literal["transition_function", "placement_function", "timed_out"]
     error: str
     next_try_at: datetime.datetime
     abandoned: bool = False
+
+    def __getstate__(self) -> dict:
+        state = dict(self.__dict__)
+        state.pop("_refusal", None)
+        state.pop("_later_words", None)
+        return state
 
 
 @dataclass(frozen=True)
@@ -311,23 +341,33 @@ class TryLaunched:
 
 @dataclass(frozen=True)
 class FunctionReturned:
-    """The function of a failed firing, which the engine abandoned while it still ran
-    (``AbandonedFunctions``), returned: the net launches again once none of its own,
-    nor any in the nets around it or inside them, still runs. ``firing`` is the
+    """The function of a failed firing, which the engine abandoned
+    (``AbandonedFunctions``), returned, or its thread let go of it uncalled: the net
+    launches again once every one abandoned in it, in the nets around it and inside
+    them, has returned. ``firing`` is the
     firing's id, ``transition`` its transition. What the function returned went
-    nowhere."""
+    nowhere. ``error`` is what it raised after it was abandoned, worded and kept as
+    ``Failed`` words and keeps an error, and ``None`` where it raised nothing then;
+    the library's own stopping of an async function is no error. Such an error is
+    logged at warning level too, as the function ends."""
 
     firing: int
     transition: str
+    error: Optional[str] = None
+
+    def __getstate__(self) -> dict:
+        state = dict(self.__dict__)
+        state.pop("_refusal", None)
+        return state
 
 
 @dataclass(frozen=True)
 class Added:
     """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
-    ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose body made
-    the write, a firing of the net around that took the token carrying this net,
-    whose ``Landed`` follows (``BodyWrites``); ``None`` for a write by a program's
-    call."""
+    ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose transition
+    function made the write, a firing of the net around that took the token carrying
+    this net, whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a
+    program's call."""
 
     place: PlaceKey
     token_id: int
@@ -348,8 +388,8 @@ class Removed:
 class Mutated:
     """A token was replaced in place from outside a firing, keeping its id and
     its position among the place's tokens (``NestedNets.replace``, ``Replace``). A firing's own
-    tokens never are: a body changes a token by taking it and putting a new one back.
-    ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
+    tokens never are: a transition function changes a token by taking it and putting a new one
+    back. ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
 
     place: PlaceKey
     token_id: int
@@ -371,6 +411,18 @@ class ParamChanged:
     one."""
 
     param: str
+
+
+@dataclass(frozen=True)
+class CommandRefused:
+    """A command taken from ``RunContext.inbox`` was refused, malformed ones included, and
+    nothing in the net changed. ``command`` is the very command; ``refusal`` the error,
+    which ``RunContext.strict`` raises after this is told: it leads with one reason, and
+    where there are more its ``also`` holds the others (``PetritypeError``). A change asked by a
+    call of the program's own raises to its caller and is not told here."""
+
+    command: Any
+    refusal: Exception
 
 
 @dataclass(frozen=True)
@@ -403,5 +455,5 @@ class Nested:
 
 Event = Union[
     Reserved, Launched, Landed, Failed, TryFailed, TryLaunched, FunctionReturned, Added, Removed, Mutated, Switched,
-    ParamChanged, Resynced, Nested,
+    ParamChanged, CommandRefused, Resynced, Nested,
 ]

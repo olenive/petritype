@@ -30,7 +30,10 @@ from typing import Optional, Union
 import pytest
 from pydantic import BaseModel
 
-from petritype import Counts, FiringCounts, HeldByBodyError, NotEnabledError, PassOn, Results, TokensBeingReadError
+from petritype import (
+    Counts, FiringCounts, HeldByFiringError, NotEnabledError, PassOn, Placement, Results, TokensBeingReadError,
+    TransitionStatuses,
+)
 from petritype.core.events import (
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
 )
@@ -38,7 +41,6 @@ from petritype.core.net_components import (
     Arcs,
     EncapsulatedNetError,
     Net,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -54,6 +56,7 @@ from petritype.core.keys import Query
 from petritype.core.serialisation import NetJson, Templates
 from petritype.runtime import Extend, ExecutionMode, RunContext, Runner, SetTokens
 from firing_helpers import fire_one, landed, run_one
+from saved_form_helpers import saved_form
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -337,8 +340,8 @@ def route(hero: Hero) -> Union[Hero, Note]:
     return hero if hero.role != "Bard" else Note(text=hero.name)
 
 
-def send_to_the_hall(hero: Hero) -> Results:
-    return Results(hall=hero)
+def send_to_the_hall(hero: Hero) -> Placement:
+    return Placement([("hall", hero)])
 
 
 def test_every_way_of_choosing_an_output_can_choose_a_port():
@@ -359,7 +362,7 @@ def test_every_way_of_choosing_an_output_can_choose_a_port():
             ],
         ),
         Transition(
-            "Send", same, output_distribution_function=send_to_the_hall,
+            "Send", same, placement_function=send_to_the_hall,
             inputs=[Arcs.take("hero", "Gone")],
             outputs=[
                 Arcs.output("lobby", LOBBY, at_least=0, at_most=1),
@@ -374,7 +377,7 @@ def test_every_way_of_choosing_an_output_can_choose_a_port():
     assert fire(w, "Route") == "Route"  # by type: a hero to the lobby
     assert fire(w, "Route") == "Route"  # by type: a bard's note to Notes
     assert names(w, LOBBY) == ["Ada", "Cy"] and w.place_named("Notes").tokens == [Note(text="Di")]
-    assert fire(w, "Send") == "Send"  # by an output distribution function that names the arc to a port
+    assert fire(w, "Send") == "Send"  # by a placement function that names the arc to a port
     assert names(w, HALL) == ["Bo", "Ed"]
     same_from_both(w, LOBBY)
     same_from_both(w, HALL)
@@ -526,7 +529,7 @@ def test_a_failed_outer_firing_puts_back_what_it_took_from_two_ports():
     taken = (("hero", LOBBY, lobby[0]), ("heroes", HALL, hall[0]), ("heroes", HALL, hall[1]))
     assert w.drain_events() == [
         Launched(1, "Ambush", ANY, tuple(LaunchedToken(arc, place, id, "take") for arc, place, id in taken)),
-        Failed(1, "Ambush", "body", "RuntimeError: an ambush", tuple(ArcToken(*token) for token in taken)),
+        Failed(1, "Ambush", "transition_function", "RuntimeError: an ambush", tuple(ArcToken(*token) for token in taken)),
     ]
     # The subnet finds the tokens put back as its own.
     assert len(Query.matches(w.subnet("Level 3"), Filters.equal("name", "Ada"))) == 1
@@ -564,7 +567,7 @@ def test_a_failed_firing_inside_a_subnet_is_told_as_an_inner_failure():
     assert all(isinstance(event, Nested) and event.path == (PathStep("Level 3"),) for event in (launched, failure))
     assert launched.event == Launched(1, "Trip", ANY, (LaunchedToken("hero", "Lobby", 1, "take"),))
     assert isinstance(failure.event, Failed)
-    assert (failure.event.firing, failure.event.kind, failure.event.put_back) == (1, "body", (ArcToken("hero", "Lobby", 1),))
+    assert (failure.event.firing, failure.event.kind, failure.event.put_back) == (1, "transition_function", (ArcToken("hero", "Lobby", 1),))
     assert names(w, LOBBY) == ["Ada"]
 
 
@@ -581,13 +584,13 @@ def walking_world(door=(), lobby=None, enter=same):
 
 
 class Gate:
-    """A body that runs on its thread until the gate opens, so that its firing is in
-    flight until the test lands it."""
+    """A transition function that runs on its thread until the gate opens, so that
+    its firing is in flight until the test lands it."""
 
     def __init__(self) -> None:
         self.open = threading.Event()
 
-    def body(self, hero: Hero) -> Hero:
+    def function(self, hero: Hero) -> Hero:
         self.open.wait(5)
         return hero
 
@@ -598,8 +601,9 @@ class Gate:
 
 def test_a_firing_in_flight_on_a_port_holds_its_subnet_still():
     gate = Gate()
-    w = walking_world(door=[hero("Bo")], enter=gate.body)
-    # Enter launched and not landed: its hero out of the door, its body running.
+    w = walking_world(door=[hero("Bo")], enter=gate.function)
+    # Enter launched and not landed: its hero out of the door, its transition function
+    # running.
     enter = run(NetOperations.fire(w, "Enter"))
     assert w.in_flight == {"Enter"}
     assert NestedNets.held_subnets(w) == {"Level 3": "Enter"}
@@ -636,8 +640,8 @@ def test_a_firing_reserved_on_a_port_holds_its_subnet_still_until_it_ends(end):
             pass
     assert (held.value.place, held.value.transition_name, held.value.reserved) == ("Level 3", "Enter", True)
     assert str(held.value) == (
-        "the subnet of 'Level 3' is held still while 'Enter', which has an arc on one of its ports, has a firing "
-        "reserved"
+        f"the subnet of 'Level 3' is held still while firing {enter.id} of transition 'Enter', which has an arc on one "
+        f"of its ports, is reserved"
     )
     if end == "launch":
         landed(run(NetOperations.launch(w, "Enter", wait=True)))
@@ -660,7 +664,7 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
             Place("Lobby", Hero, [hero("Ada")], port=True),
             Place("Seen", Hero),
             Transition(
-                "Look", gate.body, waits_for_launch=reserved,
+                "Look", gate.function, waits_for_launch=reserved,
                 inputs=[Arcs.read("hero", "Lobby")], outputs=[Arcs.output("seen", "Seen")],
             ),
         ], template="Level")),
@@ -679,7 +683,7 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
         "would take, until it lands"
     )):
         run(NetOperations.fire(w, "Leave"))
-    with pytest.raises(HeldByBodyError, match="firing 1 of transition 'Look' of net 'Level' reads a token there"):
+    with pytest.raises(HeldByFiringError, match="firing 1 of transition 'Look' of net 'Level' reads a token there"):
         NestedNets.remove(w, LOBBY, ids(w, LOBBY)[0])
     assert deep_step(w) == "Greet", "Leave waits for Ada, and nothing else is held back"
     assert deep_step(w) is None
@@ -692,17 +696,13 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
     assert (names(w, "Gone"), names(w, "Hall"), names(w, LOBBY)) == (["Ada"], ["Bo"], [])
 
 
-def test_a_sequential_firing_holds_its_subnet_still_while_its_body_runs():
+def test_a_sequential_firing_holds_its_subnet_still_while_its_transition_function_runs():
     w = walking_world(door=[hero("Bo")])
     seen = []
 
     def observe(event, _path, net):
         if net.in_flight:
-            try:
-                with NestedNets.subnet_scope(net, "Level 3"):
-                    seen.append("free")
-            except SubnetHeldError as error:
-                seen.append(error.transition_name)
+            seen.append(NestedNets.held_subnets(net).get("Level 3", "free"))
 
     # Told of each launch of the world's own transitions (``inside`` off: not of the level's).
     NetOperations.observe(w, observe, inside=False)
@@ -720,7 +720,7 @@ def test_a_firing_in_flight_holds_only_the_subnet_it_reaches():
         SubnetPlace("Level 1", level(walk=True, lobby=[hero("Ada")])),
         SubnetPlace("Level 2", level(walk=True, lobby=[hero("Bo")])),
         Transition(
-            "Enter", gate.body,
+            "Enter", gate.function,
             inputs=[Arcs.take("hero", "Door")],
             outputs=[Arcs.output("lobby", Port("Level 1", "Lobby"))],
         ),
@@ -736,7 +736,7 @@ def test_one_firing_on_ports_of_two_subnets_holds_both_still():
         SubnetPlace("Level 1", level(walk=True, lobby=[hero("Ada")], hall=[hero("Cy")])),
         SubnetPlace("Level 2", level(walk=True, lobby=[hero("Bo")])),
         Transition(
-            "Transfer", gate.body,
+            "Transfer", gate.function,
             inputs=[Arcs.take("hero", Port("Level 1", "Exit Hall"))],
             outputs=[Arcs.output("lobby", Port("Level 2", "Lobby"))],
         ),
@@ -1115,11 +1115,11 @@ def test_loading_a_marking_checks_every_depth_before_changing_anything():
     for bad, kind in [
         ({"Level 3": {"marking": {}}}, ValueError),
         ({"Level 3": [{"marking": {}}, {"marking": {}}]}, ValueError),
-        ({"Level 3": [{"marking": {"Kitchen": []}}]}, KeyError),
-        ({"Level 3": [{"marking": {"Lobby": [7]}}]}, ValueError),
-        ({"Level 3": [{"template": "Cabin", "marking": {}}]}, ValueError),
+        ({"Level 3": [saved_form(w.subnet("Level 3"), {"Kitchen": []})]}, KeyError),
+        ({"Level 3": [saved_form(w.subnet("Level 3"), {"Lobby": [7]})]}, ValueError),
+        ({"Level 3": [{**saved_form(w.subnet("Level 3"), {}), "template": "Cabin"}]}, ValueError),
     ]:
-        with pytest.raises(kind, match="in subnet place 'Level 3'"):
+        with pytest.raises(kind, match="subnet place 'Level 3'"):
             w.import_marking({"Door": [], **bad})
         assert names(w, "Door") == ["Ada"] and names(w, LOBBY) == ["Bo"], bad
     w.import_marking({"Door": [hero("Cy").model_dump()]})
@@ -1130,10 +1130,10 @@ def test_loading_a_marking_checks_every_depth_before_changing_anything():
 
 
 def arc_to(place, argument_type=Hero):
-    def body(hero: argument_type) -> Hero:  # type: ignore[valid-type]
+    def function(hero: argument_type) -> Hero:  # type: ignore[valid-type]
         return hero
     return [
-        Transition("Leave", body, inputs=[Arcs.take("hero", place)], outputs=[Arcs.output("gone", "Gone")]),
+        Transition("Leave", function, inputs=[Arcs.take("hero", place)], outputs=[Arcs.output("gone", "Gone")]),
     ]
 
 
@@ -1187,7 +1187,7 @@ def test_the_concurrent_runtime_runs_a_world_with_a_subnet():
     assert FiringCounts.by_transition(w.subnet("Level 3")) == {"Walk": five, "Out": five}
 
 
-def test_the_concurrent_runtime_holds_a_subnet_still_while_a_body_on_its_port_runs():
+def test_the_concurrent_runtime_holds_a_subnet_still_while_a_transition_function_on_its_port_runs():
     inside = level(walk=True)
 
     async def slow_enter(hero: Hero) -> Hero:
@@ -1200,13 +1200,13 @@ def test_the_concurrent_runtime_holds_a_subnet_still_while_a_body_on_its_port_ru
         Transition("Quick", same, inputs=[Arcs.take("hero", "Bench")], outputs=[Arcs.output("lobby", LOBBY)]),
         door=[hero("Ada")],
     )
-    # The world's level is the one the bodies reach.
+    # The world's level is the one the transition functions reach.
     w = NetOperations.build(
         [place.model_copy() if place.name != "Level 3" else SubnetPlace("Level 3", inside) for place in w.places]
         + list(w.transitions),
         record_events=True,
     )
-    # The program watches the world: a body reads no net of its tree.
+    # The program watches the world: a transition function reads no net of its tree.
     told: list[tuple[str, str, bool]] = []
     NetOperations.observe(w, lambda event, path, _net: told.append(
         (type(event).__name__, getattr(event, "transition", ""), bool(path)),
@@ -1374,12 +1374,9 @@ def test_the_levels_follow_their_stated_run():
     def enabled() -> list[str]:
         names_ = []
         for where in (None, "Level 1", "Level 2"):
-            net = net_of(where)
-            places, incoming, reads = NetOperations.maps(net)
             names_ += [
-                transition.name if where is None else f"{where}: {transition.name}"
-                for transition in net.transitions
-                if NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+                name if where is None else f"{where}: {name}"
+                for name, status in TransitionStatuses.of_net(net_of(where)).items() if status.enabling.enabled
             ]
         return names_
 

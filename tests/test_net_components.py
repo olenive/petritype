@@ -267,7 +267,7 @@ class TestNetOperations:
         assert result == expected
 
     def test_add_tokens_to_places_empty_list_to_two_parameterised_list_type(self):
-        """This would probably require a distribution function to disambiguate."""
+        """This would probably require a placement function to disambiguate."""
         place_names_to_nodes = {
             "place1": Place(name='place1', type=list[int], tokens=[[1, 2], [3, 4]]),
             "place2": Place(name='place2', type=list[str], tokens=[["a", "b"], ["c"]])

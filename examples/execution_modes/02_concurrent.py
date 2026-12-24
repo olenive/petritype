@@ -20,7 +20,7 @@ def _(mo):
         The **same** net as `01_sequential.py` — two independent branches, each a 3-stage
         chain `Start → s1 → s2 → s3 → Done`, every stage ~0.4 s — driven with
         `RunContext(mode=ExecutionMode.CONCURRENT)`: each enabled transition's tokens are
-        consumed immediately and its body runs as a background task, depositing on completion.
+        consumed immediately and its transition function runs as a task, landing on completion.
         **Watch** both branches advance in lockstep, one stage at a time — total wall-clock ≈
         the **max** of the durations (~1.2 s) rather than the sum.
 
@@ -77,7 +77,7 @@ async def _(
         # Called at every change, each launch and each landing, on the run's own thread.
         _said = f"{type(event).__name__.lower()} {getattr(event, 'transition', '')}"
         mo.output.replace(mo.vstack([mo.md(f"### Concurrent — {_said}"), _draw(net)]))
-        time.sleep(0.25)  # slow the animation for watchability; the bodies run on threads of their own
+        time.sleep(0.25)  # slow the animation for watchability
 
     NetOperations.observe(_net, _observe)
     _ctx = RunContext(net=_net, mode=ExecutionMode.CONCURRENT)

@@ -12,11 +12,14 @@ the ``Shelf``, which keeps two. ``Pack`` takes one pot from the shelf, as a list
 of one (``list_of=1``), and a crate from ``Crates`` and moves the pot into the
 crate's ``Slots``, which holds two at most: a full crate is passed over. ``Sell``
 takes every pot of the shelf but the two it keeps into ``Sold``. Each of these
-bodies passes its pots on, and ``Pack`` its crate. Lumps of clay arrive at
-``Clay``, the other port, which has no limits. ``Throw``, declared last, fires in
-batches, 2 times at least and 3 at most: each time takes two lumps, reads the
-``Wheel``'s one token and throws one new pot into ``Greenware``, named ``pot-`` and
-the id of that time's first lump.
+transition functions passes its pots on, and ``Pack`` its crate. Lumps of clay arrive
+at ``Clay``, a port which has no limits. ``Throw`` fires in batches, 2 times at least
+and 3 at most: each time takes two lumps, reads the ``Wheel``'s one token and throws
+one new pot into ``Greenware``, named ``pot-`` and the id of that time's first lump.
+Inspectors arrive at ``Inspectors``, the third port, empty at first. ``Inspect``,
+declared last, takes one, reads the oldest pot of the shelf and waits for its launch,
+four firings at most at a time: while they are reserved the pot they read is neither
+removed nor replaced. It puts nothing anywhere.
 The control ``break_one`` removes the oldest pot of the shelf, the others keeping
 their ids, and is refused where that would leave the shelf below its minimum;
 ``glaze_one`` replaces the oldest pot not yet glazed by the same pot glazed, its id
@@ -53,6 +56,12 @@ class Lump(BaseModel):
     id: str
 
 
+class Inspector(BaseModel):
+    """An inspector, known by their id."""
+
+    id: str
+
+
 @Templates.template("crate")
 def crate_template(pots: tuple[str, ...] = ()) -> Net:
     """The ``crate`` template: one place, ``Slots``, of pots, holding two at most,
@@ -82,6 +91,10 @@ def throw(lumps: list[Lump], wheel: str) -> list[Pot]:
     """One new pot a time, named ``pot-`` and the id of that time's first lump: the
     lumps come in the order of the times, two for each."""
     return [Pot(id=f"pot-{lump.id}") for lump in lumps[::2]]
+
+
+def inspect(inspector: Inspector, pot: Pot) -> None:
+    """The pot is looked at: nothing is put anywhere."""
 
 
 GLAZED = "-glazed"
@@ -126,6 +139,7 @@ def kiln() -> Net:
         Place("Sold", Pot),
         Place("Clay", Lump, port=True),
         Place("Wheel", str, ["wheel"]),
+        Place("Inspectors", Inspector, port=True),
         Transition(
             "Load", pass_on_each,
             inputs=[Arcs.take("pots", "Greenware", list_of=2)],
@@ -155,5 +169,10 @@ def kiln() -> Net:
             inputs=[Arcs.take("lumps", "Clay", list_of=2), Arcs.read("wheel", "Wheel")],
             outputs=[Arcs.output("thrown", "Greenware")],
             batch_at_least=2, batch_at_most=3,
+        ),
+        Transition(
+            "Inspect", inspect,
+            inputs=[Arcs.take("inspector", "Inspectors"), Arcs.read("pot", "Shelf")],
+            waits_for_launch=True, auto_concurrency=4,
         ),
     ])

@@ -3,9 +3,9 @@ that hold nets under each of the four stepping rules, and a second level, so tha
 a transcript shows which transition each ``step`` fires.
 
 Its names, places, transitions, seeds and templates match its Rust twin's (PROTOCOL.md §11), so that both
-runners replay ``tests/protocol/10_stepping_rules.json``. Every body passes its token on
-(``PassOn``), and every token is an integer or a net, so that both runtimes write
-the same lines.
+runners replay ``tests/protocol/10_stepping_rules.json``. Every transition function
+passes its token on (``PassOn``), and every token is an integer or a net, so that both
+runtimes write the same lines.
 
 The outer net holds, in this order, ``Late`` (outer first), ``Ring`` (take turns),
 ``Early`` (inner first) and ``Shelf`` (passive), each with one net, then ``Inbox``

@@ -4,9 +4,9 @@ transcript shows the three read arcs on a place whose tokens carry nets: a
 survey arc, a read arc and a read arc paired with another input by
 ``same_key``. No squad read moves, keeps another id or has its net copied, and no
 line tells of one. ``Check the Front`` has an auto-concurrency of 2, so two checks
-waiting give it an enabling degree of 2, and its body is inline, so that a step that
-launches both, or launches one beside ``Inspect``'s body on a thread, is told in one
-order. ``Dismiss`` takes a squad, and waits while
+waiting give it an enabling degree of 2, and its function is inline, so that a step
+that launches both, or launches one beside ``Inspect``'s function on a thread, is
+told in one order. ``Dismiss`` takes a squad, and waits while
 a call is pending, an inhibitor arc on ``Calls``: so the launch of ``Call the Roll``,
 which takes the last call and reads every squad, enables it waiting for a free
 token. Its priority, 1, is above the readers' 0: a taker that readers must not

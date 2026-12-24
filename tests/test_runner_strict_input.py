@@ -46,8 +46,8 @@ class Reading(BaseModel):
     inner: Inner | None = None
 
 
-# What the factory and the transition body last received, by keyword: the body is
-# handed the net's parameters, which ``set_param`` sets.
+# What the factory and the transition function last received, by keyword: the transition
+# function is handed the net's parameters, which ``set_param`` sets.
 SEEN: dict = {}
 
 

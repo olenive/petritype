@@ -10,7 +10,7 @@ run.
 The examples are those of the shared rules, under the same names in both libraries: a
 net ``Till`` with ``Orders``, ``Charge`` taking one order and ``Paid``, on a clock that
 stands still unless said, so every instant is exact. No test sleeps: clocks stand
-still or read a source moved by hand, and bodies wait on gates."""
+still or read a source moved by hand, and transition functions wait on gates."""
 
 import asyncio
 import datetime
@@ -20,11 +20,13 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, DueFirstError, ExecutionMode, Failed, FiringCounts, FiringInfo, FunctionStillRunningError,
-    HeldByBodyError, Landed, Launched, ManualTime, Net,
-    NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Results, RunContext, Runner, Switched,
+    AbandonedFunctions, Added, Arcs, Clock, DeadlinePassedError, DueFirstError, ExecutionMode, Extend, Failed,
+    FiringCounts, FiringInfo,
+    FunctionStillRunningError, HeldByFiringError, Landed, LaterFailure, Launched, ManualTime, Net,
+    NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Placement, Results, RunContext, Runner, Switched,
     Timings, Transition, TransitionFailedError, TryFailed, TryLaunched,
 )
+from petritype import runtime
 from petritype.core.net_components import NestedNets, NetParams, Retries
 from petritype.runtime import Cancel
 
@@ -40,9 +42,9 @@ class Declined(Exception):
 
 
 class Script:
-    """``Charge``'s body: each call does what the script says next, ``"fail"`` raising
-    ``Declined`` and anything else charging the order; past its end it charges. Notes
-    what each call was handed."""
+    """``Charge``'s function: each call does what the script says next, ``"fail"``
+    raising ``Declined`` and anything else charging the order; past its end it
+    charges. Notes what each call was handed."""
 
     def __init__(self, *steps: str) -> None:
         self.steps = list(steps)
@@ -57,7 +59,7 @@ class Script:
 
 
 def till(
-    body: Callable[..., Any], *, clock: Optional[Clock] = None, orders: tuple[int, ...] = (7,), inline: bool = True,
+    function: Callable[..., Any], *, clock: Optional[Clock] = None, orders: tuple[int, ...] = (7,), inline: bool = True,
     net: Optional[dict[str, Any]] = None, others: tuple[Transition, ...] = (), **charge: Any,
 ) -> Net:
     """``Till``: ``Charge`` takes one order from ``Orders`` and puts it in ``Paid``,
@@ -66,7 +68,7 @@ def till(
     return NetOperations.build([
         Place("Orders", int, list(orders)), Place("Paid", int), Place("Rest", int),
         Transition(
-            "Charge", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+            "Charge", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
             inline=inline, **charge,
         ),
         *others,
@@ -97,7 +99,7 @@ def test_a_firing_with_one_try_fails_as_before():
     async def go():
         firing = await NetOperations.fire(net, "Charge")
         assert firing is not None and firing.outcome is not None
-        assert not firing.outcome.landed and firing.outcome.kind == "body"
+        assert not firing.outcome.landed and firing.outcome.kind == "transition_function"
         assert kinds(net) == ["Launched", "Failed"]
         assert tokens(net, "Orders") == [7]
         failing = till(Script("fail"))
@@ -117,7 +119,7 @@ def test_a_retry_is_the_same_firing_and_lands():
         assert [type(event).__name__ for event in first] == ["Launched", "TryFailed"]
         failed = first[1]
         assert isinstance(failed, TryFailed)
-        assert (failed.firing, failed.try_number, failed.kind) == (firing.id, 1, "body")
+        assert (failed.firing, failed.try_number, failed.kind) == (firing.id, 1, "transition_function")
         assert failed.next_try_at == NINE + SECOND and failed.error.startswith("Declined")
         assert tokens(net, "Orders") == []
         NetOperations.advance(net)
@@ -151,7 +153,7 @@ def test_the_last_try_fails_the_firing_and_ends_a_run(mode: ExecutionMode):
         events = [event for event in net.drain_events() if isinstance(event, (TryFailed, Failed))]
         assert [type(event).__name__ for event in events] == ["TryFailed", "TryFailed", "Failed"]
         last = events[-1]
-        assert isinstance(last, Failed) and last.kind == "body" and "declined, call 3" in last.error
+        assert isinstance(last, Failed) and last.kind == "transition_function" and "declined, call 3" in last.error
         assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
@@ -177,9 +179,9 @@ def test_a_wait_of_nothing_tries_again_in_the_same_call():
 
 
 class Gate:
-    """A body on a thread that, at its first call, moves the net's source of real time
-    past its limit and waits until the test opens the gate; later calls return at once.
-    Notes the real time each call had left."""
+    """A transition function on a thread that, at its first call, moves the net's
+    source of real time past its limit and waits until the test opens the gate; later
+    calls return at once. Notes the real time each call had left."""
 
     def __init__(self, source: ManualTime, past: datetime.timedelta) -> None:
         self.source = source
@@ -295,6 +297,149 @@ def test_a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled(mo
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_a_run_whose_function_returned_as_its_wait_began_still_takes_the_next_command(mode: ExecutionMode, monkeypatch):
+    """The function the run waits for returns as its wait begins: the wait ends at once
+    and leaves nothing behind that takes the next command from the inbox."""
+    net, gate = hanging_till(switched_off=True, refund=True)
+    wait = runtime._wait_for_a_change
+
+    async def returning_first(ctx: RunContext, held: list, **keywords: Any) -> None:
+        for record in keywords.get("returns", ()):
+            gate.open.set()
+            assert record.returned.wait(5), "the function returns"
+        await wait(ctx, held, **keywords)
+
+    monkeypatch.setattr(runtime, "_wait_for_a_change", returning_first)
+
+    async def go():
+        refunded = told(net, Landed)
+        ctx = RunContext(net, mode=mode, inbox=asyncio.Queue(), stop=asyncio.Event())
+        run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
+        await asyncio.wait_for(refunded.wait(), 5)
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and tokens(net, "Rest") == [] and "Charge" in net.switched_off
+        added = told(net, Added)
+        assert ctx.inbox is not None and ctx.stop is not None
+        ctx.inbox.put_nowait(Extend("Rest", [5]))
+        await asyncio.wait_for(added.wait(), 5)
+        ctx.stop.set()
+        await asyncio.wait_for(run, 5)
+        assert tokens(net, "Rest") == [] and ctx.inbox.empty()
+
+    asyncio.run(go())
+
+
+def abandoned_under_a_loop_of_its_own(net: Net, gate: Gate):
+    """Fire ``Charge`` and have a call fail its first try, past its limit, under an
+    event loop of its own, which then closes: its function, still running on its
+    thread, was abandoned under a loop that has gone. Hands back the firing."""
+
+    async def abandon():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert await asyncio.to_thread(gate.entered.acquire, True, 5)
+        await NetOperations.catch_up(net)
+        assert [record.transition for record in AbandonedFunctions.of(net)] == ["Charge"]
+        return firing
+
+    return asyncio.run(abandon())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_waits_for_a_function_abandoned_under_another_loop_and_carries_on_once_it_returns(mode: ExecutionMode):
+    net, gate = hanging_till(switched_off=True, refund=True)
+    firing = abandoned_under_a_loop_of_its_own(net, gate)
+    assert firing.outcome is not None and firing.outcome.kind == "timed_out" and "Charge" in net.switched_off
+
+    async def go():
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and net._wakes, "the run waits for the function's return"
+        assert tokens(net, "Rest") == [9]
+        gate.open.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert summary.quiesced and tokens(net, "Rest") == [] and AbandonedFunctions.of(net) == ()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_cancelled_as_it_waits_for_a_function_abandoned_under_another_loop_leaves_nothing_on_it(
+    mode: ExecutionMode,
+):
+    net, gate = hanging_till(switched_off=True, refund=True)
+    abandoned_under_a_loop_of_its_own(net, gate)
+    [record] = AbandonedFunctions.of(net)
+    running = record._running
+    assert running is not None
+
+    async def go():
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and len(running.wakers) == 1, "the run waits on the function itself"
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert running.wakers == [] and net._wakes == []
+
+    try:
+        asyncio.run(go())
+    finally:
+        gate.open.set()
+
+
+def test_a_wait_for_a_try_held_by_a_function_abandoned_under_another_loop_waits_for_its_return():
+    net, gate = hanging_till(switched_off=True)
+    firing = abandoned_under_a_loop_of_its_own(net, gate)
+    assert firing.between_tries
+    NetOperations.advance(net)  # its next try is due, held by the function
+
+    async def go():
+        waiting = asyncio.ensure_future(NetOperations.wait(net, [firing]))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not waiting.done() and firing.between_tries, "the wait waits for the function's return"
+        gate.open.set()
+        [outcome] = await asyncio.wait_for(waiting, 5)
+        assert outcome is not None and outcome.landed and tokens(net, "Paid") == [7]
+        assert AbandonedFunctions.of(net) == () and gate.left == [1.0, 1.0]
+
+    asyncio.run(go())
+
+
+def test_a_wait_refused_for_a_try_held_by_an_abandoned_function_leaves_nothing_waiting_on_the_clock():
+    """On a clock that moves, the firing between tries has a deadline ahead, which the
+    wait would wake for; it is refused first, and starts nothing."""
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    net = till(
+        gate, clock=Clock.simulated(NINE, rate=1, source=source), inline=False, real_time_limit=1.0, tries=2,
+        net_time_deadline=Timings.after(60 * SECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert await asyncio.to_thread(gate.entered.acquire, True, 5)
+        await NetOperations.catch_up(net)
+        assert firing.between_tries and AbandonedFunctions.of(net)
+        source.move_on(5 * SECOND)  # its next try is due, held by the function
+        with pytest.raises(FunctionStillRunningError):
+            await NetOperations.wait(net, [firing])
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert net._clock.wakes == []
+        gate.open.set()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_a_run_ends_beside_a_cancelled_firings_function_as_before(mode: ExecutionMode):
     net, gate = hanging_till(refund=True, past=datetime.timedelta(0))
 
@@ -329,7 +474,7 @@ def test_a_run_names_only_the_functions_it_does_not_wait_for(mode: ExecutionMode
         assert {firing.transition for firing in firings} >= {"Charge", "Audit"}
         assert await asyncio.to_thread(charge.entered.acquire, True, 5)
         assert await asyncio.to_thread(audit.entered.acquire, True, 5)
-        source.move_on(2 * SECOND)  # both run past their limits, begun
+        source.move_on(2 * SECOND)  # both run out of their limits, begun
         await NetOperations.wait(net, [firing for firing in firings if firing.transition != "Refund"])
         assert len(AbandonedFunctions.of(net)) == 2
         with pytest.raises(FunctionStillRunningError) as raised:
@@ -437,7 +582,7 @@ def test_a_transitions_own_tries_win_over_its_nets():
 
     async def go():
         firing = await NetOperations.fire(net, "Charge")
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert kinds(net) == ["Launched", "Failed"]
         assert Retries.tries_of(net, net.transitions[1]) == 3
 
@@ -479,7 +624,9 @@ def test_a_run_on_a_clock_that_stands_still_rests_between_tries(mode: ExecutionM
 
     async def go():
         summary = await Runner.run(RunContext(net, mode=mode))
-        assert summary.waiting is not None and "try again" in summary.waiting
+        assert summary.waiting is not None and summary.waiting.words == (
+            "waits for the clock: the next try of firing 1 of transition 'Charge' is due at 2026-12-14T09:00:01.000Z"
+        )
         between = NetOperations.firings_between_tries(net)
         assert len(between) == 1 and between[0].next_try_at == NINE + SECOND
         assert NetOperations.next_due(net) == NINE + SECOND
@@ -565,6 +712,60 @@ def test_catch_up_hands_back_a_firing_between_tries_that_passes_its_deadline():
     asyncio.run(go())
 
 
+BETWEEN_TRIES_PAST_ITS_DEADLINE = (
+    "firing 1 of transition 'Charge' had not landed by its net-time deadline, 2026-12-14T09:00:00.001Z: it was "
+    "between tries, and its next try never runs"
+)
+
+
+def test_a_firing_between_tries_past_its_deadline_says_no_try_runs_again():
+    """Nothing runs between tries, so the words say that, not that a function ended late."""
+    net = till(
+        Script("fail", "fail"),
+        tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND),
+        net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=True)
+        assert firing is not None and firing.between_tries
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        assert firing.outcome is not None and firing.outcome.error is not None
+        cause = firing.outcome.error.__cause__
+        assert isinstance(cause, DeadlinePassedError) and not cause.abandoned
+        assert str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE
+
+    asyncio.run(go())
+
+
+def test_a_try_that_failed_before_its_deadline_and_lands_past_it_says_no_try_runs_again():
+    """A try on a thread fails before the deadline and is landed after it: the
+    firing ends between tries, its next try never run."""
+    net = till(
+        Script("fail", "fail"),
+        inline=False,
+        tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND),
+        net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.outcome is None and not firing.between_tries
+        await NetOperations.until_returned(net)
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, DeadlinePassedError) and not cause.abandoned
+        assert str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE
+        assert kinds(net) == ["Launched", "TryFailed", "Failed"]
+
+    asyncio.run(go())
+
+
 def test_catch_up_hands_back_a_firing_between_tries_whose_wait_failed():
     from petritype import Parameter
 
@@ -581,10 +782,205 @@ def test_catch_up_hands_back_a_firing_between_tries_whose_wait_failed():
         NestedNets.set_param(net, "wait", -SECOND)
         ended = await NetOperations.catch_up(net)
         assert ended == [firing]
-        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "body"
+        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "net_function"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, ValueError) and "the wait between tries" in str(cause), "the wait's own error"
+        [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+        assert failed.kind == "net_function" and failed.error.startswith("ValueError: the length of the wait")
+        assert "; its try had failed: " not in failed.error and firing.outcome.error is not None
+        assert firing.outcome.error.later is None, "its try was told by its TryFailed as it failed"
         assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
+
+
+def no_wait(start: datetime.datetime, number: int) -> Any:
+    raise ValueError("no wait for you")
+
+
+def answers_no_instant(start: datetime.datetime, number: int) -> Any:
+    return "soon"
+
+
+def answers_past_every_clock(start: datetime.datetime, number: int) -> Any:
+    return datetime.datetime.max.replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize("wait", [no_wait, answers_no_instant, answers_past_every_clock])
+def test_a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it(wait: Callable[..., Any]):
+    """A wait that raises, or answers no instant the clock keeps, as its try fails:
+    the firing fails with the wait's error, ``"net_function"``, and the try goes on
+    after it as its ``TryFailed``, which is not told, would have said, its failure the
+    error's ``later``."""
+    net = till(Script("fail"), tries=3, wait_between_tries=Timings.wait_function(wait))
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "net_function"
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.error is not None
+    cause, later = firing.outcome.error.__cause__, firing.outcome.error.later
+    assert isinstance(cause, ValueError), "the wait's own error leads"
+    assert later == LaterFailure("transition_function", later.error) and isinstance(later.error, Declined)
+    assert later.later is None, "nothing failed after it in its try"
+    told = [event for event in net.drain_events() if isinstance(event, (Launched, TryFailed, Failed))]
+    assert [type(event).__name__ for event in told] == ["Launched", "Failed"], "no TryFailed"
+    assert told[1].error == f"ValueError: {cause}; its try had failed: Declined: declined, call 1"
+    assert tokens(net, "Orders") == [7]
+
+
+def lands_late(source: ManualTime) -> Callable[[int], int]:
+    def charge(order: int) -> int:
+        source.move_on(SECOND)
+        return order
+    return charge
+
+
+def no_tray(paid: int) -> Placement:
+    raise Declined(f"no tray for {paid}")
+
+
+@pytest.mark.parametrize("kind", ["transition_function", "placement_function", "timed_out"])
+def test_the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have_had(kind: str):
+    source = ManualTime(NINE)
+    settings: dict[str, Any] = {
+        "transition_function": {"function": Script("fail")},
+        "placement_function": {"function": lambda order: order, "placement_function": no_tray},
+        "timed_out": {"function": lands_late(source), "real_time_limit": 0.03},
+    }[kind]
+    net = till(
+        settings.pop("function"), clock=Clock.real(source), tries=2, wait_between_tries=Timings.wait_function(no_wait), **settings,
+    )
+    firing = asyncio.run(NetOperations.fire(net, "Charge"))
+    assert firing is not None and firing.outcome is not None and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and later.kind == kind
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    alone = f"{type(later.error).__name__}: {later.error}"
+    assert (failed.kind, failed.error) == ("net_function", f"ValueError: no wait for you; its try had failed: {alone}")
+    if kind == "timed_out":
+        assert alone.endswith("ran out of its real_time_limit of 0.03 s: it ended late, and its result is refused")
+
+
+def told_tries(net: Net) -> tuple[TryFailed, Failed]:
+    """The ``TryFailed`` and the ``Failed`` drained from ``net``, nothing else of the two."""
+    told = [event for event in net.drain_events() if isinstance(event, (TryFailed, Failed))]
+    assert [type(event).__name__ for event in told] == ["TryFailed", "Failed"]
+    tried, failed = told
+    assert isinstance(tried, TryFailed) and isinstance(failed, Failed)
+    return tried, failed
+
+
+@pytest.mark.parametrize("lands", ["between_tries", "past_it"])
+def test_a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it(lands: str):
+    """The deadline passes while the firing waits between tries, found between them or
+    as its failed try on a thread lands: the deadline leads, ``"deadline_passed"``, and
+    the try goes on after it as its ``TryFailed`` told it, the outcome's ``later``, as
+    after a failing wait. It was told by the deadline alone."""
+    net = till(
+        Script("fail", "fail"), inline=lands == "between_tries", tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND), net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        if lands == "past_it":
+            await NetOperations.until_returned(net)
+        assert firing.between_tries == (lands == "between_tries")
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+    assert firing.outcome.error is not None
+    cause, later = firing.outcome.error.__cause__, firing.outcome.error.later
+    assert isinstance(cause, DeadlinePassedError) and str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE, "the deadline leads"
+    assert later == LaterFailure("transition_function", later.error) and isinstance(later.error, Declined)
+    assert later.later is None, "nothing failed after it in its try"
+    tried, failed = told_tries(net)
+    assert tried.error == "Declined: declined, call 1"
+    assert (failed.kind, failed.error) == (
+        "deadline_passed", f"DeadlinePassedError: {BETWEEN_TRIES_PAST_ITS_DEADLINE}; its try had failed: {tried.error}",
+    )
+    assert tokens(net, "Orders") == [7]
+
+
+@pytest.mark.parametrize("how", ["by_its_id", "in_flight"])
+@pytest.mark.parametrize("kind", ["transition_function", "placement_function", "timed_out"])
+def test_a_cancel_between_tries_leads_and_the_try_it_ended_is_told_after_it(kind: str, how: str):
+    """A cancel by the firing's id, or of what is in flight, ends the firing between
+    tries: the cancel leads, ``"cancelled"``, and the try goes on after it as its
+    ``TryFailed`` told it, of its kind, the outcome's ``later``, as after a failing
+    wait. It was told by the cancel alone."""
+    source = ManualTime(NINE)
+    settings: dict[str, Any] = {
+        "transition_function": {"function": Script("fail")},
+        "placement_function": {"function": lambda order: order, "placement_function": no_tray},
+        "timed_out": {"function": lands_late(source), "real_time_limit": 0.03},
+    }[kind]
+    net = till(settings.pop("function"), clock=Clock.real(source), tries=2, **settings)
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        if how == "by_its_id":
+            assert await NetOperations.cancel(net, firing=firing.id) is firing
+        else:
+            assert await NetOperations.cancel_in_flight(net) == [firing]
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "cancelled" and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and later.kind == kind and later.later is None
+    tried, failed = told_tries(net)
+    assert tried.kind == kind and tried.error == f"{type(later.error).__name__}: {later.error}"
+    assert (failed.kind, failed.error) == (
+        "cancelled", f"CancelledError: the firing was cancelled before it landed; its try had failed: {tried.error}",
+    )
+    assert tokens(net, "Orders") == [7]
+
+
+def test_a_try_that_failed_twice_is_told_whole_after_the_cancel_between_tries():
+    """The try a cancel between tries ends failed twice, a write refused and then its
+    function: both follow the cancel, as its ``TryFailed`` told them, the second the
+    ``later`` of the first."""
+    unit = NetOperations.build([Place("Orders In", str, ["Order"], port=True), Place("Notes", str)], template="Unit")
+
+    def charge(order: int, field: Net) -> int:
+        try:
+            NestedNets.put(field, "Notes", ["Forged"])
+        except HeldByFiringError:
+            pass  # refused, since its firing only reads the field: it goes on
+        raise Declined(f"declined, order {order}")
+
+    net = NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int), Place("Field", Net, [unit], nested=True),
+        Transition(
+            "Charge", charge, inputs=[Arcs.take("order", "Orders"), Arcs.read("field", "Field")],
+            outputs=[Arcs.output("paid", "Paid")], inline=True, tries=2,
+        ),
+    ], clock=Clock.simulated(NINE), record_events=True, exposed=True)
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        assert await NetOperations.cancel(net, firing=firing.id) is firing
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and isinstance(later.error, HeldByFiringError), "the refused write first"
+    assert later.later is not None and isinstance(later.later.error, Declined), "then the function's own failure"
+    tried, failed = told_tries(net)
+    assert tried.error.startswith("HeldByFiringError: ")
+    assert tried.error.endswith("; then its transition function failed: Declined: declined, order 7")
+    assert failed.error == f"CancelledError: the firing was cancelled before it landed; its try had failed: {tried.error}"
 
 
 def test_a_net_inside_takes_no_tries_from_the_net_around():
@@ -599,7 +995,7 @@ def test_a_net_inside_takes_no_tries_from_the_net_around():
         held = tokens(around, "Tills")[0]
         assert Retries.tries_of(held, held.transitions[0]) == 1
         firing = await NetOperations.fire(around)
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert kinds(held) == ["Launched", "Failed"]
 
     asyncio.run(go())
@@ -698,7 +1094,7 @@ def test_a_designers_wait_is_handed_the_start_the_number_and_its_parameters():
     asyncio.run(go())
 
 
-def test_a_wait_that_fails_fails_the_firing_as_its_body():
+def test_a_wait_that_fails_fails_the_firing_as_its_transition_function():
     def broken(start: datetime.datetime, number: int) -> Any:
         return "soon"
 
@@ -706,7 +1102,7 @@ def test_a_wait_that_fails_fails_the_firing_as_its_body():
 
     async def go():
         firing = await NetOperations.fire(net, "Charge")
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "net_function"
         assert "next try is due" in str(firing.outcome.error.__cause__ if firing.outcome.error else "")
         assert kinds(net) == ["Launched", "Failed"]
         assert tokens(net, "Orders") == [7]
@@ -731,7 +1127,7 @@ def test_a_clock_is_not_changed_while_a_firing_is_between_tries():
 
     async def go():
         await NetOperations.fire(net, "Charge")
-        with pytest.raises(HeldByBodyError, match="between tries"):
+        with pytest.raises(HeldByFiringError, match="between tries"):
             NetOperations.set_clock(net, Clock.simulated(NINE))
 
     asyncio.run(go())
@@ -757,6 +1153,21 @@ def test_the_wait_between_tries_is_drawn():
     assert Timings.every(datetime.timedelta(minutes=5)).wait_words() == "waits until every 5min"
     assert Timings.daily_at("08:00", "+01:00").wait_words() == "waits until daily at 08:00 +01:00"
     assert Timings.wait_function(lambda start, number: start, name="backing_off").wait_words() == "waits backing_off"
+
+
+def test_a_net_parameter_of_the_wait_between_tries_is_drawn_in_angle_brackets():
+    from petritype import Parameter
+
+    assert Timings.after(Parameter("pause")).wait_words() == "waits <pause>"
+    assert Timings.doubling(Parameter("pause")).wait_words() == "waits <pause> doubling"
+    assert Timings.every(Parameter("cadence")).wait_words() == "waits until every <cadence>"
+    assert Timings.daily_at(Parameter("time"), "+01:00").wait_words() == "waits until daily at <time> +01:00"
+    pytest.importorskip("rustworkx")
+    from petritype.plotting.rustworkx_to_graphviz import NodeLabel
+
+    net = till(Script(), tries=3, wait_between_tries=Timings.after(Parameter("pause")), net={"params": {"pause": SECOND}})
+    *rows, function = [row for row, _what in NodeLabel.transition_rows(net.transitions[0])]
+    assert rows == ["Charge", "tries 3, waits <pause>"] and function.startswith("(")
 
 
 def test_the_transitions_box_draws_its_tries_and_its_switch_as_its_net_resolves_them():
@@ -833,10 +1244,10 @@ def test_a_due_try_does_not_launch_inside_a_port_held_subnet():
         assert await NetOperations.catch_up(inner) == []
         assert inner_firing.between_tries and len(script.handed) == 1
 
-        # Once the port hold ends, the due retry launches and lands.
+        # The launch looked for tries due before its own firing let go of the port; the next call finds it.
         await NetOperations.launch(outer, firing=hold.id)
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
+        assert inner_firing.between_tries and len(script.handed) == 1
+        assert await NetOperations.catch_up(inner) == [inner_firing]
         assert inner_firing.outcome is not None and inner_firing.outcome.landed
         assert len(script.handed) == 2
 
@@ -889,15 +1300,17 @@ def test_a_due_try_does_not_launch_inside_a_carried_net_read_by_a_firing():
         assert inner_firing.between_tries and len(script.handed) == 1
         assert NetOperations.now(outer) == NINE + SECOND
 
+        # The launch looked for tries due before its own firing stopped reading the net; the next call finds it.
         await NetOperations.launch(outer, firing=peek.id)
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
+        assert inner_firing.between_tries and len(script.handed) == 1
+        assert await NetOperations.catch_up(inner) == [inner_firing]
         assert inner_firing.outcome is not None and inner_firing.outcome.landed
+        assert len(script.handed) == 2
 
     asyncio.run(go())
 
 
-def test_a_run_does_not_launch_a_due_try_inside_a_passive_subnet_but_still_lands_deadlines():
+def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its_deadline():
     from petritype import SubnetPlace
 
     script = Script("fail", "charge")
@@ -927,15 +1340,11 @@ def test_a_run_does_not_launch_a_due_try_inside_a_passive_subnet_but_still_lands
         inner_firing = await NetOperations.fire(inner, "Work")
         assert inner_firing is not None and inner_firing.between_tries
 
+        # The run fires nothing in the passive subnet, but its try is the firing carrying on.
         summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
-        assert not summary.quiesced
-        assert inner_firing.between_tries and len(script.handed) == 1
-        assert NetOperations.now(outer) == NINE + SECOND
-
-        # The program itself may still catch up the passive subnet and launch its retry.
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
-        assert inner_firing.outcome is not None and inner_firing.outcome.landed
+        assert summary.quiesced and summary.counts.landed == 1
+        assert inner_firing.outcome is not None and inner_firing.outcome.landed and len(script.handed) == 2
+        assert NetOperations.now(outer) == NINE + 2 * SECOND
 
     asyncio.run(go())
 
@@ -1025,8 +1434,7 @@ def test_cancel_in_flight_fails_a_try_past_both_limits_as_deadline_passed():
         assert firing is not None
         assert gate.entered.acquire(timeout=5)
         NetOperations.advance(net, to=NINE + 3 * SECOND)
-        cancelled = await NetOperations.cancel_in_flight(net)
-        assert cancelled == []
+        assert await NetOperations.cancel_in_flight(net) == [firing], "failed as the cancel looked"
         assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
         assert kinds(net) == ["Launched", "TryFailed", "Failed"]
         gate.open.set()
@@ -1132,13 +1540,13 @@ def test_cancelling_between_tries_while_abandoned_try_runs_keeps_timed_out_reaso
         assert firing.between_tries
 
         # Cancel from between_tries while try 1 is still running: token 7 returns, stays held, and
-        # the refusal explains it was abandoned when it ran out of time (not when cancelled).
+        # the refusal explains it was abandoned when its firing ran out of time (not when cancelled).
         cancelled = await NetOperations.cancel_in_flight(net)
         assert cancelled == [firing]
         assert tokens(net, "Orders") == [7, 8]
         tid = net.place("Orders")._token_ids[0]
         assert len(NetOperations.token_held_by(net, "Orders", tid)) == 1
-        with pytest.raises(HeldByBodyError, match="abandoned when it ran out of time"):
+        with pytest.raises(HeldByFiringError, match="abandoned when its firing ran out of time"):
             NestedNets.remove(net, "Orders", tid)
 
         # Once try 1 returns, token 7 is free again and cached answers stay consistent.
@@ -1189,7 +1597,7 @@ def test_a_taken_carried_net_stays_held_while_between_tries_after_an_abandoned_t
         # While try 1 is still abandoned and the firing sits between tries, carrier is still held.
         holders = NetOperations.net_held_by(carrier)
         assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(carrier, "Box", [2])
 
         # Once try 1 returns (still between tries), carrier remains held until the firing ends.
@@ -1199,7 +1607,7 @@ def test_a_taken_carried_net_stays_held_while_between_tries_after_an_abandoned_t
         assert firing.between_tries
         holders = NetOperations.net_held_by(carrier)
         assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(carrier, "Box", [2])
 
         await NetOperations.cancel_in_flight(outer)
@@ -1262,5 +1670,150 @@ def test_cancel_in_flight_descends_into_subnet_and_carried_net_with_only_between
         assert f_sub.outcome is not None and f_sub.outcome.kind == "cancelled"
         assert f_carried.outcome is not None and f_carried.outcome.kind == "cancelled"
         assert tokens(sub, "In") == [1] and tokens(carried, "In") == [2]
+
+    asyncio.run(go())
+
+
+CALLS = ["catch up", "sequential run", "concurrent run"]
+
+
+async def lands_due_tries(net: Net, call: str) -> None:
+    """A call on ``net`` that launches the tries due: a catch-up, or a run in either mode."""
+    if call == "catch up":
+        await NetOperations.catch_up(net)
+        return
+    mode = ExecutionMode.SEQUENTIAL if call == "sequential run" else ExecutionMode.CONCURRENT
+    await Runner.run(RunContext(net, mode=mode), until=NINE + 5 * SECOND)
+
+
+@pytest.mark.parametrize("call", CALLS)
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+def test_an_observer_that_stops_at_a_try_launched_raises_once_the_launch_is_whole(inline: bool, call: str):
+    """As at a first launch: an observer attached with ``stop_on_failure`` that raises
+    as it is told ``TryLaunched`` stops nothing. The try starts, an inline one lands,
+    and the error goes on out of the call; one on a thread lands at a later call."""
+    script = Script("fail")
+    called_again = threading.Event()
+
+    def charge(order: int) -> int:
+        try:
+            return script(order)
+        finally:
+            if len(script.handed) == 2:
+                called_again.set()
+
+    net = till(charge, tries=2, inline=inline)
+
+    def fail_at_try(event: Any, _path: Any, _net: Any) -> None:
+        if isinstance(event, TryLaunched):
+            raise KeyError("seen")
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        NetOperations.observe(net, fail_at_try, stop_on_failure=True)
+        NetOperations.advance(net)
+        with pytest.raises(KeyError, match="seen"):
+            await lands_due_tries(net, call)
+        assert not firing.between_tries and firing.try_number == 2
+        assert await asyncio.to_thread(called_again.wait, 5), "the try started"
+        await NetOperations.wait(net, [firing])
+        assert firing.outcome is not None and firing.outcome.landed
+        assert script.handed == [7, 7] and tokens(net, "Paid") == [7] and net.observer_failures == 1
+
+    asyncio.run(go())
+
+
+class CopiedOnce:
+    """An order whose copy raises from the second on: the first try is handed one,
+    the next try cannot be."""
+
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self.copies = 0
+
+    def __deepcopy__(self, memo: dict) -> "CopiedOnce":
+        self.copies += 1
+        if self.copies > 1:
+            raise RuntimeError("this order cannot be copied again")
+        return CopiedOnce(self.number)
+
+
+def fragile_till(script: Script, inline: bool) -> Net:
+    """``Till`` whose orders, 7 and 8, are copied once only; ``Refund`` takes 9 from
+    ``Rest``, inline."""
+    return NetOperations.build([
+        Place("Orders", CopiedOnce, [CopiedOnce(7), CopiedOnce(8)]), Place("Paid", int), Place("Rest", int, [9]),
+        Transition(
+            "Charge", lambda order: script(order.number), inputs=[Arcs.take("order", "Orders")],
+            outputs=[Arcs.output("paid", "Paid")], inline=inline, tries=2,
+        ),
+        Transition("Refund", lambda order: None, inputs=[Arcs.take("order", "Rest")], outputs=[], inline=True),
+    ], clock=Clock.simulated(NINE), record_events=True, exposed=True)
+
+
+def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
+    """The firing failed as its second try launched, of kind ``token_copy``, with the
+    copy's error, told as any failure is, then the try it last failed, as its
+    ``TryFailed`` told it, as after a deadline or a cancel between tries; its order is
+    back where it stood."""
+    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "token_copy"
+    assert firing.try_number == 1, "the second try never launched"
+    cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+    assert isinstance(cause, RuntimeError) and str(cause) == "this order cannot be copied again"
+    later = firing.outcome.error.later if firing.outcome.error is not None else None
+    assert later is not None and later.kind == "transition_function" and later.later is None
+    assert isinstance(later.error, Declined) and str(later.error) == "declined, call 1", "the try it last failed"
+    assert cause.__notes__ == [
+        f"Try 2 of firing {firing.id} of transition 'Charge' did not launch: copying the token {ids[0]} of place "
+        f"'Orders', which its arc 'order' takes, raised this, so the firing failed and every token it took went back."
+    ]
+    assert tokens(net, "Orders") == orders and net.place("Orders").token_ids == ids, "back where it stood"
+    told = [
+        event for event in net.drain_events()
+        if isinstance(event, (Launched, TryFailed, TryLaunched, Landed, Failed)) and event.transition == "Charge"
+    ]
+    assert [type(event).__name__ for event in told] == ["Launched", "TryFailed", "Failed"]
+    tried, failed = told[1:]
+    assert isinstance(tried, TryFailed) and tried.error == "Declined: declined, call 1"
+    assert isinstance(failed, Failed) and failed.kind == "token_copy"
+    assert failed.error == f"RuntimeError: this order cannot be copied again; its try had failed: {tried.error}"
+    counts = FiringCounts.of_transition(net, "Charge")
+    assert (counts.launched, counts.landed, counts.failed) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+def test_a_copy_that_raises_at_a_tries_launch_fails_the_firing_at_a_fire_that_finds_it_due(inline: bool):
+    script = Script("fail")
+    net = fragile_till(script, inline)
+    orders, ids = tokens(net, "Orders"), net.place("Orders").token_ids
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        NetOperations.advance(net)
+        refund = await NetOperations.fire(net, "Refund")
+        assert refund is not None and refund.outcome is not None and refund.outcome.landed, "the fire goes on"
+        failed_at_the_copy(net, firing, orders, ids)
+        assert script.handed == [7] and tokens(net, "Paid") == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_copy_that_raises_at_a_tries_launch_fails_the_firing_and_ends_a_run(mode: ExecutionMode, inline: bool):
+    script = Script("fail")
+    net = fragile_till(script, inline)
+    orders, ids = tokens(net, "Orders"), net.place("Orders").token_ids
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        with pytest.raises(TransitionFailedError) as raised:
+            await Runner.run(RunContext(net, mode=mode), until=NINE + 5 * SECOND)
+        assert isinstance(raised.value.__cause__, RuntimeError), "the run ends with the firing's failure"
+        failed_at_the_copy(net, firing, orders, ids)
+        assert script.handed == [7] and tokens(net, "Paid") == []
 
     asyncio.run(go())

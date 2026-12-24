@@ -13,12 +13,11 @@ import itertools
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import example, given, strategies as st
 
 from petritype import (
     Arcs,
     Enabling,
-    EnablingDegrees,
     Filter,
     Filters,
     Guard,
@@ -27,9 +26,12 @@ from petritype import (
     NetOperations,
     NestedNets,
     Parameter,
+    PassOn,
     Place,
     Query,
+    Results,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import Launched
 
@@ -37,6 +39,7 @@ from .strategies import (
     DEFAULT_ITEM_PARAMS,
     ITEM_KEYS,
     ITEM_KEY_KINDS,
+    TAGS,
     Item,
     item_bags,
     item_params,
@@ -135,12 +138,12 @@ def _make_hold_reader(place_name: str, tokens: list[Item], held_indices: set[int
     )
 
 
-def _typed_body(
+def _typed_function(
     fn: Callable[..., Any],
     arg_types: dict[str, Any],
     return_type: Any = None,
 ) -> Callable[..., Any]:
-    """Attach explicit keyword-only signature and type annotations to a generated body."""
+    """Attach explicit keyword-only signature and type annotations to a generated transition function."""
     fn.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
         [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=tp) for name, tp in arg_types.items()],
         return_annotation=return_type,
@@ -262,84 +265,282 @@ def test_misdeclared_standard_filters_refused_at_build(bad_case: Filter) -> None
         )
 
 
-# --- 2. Multiple take arcs sharing a place -----------------------------------------------------
+# --- 2. Input arcs sharing a place -------------------------------------------------------------
+
+
+# One input arc of the shared-place cases: name, "take" or "read", a weight or "all",
+# what it declares as list_of, its at_least, and its filter.
+_ArcSpec = tuple[str, str, Any, Any, int, Optional[Filter]]
+# One output arc of the shared-place cases: name, place ("P" or "Q"), what it carries
+# ("new", a fixed count of new tokens; "as_many" or "most_as_many", as many new tokens
+# as an input arc took, as its count or its most; "pass", what an input arc took),
+# and that count or that input arc's name.
+_OutSpec = tuple[str, str, str, Any]
+_NEW = Item(tag="a", num=0, flag=False, score=0.0)
+_OLD = Item(tag="b", num=9, flag=True, score=1.0)  # what ``Q`` holds at the start
 
 
 @st.composite
 def _shared_place_case(draw: st.DrawFn) -> dict[str, Any]:
-    bag = draw(item_bags(min_size=0, max_size=7))
+    """Two or three arcs of a number, each taking or reading, and at times a reset
+    arc and a survey arc, all on ``P``, declared in any order; tokens read by a
+    firing of another transition; a minimum; and at times output arcs, declared in
+    any order: one of new tokens back into ``P`` and one passing on what an arc took
+    back into ``P``, which then has a capacity; and into ``Q``, a second place with a
+    capacity, one of new tokens, a fixed number or as many as an arc that takes, and
+    one passing on what another arc took."""
     params = draw(item_params())
-    n_arcs = draw(st.integers(min_value=2, max_value=3))
-    arcs_spec = []
-    for i in range(n_arcs):
+
+    def maybe_filter() -> Optional[Filter]:
+        # None often, and a tag often, so that the arcs' choices collide and the search goes back.
+        return draw(st.one_of(
+            st.none(), st.builds(Filters.equal, st.just("tag"), st.sampled_from(TAGS)),
+            optional_standard_filter(allow_params=True),
+        ))
+
+    arcs_spec: list[_ArcSpec] = []
+    for i in range(draw(st.integers(min_value=2, max_value=3))):
+        does = draw(st.sampled_from(("take", "take", "read")))
         weight = draw(st.sampled_from((1, 1, 2)))
         list_of = weight if (weight > 1 or draw(st.booleans())) else None
-        flt = draw(optional_standard_filter(allow_params=True))
-        arcs_spec.append((f"a{i}", weight, list_of, flt))
-    use_guard = draw(st.booleans())
-    guard_bound = draw(st.integers(min_value=-2, max_value=5))
+        arcs_spec.append((f"a{i}", does, weight, list_of, 0, maybe_filter()))
+    for name, does in (("reset", "take"), ("survey", "read")):
+        if draw(st.booleans()):
+            at_least = draw(st.integers(min_value=0, max_value=2))
+            arcs_spec.append((name, does, "all", "all", at_least, maybe_filter()))
+    arcs_spec = draw(st.permutations(arcs_spec))
+    bag = draw(item_bags(min_size=0, max_size=8))
     held_indices = set(
         draw(st.lists(st.integers(min_value=0, max_value=max(0, len(bag) - 1)), max_size=min(3, len(bag))))
         if bag
         else []
     )
-    auto_concurrency = draw(st.integers(min_value=1, max_value=3))
+    takes = [name for name, does, *_rest in arcs_spec if does == "take"]
+    outputs: list[_OutSpec] = []
+    back = draw(st.sampled_from((None, None, 1, 2, 3)))
+    if back is not None:
+        outputs.append(("back", "P", "new", back))
+    passable = list(takes)  # each arc's tokens passed on along one arc at most
+    if passable and draw(st.booleans()):
+        passable.remove(home := draw(st.sampled_from(passable)))
+        outputs.append(("home", "P", "pass", home))
+    if draw(st.booleans()):
+        new = draw(st.sampled_from(("new", "as_many", "most_as_many", None) if takes else ("new", None)))
+        if new == "new":
+            outputs.append(("q_new", "Q", "new", draw(st.integers(min_value=1, max_value=2))))
+        elif new is not None:
+            outputs.append(("q_new", "Q", new, draw(st.sampled_from(takes))))
+        if passable and draw(st.booleans()):
+            outputs.append(("q_pass", "Q", "pass", draw(st.sampled_from(passable))))
+    outputs = draw(st.permutations(outputs))
+    case = {"arcs_spec": arcs_spec, "outputs": outputs}
+    # Room, often, for what the output arcs into a place may carry in all, and at times for one less.
+    q_capacity = None
+    if any(out[1] == "Q" for out in outputs):
+        q_most = sum(_oracle_declared_most(case, out) for out in outputs if out[1] == "Q")
+        q_capacity = max(q_most + draw(st.sampled_from((0, 1, 2, -1))), 1)
+    minimum = draw(st.sampled_from((0, 0, 1, 2)))
+    capacity = None
+    if any(out[1] == "P" for out in outputs):
+        p_most = sum(_oracle_declared_most(case, out) for out in outputs if out[1] == "P")
+        capacity = max(len(bag) + draw(st.integers(min_value=0, max_value=2)), minimum, 1, p_most - draw(st.sampled_from((0, 1))))
     return {
         "bag": bag,
         "params": params,
         "arcs_spec": arcs_spec,
-        "use_guard": use_guard,
-        "guard_bound": guard_bound,
+        "use_guard": draw(st.booleans()),
+        "guard_bound": draw(st.integers(min_value=-2, max_value=5)),
         "held_indices": held_indices,
-        "auto_concurrency": auto_concurrency,
+        "auto_concurrency": draw(st.integers(min_value=1, max_value=3)),
+        "minimum": minimum,
+        "capacity": capacity,
+        "outputs": outputs,
+        "q_capacity": q_capacity,
+        "q_tokens": 0 if q_capacity is None else min(draw(st.sampled_from((0, 0, 1, 2, 4))), q_capacity),
     }
 
 
+def _oracle_declared_most(case: dict[str, Any], out: _OutSpec) -> int:
+    """An output arc's most as the build judges it and as a reset arc's share counts
+    the other arcs (``places.md`` 11, 15): its fixed number, or as many as an arc that
+    takes a fixed number, or, following the reset arc, that arc's least."""
+    _name, _place, carries, value = out
+    if carries == "new":
+        return value
+    weight, at_least = next((weight, at_least) for name, _d, weight, _l, at_least, _f in case["arcs_spec"] if name == value)
+    return at_least if weight == "all" else weight
+
+
+def _oracle_mosts(case: dict[str, Any], took: Mapping[str, int]) -> dict[str, int]:
+    """The sum of the mosts of the output arcs into each place, as many as an arc read
+    as what it took (``places.md`` 8)."""
+    found = {"P": 0, "Q": 0}
+    for _name, place, carries, value in case["outputs"]:
+        found[place] += value if carries == "new" else took[value]
+    return found
+
+
+def _oracle_never_fits(case: dict[str, Any]) -> bool:
+    """Whether no firing could ever fit a capacity (``places.md`` 15), so the build
+    refuses the net: the mosts of the output arcs into ``P`` or ``Q`` above its
+    capacity in all, each as ``_oracle_declared_most`` counts it; an arc's own need;
+    or what the arcs take together plus the larger of the minimum and what they read."""
+    capacity, minimum = case["capacity"], case["minimum"]
+    mosts = {"P": 0, "Q": 0}
+    for out in case["outputs"]:
+        mosts[out[1]] += _oracle_declared_most(case, out)
+    if case["q_capacity"] is not None and mosts["Q"] > case["q_capacity"]:
+        return True
+    if capacity is None:
+        return False
+    if mosts["P"] > capacity:
+        return True
+    took = read = 0
+    for _name, does, weight, _list_of, at_least, _flt in case["arcs_spec"]:
+        number = at_least if weight == "all" else weight
+        if (number + minimum if does == "take" else number) > capacity:
+            return True
+        if does == "take":
+            took += number
+        else:
+            read += number
+    return took + max(minimum, read) > capacity
+
+
 def _oracle_find_shared_binding(
-    bag: list[Item],
-    arcs_spec: list[tuple[str, int, Optional[int], Optional[Filter]]],
-    params: dict[str, Any],
+    case: dict[str, Any],
     guard_fn: Optional[Callable[[dict[str, list[Item]]], bool]],
-    excluded: set[int],
+    aside: set[int],
+    in_use: Optional[set[int]],
+    coming: Mapping[str, int],
 ) -> Optional[dict[str, tuple[int, ...]]]:
-    """Pure recursive brute-force search in declaration order, oldest combinations first."""
-    candidates_per_arc: list[list[int]] = []
-    for _name, _weight, _list_of, flt in arcs_spec:
-        candidates_per_arc.append(
-            [i for i, item in enumerate(bag) if i not in excluded and _oracle_filter_accepts(flt, item, params)]
-        )
+    """Every choice tried, as ``arcs.md`` 10 and ``enabling.md`` 1-3 state it: the
+    arcs of a number in declaration order, oldest combinations first, each passing
+    over what an earlier one chose and, for an arc that takes, the tokens ``in_use``;
+    then the reset arc given what its filter accepts of the rest, no more than the
+    tokens present less the minimum and less what the arcs of a number take, nor than
+    its share of the room in ``Q`` where output arcs that follow it enter ``Q`` (the
+    room less the mosts of the other arcs into ``Q``, shared among those that follow
+    it), waiting while one of them is in use; then the survey arc what is left; then
+    the guard and the limits (``places.md`` 8, 9, 11), room in a place for the sum of
+    the mosts of the output arcs into it less what the firing takes there. ``aside``
+    is what firings counted before take, and ``coming`` the room they hold in each
+    place. ``None`` when no choice does."""
+    bag: list[Item] = case["bag"]
+    params: dict[str, Any] = case["params"]
+    numbers = [spec for spec in case["arcs_spec"] if spec[2] != "all"]
+    reset = next((spec for spec in case["arcs_spec"] if spec[2] == "all" and spec[1] == "take"), None)
+    survey = next((spec for spec in case["arcs_spec"] if spec[2] == "all" and spec[1] == "read"), None)
+    present = len(bag) - len(aside)
+    minimum, capacity, q_capacity = case["minimum"], case["capacity"], case["q_capacity"]
+    room = {
+        "P": None if capacity is None else capacity - len(bag) - coming["P"],
+        "Q": None if q_capacity is None else q_capacity - case["q_tokens"] - coming["Q"],
+    }
+
+    def accepted(flt: Optional[Filter]) -> list[int]:
+        return [i for i, item in enumerate(bag) if i not in aside and _oracle_filter_accepts(flt, item, params)]
+
+    def finish(used: set[int], chosen: dict[str, tuple[int, ...]]) -> Optional[dict[str, tuple[int, ...]]]:
+        chosen = dict(chosen)
+        took = sum(weight for _n, does, weight, *_rest in numbers if does == "take")
+        if reset is not None:
+            rest = [i for i in accepted(reset[5]) if i not in used]
+            if minimum:
+                rest = rest[:max(present - minimum - took, 0)]
+            following = [out for out in case["outputs"] if out[1] == "Q" and out[2] != "new" and out[3] == reset[0]]
+            if following and room["Q"] is not None:
+                others = sum(_oracle_declared_most(case, out) for out in case["outputs"] if out[1] == "Q" and out not in following)
+                rest = rest[:max((room["Q"] - others) // len(following), 0)]
+            if len(rest) < reset[4] or (in_use is not None and any(i in in_use for i in rest)):
+                return None
+            chosen[reset[0]] = tuple(rest)
+            used = used | set(rest)
+            took += len(rest)
+        if survey is not None:
+            rest = [i for i in accepted(survey[5]) if i not in used]
+            if len(rest) < survey[4]:
+                return None
+            chosen[survey[0]] = tuple(rest)
+        if guard_fn is not None and not guard_fn({name: [bag[i] for i in idxs] for name, idxs in chosen.items()}):
+            return None
+        if minimum and took and present - took < minimum:
+            return None
+        mosts = _oracle_mosts(case, {name: len(chosen[name]) for name, does, *_rest in case["arcs_spec"] if does == "take"})
+        for place, taken in (("P", took), ("Q", 0)):
+            left, needs = room[place], mosts[place] - taken
+            if left is not None and needs > 0 and needs > left:
+                return None
+        return {name: chosen[name] for name, *_rest in case["arcs_spec"]}
 
     def backtrack(pos: int, used: set[int], chosen: dict[str, tuple[int, ...]]) -> Optional[dict[str, tuple[int, ...]]]:
-        if pos == len(arcs_spec):
-            if guard_fn is None:
-                return dict(chosen)
-            handed = {name: [bag[i] for i in idxs] for name, idxs in chosen.items()}
-            return dict(chosen) if guard_fn(handed) else None
-        name, weight, _list_of, _flt = arcs_spec[pos]
-        avail = [i for i in candidates_per_arc[pos] if i not in used]
+        if pos == len(numbers):
+            return finish(used, chosen)
+        name, does, weight, _list_of, _least, flt = numbers[pos]
+        avail = [
+            i for i in accepted(flt)
+            if i not in used and not (does == "take" and in_use is not None and i in in_use)
+        ]
         for combo in itertools.combinations(avail, weight):
-            chosen[name] = combo
-            res = backtrack(pos + 1, used | set(combo), chosen)
+            res = backtrack(pos + 1, used | set(combo), {**chosen, name: combo})
             if res is not None:
                 return res
-        chosen.pop(name, None)
         return None
 
     return backtrack(0, set(), {})
 
 
+def _output_arc(name: str, place: str, carries: str, value: Any) -> Any:
+    if carries == "new":
+        return Arcs.output(name, place, count=value)
+    if carries == "as_many":
+        return Arcs.output(name, place, count=Arcs.as_many_as(value))
+    if carries == "most_as_many":
+        return Arcs.output(name, place, at_least=0, at_most=Arcs.as_many_as(value))
+    return Arcs.output(name, place, passes_on=value)
+
+
+def _items(tags: str) -> list[Item]:
+    return [Item(tag=tag, num=i, flag=False, score=0.0) for i, tag in enumerate(tags)]
+
+
 @given(case=_shared_place_case())
-def test_multiple_take_arcs_sharing_place_match_oracle(case: dict[str, Any]) -> None:
+# The reset arc's share of the room in Q, 3 less nothing for the other arcs there, shared
+# between the two arcs that follow it: it takes the 'a' at 2 and leaves the one at 3, which
+# is in use; what a0 took passed back into P beside a new token there. Its second firing
+# counted for the degree has no room left in Q for the reset arc, which then takes none.
+@example(case={
+    "bag": _items("abaab"), "params": DEFAULT_ITEM_PARAMS, "use_guard": False, "guard_bound": 0,
+    "arcs_spec": [
+        ("a0", "take", 1, None, 0, None), ("a1", "read", 1, None, 0, Filters.equal("tag", "b")),
+        ("reset", "take", "all", "all", 0, Filters.equal("tag", "a")),
+    ],
+    "outputs": [
+        ("q_pass", "Q", "pass", "reset"), ("home", "P", "pass", "a0"), ("q_new", "Q", "as_many", "reset"),
+        ("back", "P", "new", 1),
+    ],
+    "held_indices": {3}, "auto_concurrency": 2, "minimum": 0, "capacity": 6, "q_capacity": 4, "q_tokens": 1,
+})
+# Output arcs into Q that may carry 2 and 2, a count and as many as an arc that takes 2,
+# above its capacity of 3 in all: refused when built.
+@example(case={
+    "bag": _items("abab"), "params": DEFAULT_ITEM_PARAMS, "use_guard": False, "guard_bound": 0,
+    "arcs_spec": [("a0", "take", 2, 2, 0, None), ("a1", "take", 1, None, 0, None)],
+    "outputs": [("q_new", "Q", "new", 2), ("q_pass", "Q", "pass", "a0")],
+    "held_indices": set(), "auto_concurrency": 1, "minimum": 0, "capacity": None, "q_capacity": 3, "q_tokens": 0,
+})
+def test_input_arcs_sharing_a_place_match_oracle(case: dict[str, Any]) -> None:
     bag: list[Item] = case["bag"]
     params: dict[str, Any] = case["params"]
-    arcs_spec = case["arcs_spec"]
+    arcs_spec: list[_ArcSpec] = case["arcs_spec"]
     use_guard: bool = case["use_guard"]
     guard_bound: int = case["guard_bound"]
     held_indices: set[int] = case["held_indices"]
     auto_concurrency: int = case["auto_concurrency"]
+    outputs: list[_OutSpec] = case["outputs"]
 
-    # Build optional designer guard comparing sum of first two arcs' nums <= guard_bound
-    list_names = {name for name, _w, list_of, _f in arcs_spec if list_of is not None}
+    # An optional designer's guard: the sum of the first two arcs' nums at most guard_bound.
+    list_names = {name for name, _d, _w, list_of, _l, _f in arcs_spec if list_of is not None}
 
     def oracle_guard(handed: dict[str, list[Item]]) -> bool:
         return sum(x.num for x in handed["a0"]) + sum(x.num for x in handed["a1"]) <= guard_bound
@@ -353,58 +554,87 @@ def test_multiple_take_arcs_sharing_place_match_oracle(case: dict[str, Any]) -> 
 
         guard = Guards.function(engine_guard, name="sum_fits")
 
-    # Build body capturing received tokens
     received: list[dict[str, list[Item]]] = []
+    # One arc of new tokens alone gives its results by type; any other output arcs by name.
+    by_type: Optional[int] = outputs[0][3] if len(outputs) == 1 and outputs[0][2] == "new" else None
 
-    def body(**kwargs: Any) -> None:
-        received.append(
-            {name: (list(kwargs[name]) if name in list_names else [kwargs[name]]) for name, *_ in arcs_spec}
-        )
+    def function(**kwargs: Any) -> Any:
+        handed = {name: (list(kwargs[name]) if name in list_names else [kwargs[name]]) for name, *_ in arcs_spec}
+        received.append(handed)
+        if by_type is not None:
+            return _NEW if by_type == 1 else [_NEW] * by_type
+        if not outputs:
+            return None
+        results: dict[str, Any] = {}
+        for name, _place, carries, value in outputs:
+            if carries == "new":
+                results[name] = _NEW if value == 1 else [_NEW] * value
+            elif carries == "pass":
+                results[name] = [PassOn(token) for token in handed[value]]
+            else:
+                results[name] = [_NEW] * len(handed[value])
+        return Results(**results)
 
-    _typed_body(
-        body,
-        {name: (list[Item] if name in list_names else Item) for name, *_ in arcs_spec},
-        None,
-    )
+    returns = (Item if by_type == 1 else list[Item]) if by_type is not None else Results if outputs else None
+    _typed_function(function, {name: (list[Item] if name in list_names else Item) for name, *_ in arcs_spec}, returns)
 
-    input_arcs = [Arcs.take(name, "P", list_of=list_of, filter=flt) for name, _w, list_of, flt in arcs_spec]
-    nodes: list[Any] = [
-        Place("P", Item, list(bag), keys=ITEM_KEYS),
-        Transition("T", body, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True),
+    made = {"take": Arcs.take, "read": Arcs.read}
+    input_arcs = [
+        made[does](name, "P", list_of=list_of, filter=flt, **({"at_least": at_least} if at_least else {}))
+        for name, does, _w, list_of, at_least, flt in arcs_spec
     ]
+    nodes: list[Any] = [
+        Place("P", Item, list(bag), keys=ITEM_KEYS, capacity=case["capacity"], minimum=case["minimum"]),
+        Transition(
+            "T", function, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True,
+            outputs=[_output_arc(*out) for out in outputs],
+        ),
+    ]
+    if case["q_capacity"] is not None:
+        nodes.append(Place("Q", Item, [_OLD] * case["q_tokens"], keys=ITEM_KEYS, capacity=case["q_capacity"]))
     if held_indices:
         nodes.append(_make_hold_reader("P", bag, held_indices))
 
-    net = NetOperations.build(nodes, params=dict(params), record_events=True)
+    never = _oracle_never_fits(case)
+    try:
+        net = NetOperations.build(nodes, params=dict(params), record_events=True)
+    except ValueError as error:
+        assert never and "could never be enabled" in str(error), str(error)
+        return
+    assert not never, "a net no firing could ever fit is refused when built"
     _hold_tokens_by_read(net, "P", held_indices)
 
-    # Compute oracle enabling, degree, and first launchable binding
+    # The enabling degree (enabling.md 7): each firing counted sets aside what it would
+    # take, holds what it would read in use to an arc that takes, and holds its room.
     gfn = oracle_guard if use_guard else None
-    aside: set[int] = set(held_indices)
+    aside: set[int] = set()
+    in_use: set[int] = set(held_indices)
+    coming = {"P": 0, "Q": 0}
     oracle_bindings: list[dict[str, tuple[int, ...]]] = []
     for _ in range(auto_concurrency):
-        b = _oracle_find_shared_binding(bag, arcs_spec, params, gfn, aside)
+        b = _oracle_find_shared_binding(case, gfn, aside, in_use, coming)
         if b is None:
             break
         oracle_bindings.append(b)
-        for idxs in b.values():
-            aside.update(idxs)
+        took = 0
+        for name, does, *_rest in arcs_spec:
+            (aside if does == "take" else in_use).update(b[name])
+            took += len(b[name]) if does == "take" else 0
+        mosts = _oracle_mosts(case, {name: len(b[name]) for name, does, *_rest in arcs_spec if does == "take"})
+        coming = {"P": coming["P"] + max(mosts["P"] - took, 0), "Q": coming["Q"] + mosts["Q"]}
 
     if oracle_bindings:
         expected_enabling = Enabling(enabled=True, enabling_degree=len(oracle_bindings), waiting_for_free_token=False)
+    elif _oracle_find_shared_binding(case, gfn, set(), None, {"P": 0, "Q": 0}) is not None:
+        expected_enabling = Enabling(enabled=True, enabling_degree=0, waiting_for_free_token=True)
     else:
-        ignoring_held = _oracle_find_shared_binding(bag, arcs_spec, params, gfn, set())
-        if ignoring_held is not None:
-            expected_enabling = Enabling(enabled=True, enabling_degree=0, waiting_for_free_token=True)
-        else:
-            expected_enabling = Enabling(enabled=False, enabling_degree=0, waiting_for_free_token=False)
+        expected_enabling = Enabling(enabled=False, enabling_degree=0, waiting_for_free_token=False)
 
     t = net.transition_named("T")
     assert t is not None
-    actual = EnablingDegrees.of(net, t)
-    assert actual == expected_enabling
+    assert TransitionStatuses.of(net, t.name).enabling == expected_enabling
 
-    # If launchable, actually fire once and verify exact tokens taken in order
+    # If launchable, fire once and check the exact tokens each arc is handed, and their ids.
     if oracle_bindings:
         firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
         assert firing is not None and firing.outcome is not None and firing.outcome.landed
@@ -412,10 +642,39 @@ def test_multiple_take_arcs_sharing_place_match_oracle(case: dict[str, Any]) -> 
         assert received == [{name: [bag[i] for i in idxs] for name, idxs in first.items()}]
         launched = [e for e in net.drain_events() if isinstance(e, Launched) and e.transition == "T"]
         assert len(launched) == 1
-        # Verify exact token ids (seeded 1..len(bag))
         expected_ids = [(name, idx + 1) for name, idxs in first.items() for idx in idxs]
-        actual_ids = [(tok.arc, tok.id) for tok in launched[0].tokens]
-        assert actual_ids == expected_ids
+        assert [(tok.arc, tok.id) for tok in launched[0].tokens] == expected_ids
+        _check_arrivals(net, case, first)
+
+
+def _check_arrivals(net: Net, case: dict[str, Any], first: dict[str, tuple[int, ...]]) -> None:
+    """What ``P`` and ``Q`` hold once the firing with binding ``first`` has landed
+    (``arcs.md`` 20, 21): in ``P`` what no arc took, and what was passed back, each in
+    its old position with its id, then the new tokens; in ``Q`` what it held, then the
+    tokens of each arc into it in the order the arcs are declared, a token passed on
+    with its id."""
+    bag: list[Item] = case["bag"]
+    taken = {i for name, does, *_rest in case["arcs_spec"] if does == "take" for i in first[name]}
+    home = {i for _n, place, carries, value in case["outputs"] if (place, carries) == ("P", "pass") for i in first[value]}
+    kept = [i for i in range(len(bag)) if i not in taken or i in home]
+    new = sum(value for _n, place, carries, value in case["outputs"] if (place, carries) == ("P", "new"))
+    p = net.place_named("P")
+    assert list(p.tokens) == [bag[i] for i in kept] + [_NEW] * new
+    assert list(p.token_ids[:len(kept)]) == [i + 1 for i in kept]
+    if case["q_capacity"] is None:
+        return
+    arrived: list[tuple[Item, Optional[int]]] = []
+    for _name, place, carries, value in case["outputs"]:
+        if place != "Q":
+            continue
+        if carries == "pass":
+            arrived += [(bag[i], i + 1) for i in first[value]]
+        else:
+            arrived += [(_NEW, None)] * (value if carries == "new" else len(first[value]))
+    q = net.place_named("Q")
+    assert list(q.tokens) == [_OLD] * case["q_tokens"] + [token for token, _id in arrived]
+    ids = q.token_ids[case["q_tokens"]:]
+    assert all(kept_id in (None, got) for (_t, kept_id), got in zip(arrived, ids))
 
 
 # --- 3. same_key pairing and all_of guards -----------------------------------------------------
@@ -526,7 +785,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
 
     received: list[tuple[Item, ...]] = []
 
-    def body(**kwargs: Any) -> None:
+    def function(**kwargs: Any) -> None:
         received.append(tuple(kwargs[f"a{p}"] for p in range(n)))
 
     input_arcs = [
@@ -534,7 +793,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
         for p in range(n)
     ]
     nodes: list[Any] = [Place(f"P{p}", Item, list(bags[p]), keys=ITEM_KEYS) for p in range(n)]
-    nodes.append(Transition("T", body, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True))
+    nodes.append(Transition("T", function, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True))
     for p in range(n):
         if held[p]:
             nodes.append(_make_hold_reader(f"P{p}", bags[p], held[p], name=f"__hold_{p}__"))
@@ -567,7 +826,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
 
     t = net.transition_named("T")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_bindings:
         firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
@@ -656,11 +915,11 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
     if cap_out is not None:
         outputs.append(Arcs.output("out", "Out", count=Arcs.as_many_as("xs")))
 
-        def body(xs: list[Item]) -> list[int]:
+        def function(xs: list[Item]) -> list[int]:
             received.append(list(xs))
             return [1] * len(xs)
     else:
-        def body(xs: list[Item]) -> None:
+        def function(xs: list[Item]) -> None:
             received.append(list(xs))
 
     main_arc = (
@@ -680,7 +939,7 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
 
     nodes: list[Any] = [
         *places,
-        Transition("T", body, inputs=inputs, outputs=outputs, inline=True),
+        Transition("T", function, inputs=inputs, outputs=outputs, inline=True),
     ]
     if held_main:
         nodes.append(_make_hold_reader("Main", main_bag, held_main))
@@ -711,8 +970,9 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
             if len(bounded) < at_least:
                 expected = Enabling(enabled=False, enabling_degree=0, waiting_for_free_token=False)
                 oracle_chosen = None
-            elif any(i in held_main for i in bounded):
-                # Reset arc cannot launch while any token it would take is read-held (arcs.md 6)
+            elif any(i in held_main for i in bounded) or (filter_kind == "over_all_even_pos" and held_main):
+                # Reset arc cannot launch while any token it would take is read-held, or, its filter
+                # being over all and handed no token in use, while any token is (arcs.md 6, 11)
                 expected = Enabling(enabled=True, enabling_degree=0, waiting_for_free_token=True)
                 oracle_chosen = None
             else:
@@ -729,7 +989,7 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
 
     t = net.transition_named("T")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_chosen is not None:
         firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
@@ -754,7 +1014,7 @@ def _batch_case(draw: st.DrawFn) -> dict[str, Any]:
     flt_b = draw(optional_standard_filter(allow_params=True)) if use_b else None
     flt_r = draw(optional_standard_filter(allow_params=True)) if use_r else None
 
-    # Optional same_key on batch (firing.md 32: only when weight_a == 1)
+    # Optional same_key on batch (firing.md 34: only when weight_a == 1)
     same_key_target: Optional[str] = None
     same_key_name: Optional[str] = None
     if weight_a == 1 and (use_b or use_r) and draw(st.booleans()):
@@ -931,7 +1191,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
 
     received: list[dict[str, Any]] = []
 
-    def body(**kwargs: Any) -> list[int]:
+    def function(**kwargs: Any) -> list[int]:
         times = len(kwargs["a"]) // weight_a
         received.append(
             {
@@ -948,7 +1208,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
         arg_types["b"] = list[Item]
     if use_r:
         arg_types["r"] = Item
-    _typed_body(body, arg_types, list[int])
+    _typed_function(function, arg_types, list[int])
 
     inputs = [Arcs.take("a", "A", list_of=weight_a, filter=flt_a)]
     places: list[Any] = [
@@ -966,7 +1226,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
         *places,
         Transition(
             "Batch",
-            body,
+            function,
             guard=guard,
             inputs=inputs,
             outputs=[Arcs.output("out", "Out", count=out_per_time)],
@@ -1009,7 +1269,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
 
     t = net.transition_named("Batch")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_batches:
         firing = asyncio.run(NetOperations.fire(net, "Batch", wait=True))
@@ -1025,3 +1285,162 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
         ]
         launched = [e for e in net.drain_events() if isinstance(e, Launched) and e.transition == "Batch"]
         assert len(launched) == 1 and launched[0].times == o_times
+
+
+# --- 6. A batch transition whose arcs share a place ---------------------------------------------
+
+
+@st.composite
+def _batch_shared_case(draw: st.DrawFn) -> dict[str, Any]:
+    """A batch transition with an arc that takes a list of 1 or 2 from ``P`` and, at
+    times, a read arc of one token and a survey arc on ``P`` too, declared in any
+    order; tokens read by a firing of another transition; a minimum."""
+    bag = draw(item_bags(min_size=0, max_size=8))
+
+    def maybe_filter() -> Optional[Filter]:
+        return draw(st.one_of(
+            st.none(), st.builds(Filters.equal, st.just("tag"), st.sampled_from(TAGS)),
+            optional_standard_filter(allow_params=True),
+        ))
+
+    weight = draw(st.sampled_from((1, 2)))
+    arcs_spec: list[_ArcSpec] = [("a", "take", weight, weight, 0, maybe_filter())]
+    if draw(st.booleans()):
+        arcs_spec.append(("r", "read", 1, None, 0, maybe_filter()))
+    if draw(st.booleans()):
+        arcs_spec.append(("s", "read", "all", "all", draw(st.integers(min_value=0, max_value=2)), maybe_filter()))
+    at_least = draw(st.integers(min_value=1, max_value=2))
+    return {
+        "bag": bag,
+        "params": draw(item_params()),
+        "arcs_spec": draw(st.permutations(arcs_spec)),
+        "batch_at_least": at_least,
+        "batch_at_most": draw(st.one_of(st.none(), st.integers(min_value=at_least, max_value=4))),
+        "minimum": draw(st.sampled_from((0, 0, 1, 2))),
+        "held_indices": set(
+            draw(st.lists(st.integers(min_value=0, max_value=max(0, len(bag) - 1)), max_size=min(2, len(bag))))
+            if bag
+            else []
+        ),
+    }
+
+
+def _oracle_batch_shared(
+    case: dict[str, Any], in_use: Optional[set[int]],
+) -> Optional[tuple[int, list[int], Optional[int], Optional[list[int]]]]:
+    """One batch firing, as ``firing.md`` 30-32 state it: each time every choice tried
+    for the arcs of a number in declaration order, with what earlier times took set
+    aside, the read arc held to the token the first time read, which no time takes,
+    and the survey given what is left, meeting its least; the minimum kept each time.
+    ``(times, taken, read, surveyed)``, the survey's what the last time left, or
+    ``None`` below the least."""
+    bag: list[Item] = case["bag"]
+    params: dict[str, Any] = case["params"]
+    numbers = [spec for spec in case["arcs_spec"] if spec[2] != "all"]
+    survey = next((spec for spec in case["arcs_spec"] if spec[2] == "all"), None)
+    weight = next(spec[2] for spec in numbers if spec[0] == "a")
+    most = case["batch_at_most"]
+    aside: set[int] = set()
+    taken: list[int] = []
+    read: Optional[int] = None
+    surveyed: Optional[list[int]] = None
+    times = 0
+
+    def accepted(flt: Optional[Filter]) -> list[int]:
+        return [i for i, item in enumerate(bag) if i not in aside and _oracle_filter_accepts(flt, item, params)]
+
+    def one_time() -> Optional[tuple[tuple[int, ...], Optional[int], Optional[list[int]]]]:
+        def backtrack(pos: int, used: set[int], chosen: dict[str, tuple[int, ...]]) -> Optional[Any]:
+            if pos == len(numbers):
+                rest = None
+                if survey is not None:
+                    rest = [i for i in accepted(survey[5]) if i not in used]
+                    if len(rest) < survey[4]:
+                        return None
+                return chosen["a"], chosen["r"][0] if "r" in chosen else None, rest
+            name, does, size, _l, _least, flt = numbers[pos]
+            if name == "r" and read is not None:
+                options: list[tuple[int, ...]] = [] if read in used else [(read,)]
+            else:
+                avail = [
+                    i for i in accepted(flt)
+                    if i not in used and not (does == "take" and in_use is not None and i in in_use)
+                ]
+                options = list(itertools.combinations(avail, size))
+            for combo in options:
+                found = backtrack(pos + 1, used | set(combo), {**chosen, name: combo})
+                if found is not None:
+                    return found
+            return None
+
+        return backtrack(0, set(), {})
+
+    while most is None or times < most:
+        if case["minimum"] and len(bag) - len(aside) - weight < case["minimum"]:
+            break
+        found = one_time()
+        if found is None:
+            break
+        combo, this_read, rest = found
+        times += 1
+        taken.extend(combo)
+        aside.update(combo)
+        read = this_read if read is None else read
+        surveyed = rest
+    if times < case["batch_at_least"]:
+        return None
+    return times, taken, read, surveyed
+
+
+@given(case=_batch_shared_case())
+def test_a_batch_whose_arcs_share_a_place_matches_oracle(case: dict[str, Any]) -> None:
+    bag: list[Item] = case["bag"]
+    arcs_spec: list[_ArcSpec] = case["arcs_spec"]
+    held_indices: set[int] = case["held_indices"]
+    names = [name for name, *_rest in arcs_spec]
+    received: list[dict[str, Any]] = []
+
+    def function(**kwargs: Any) -> None:
+        received.append(dict(kwargs))
+
+    _typed_function(function, {name: Item if name == "r" else list[Item] for name in names}, None)
+    made = {"take": Arcs.take, "read": Arcs.read}
+    inputs = [
+        made[does](name, "P", list_of=list_of, filter=flt, **({"at_least": least} if least else {}))
+        for name, does, _w, list_of, least, flt in arcs_spec
+    ]
+    nodes: list[Any] = [
+        Place("P", Item, list(bag), keys=ITEM_KEYS, minimum=case["minimum"]),
+        Transition("Batch", function, inputs=inputs, batch=True, batch_at_least=case["batch_at_least"],
+                   batch_at_most=case["batch_at_most"], inline=True),
+    ]
+    if held_indices:
+        nodes.append(_make_hold_reader("P", bag, held_indices))
+    net = NetOperations.build(nodes, params=dict(case["params"]), record_events=True)
+    _hold_tokens_by_read(net, "P", held_indices)
+
+    launch = _oracle_batch_shared(case, held_indices)
+    if launch is not None:
+        expected = Enabling(enabled=True, enabling_degree=1, waiting_for_free_token=False)
+    elif _oracle_batch_shared(case, None) is not None:
+        expected = Enabling(enabled=True, enabling_degree=0, waiting_for_free_token=True)
+    else:
+        expected = Enabling(enabled=False, enabling_degree=0, waiting_for_free_token=False)
+    t = net.transition_named("Batch")
+    assert t is not None
+    assert TransitionStatuses.of(net, t.name).enabling == expected
+
+    if launch is not None:
+        firing = asyncio.run(NetOperations.fire(net, "Batch", wait=True))
+        assert firing is not None and firing.outcome is not None and firing.outcome.landed
+        times, taken, read, surveyed = launch
+        handed: dict[str, Any] = {"a": [bag[i] for i in taken]}
+        if "r" in names:
+            assert read is not None
+            handed["r"] = bag[read]
+        if "s" in names:
+            assert surveyed is not None
+            handed["s"] = [bag[i] for i in surveyed]
+        assert received == [handed]
+        launched = [e for e in net.drain_events() if isinstance(e, Launched) and e.transition == "Batch"]
+        assert len(launched) == 1 and launched[0].times == times

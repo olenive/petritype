@@ -5,7 +5,7 @@ it is due, the next instant anything is due, a firing's due instant and deadline
 past its deadline as ``deadline_passed``, a firing refused ``not_due``, and runs that go
 ``until`` an instant, stop or idle to wait for the clock, or wake at the next due instant.
 No test here sleeps or reads the machine's time: a clock that stands still, or a source moved
-by hand (``ManualTime``), stands for it, and a gate holds a body open."""
+by hand (``ManualTime``), stands for it, and a gate holds a transition function open."""
 
 import asyncio
 import threading
@@ -15,11 +15,11 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, ControlSpec, ExternalState, Guards, ManualTime, Net, NetOperations, Parameter, Place, SubnetPlace, Timings,
-    Transition, petri_net,
+    Arcs, Clock, ControlSpec, ExternalState, Guards, LaunchWaiting, ManualTime, Net, NetOperations, Parameter, Place,
+    RunContext, Runner, SubnetPlace, Timings, Transition, petri_net,
 )
 from petritype.runner.protocol import Topology, TopologyTransition
-from tests.test_runner_owner import Harness, methods, result
+from tests.test_runner_owner import AT_REST, Harness, methods, result
 from tests.test_the_wire_tells_the_clock import AT_NINE, NINE, STILL, at, code, error, loaded
 
 pytestmark = pytest.mark.asyncio
@@ -41,7 +41,7 @@ def fails(start: datetime) -> datetime:
     raise RuntimeError("no oven")
 
 
-def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, body=same, **transition):
+def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, function=same, **transition):
     """``In -(Tick)-> Out``, ``Tick`` timed by ``timing`` (after 10 seconds unless given),
     and an untimed ``Plain`` of its own place, ``Idle -(Plain)-> Done``, empty."""
 
@@ -49,7 +49,7 @@ def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, b
     def factory(delay: timedelta = timedelta(seconds=10)) -> Net:
         return NetOperations.build([
             Place("In", int, list(tokens)), Place("Out", int), Place("Idle", int), Place("Done", int),
-            Transition("Tick", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=True,
+            Transition("Tick", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=True,
                        timing=timing if timing is not None else Timings.after(Parameter("delay")),
                        net_time_deadline=deadline, **transition),
             Transition("Plain", same, inputs=[Arcs.take("x", "Idle")], outputs=[Arcs.output("y", "Done")],
@@ -89,9 +89,9 @@ FIVE_MINUTES = Timings.after(5 * MINUTE)
 
 
 def held(gate: threading.Event, *, deadline=FIVE_MINUTES, name="held", begun: Optional[threading.Event] = None):
-    """``Work`` takes ``In``'s token, its body on a thread held open by ``gate``, and
-    must land within five minutes of its launch on the net's clock. ``begun``, if
-    given, is set as the body begins."""
+    """``Work`` takes ``In``'s token, its transition function on a thread held open
+    by ``gate``, and must land within five minutes of its launch on the net's clock.
+    ``begun``, if given, is set as the transition function begins."""
 
     def work(x: int) -> int:
         if begun is not None:
@@ -178,7 +178,7 @@ async def test_a_reader_keeps_a_designers_timing_by_its_name_and_a_standard_one_
 
 
 def _transition(**more) -> dict:
-    return {"name": "Tick", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+    return {"name": "Tick", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
             "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1,
             "switched_off_when_failed": False, **more}
 
@@ -340,7 +340,7 @@ async def test_an_advance_looks_at_the_net_in_every_tree_which_asks_the_sky_agai
     assert methods(lines) == ["clock", "enabled", "result"]
     assert notes(lines, "clock")[0]["next_due"] == at(20), "asked again at ten, so next asked at twenty"
     assert notes(lines, "enabled")[0]["transitions"]["Look"]["firable"] is True, "asked again, and clear"
-    assert result(await h.send("advance", {"by": 1})) == {"now": at(11)}, "nothing due holds it back"
+    assert result(await h.send("advance", {"by": 1})) == {"now": at(11), **AT_REST}, "nothing due holds it back"
 
 
 async def test_a_clock_rate_set_looks_at_the_net_which_asks_the_sky_again_before_the_clock_is_told():
@@ -382,7 +382,7 @@ async def test_a_runs_own_advance_looks_at_the_net_which_asks_again_before_the_c
     told = [line["method"] for line in lines if line.get("method") in ("clock", "enabled", "launched")]
     assert told[:3] == ["clock", "enabled", "launched"], told
     assert notes(lines, "clock")[0] == {
-        "now": at(10), "rate": 0, "next_due": at(20), "marking_version": 0, "running": True,
+        "now": at(10), "rate": 0, "next_due": at(20), "marking_stamp": 0, "running": True, "running_stamp": 1,
     }, "asked again at ten, so next asked at twenty"
     assert notes(lines, "enabled")[0]["transitions"]["Look"]["firable"] is True, "asked again, and light"
     assert notes(lines, "launched")[0]["transition"] == "Look"
@@ -424,7 +424,7 @@ async def test_an_advance_looks_at_every_net_of_the_tree_and_tells_enabled_the_l
         ([{"place": "Level"}], "enabled"), ([{"place": "Level"}, {"place": "Deeper"}], "enabled"),
     ]
     assert all(note["event"]["params"]["transitions"]["Look"]["firable"] is True for note in inside)
-    assert result(await h.send("advance", {"by": 1})) == {"now": at(11)}, "nothing due holds it back"
+    assert result(await h.send("advance", {"by": 1})) == {"now": at(11), **AT_REST}, "nothing due holds it back"
 
 
 async def test_enabled_tells_a_timing_that_failed_once_and_its_cause_mended_by_set_param():
@@ -465,14 +465,14 @@ async def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch_and_pass
     lines = await h.send("fire", {"transition": "Work", "wait": True}, land=False)
     [launched] = notes(lines, "launched")
     assert (launched["launched_at"], launched["deadline_at"]) == (AT_NINE, at(300)) and "due_at" not in launched
-    assert await asyncio.to_thread(begun.wait, 5), "the body began"
+    assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
     [flying] = state_of(await h.send("get_state"))["transitions"]["Work"]["in_flight"]
     assert flying["deadline_at"] == at(300) and list(flying)[:3] == ["firing", "launched_at", "deadline_at"]
     assert owner_beat(h)["longest"] == {"firing": 1, "transition": "Work", "launched_at": AT_NINE}
     lines = await h.send("advance", {"by": 301})
     assert code(lines) == "due_first" and at(300) in error(lines)["message"], "a deadline holds the clock"
     lines = await h.send("advance")
-    assert result(lines) == {"now": at(300)} and notes(lines, "clock")[0]["next_due"] == at(300)
+    assert result(lines) == {"now": at(300), **AT_REST} and notes(lines, "clock")[0]["next_due"] == at(300)
     lines = await h.land()
     [failed] = notes(lines, "failed")
     assert (failed["kind"], failed["abandoned"]) == ("deadline_passed", True)
@@ -484,6 +484,46 @@ async def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch_and_pass
     assert (log["outcome"], log["deadline_at"]) == ("failed", at(300)) and "kind" not in log
     gate.set()
     assert methods(await h.returned())[0] == "function_returned"
+
+
+def at_the_launch(waits: bool):
+    """``Work`` takes ``In``'s token, its net-time deadline its launch, and waits for
+    its launch where ``waits``."""
+
+    @petri_net(name="at-the-launch")
+    def factory() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1]), Place("Out", int),
+            Transition("Work", same, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                       net_time_deadline=Timings.after(timedelta(0)), waits_for_launch=waits),
+        ])
+
+    return factory
+
+
+@pytest.mark.parametrize("method", ["fire", "step", "launch", "start"])
+async def test_a_deadline_at_the_launch_is_told_in_one_sentence_whatever_launched_it(method):
+    """The library's words, on ``failed``, and as the run a ``start`` began stops on
+    it."""
+    said = (
+        "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its "
+        "deadline was its launch, so its transition function never started"
+    )
+    h = await loaded(at_the_launch(waits=method == "launch"), clock=STILL, net="at-the-launch")
+    if method == "launch":
+        assert notes(await h.send("fire"), "reserved"), "reserved, not launched"
+        lines = await h.send("launch", {"transition": "Work"})
+    else:
+        lines = await h.send(method)
+    [failed] = notes(lines, "failed")
+    assert (failed["kind"], failed.get("abandoned", False), failed["error"]) == (
+        "deadline_passed", False, f"DeadlinePassedError: {said}",
+    )
+    if method == "start":
+        [stopped] = notes(lines, "execution_stopped")
+        assert (stopped["reason"], stopped["error_type"], stopped["message"]) == (
+            "transition_failed", "DeadlinePassedError", said,
+        )
 
 
 def owner_beat(h: Harness) -> dict:
@@ -501,7 +541,9 @@ async def test_a_named_fire_and_a_press_of_a_timed_transition_not_yet_due_are_re
     for lines in (await h.send("fire", {"transition": "Tick"}), await h.send("press", {"control": "tick"})):
         assert code(lines) == "not_due", lines
         message = error(lines)["message"]
-        assert "'Tick'" in message and "'timed'" in message and at(10) in message, message
+        assert message.endswith(
+            f"transition 'Tick' of net 'timed' is not due until {at(10)}, and the clock reads {at(0)}"
+        ), message
     await h.send("switch_off", {"transition": "Tick"})
     assert code(await h.send("fire", {"transition": "Tick"})) == "not_enabled", "not enabled is told first"
 
@@ -550,8 +592,8 @@ async def test_start_refuses_an_until_invalid_params_before_function_still_runni
     gate, begun = threading.Event(), threading.Event()
     h = await loaded(held(gate, begun=begun), clock=STILL, net="held")
     await h.send("fire", {"transition": "Work", "wait": True}, land=False)
-    assert await asyncio.to_thread(begun.wait, 5), "the body began"
-    assert result(await h.send("advance")) == {"now": at(300)}, "to the firing's deadline"
+    assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
+    assert result(await h.send("advance")) == {"now": at(300), **AT_REST}, "to the firing's deadline"
     assert notes(await h.land(), "failed")[0]["abandoned"] is True, "its function runs on"
     assert code(await h.send("start", {"until": until})) == "invalid_params", "the until first"
     lines = await h.send("start", {"until": at(300)})
@@ -626,12 +668,15 @@ async def test_a_run_until_an_instant_on_a_clock_that_moves_stops_once_the_clock
     assert not h.pending
 
 
-async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops_waiting_for_clock():
+async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops_waiting_for_it():
     h = await loaded(timed(), clock=STILL, net="timed")
     lines = await h.send("start")
     assert methods(lines) == ["result", "execution_stopped"] and not h.pending, "no timer"
     assert notes(lines, "execution_stopped")[0] == {
-        "reason": "waiting_for_clock", "next_due": at(10), "marking_version": 0, "running": False,
+        "reason": "waiting", "next_due": at(10), "marking_stamp": 0, "running": False, "running_stamp": 2, "waiting": {
+            "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick", "switched_off": False,
+            "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
+        },
     }
 
 
@@ -648,22 +693,144 @@ async def test_a_run_waiting_for_a_launch_says_so_before_the_clock_and_one_with_
 
     h = await loaded(factory, clock=STILL, net="both")
     lines = await h.send("start")
-    assert notes(lines, "execution_stopped")[0]["reason"] == "waiting_for_launch"
+    stop = notes(lines, "execution_stopped")[0]
+    assert (stop["reason"], stop["waiting"]["kind"], stop["waiting"]["transition"]) == ("waiting", "launch", "Hold")
     h = await loaded(timed(tokens=()), clock=STILL, net="timed")
     assert notes(await h.send("start"), "execution_stopped")[0] == {
-        "reason": "no_enabled_transitions", "marking_version": 0, "running": False,
+        "reason": "no_enabled_transitions", "marking_stamp": 0, "running": False, "running_stamp": 2,
     }
+
+
+def beside(mode=None):
+    """``Hold``, which waits for its launch, and ``Ring``, due 10 seconds on, of places
+    of their own: a reservation beside something due later."""
+
+    @petri_net(name="beside", **({"mode": mode} if mode else {}))
+    def factory() -> Net:
+        return NetOperations.build([
+            Place("Door", int, [1]), Place("Held", int), Place("Bell", int, [1]), Place("Rung", int),
+            Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
+                       waits_for_launch=True, inline=True),
+            Transition("Ring", same, inputs=[Arcs.take("x", "Bell")], outputs=[Arcs.output("y", "Rung")], inline=True,
+                       timing=Timings.after(timedelta(seconds=10))),
+        ])
+
+    return factory
+
+
+async def started_beside(h: Harness, reserved_by: str, params: Optional[dict] = None) -> list[dict]:
+    """``Hold`` reserved by a ``fire`` before the run starts, or by the run's own first
+    turn, and the run started, its turns followed and its timer held."""
+    lines: list[dict] = []
+    if reserved_by == "a fire":
+        lines += await h.send("fire", {"transition": "Hold"})
+        assert [line["result"]["reserved"] for line in lines if "result" in line][0]
+    lines += await h.send("start", params, land=False)
+    lines += await turns(h)
+    assert [note["transition"] for note in notes(lines, "reserved")] == ["Hold"]
+    return lines
+
+
+def runs(lines: list[dict]) -> list[str]:
+    """What a run's lines tell of firings and of its stopping or idling."""
+    told = []
+    for line in lines:
+        method = line.get("method")
+        if method in ("launched", "landed"):
+            told.append(f"{method} {line['params']['transition']}")
+        elif method == "execution_stopped":
+            reason = line["params"]["reason"]
+            told.append(f"stopped {reason}" + (f" for a {line['params']['waiting']['kind']}" if reason == "waiting" else ""))
+        elif method == "idle":
+            told.append("idle")
+    return told
+
+
+RESERVED_BY = ["a fire", "the run's own turn"]
+
+
+@pytest.mark.parametrize("mode", [None, "24/7"])
+@pytest.mark.parametrize("reserved_by", RESERVED_BY)
+async def test_a_started_net_beside_a_reservation_on_a_clock_that_moves_runs_on_for_what_is_due_later(
+    reserved_by, mode,
+):
+    """It neither stops nor idles while ``Ring`` is due later, whatever is reserved: it
+    sleeps, fires ``Ring`` at its instant, then stops waiting for the launch, or idles,
+    as the library's run sleeps and fires it, then ends waiting for the launch."""
+    source = ManualTime(NINE)
+    h = await loaded(beside(mode), clock=MOVING, real_time=source, net="beside")
+    lines = await started_beside(h, reserved_by)
+    assert runs(lines) == [] and len(h.pending) == 1, "one timer: it sleeps for Ring"
+    source.move_on(timedelta(seconds=10))
+    lines = await h.land(again=False)
+    lines += await turns(h)
+    ended = "idle" if mode else "stopped waiting for a launch"
+    assert runs(lines) == ["launched Ring", "landed Ring", ended]
+    assert notes(lines, "launched")[0]["due_at"] == at(10)
+
+
+@pytest.mark.parametrize("reserved_by", RESERVED_BY)
+async def test_a_started_net_beside_a_reservation_on_a_clock_that_stands_still_stops_waiting_for_a_launch(reserved_by):
+    """It stops waiting for the launch at once, ``Ring`` unfired, as the library's run
+    ends at once waiting for the launch; given ``until``, it moves the clock to ``Ring``,
+    fires it, and stops there; a ``"24/7"`` net idles."""
+    h = await loaded(beside(), clock=STILL, net="beside")
+    assert runs(await started_beside(h, reserved_by)) == ["stopped waiting for a launch"]
+    h = await loaded(beside(), clock=STILL, net="beside")
+    lines = await started_beside(h, reserved_by, {"until": at(20)})
+    assert runs(lines) == ["launched Ring", "landed Ring", "stopped until_reached"]
+    h = await loaded(beside("24/7"), clock=STILL, net="beside")
+    lines = await started_beside(h, reserved_by)
+    assert runs(lines) == ["idle"] and notes(lines, "idle")[0]["next_due"] == at(10)
+
+
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_the_librarys_run_beside_a_reservation_does_what_is_due_later_then_ends_waiting_for_the_launch(moving):
+    """The run the runner follows: it reserves ``Hold``, and on a clock that stands still
+    ends at once; on one that moves it sleeps, fires ``Ring`` at its instant, and ends."""
+    source = ManualTime(NINE)
+    net = beside()()
+    NetOperations.set_clock(net, Clock.simulated(NINE, rate=1 if moving else 0, source=source))
+    run = asyncio.ensure_future(Runner.run(RunContext(net)))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    if moving:
+        assert not run.done(), "the run sleeps for Ring"
+        source.move_on(timedelta(seconds=10))
+    summary = await asyncio.wait_for(run, 5)
+    assert not summary.quiesced and isinstance(summary.waiting, LaunchWaiting)
+    assert summary.waiting.words == "firing 1 of transition 'Hold' waits for a launch"
+    hold = summary.transition_counts["Hold"]
+    assert (hold.reserved, hold.launched) == (1, 0) and summary.counts.launched == (1 if moving else 0)
+    assert list(net.place("Rung").tokens) == ([1] if moving else [])
+
+
+async def test_the_librarys_run_beside_a_reservation_given_until_on_a_clock_that_stands_still_fires_what_is_due_by_then():
+    """As at rest with nothing reserved: it moves the clock to ``Ring``'s instant, fires
+    it, and ends at ``until``, waiting for the launch."""
+    net = beside()()
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+    summary = await Runner.run(RunContext(net), until=NINE + timedelta(seconds=20))
+    assert not summary.quiesced and isinstance(summary.waiting, LaunchWaiting)
+    assert summary.waiting.words == "firing 1 of transition 'Hold' waits for a launch"
+    assert summary.counts.launched == 1 and list(net.place("Rung").tokens) == [1]
+    assert NetOperations.now(net) == NINE + timedelta(seconds=20)
 
 
 async def test_a_24_7_net_that_waits_for_the_clock_that_stands_still_idles_with_next_due_and_an_advance_wakes_it():
     h = await loaded(timed(mode="24/7"), clock=STILL, net="timed")
     lines = await h.send("start")
     assert methods(lines) == ["result", "idle"] and not h.pending, "no timer"
-    assert notes(lines, "idle")[0] == {"idle_since": AT_NINE, "next_due": at(10), "marking_version": 0, "running": True}
+    assert notes(lines, "idle")[0] == {
+        "idle_since": AT_NINE, "next_due": at(10), "marking_stamp": 0, "running": True, "running_stamp": 1, "waiting": {
+            "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick", "switched_off": False,
+            "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
+        },
+    }
     lines = await h.send("advance")
     assert notes(lines, "launched")[0]["due_at"] == at(10), "the advance's turn launches it"
     idles = notes(lines, "idle")
-    assert idles and "next_due" not in idles[-1], "idle again, nothing more due"
+    assert idles and "next_due" not in idles[-1] and "waiting" not in idles[-1], "idle again, nothing more due"
 
 
 async def test_a_run_on_a_clock_that_moves_wakes_at_the_next_due_instant_with_one_timer_and_goes_on():

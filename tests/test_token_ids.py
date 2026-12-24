@@ -24,9 +24,10 @@ from petritype.core.net_components import (
     Place,
     TokenIds,
     TransitionFailedError,
+    TypeMismatchError,
 )
 from petritype.runtime import Extend, RunContext, Runner, SetTokens
-from firing_helpers import fire_and_land
+from firing_helpers import fire_and_land, refusals_told
 
 
 def increment(x: int) -> int:
@@ -254,9 +255,9 @@ def _non_consuming_arc_net():
 class TestNonConsumingArcs:
 
     def test_an_arc_that_leaves_its_tokens_changes_nothing(self):
-        """The body changed a copy: the tokens keep their values and their ids, and
-        the firing takes only the token of its taking arc: its launch lists the boxes
-        as read and its landing puts back nothing of theirs."""
+        """The transition function changed a copy: the tokens keep their values and
+        their ids, and the firing takes only the token of its taking arc: its launch
+        lists the boxes as read and its landing puts back nothing of theirs."""
         net = _non_consuming_arc_net()
         _fire(net)
         assert net.place_named("Shared").tokens == [Box([0]), Box([1])]
@@ -298,7 +299,7 @@ class TestCommands:
         _apply(net, Extend("In", ["not an int"]))
         assert net.place_named("In").token_ids == (1,)
         assert net.next_token_id == 2
-        assert net.drain_events() == []
+        assert [type(refusal) for refusal in refusals_told(net)] == [TypeMismatchError]
 
 
 class TestADirectEditIsRefused:

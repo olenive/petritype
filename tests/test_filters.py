@@ -11,8 +11,9 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, AsManyAs, ExecutionMode, Filter, Filters, Guard, Guards, InputArc, Key, NestedNets, Net, NetCheck,
-    NetOperations, Parameter, Place, Port, ReadOnlyError, RunContext, Runner, SubnetPlace, Transition, petri_net,
+    Arcs, AsManyAs, ExecutionMode, Filter, Filters, Guard, Guards, InputArc, Key, NestedNets, Net, NetOperations,
+    Parameter, Place, Port, ReadOnlyError, RunContext, Runner, SubnetPlace, Transition, TransitionStatuses,
+    petri_net,
 )
 from petritype.core.filters import FilterJson
 from petritype.core.priorities import Priority, Selector
@@ -49,7 +50,7 @@ def all_through(parcels: list[Parcel]) -> list[Parcel]:
 
 
 def dock(
-    *arcs: InputArc, body=through, parcels=(), params=None, keys=KEYS, guard: Optional[Guard] = None,
+    *arcs: InputArc, function=through, parcels=(), params=None, keys=KEYS, guard: Optional[Guard] = None,
     out_count: Optional[AsManyAs] = None,
 ) -> Net:
     """``Dock`` holding ``parcels``, and one transition ``Move`` with ``arcs`` and ``guard`` into ``Out``,
@@ -57,7 +58,7 @@ def dock(
     return NetOperations.build([
         Place("Dock", Parcel, list(parcels), keys=keys),
         Place("Out", Parcel),
-        Transition("Move", body, guard=guard, inputs=list(arcs), outputs=[Arcs.output("out", "Out", count=out_count)]),
+        Transition("Move", function, guard=guard, inputs=list(arcs), outputs=[Arcs.output("out", "Out", count=out_count)]),
     ], params=params if params is not None else {"limit": 20.0, "home": 1}, record_events=True)
 
 
@@ -199,11 +200,11 @@ class TestTheBuild:
         (Filters.all_of(Filters.present("courier"), Filters.not_equal("colour", 1)), "names key 'colour'"),
         (Filters.less_than("fragile", True), "filter 'less_than' asks for an order of key 'fragile' of 'Dock', but "
                                              "it is true or false, which has none"),
-        (Filters.equal("zone", "7"), "compares key 'zone' of 'Dock', a whole number, with '7', a string"),
-        (Filters.equal("zone", True), "with True, true or false"),
+        (Filters.equal("zone", "7"), "compares key 'zone' of 'Dock', a whole number, with \"7\", a string"),
+        (Filters.equal("zone", True), "with true, true or false"),
         (Filters.at_least("zone", 2.5), "with 2.5, a number with a fraction"),
-        (Filters.greater_than("weight", True), "key 'weight' of 'Dock', a number with a fraction, with True"),
-        (Filters.one_of("zone", [7, "9"]), "with '9', a string"),
+        (Filters.greater_than("weight", True), "key 'weight' of 'Dock', a number with a fraction, with true"),
+        (Filters.one_of("zone", [7, "9"]), "with \"9\", a string"),
         (Filters.equal("zone", Parameter("depth")), "names parameter 'depth', which the net does not have"),
         (Filters.equal("zone", Parameter("limit")), "with parameter 'limit', which is 20.0, a number with a fraction"),
         (Filters.equal("fragile", Parameter("home")), "with parameter 'home', which is 1, a whole number"),
@@ -218,7 +219,7 @@ class TestTheBuild:
         assert dock(Arcs.take("parcel", "Dock", filter=Filters.less_than("courier", "M"))) is not None
         assert dock(Arcs.take("parcel", "Dock", filter=Filters.function(even_zone)), keys=None) is not None
         assert dock(Arcs.take("parcels", "Dock", list_of="all", filter=Filters.over_all(heaviest_two)),
-                    body=all_through, keys=None, out_count=Arcs.as_many_as("parcels")) is not None
+                    function=all_through, keys=None, out_count=Arcs.as_many_as("parcels")) is not None
 
     def test_it_is_checked_on_a_port_by_its_pair(self):
         def level() -> Net:
@@ -243,7 +244,7 @@ class TestADesignersFilter:
         parcels = [parcel("a", zone=1), parcel("b", zone=2), parcel("c", zone=3), parcel("d", zone=4)]
         net = dock(Arcs.take("parcel", "Dock", filter=Filters.function(even_zone)), parcels=parcels)
         assert fire_all(net) == 2 and out(net) == ["b", "d"]
-        net = dock(Arcs.take("parcels", "Dock", list_of=2, filter=Filters.function(even_zone)), body=all_through,
+        net = dock(Arcs.take("parcels", "Dock", list_of=2, filter=Filters.function(even_zone)), function=all_through,
                    parcels=parcels, out_count=Arcs.as_many_as("parcels"))
         assert fire_all(net) == 1 and out(net) == ["b", "d"]
         def held(*parcels: Parcel) -> int:
@@ -292,9 +293,8 @@ class TestADesignersFilter:
 
 class TestAFilterOverAll:
 
-    def test_is_handed_the_tokens_oldest_first_and_the_body_its_choice_oldest_first(self):
-        """Its arc takes every token it returns, so it shares its place with no
-        other arc that takes: it is handed every token there."""
+    def test_is_handed_the_tokens_oldest_first_and_the_transition_function_its_choice_oldest_first(self):
+        """Its arc, alone on its place, is handed every token there."""
         handed: list[list[str]] = []
 
         def heaviest_two_lightest_first(parcels: list[Parcel]) -> list[Parcel]:
@@ -303,14 +303,14 @@ class TestAFilterOverAll:
 
         got: list[list[str]] = []
 
-        def body(rest: list[Parcel]) -> list[Parcel]:
+        def function(rest: list[Parcel]) -> list[Parcel]:
             got.append([parcel.id for parcel in rest])
             return rest
 
         parcels = [parcel("a", weight=1.0), parcel("b", weight=9.0), parcel("c", weight=5.0), parcel("d", weight=7.0)]
         net = dock(
             Arcs.take("rest", "Dock", list_of="all", at_least=1, filter=Filters.over_all(heaviest_two_lightest_first)),
-            body=body, parcels=parcels, out_count=Arcs.as_many_as("rest"),
+            function=function, parcels=parcels, out_count=Arcs.as_many_as("rest"),
         )
         asyncio.run(fire_and_land(net, times=1))
         assert handed[0] == ["a", "b", "c", "d"], "every token, oldest first"
@@ -322,14 +322,14 @@ class TestAFilterOverAll:
             return parcels[:1]
 
         net = dock(Arcs.take("parcels", "Dock", list_of="all", at_least=2, filter=Filters.over_all(first_only)),
-                   body=all_through, parcels=[parcel("a"), parcel("b"), parcel("c")],
+                   function=all_through, parcels=[parcel("a"), parcel("b"), parcel("c")],
                    out_count=Arcs.as_many_as("parcels"))
         assert fire_all(net) == 0, "it returns one, and the arc needs two"
         def first(parcels: list[Parcel]) -> Parcel:
             return parcels[0]
 
         net = dock(Arcs.read("parcels", "Dock", list_of="all", at_least=1, filter=Filters.over_all(first_only)),
-                   body=first, parcels=[parcel("a"), parcel("b")])
+                   function=first, parcels=[parcel("a"), parcel("b")])
         asyncio.run(fire_and_land(net, times=1))
         assert out(net) == ["a"] and [token.id for token in net.place("Dock").tokens] == ["a", "b"]
 
@@ -356,7 +356,7 @@ class TestAFilterOverAll:
     @pytest.mark.parametrize("mode", ["execute_net", "concurrent"])
     def test_a_return_it_cannot_have_meant_fails_whatever_asked(self, returns, error, said, mode):
         net = dock(Arcs.take("parcels", "Dock", list_of="all", filter=Filters.over_all(returns, name="sloppy")),
-                   body=all_through, parcels=[parcel("a"), parcel("b")], out_count=Arcs.as_many_as("parcels"))
+                   function=all_through, parcels=[parcel("a"), parcel("b")], out_count=Arcs.as_many_as("parcels"))
 
         async def go():
             if mode == "execute_net":
@@ -467,7 +467,7 @@ def stranger(parcels: list[Parcel]) -> list[Parcel]:
 def raising_net(which: str) -> Net:
     """A filter that raises, a filter over all that returns a stranger, or a guard that raises."""
     if which == "over_all":
-        return dock(Arcs.take("parcels", "Dock", list_of="all", filter=Filters.over_all(stranger)), body=all_through,
+        return dock(Arcs.take("parcels", "Dock", list_of="all", filter=Filters.over_all(stranger)), function=all_through,
                     parcels=[parcel("a")], out_count=Arcs.as_many_as("parcels"))
     return dock(Arcs.take("parcel", "Dock", filter=Filters.function(cracked_scale) if which == "filter" else None),
                 parcels=[parcel("a")], guard=Guards.function(broken_guard) if which == "guard" else None)
@@ -530,7 +530,7 @@ class TestOverTheWire:
             "code": "net_function_failed", "message": f"{act} met an error before any launch: {RAISED[which]}",
         }}], "nothing launched or told"
         after = (await self.ask(owner, "get_state"))[-1]["result"]
-        assert after["marking_version"] == before["marking_version"]
+        assert after["marking_stamp"] == before["marking_stamp"]
         assert after["marking"]["places"]["Dock"]["count"] == 1
         assert after["progress"]["counts"] == {"reserved": 0, "launched": 0, "landed": 0, "failed": 0}
 
@@ -554,7 +554,7 @@ class TestOverTheWire:
             "message": f"a press of 'move' met an error before any launch: {RAISED[which]}",
         }}]
         after = (await self.ask(owner, "get_state"))[-1]["result"]
-        assert after["marking_version"] == 0 and after["marking"]["places"]["Dock"]["count"] == 1
+        assert after["marking_stamp"] == 0 and after["marking"]["places"]["Dock"]["count"] == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("where", ["a token", "a subnet"])
@@ -566,7 +566,7 @@ class TestOverTheWire:
             "code": "net_function_failed", "message": f"a firing met an error before any launch: {RAISED['guard']}",
         }}]
         assert await self.ask(owner, "step") == [
-            {"id": "9", "result": {"firings": [], "marking_version": 0, "running": False}},
+            {"id": "9", "result": {"firings": [], "marking_stamp": 0, "running": False, "running_stamp": 0}},
         ]
         [stopped] = [line["params"] for line in await self.ask(owner, "start") if line.get("method") == "execution_stopped"]
         assert stopped["reason"] == "transition_failed"
@@ -634,6 +634,8 @@ class TestTheConformanceDepot:
         assert where == {
             "Dock": [], "Heavy": [], "Light": [], "Held": ["p8"], "Crane": ["p3", "p4", "p5", "p6"],
             "Van": ["p2", "p9"], "Truck": ["p7"], "Claimed": ["p1"],
+            "Shelf": [], "Pallets": [], "Picked": [], "North Bay": [], "South Bay": [], "Bookings": [],
+            "Trailer": [], "Returns": [],
         }
         older, heavier, newer = (DepotParcel(id=name, weight=weight, zone=1) for name, weight in
                                  (("a", 35.0), ("b", 45.0), ("c", 35.0)))
@@ -646,11 +648,8 @@ class TestTheConformanceDepot:
         NestedNets.put(net, "Dock", [DepotParcel(id="p7", weight=8.0, zone=3, courier="Di")])
         asyncio.run(fire_and_land(net, times=1))
         NestedNets.put(net, "Dock", [DepotParcel(id="rush", weight=25.0, zone=9)])
-        places, incoming, read = NetOperations.maps(net)
-
         def enabled() -> list[str]:
-            return [transition.name for transition in net.transitions
-                    if NetCheck.transition_is_enabled(transition, net, incoming, places, read)]
+            return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
         assert enabled() == ["weigh_heavy"], "the rush parcel at the dock holds load_truck back"
         asyncio.run(fire_and_land(net, times=1))
@@ -667,10 +666,10 @@ class TestOneNameOneFunction:
                                              "a function of input arc 'a' of transition 'Move' is, but is another "
                                              "function"):
             dock(Arcs.take("a", "Dock", filter=in_zone(1)), Arcs.take("b", "Dock", filter=in_zone(2)),
-                 body=lambda a, b: a)
+                 function=lambda a, b: a)
         shared = Filters.function(even_zone)
         assert dock(Arcs.take("a", "Dock", filter=shared), Arcs.take("b", "Dock", filter=Filters.function(even_zone)),
-                    body=lambda a, b: a) is not None, "one function under its name, given twice"
+                    function=lambda a, b: a) is not None, "one function under its name, given twice"
 
     def test_one_of_takes_its_values_in_an_order(self):
         with pytest.raises(TypeError, match="in the order to show them, not set"):

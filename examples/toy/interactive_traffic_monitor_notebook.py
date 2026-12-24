@@ -31,7 +31,7 @@ def _():
         build_interactive_monitor,
     )
 
-    from petritype import Extend, NetOperations, RunContext, Runner
+    from petritype import Extend, NetOperations, RunContext, Runner, TransitionStatuses
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 
@@ -45,6 +45,7 @@ def _():
         SAMPLE_EVERY,
         START,
         SimpleGraphvizVisualization,
+        TransitionStatuses,
         UserRequest,
         asyncio,
         build_interactive_monitor,
@@ -182,7 +183,7 @@ def _(Extend, NetOperations, Runner, UserRequest, inject, level, session, set_ti
 
 
 @app.cell
-def _(ANOMALY_THRESHOLD, NetOperations, get_tick, mo, session):
+def _(ANOMALY_THRESHOLD, NetOperations, TransitionStatuses, get_tick, mo, session):
     get_tick()  # re-render whenever an action bumps the tick
     net = session["ctx"].net
     _caption, _png, _width = session["history"][-1]
@@ -190,7 +191,7 @@ def _(ANOMALY_THRESHOLD, NetOperations, get_tick, mo, session):
     requests = net.place("Requests").tokens
     readings = net.place("Readings").tokens
     log = net.place("Log").tokens
-    due = NetOperations.due(net, "AutoSample")
+    due = TransitionStatuses.of(net, "AutoSample").due
 
     def _row(c):
         flag = "🚨" if c.verdict == "ANOMALY" else ""

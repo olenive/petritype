@@ -231,7 +231,7 @@ class TestTheShopSurveys:
         ]
         assert the_shop(net)["Priced"] == [(1, (), 2800 + SHIPPING)]
 
-    def test_the_body_gets_a_list_oldest_first_possibly_empty(self):
+    def test_the_transition_function_gets_a_list_oldest_first_possibly_empty(self):
         seen = []
 
         def record(order: Order, promotions: list[Promotion]) -> Results:
@@ -409,7 +409,7 @@ class TestTheTrafficLightsResetArc:
         assert light_example.step(net) == 1 and net.last_landed == "Change"
         assert ids(net, "Light") != (light,), "Change takes it and puts back a fresh one"
 
-    def test_the_body_gets_every_car_oldest_first_and_the_colour(self):
+    def test_the_transition_function_gets_every_car_oldest_first_and_the_colour(self):
         seen = []
 
         def record(cars: list[str], light: Colour) -> list[PassOn[str]]:
@@ -504,7 +504,7 @@ class TestTheTrafficLightsResetArc:
                 *(LaunchedToken("cars", "Waiting", car, "take") for car in before["Waiting"]),
                 LaunchedToken("light", "Light", light, "read"),
             )),
-            Failed(2, "Go", "body", "RuntimeError: the road is closed", tuple(
+            Failed(2, "Go", "transition_function", "RuntimeError: the road is closed", tuple(
                 ArcToken("cars", "Waiting", car) for car in before["Waiting"]
             )),
         ], "the cars are put back oldest first; the light, only read, never left"
@@ -524,13 +524,13 @@ class TestBuildChecks:
 
     @pytest.mark.parametrize("arc", [Arcs.take, Arcs.read], ids=["reset", "survey"])
     def test_a_plain_argument_is_refused(self, arc):
-        def body(light: str, cars: str) -> None:
+        def function(light: str, cars: str) -> None:
             return None
 
         with pytest.raises(TypeError, match=r"input arc 'cars' .*'cars' must be annotated list\[str\]"):
             NetOperations.build([
                 Place("Light", str), Place("Waiting", str),
-                Transition("Go", body, inputs=[Arcs.take("light", "Light"), arc("cars", "Waiting", list_of="all")]),
+                Transition("Go", function, inputs=[Arcs.take("light", "Light"), arc("cars", "Waiting", list_of="all")]),
             ])
 
     def test_an_unannotated_argument_is_refused(self):
@@ -544,24 +544,24 @@ class TestBuildChecks:
             ])
 
     def test_a_list_of_another_type_is_refused(self):
-        def body(light: str, cars: list[int]) -> None:
+        def function(light: str, cars: list[int]) -> None:
             return None
 
         with pytest.raises(TypeError):
             NetOperations.build([
                 Place("Light", str), Place("Waiting", str),
-                Transition("Go", body, inputs=[Arcs.take("light", "Light"), Arcs.take("cars", "Waiting", list_of="all")]),
+                Transition("Go", function, inputs=[Arcs.take("light", "Light"), Arcs.take("cars", "Waiting", list_of="all")]),
             ])
 
     def test_a_reset_arc_on_a_place_of_lists_hands_over_a_list_of_lists(self):
-        def body(baskets: list[list[str]]) -> int:
+        def function(baskets: list[list[str]]) -> int:
             return len(baskets)
 
         net = NetOperations.build([
             Place("Baskets", list[str], [["a"], ["b", "c"]]),
             Place("Counted", int),
             Transition(
-                "Count", body,
+                "Count", function,
                 inputs=[Arcs.take("baskets", "Baskets", list_of="all")],
                 outputs=[Arcs.output("counted", "Counted")],
             ),
@@ -818,7 +818,8 @@ class TestTheTrafficLightsControls:
         assert [line.get("method") for line in changed] == ["launched", "enabled", None, "landed", "enabled"], \
             "the launch takes the light, so nothing is enabled while Change is in flight"
         assert changed[2] == {"id": "2", "result": {
-            "status": "pressed", "firings": [{"firing": 1, "transition": "Change"}], "marking_version": 1,
+            "status": "pressed", "firings": [{"firing": 1, "transition": "Change"}], "marking_stamp": 1,
+            "running": False, "running_stamp": 0,
         }}, "answered at the launch"
         assert changed[3]["params"]["produced"] == [
             {"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"},

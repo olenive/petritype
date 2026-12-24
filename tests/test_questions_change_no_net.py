@@ -1,15 +1,15 @@
 """A question changes no net.
 
-The library calls a transition's guard and priority, a place's key functions and a
-transition selector to decide what fires. While one of them runs, the library's own
+The library calls a transition's guard, priority and binding function, a place's key
+functions and a transition selector to decide what fires. While one of them runs, the library's own
 functions refuse every change to every net with ``ReadOnlyError``: a put, a take,
 setting a parameter, loading a marking. Whatever asked fails, also when the function
 caught the error: a sequential step, a concurrent run, a put, or, for a key function
 asked as a firing lands its token, the firing. Reading is not restricted, and once
-the function has returned the program and the bodies write as before. An output
-distribution function, which runs with the body, is refused a change the same, its
-firing failing as for a body that raised
-(``test_an_output_distribution_function_runs_with_its_body``).
+the function has returned the program and the transition functions write as before. A
+placement function, which runs with the transition function, is refused a change the same,
+its firing failing as for a transition function that raised
+(``test_a_placement_function_runs_with_its_transition_function``).
 
 A guard is handed the tokens of its transition's arcs and the net's parameters,
 never the net. Here ``Move``'s guard is handed the unit it moves, a net, and a guard
@@ -25,6 +25,9 @@ import pytest
 
 from petritype import (
     Arcs,
+    BindingFunction,
+    BindingFunctions,
+    Candidates,
     ControlSpec,
     Net,
     NetOperations,
@@ -34,6 +37,7 @@ from petritype import (
     Guards,
     Transition,
     Place,
+    Placement,
     NestedNets,
     NetJson,
     PetritypeError,
@@ -41,7 +45,6 @@ from petritype import (
     Priority,
     Query,
     ReadOnlyError,
-    Results,
     RunContext,
     Runner,
     Selector,
@@ -73,9 +76,10 @@ def field(
     guard: Optional[Guard] = None,
     priority: Union[float, Priority] = 0,
     selector: Optional[Selector] = None,
-    distribution: Optional[Callable] = None,
-    body: Callable = same,
+    placement: Optional[Callable] = None,
+    function: Callable = same,
     exposed: bool = False,
+    binding: Optional[BindingFunction] = None,
 ) -> Net:
     """A net with one unit in ``Field`` and a transition ``Move`` that carries it
     to ``Done``, with the questions given."""
@@ -83,7 +87,7 @@ def field(
         Place("Field", Net, [unit(exposed)], nested=True, port=True),
         Place("Done", Net, nested=True),
         Transition(
-            "Move", body, guard=guard, priority=priority, output_distribution_function=distribution,
+            "Move", function, guard=guard, priority=priority, placement_function=placement, binding_function=binding,
             inputs=[Arcs.take("x", "Field", reaches=("Orders In",))],
             outputs=[Arcs.output("done", "Done")],
         ),
@@ -149,7 +153,8 @@ class TestAGuardChangesNoNet:
         with pytest.raises(ReadOnlyError) as raised:
             await step(net)
         assert raised.value.asked == "the guard of transition 'Move'"
-        assert "guard of transition 'Move'" in str(raised.value) and "transition's body" in str(raised.value)
+        assert "guard of transition 'Move'" in str(raised.value) \
+            and "Make the change in a transition function" in str(raised.value)
         assert isinstance(raised.value, PetritypeError) and isinstance(raised.value, RuntimeError)
         assert unchanged(net)
 
@@ -237,7 +242,7 @@ class TestAGuardChangesNoNet:
         assert len(net.place("Done").tokens) == 1
 
     @pytest.mark.asyncio
-    async def test_once_the_guard_has_returned_the_program_and_the_body_write_as_before(self):
+    async def test_once_the_guard_has_returned_the_program_and_the_transition_function_write_as_before(self):
         def puts(x: Net) -> bool:
             try:
                 NestedNets.put(x, "Orders In", ["from the guard"])
@@ -248,8 +253,8 @@ class TestAGuardChangesNoNet:
         def passes(x: Net) -> bool:
             return True
 
-        def body(x: Net) -> Net:
-            NestedNets.put(x, "Orders In", ["from the body"])
+        def function(x: Net) -> Net:
+            NestedNets.put(x, "Orders In", ["from the transition function"])
             return x
 
         # Declared exposed, so that the program reaches the unit's port: an encapsulated field
@@ -260,9 +265,9 @@ class TestAGuardChangesNoNet:
         NestedNets.put(the_unit(refused), "Orders In", ["from the program"])
         assert orders(refused) == ["standing order", "from the program"]
 
-        net = field(guard=Guards.function(passes), body=body)
+        net = field(guard=Guards.function(passes), function=function)
         await step(net)
-        assert orders(net) == ["standing order", "from the body"]
+        assert orders(net) == ["standing order", "from the transition function"]
 
 
 class TestTheOtherQuestionsChangeNoNet:
@@ -277,6 +282,19 @@ class TestTheOtherQuestionsChangeNoNet:
         with pytest.raises(ReadOnlyError) as raised:
             await run(net)
         assert raised.value.asked == "the priority of transition 'Move'"
+        assert unchanged(net)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("run", [step, run_concurrently])
+    async def test_a_binding_function(self, run):
+        def binding(x: Candidates[Net]) -> Optional[dict[str, list[Net]]]:
+            NestedNets.put(x[0], "Orders In", ["new"])
+            return {"x": list(x)}
+
+        net = field(binding=BindingFunctions.function(binding))
+        with pytest.raises(ReadOnlyError) as raised:
+            await run(net)
+        assert raised.value.asked == "the binding function of transition 'Move'"
         assert unchanged(net)
 
     @pytest.mark.asyncio
@@ -307,20 +325,20 @@ class TestTheOtherQuestionsChangeNoNet:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("catches", [False, True])
-    async def test_an_output_distribution_function_fails_its_firing(self, catches):
-        def distribution(result):
+    async def test_a_placement_function_fails_its_firing(self, catches):
+        def placement(result):
             try:
                 NestedNets.put(result, "Orders In", ["new"])
             except ReadOnlyError:
                 if not catches:
                     raise
-            return Results(done=result)
+            return Placement([("done", result)])
 
-        net = field(distribution=distribution)
+        net = field(placement=placement)
         with pytest.raises(TransitionFailedError) as raised:
             await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)
-        assert raised.value.__cause__.asked == "the output distribution function of transition 'Move'"
+        assert raised.value.__cause__.asked == "the placement function of transition 'Move'"
         assert net.place("Done").tokens == []
 
     @staticmethod
@@ -407,18 +425,18 @@ class TestTheOtherQuestionsChangeNoNet:
         assert raised.value.asked == "a key function of place 'Shelf'"
 
     @pytest.mark.asyncio
-    async def test_a_body_that_catches_what_a_key_function_it_asked_was_refused_fails_its_firing(self):
+    async def test_a_transition_function_that_catches_what_a_key_function_it_asked_was_refused_fails_its_firing(self):
         target = unit()
         shelf = self.shelf(target)
 
-        def body(x: Net) -> Net:
+        def function(x: Net) -> Net:
             try:
                 Keys.of(shelf.place("Shelf"), "apple")
             except ReadOnlyError:
                 pass
             return x
 
-        net = field(body=body)
+        net = field(function=function)
         with pytest.raises(TransitionFailedError) as raised:
             await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)

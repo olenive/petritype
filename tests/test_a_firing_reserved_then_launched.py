@@ -10,7 +10,7 @@ reservation is a state of rest: it is not in flight, holds no lower priority bac
 is no firing a wait waits on, and a net with only reservations is at rest. The counts
 are four: reserved, launched, landed, failed.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
@@ -18,6 +18,7 @@ import copy
 import datetime
 import math
 import pickle
+import re
 import threading
 from copy import deepcopy
 
@@ -25,14 +26,14 @@ import pytest
 
 from petritype import (
     Arcs, CarrierBusyError, Clock, ControlSpec, Counts, ExecutionMode, FiringCounts, FiringReserved, Guards, Launch,
-    Net, NetOperations, ManualTime, NotReservedError, PassOn, Place, Priorities, RunContext, Runner, SubnetPlace,
-    TooManyFiringsError, Transition,
+    LaunchWaiting, Net, NetOperations, ManualTime, NotReservedError, PassOn, Place, Priorities, RunContext, Runner,
+    SubnetPlace, TooManyFiringsError, Transition, TransitionStatuses,
 )
 from petritype.core.events import Failed, Landed, Launched, LaunchedToken, Nested, Reserved
 
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=datetime.timezone.utc)
 from petritype.core.net_components import (
-    EnablingDegrees, FunctionStillRunningError, HeldByBodyError, NestedNets, NetHeldError, NetParams,
+    EnablingDegrees, FunctionStillRunningError, HeldByFiringError, NestedNets, NetHeldError, NetParams,
     NotEnabledError, UnknownTransitionError, WaitingForThreadError,
 )
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
@@ -40,13 +41,13 @@ from petritype.runtime import Fire
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, order: str) -> str:
+    def function(self, order: str) -> str:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return order
@@ -67,7 +68,7 @@ def move(crate: Net) -> PassOn:
 
 
 def seen(order: str, firing, rate: float) -> str:
-    """What the body was handed: its token, its launch value and the parameter."""
+    """What the transition function was handed: its token, its launch value and the parameter."""
     return f"{order}:{firing.launch_value!r}:{rate}"
 
 
@@ -127,13 +128,13 @@ def test_a_transition_that_does_not_wait_is_reserved_and_launched_at_one_moment_
 def test_a_firing_chosen_is_reserved_its_tokens_taken_and_nothing_of_the_launch_happens():
     called: list[str] = []
 
-    def body(order: str) -> str:
+    def function(order: str) -> str:
         called.append(order)
         return order
 
     net = NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str),
-        Transition("Approve", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
+        Transition("Approve", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
                    waits_for_launch=True),
     ], record_events=True, clock=Clock.real(ManualTime(NINE)))
 
@@ -252,7 +253,7 @@ def test_a_reservation_takes_no_thread_and_is_not_refused_for_want_of_one():
     gate = Gate()
     net = NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str), Place("Orders", str, ["a"]), Place("Approved", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
         Transition("Approve", lambda order: order, inputs=[Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("out", "Approved")], waits_for_launch=True),
     ])
@@ -317,9 +318,9 @@ def test_a_reserved_firing_holds_what_it_reads_and_the_net_its_token_carries():
         assert [(holder.firing, holder.transition) for holder in NetOperations.net_held_by(cargo)] == [
             (handle.id, "Load"),
         ]
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.fire(cargo)
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(cargo, "Hold", [2])
         assert cargo.place("Hold").tokens == [1], "nothing is put into a held net"
 
@@ -330,7 +331,7 @@ def test_holders_are_listed_by_when_they_took_their_tokens_a_reservation_among_t
     gate = Gate()
     net = NetOperations.build([
         Place("Rates", str, ["r"]), Place("Seen", str), Place("Approved", str),
-        Transition("Peek", gate.body, inputs=[Arcs.read("order", "Rates")], outputs=[Arcs.output("out", "Seen")]),
+        Transition("Peek", gate.function, inputs=[Arcs.read("order", "Rates")], outputs=[Arcs.output("out", "Seen")]),
         Transition("Approve", lambda order: order, inputs=[Arcs.read("order", "Rates")],
                    outputs=[Arcs.output("out", "Approved")], waits_for_launch=True),
     ])
@@ -360,7 +361,7 @@ def test_a_holder_says_whether_it_is_reserved_at_a_token_and_at_a_net_until_its_
     net = NetOperations.build([
         Place("Rates", str, ["r"]), Place("Seen", str),
         Place("Crates", Net, [cargo], nested=True), Place("Out", Net, nested=True),
-        Transition("Peek", gate.body, inputs=[Arcs.read("order", "Rates")], outputs=[Arcs.output("out", "Seen")]),
+        Transition("Peek", gate.function, inputs=[Arcs.read("order", "Rates")], outputs=[Arcs.output("out", "Seen")]),
         Transition("Load", load, inputs=[Arcs.read("rate", "Rates"), Arcs.take("crate", "Crates")],
                    outputs=[Arcs.output("out", "Out")], waits_for_launch=True),
     ], exposed=True)
@@ -396,7 +397,7 @@ def test_a_reservation_counts_against_the_auto_concurrency():
         assert EnablingDegrees.room(net, net.transition_named("Approve")) == 0
         with pytest.raises(NotEnabledError, match="auto-concurrency, 1, is reached"):
             await NetOperations.fire(net, "Approve")
-        assert EnablingDegrees.of(net, net.transition_named("Approve")).enabling_degree == 0
+        assert TransitionStatuses.of(net, "Approve").enabling.enabling_degree == 0
 
     asyncio.run(go())
 
@@ -405,16 +406,16 @@ def test_a_reservation_holds_no_lower_priority_back_until_its_launch():
     gate = Gate()
     net = NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str), Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Approve", gate.body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
+        Transition("Approve", gate.function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
                    priority=5, waits_for_launch=True),
         Transition("Work", lambda order: order, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
 
     async def go():
         await NetOperations.fire(net, "Approve")
-        assert NetOperations.outranked_by(net, "Work") is None, "a reservation outranks nothing"
+        assert TransitionStatuses.of(net, "Work").outranked_by is None, "a reservation outranks nothing"
         await NetOperations.launch(net, "Approve")
-        outranker = NetOperations.outranked_by(net, "Work")
+        outranker = TransitionStatuses.of(net, "Work").outranked_by
         assert outranker is not None and outranker.transition == "Approve" and outranker.firing == 1
         gate.open.set()
         while NetOperations.firings_in_flight(net):
@@ -449,7 +450,9 @@ def test_a_finite_run_with_only_reservations_left_returns_waiting_for_a_launch()
             net = approvals()
             summary = await Runner.run(RunContext(net, mode=mode, threads=2))
             assert summary.quiesced is False
-            assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch", mode
+            assert summary.waiting is not None and summary.waiting.words == (
+                "firing 1 of transition 'Approve' waits for a launch"
+            ), mode
             assert net.place("Shipped").tokens == [1], "what does not wait ran"
 
     asyncio.run(go())
@@ -466,7 +469,7 @@ def test_a_reservation_is_no_launch_the_fuse_counts(mode):
     async def go():
         ctx = RunContext(net, mode=mode, error_after_n_firings=0, threads=2)
         summary = await Runner.run(ctx)
-        assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch"
+        assert summary.waiting is not None and summary.waiting.words == "firing 1 of transition 'Approve' waits for a launch"
         assert (ctx.n_launched, summary.counts.reserved, summary.counts.launched) == (0, 1, 0)
 
     asyncio.run(go())
@@ -504,7 +507,7 @@ def test_a_limit_on_a_run_counts_a_launch_and_not_a_reservation(mode):
 
 def inline_desk() -> Net:
     """``Approve`` waits for its launch; ``Ship`` beside it, with two crates, does not.
-    Both bodies run inline."""
+    Both transition functions run inline."""
     return NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str), Place("Crates", int, [1, 2]), Place("Shipped", int),
         Transition("Approve", lambda order: order, inputs=[Arcs.take("order", "Orders")],
@@ -569,11 +572,14 @@ def test_the_fuse_passes_over_a_transition_that_waits_for_its_launch_in_every_ne
         inner = waiting_desk()
         ctx = RunContext(carried(inner, depth), mode=mode, error_after_n_firings=0, threads=2)
         summary = await Runner.run(ctx)
-        assert summary.waiting == "a firing of transition 'Approve' in a net inside waits for a launch"
+        found = summary.waiting
+        assert isinstance(found, LaunchWaiting) and (found.firing, found.transition) == (1, "Approve")
+        assert len(found.path) == depth and found.words.startswith("firing 1 of transition 'Approve' waits for a launch (in ")
         assert (ctx.n_launched, summary.counts.reserved, summary.counts.launched) == (0, 1, 0)
 
         inner = waiting_desk(crates=(1,))
-        with pytest.raises(TooManyFiringsError, match="'an inner net' attempted to fire"):
+        inside = " (in the net of token 1 of place 'Inside')" * depth
+        with pytest.raises(TooManyFiringsError, match=re.escape(f"transition 'Ship'{inside} was about to launch")):
             await Runner.run(RunContext(carried(inner, depth), mode=mode, error_after_n_firings=0, threads=2))
         assert inner.place("Crates").tokens == [1], "a transition that launches still meets the fuse"
 
@@ -591,11 +597,11 @@ def test_a_fire_given_as_input_reserves_past_a_spent_fuse_and_launches_not(mode)
     async def go():
         net = waiting_desk()
         ctx, summary = await run(net, Fire("Approve"))
-        assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch"
+        assert summary.waiting is not None and summary.waiting.words == "firing 1 of transition 'Approve' waits for a launch"
         assert (ctx.n_launched, summary.counts.reserved) == (0, 1)
 
         net = waiting_desk(crates=(1,))
-        with pytest.raises(TooManyFiringsError, match="'Ship' attempted to fire"):
+        with pytest.raises(TooManyFiringsError, match="transition 'Ship' was about to launch"):
             await run(net, Fire("Ship"))
         assert net.place("Crates").tokens == [1]
 
@@ -665,7 +671,7 @@ def test_a_launch_in_a_net_a_firing_holds_is_refused_as_a_fire_there_is():
     async def go():
         await NetOperations.fire(inner, "Approve")
         await NetOperations.fire(outer, "Move")
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.launch(inner, "Approve")
         assert NetOperations.firings_reserved(inner), "the reservation stands"
         gate.open.set()
@@ -682,7 +688,7 @@ def test_the_summary_counts_the_reserved_and_its_longest_is_among_the_launched()
         Place("Orders", str, ["a"]), Place("Approved", str), Place("Jobs", str, ["j"]), Place("Done", str),
         Transition("Approve", lambda order: order, inputs=[Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("out", "Approved")], waits_for_launch=True),
-        Transition("Work", gate.body, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
 
     async def go():
@@ -702,13 +708,13 @@ def test_the_summary_counts_the_reserved_and_its_longest_is_among_the_launched()
 def test_a_reservation_has_no_real_time_limit_and_its_limit_runs_from_its_launch():
     seen_left: list[float] = []
 
-    def body(order: str, firing) -> str:
+    def function(order: str, firing) -> str:
         seen_left.append(firing.real_time_left)
         return order
 
     net = NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str),
-        Transition("Approve", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
+        Transition("Approve", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
                    waits_for_launch=True, real_time_limit=1000.0, inline=True),
     ])
 
@@ -725,7 +731,7 @@ def test_a_copy_treats_a_reservation_and_a_firing_in_flight_as_never_made():
     gate = Gate()
 
     def work(order: str) -> str:  # a function, which a copy shares, where a bound method's gate would be copied
-        return gate.body(order)
+        return gate.function(order)
 
     net = NetOperations.build([
         Place("Orders", str, ["a", "b", "c"]), Place("Approved", str), Place("Jobs", str, ["j", "k"]), Place("Done", str),
@@ -753,7 +759,7 @@ def test_a_copy_treats_a_reservation_and_a_firing_in_flight_as_never_made():
             assert FiringCounts.of_net(copied) == Counts(), "the copy's counts do not count them"
             assert [EnablingDegrees.room(copied, each) for each in copied.transitions] == [1, 1], "the room is right"
             NetOperations.switch_off(copied, "Work")
-            assert NetOperations.outranked_by(copied, "Approve") is None, "no firing in flight outranks it"
+            assert TransitionStatuses.of(copied, "Approve").outranked_by is None, "no firing in flight outranks it"
         assert net.place("Orders").tokens == ["b", "c"] and net.in_flight == {"Work"}, "the original is as it was"
         assert FiringCounts.of_net(net) == Counts(reserved=2, launched=1, landed=0, failed=0)
         assert work is not None and work.outcome is None
@@ -814,7 +820,7 @@ def test_a_launch_hands_back_the_handle_fire_did_and_tells_launched_without_toke
 
 
 @pytest.mark.parametrize("value", [None, True, False, 0, 3, -2.5, "", "text"])
-def test_a_launch_hands_its_value_to_the_body_as_launch_value(value):
+def test_a_launch_hands_its_value_to_the_transition_function_as_launch_value(value):
     net = approvals()
 
     async def go():
@@ -831,7 +837,7 @@ def test_a_launch_value_of_another_kind_is_refused_before_anything_happens(value
 
     async def go():
         await NetOperations.fire(net, "Approve")
-        with pytest.raises(ValueError, match="a launch hands its firing None, True or False, a finite number or a text"):
+        with pytest.raises(ValueError, match="a launch hands its firing nothing, true or false, a finite number or a text"):
             await NetOperations.launch(net, "Approve", value=value)
         assert NetOperations.firings_reserved(net) and not NetOperations.firings_in_flight(net)
 
@@ -851,13 +857,13 @@ def test_a_launch_names_a_transition_or_a_firing_and_not_both():
 
 
 def test_a_firing_launched_at_once_has_no_launch_value():
-    def body(crate: int, firing) -> int:
+    def function(crate: int, firing) -> int:
         assert firing.launch_value is None
         return crate
 
     net = NetOperations.build([
         Place("Crates", int, [1]), Place("Shipped", int),
-        Transition("Ship", body, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Shipped")]),
+        Transition("Ship", function, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Shipped")]),
     ])
     asyncio.run(NetOperations.fire(net, "Ship", wait=True))
     assert net.place("Shipped").tokens == [1]
@@ -897,7 +903,7 @@ def test_a_launch_is_refused_while_an_abandoned_function_runs_in_the_tree():
     gate = Gate()
     worker = NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     net = NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str),
@@ -925,7 +931,7 @@ def test_a_launch_in_a_net_held_still_is_refused_as_a_fire_there_is():
         Place("Orders", str, ["a"]), Place("Approved", str), Place("Jobs", str, ["j"]), Place("Done", str),
         Transition("Approve", lambda order: order, inputs=[Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("out", "Approved")], waits_for_launch=True),
-        Transition("Work", gate.body, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     outer = NetOperations.build([
         Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
@@ -1094,7 +1100,7 @@ def test_a_token_held_is_marked_in_its_place_whoever_holds_it():
     gate = Gate()
 
     def work(job: str, rate: list[str]) -> str:
-        return gate.body(job)
+        return gate.function(job)
 
     net = NetOperations.build([
         Place("Orders", str, ["a"]), Place("Approved", str), Place("Jobs", str, ["j"]), Place("Done", str),

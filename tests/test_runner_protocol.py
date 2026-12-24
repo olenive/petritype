@@ -1,12 +1,14 @@
 """``petritype.runner``'s wire shapes, registry and translation, without an owner."""
 
 import types
-from typing import Annotated, Optional
+from typing import Annotated, Optional, get_args
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from petritype import petri_net
+from petritype.core import events as core_events
+from petritype.core.firings import FailureKind
 from petritype.core.serialisation import JsonForm
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
@@ -47,13 +49,25 @@ def test_a_param_default_of_none_is_json_null_and_no_default_is_absent():
     assert without.wire() == {"name": "p", "type_name": "int", "required": True}
 
 
-def test_notification_lines_carry_the_stamp_last():
-    line = wire.Switched(transition="T", switched_on=False, marking_version=4, running=True).line()
+def test_notification_lines_carry_running_and_the_stamps_last():
+    line = wire.Switched(transition="T", switched_on=False, marking_stamp=4, running=True, running_stamp=1).line()
     assert line == {"method": "switched", "params": {
-        "transition": "T", "switched_on": False, "marking_version": 4, "running": True,
+        "transition": "T", "switched_on": False, "marking_stamp": 4, "running": True, "running_stamp": 1,
     }}
-    assert list(line["params"])[-2:] == ["marking_version", "running"]
-    assert wire.Switched.moves_version and not wire.Enabled.moves_version
+    assert list(line["params"])[-3:] == ["marking_stamp", "running", "running_stamp"]
+    assert wire.Switched.moves_stamp and not wire.Enabled.moves_stamp
+
+
+def test_a_notification_carries_its_nets_marking_stamp_and_one_that_says_marking_version_is_refused():
+    """A net's count of its changes is its ``marking_stamp`` (§4), and a reader of
+    version 4 refuses a line that gives it the name version 3 did."""
+    line = wire.Switched(transition="T", switched_on=False, marking_stamp=4, running=True, running_stamp=1).line()
+    assert list(line["params"]) == ["transition", "switched_on", "marking_stamp", "running", "running_stamp"]
+    assert wire.Switched.model_validate(line["params"]).line() == line
+    of_version_3 = {**line["params"], "marking_version": 4}
+    del of_version_3["marking_stamp"]
+    with pytest.raises(ValidationError, match="Switched lacks 'marking_stamp', which version 4"):
+        wire.Switched.model_validate(of_version_3)
 
 
 def test_envelopes():
@@ -61,6 +75,32 @@ def test_envelopes():
     assert Lines.error("7", ErrorCode.UNKNOWN_PLACE, "no") == {
         "id": "7", "error": {"message": "no", "code": "unknown_place"},
     }
+    assert Lines.error("7", ErrorCode.KEY_FAILED, "no", {"key": "k"}) == {
+        "id": "7", "error": {"message": "no", "code": "key_failed", "data": {"key": "k"}},
+    }
+
+
+def test_a_key_that_failed_is_told_with_the_data_of_its_answer_in_the_order_written():
+    """``key_failed`` (§7.2, §13.1) and a stop for a key carry the ``data`` the error
+    ``key_failed`` carries, their members in the order the protocol writes them; the
+    notification moves no stamp, and a reader reads both back."""
+    data = {"key": "crates", "place": "Bays", "token": "1", "path": [{"place": "Yards", "token": "1"}],
+            "nested_id": "4"}
+    told = wire.KeyFailed(data=data, error_type="KeyFailedError", message="no", marking_stamp=3, running=False, running_stamp=0).line()
+    assert told == {"method": "key_failed", "params": {
+        "data": data, "error_type": "KeyFailedError", "message": "no", "marking_stamp": 3, "running": False, "running_stamp": 0,
+    }}
+    assert list(told["params"]) == ["data", "error_type", "message", "marking_stamp", "running", "running_stamp"]
+    assert not wire.KeyFailed.moves_stamp
+    assert wire.KeyFailed.model_validate(told["params"]).line() == told
+    stopped = wire.ExecutionStopped(
+        reason="key_failed", error_type="KeyFailedError", message="no", data=data, marking_stamp=3, running=False, running_stamp=0,
+    ).line()
+    assert list(stopped["params"]) == ["reason", "error_type", "message", "data", "marking_stamp", "running", "running_stamp"]
+    assert wire.ExecutionStopped.model_validate(stopped["params"]).line() == stopped
+    with pytest.raises(ValueError, match="'data'"):
+        wire.KeyFailed.model_validate({"error_type": "KeyFailedError", "message": "no", "marking_stamp": 3,
+                                       "running": False, "running_stamp": 0})
 
 
 def test_the_error_codes_are_the_closed_set():
@@ -68,9 +108,38 @@ def test_the_error_codes_are_the_closed_set():
         "unknown_method", "invalid_params", "not_loaded", "unknown_net", "load_failed",
         "unknown_place", "unknown_transition", "unknown_token", "unknown_control", "not_serializable",
         "invalid_token", "encapsulated_net", "held_by_firing", "place_full", "below_minimum", "function_still_running", "net_held", "not_enabled", "outranked",
-        "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "not_reserved",
-        "clock_not_simulated", "due_first", "not_due", "net_function_failed", "unsupported", "internal",
+        "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "no_spawner",
+        "wait_would_block", "not_reserved",
+        "clock_not_simulated", "due_first", "not_due", "net_function_failed", "key_failed", "unsupported",
+        "internal", "overtaken",
     }
+
+
+FAILURE_KINDS = (
+    "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+    "timed_out", "deadline_passed", "cancelled",
+)
+
+
+@pytest.mark.parametrize("copied", ["token_copy", "parameter_copy"])
+def test_the_failure_kinds_are_the_closed_set_the_two_libraries_tell(copied: str):
+    """A ``failed`` and a firing's end in an answer read the kinds a firing of either
+    library fails with (§7.1), ``token_copy`` and ``parameter_copy`` among them, the
+    second told by a Rust net alone, and no other; the library's own kinds are the same."""
+    for kinds in (
+        get_args(FailureKind), get_args(core_events.Failed.__annotations__["kind"]),
+        get_args(wire.Failed.model_fields["kind"].annotation),
+        get_args(get_args(wire.FiringEntry.model_fields["kind"].annotation)[0]),
+    ):
+        assert kinds == FAILURE_KINDS
+    failed = {"firing": 1, "transition": "Charge", "error": "RuntimeError: no copy", "put_back": [],
+              "marking_stamp": 4, "running": False, "running_stamp": 0}
+    read = wire.Failed.model_validate({**failed, "kind": copied})
+    assert read.kind == copied and Lines.notification(read)["params"]["kind"] == copied, "read and written back"
+    entry = {"firing": 1, "transition": "Charge", "status": "failed", "error": "RuntimeError: no copy"}
+    assert wire.FiringEntry.model_validate({**entry, "kind": copied}).kind == copied
+    with pytest.raises(ValidationError):
+        wire.Failed.model_validate({**failed, "kind": "copy"})
 
 
 def test_request_parsing():
@@ -106,7 +175,7 @@ def test_from_modules_collects_decorated_factories_once():
     registry = Registry.from_modules([first, second])
     assert list(registry.entries) == ["alpha", "beta"]
     described = registry.describe().wire()
-    assert described["protocol_version"] == 3 and described["runtime"] == "python"
+    assert described["protocol_version"] == 4 and described["runtime"] == "python"
     assert described["nets"] == [
         {"name": "alpha", "description": "First line.", "mode": "cron", "schedule": "0 9 * * *",
          # A default with no JSON form is not sent.

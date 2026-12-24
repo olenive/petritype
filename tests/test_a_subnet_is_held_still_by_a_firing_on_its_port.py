@@ -7,7 +7,7 @@ port through the net around too), a setting, a clock act, a control's press and 
 load are refused with ``SubnetHeldError``, nothing changed, until that firing ends;
 then each goes ahead. Not refused: reading it; landing a firing it had in flight when
 the hold began (a wait or a catch-up on its own handle, a deep cancel from the net
-around); the holding firing's own arcs and body at the port.
+around); the holding firing's own arcs and transition function at the port.
 """
 
 import asyncio
@@ -18,10 +18,11 @@ import pytest
 
 from petritype import (
     Arcs,
+    LaunchWaiting,
     ControlSpec,
     Extend,
     Firing,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetJson,
     PassOn,
@@ -66,8 +67,8 @@ def worker() -> Net:
 class Hold:
     """A world whose subnet place ``Level`` holds the worker, ``depth`` levels down
     through subnets, and whose ``Enter`` puts a token at a port of ``Level``: reserved,
-    or in flight with its body held until the gate opens. Every net exposed, so that
-    only the hold refuses a write."""
+    or in flight with its transition function held until the gate opens. Every net
+    exposed, so that only the hold refuses a write."""
 
     def __init__(self, depth: int, hold: str) -> None:
         self.gate = threading.Event()
@@ -108,11 +109,11 @@ class Hold:
         assert NestedNets.held_subnets(self.world) == {}
 
     def said(self) -> str:
-        state = "has a firing reserved" if self.reserved else "is in flight"
+        state = "is reserved" if self.reserved else "is in flight"
         within = ", which it is inside," if self.inside else ""
         return (
-            f"is refused: the subnet of 'Level'{within} is held still while 'Enter', which has an arc on one of its "
-            f"ports, {state}"
+            f"is refused: the subnet of 'Level'{within} is held still while firing {self.enter.id} of transition "
+            f"'Enter', which has an arc on one of its ports, {state}"
         )
 
 
@@ -207,7 +208,7 @@ async def test_an_act_from_outside_is_refused_until_the_firing_on_the_port_ends(
     ASKED.clear()
     with pytest.raises(SubnetHeldError) as refusal:
         await called(ACTS[act], held.work)
-    assert isinstance(refusal.value, HeldByBodyError) and refusal.value.holder == "other"
+    assert isinstance(refusal.value, HeldByFiringError) and refusal.value.holder == "other"
     assert (refusal.value.place, refusal.value.transition_name, refusal.value.reserved) == (
         "Level", "Enter", held.reserved,
     )
@@ -285,10 +286,10 @@ async def test_a_read_goes_ahead_while_it_is_held(depth, hold):
 
 
 def gated(gate: threading.Event) -> Callable[[int], int]:
-    def body(x: int) -> int:
+    def function(x: int) -> int:
         assert gate.wait(5), "the test never opened the gate"
         return x
-    return body
+    return function
 
 
 @pytest.mark.asyncio
@@ -345,11 +346,14 @@ async def test_a_deep_cancel_from_the_net_around_goes_through(hold):
     assert NestedNets.held_subnets(held.world) == {} and NetOperations.firings_reserved(held.work) == ()
     assert held.work.place("Spare").tokens == [5] and held.world.place("Door").tokens == [7], "put back"
     held.gate.set()
+    if not held.reserved:
+        # Its function, called or not, was abandoned: the net launches once it has returned.
+        await asyncio.wait_for(NetOperations.until_returned(held.world), 5)
     await NetOperations.step(held.work)
 
 
 @pytest.mark.asyncio
-async def test_the_holding_firings_arcs_and_body_work_at_the_port():
+async def test_the_holding_firings_arcs_and_transition_function_work_at_the_port():
     """The firing that holds the subnet takes a carrier at its port and, through its
     reach, writes into the net that carrier holds, while the subnet is held still."""
     gate = threading.Event()
@@ -424,5 +428,5 @@ async def test_a_reserved_port_hold_keeps_outer_waiting_for_launch_when_inner_is
     assert await NetOperations.fire(world) is None
     summary = await Runner.run(RunContext(world, strict=True))
     assert not summary.quiesced
-    assert summary.waiting is not None and "waits for a launch" in summary.waiting
+    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Enter"
     assert level.place("Out").tokens == []

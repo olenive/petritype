@@ -2,27 +2,26 @@
 definition declares it exposed.
 
 From outside an encapsulated net, tokens are put, taken and replaced only at its ports:
-a body of the net around it that took the token carrying it, at the ports the arc
-names in its ``reaches`` (``tests/test_ports_and_reach.py``), and at no port of an
-encapsulated net inside the net it holds; the program through the library's own
+a transition function of the net around it that took the token carrying it, at the ports
+the arc names in its ``reaches`` (``tests/test_ports_and_reach.py``), and at no port of
+an encapsulated net inside the net it holds; the program through the library's own
 functions and the runtime's commands, and the runner's ``inject``, at the top
 level and by path. A write at a port of one of its subnet places is judged by its
 own rule first. An encapsulated net shields the nets inside it: the
 program and the runner write no place of a subnet of it or of a net one of its
 tokens carries, at any depth, at a port either, unless every net around is
-declared exposed. A body holding a net cannot set its knobs, fire it by name, step it
-or load a marking into it, nor into a net inside it; the program, its drivers and the
-runner keep all of them. Reading and a net's own controls stay allowed.
+declared exposed. A transition function holding a net cannot set its knobs, fire it by
+name, step it or load a marking into it, nor into a net inside it; the program, its
+drivers and the runner keep all of them. Reading and a net's own controls stay allowed.
 A refusal names the net, the place and the act, and says how to put it right; for
-a body it fails the firing, which puts back what it took, as any failure does.
+a transition function it fails the firing, which puts back what it took, as any failure
+does.
 """
 
 import asyncio
 import dataclasses
 import gc
 import pickle
-import random
-import threading
 import copy as copying
 from copy import deepcopy
 from typing import Any, Optional
@@ -42,7 +41,7 @@ from petritype.core.net_components import (
     Net,
     NetOperations,
     Transition,
-    HeldByBodyError,
+    HeldByFiringError,
     Place,
     NestedNets,
     NetParams,
@@ -321,9 +320,10 @@ class TestTheRuntimesCommands:
             assert Runner.drain_inbox(ctx) == 1 and tokens(ctx.net, "Ledger") == ["Entry"]
         asyncio.run(go())
 
-    def test_a_control_sets_no_parameter_of_a_net_a_body_holds_until_the_hold_ends(self):
-        """While a body holds the net the program's command is refused with
-        ``HeldByBodyError`` and the body is not failed for it; once the hold ends it lands."""
+    def test_a_control_sets_no_parameter_of_a_net_a_transition_function_holds_until_the_hold_ends(self):
+        """While a transition function holds the net the program's command is refused with
+        ``HeldByFiringError`` and the transition function is not failed for it; once the hold
+        ends it lands."""
         net = NetOperations.build(
             [Place("In", int, port=True)],
             params={"limit": 10},
@@ -333,7 +333,7 @@ class TestTheRuntimesCommands:
             for command in (SetParam("limit", 20), by_control(SetParam("limit", 25))):
                 ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
                 ctx.inbox.put_nowait(command)
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     Runner.drain_inbox(ctx)
                 assert refused.value.holder == "other" and net.params["limit"] == 10
             assert hold.refusal is None, "the program's refusal is its alone"
@@ -344,16 +344,16 @@ class TestTheRuntimesCommands:
         assert Runner.drain_inbox(ctx) == 1 and net.params["limit"] == 25
 
 
-# --- a body of the net around it -----------------------------------------------------------------------------
+# --- a transition function of the net around it --------------------------------------------------------------
 
 
 KEYS = {"kind": Key(lambda net: "post", kind=str)}
 WHERE = Filters.equal("kind", "post")
-# Every input arc that hands a body the net a token carries: its label, the arc (made
-# with the ``reaches`` given, none by default, which only an arc that takes is given),
-# and whether the argument is a list and whether the arc consumes. A body that only
-# reads the token writes nothing in its net, and is refused every
-# write with ``HeldByBodyError``.
+# Every input arc that hands a transition function the net a token carries: its label, the
+# arc (made with the ``reaches`` given, none by default, which only an arc that takes is
+# given), and whether the argument is a list and whether the arc consumes. A transition
+# function that only reads the token writes nothing in its net, and is refused every write
+# with ``HeldByFiringError``.
 HANDING_ARCS = (
     ("take", lambda **reach: Arcs.take("unit", "Posts", **reach), False, True),
     ("take all, at least 1", lambda **reach: Arcs.take("units", "Posts", list_of="all", at_least=1, **reach), True, True),
@@ -374,13 +374,14 @@ def reaching(label: str, make, ports: tuple[str, ...]):
 
 
 def refused_a_write(label: str) -> type:
-    """What a body handed a post by an arc of ``label`` meets when it writes where
-    the post refuses it: a reader is refused every write, before the post's rule."""
-    return HeldByBodyError if label in READS else EncapsulatedNetError
+    """What a transition function handed a post by an arc of ``label`` meets when it
+    writes where the post refuses it: a reader is refused every write, before the
+    post's rule."""
+    return HeldByFiringError if label in READS else EncapsulatedNetError
 
 
-def body_doing(action, many: bool, asynchronous: bool = False):
-    """A body that hands ``action`` the post it holds and produces its order."""
+def function_doing(action, many: bool, asynchronous: bool = False):
+    """A transition function that hands ``action`` the post it holds and produces its order."""
     if asynchronous:
         async def use(order: str, unit: Net) -> str:
             await action(unit)
@@ -399,8 +400,8 @@ def body_doing(action, many: bool, asynchronous: bool = False):
 
 
 def passing_on(action, asynchronous: bool = False):
-    """A body that hands ``action`` the post it took, produces its order and passes
-    the post on back along the output arc ``unit``."""
+    """A transition function that hands ``action`` the post it took, produces its
+    order and passes the post on back along the output arc ``unit``."""
     if asynchronous:
         async def use_later(order: str, unit: Net) -> Results:
             await action(unit)
@@ -413,7 +414,7 @@ def passing_on(action, asynchronous: bool = False):
     return use
 
 
-def office(arc, body, unit: Net, record: bool = False, exposed: bool = False, back: bool = False) -> Net:
+def office(arc, function, unit: Net, record: bool = False, exposed: bool = False, back: bool = False) -> Net:
     """A place of posts, ``Posts``, handed to ``Use`` by ``arc``, which also takes
     an order and produces it into ``Done``; ``exposed`` declares the office exposed.
     With ``back``, ``Use`` has an output arc back to ``Posts`` named as ``arc`` is,
@@ -423,7 +424,7 @@ def office(arc, body, unit: Net, record: bool = False, exposed: bool = False, ba
         Place("Orders", str, ["Letter"]),
         Place("Done", str),
         Transition(
-            "Use", body, inputs=[Arcs.take("order", "Orders"), arc],
+            "Use", function, inputs=[Arcs.take("order", "Orders"), arc],
             outputs=[
                 Arcs.output("done", "Done"),
                 *([Arcs.output(arc.name, "Posts", passes_on=arc.name)] if back else []),
@@ -456,7 +457,7 @@ def the_failure(events) -> Failed:
     return failed
 
 
-class TestABodyByEachInputArc:
+class TestATransitionFunctionByEachInputArc:
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
     def test_a_put_at_a_port_lands_when_the_arc_takes_the_post_and_reaches_the_port_and_never_when_it_reads_it(
@@ -464,41 +465,41 @@ class TestABodyByEachInputArc:
     ):
         unit = post()
         net = office(reaching(label, make, ("Inbox",)),
-                     body_doing(lambda net: NestedNets.put(net, "Inbox", ["Letter"]), many), unit)
+                     function_doing(lambda net: NestedNets.put(net, "Inbox", ["Letter"]), many), unit)
         if label in READS:
-            failure = fails_with(net, HeldByBodyError)
+            failure = fails_with(net, HeldByFiringError)
             assert "only reads the net it carries" in str(failure.__cause__)
             assert tokens(unit, "Inbox") == [] and tokens(net, "Done") == []
         else:
             run(net)
             assert tokens(unit, "Inbox") == ["Letter"] and tokens(net, "Done") == ["Letter"]
-        assert not unit._held_by_body, "released when the body returned"
+        assert not unit._held_by_firing, "released when the transition function returned"
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
     def test_a_put_at_its_own_place_fails_the_firing_and_what_is_taken_goes_back(self, label, make, many, consumes):
         unit = post()
-        net = office(make(), body_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), many), unit)
+        net = office(make(), function_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), many), unit)
         ids = net.place_named("Posts").token_ids
         failure = fails_with(net, refused_a_write(label))
         assert tokens(net, "Orders") == ["Letter"] and tokens(net, "Done") == []
         assert tokens(net, "Posts") == [unit] and net.place_named("Posts").token_ids == ids, "with its id"
-        assert tokens(unit, "Ledger") == [] and not unit._held_by_body
+        assert tokens(unit, "Ledger") == [] and not unit._held_by_firing
         assert set(failure.consumed) == ({"order", "units" if many else "unit"} if consumes else {"order"})
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
-    def test_a_refusal_the_body_caught_fails_the_firing_all_the_same(self, label, make, many, consumes):
+    def test_a_refusal_the_transition_function_caught_fails_the_firing_all_the_same(self, label, make, many, consumes):
         def forge(net):
             try:
                 NestedNets.put(net, "Ledger", ["Forgery"])
-            except (EncapsulatedNetError, HeldByBodyError):
+            except (EncapsulatedNetError, HeldByFiringError):
                 pass
-        fails_with(office(make(), body_doing(forge, many), post()), refused_a_write(label))
+        fails_with(office(make(), function_doing(forge, many), post()), refused_a_write(label))
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
     def test_an_edit_of_its_own_places_list_is_refused_at_once(self, label, make, many, consumes):
         unit = post()
         failure = fails_with(
-            office(make(), body_doing(lambda net: net.place_named("Ledger").tokens.append("Forgery"), many), unit),
+            office(make(), function_doing(lambda net: net.place_named("Ledger").tokens.append("Forgery"), many), unit),
             TypeError,
         )
         assert "change only through the library" in str(failure.__cause__)
@@ -511,14 +512,14 @@ class TestABodyByEachInputArc:
             ctx.inbox.put_nowait(Fire("File"))
             Runner.drain_inbox(ctx)
 
-        for ports in (True, False):  # a net that marks no port keeps them from the body too
+        for ports in (True, False):  # a net that marks no port keeps them from the transition function too
             for action in (
                 lambda net: NestedNets.set_param(net, "speed", 9),
                 lambda net: NetOperations.switch_off(net, "File"),
                 by_name,
             ):
                 unit = post(ports=ports, steps=True)
-                failure = fails_with(office(make(), body_doing(action, many), unit), HeldByBodyError)
+                failure = fails_with(office(make(), function_doing(action, many), unit), HeldByFiringError)
                 assert "stay with the program and the runner" in str(failure.__cause__)
             assert unit.params["speed"] == 1 and unit.switched_off == frozenset()
             # Past the library, an edit is refused at once, as it is to the program.
@@ -527,7 +528,7 @@ class TestABodyByEachInputArc:
                 (lambda net: net.switched_off.add("File"), AttributeError),
             ):
                 unit = post(ports=ports, steps=True)
-                fails_with(office(make(), body_doing(action, many), unit), kind)
+                fails_with(office(make(), function_doing(action, many), unit), kind)
                 assert unit.params["speed"] == 1 and unit.switched_off == frozenset()
 
     @pytest.mark.parametrize(
@@ -542,33 +543,33 @@ class TestABodyByEachInputArc:
             await fire_and_land(net, times=None)
 
         unit = post(steps=True)
-        failure = fails_with(office(reaching(label, make, ("Inbox",)), body_doing(step, many, asynchronous=True), unit),
-                             HeldByBodyError)
-        assert "fires on its own turn" in str(failure.__cause__) and failure.__cause__.holder == "body"
-        assert FiringCounts.of_net(unit) == Counts() and not unit._held_by_body
+        failure = fails_with(office(reaching(label, make, ("Inbox",)), function_doing(step, many, asynchronous=True), unit),
+                             HeldByFiringError)
+        assert "fires on its own turn" in str(failure.__cause__) and failure.__cause__.holder == "caller"
+        assert FiringCounts.of_net(unit) == Counts() and not unit._held_by_firing
 
     @pytest.mark.parametrize("label, make, many, consumes",
                              [arc for arc in HANDING_ARCS if arc[0] in ("read", "survey")], ids=["read", "survey"])
-    def test_a_read_and_a_survey_hand_over_the_net_itself_and_hold_it_while_the_body_runs(
+    def test_a_read_and_a_survey_hand_over_the_net_itself_and_hold_it_while_the_transition_function_runs(
         self, label, make, many, consumes,
     ):
         unit, seen = post(), []
-        run(office(make(), body_doing(lambda net: seen.append((net, net._held_by_body)), many), unit))
+        run(office(make(), function_doing(lambda net: seen.append((net, net._held_by_firing)), many), unit))
         [(handed, held)] = seen
-        assert handed is unit and held and not unit._held_by_body
+        assert handed is unit and held and not unit._held_by_firing
 
 
-class TestABodyOnOtherNets:
+class TestATransitionFunctionOnOtherNets:
 
-    def test_an_exposed_net_takes_the_write_and_keeps_its_knobs_from_the_body(self):
+    def test_an_exposed_net_takes_the_write_and_keeps_its_knobs_from_the_transition_function(self):
         """At any place its arc reaches, a port or not."""
         unit = post(exposed=True)
         run(office_passing_on(lambda net: NestedNets.put(net, "Ledger", ["Entry"]), unit, ("Ledger",)))
         assert tokens(unit, "Ledger") == ["Entry"]
         fails_with(office_passing_on(lambda net: NestedNets.set_param(net, "speed", 9), post(exposed=True)),
-                   HeldByBodyError)
+                   HeldByFiringError)
 
-    def test_a_net_that_marks_no_port_takes_no_token_from_a_body(self):
+    def test_a_net_that_marks_no_port_takes_no_token_from_a_transition_function(self):
         """It has no port for an arc to name, and naming one of its places lets
         nothing in: every write is refused as at any encapsulated net's own place."""
         for action in (
@@ -588,13 +589,13 @@ class TestABodyOnOtherNets:
         assert tokens(unit, "Ledger") == ["Entry"]
 
     @pytest.mark.parametrize("exposed", [False, True], ids=["encapsulated", "exposed"])
-    def test_an_encapsulated_net_two_levels_down_takes_no_token_from_the_body(self, exposed):
-        """The body holds the outer post, ``exposed`` or not, and reads its way down to
-        a post in the outer post's own place of nets. A body writes only in the net
-        its own token carries: a write in the post below is refused as
-        ``deeper`` whatever the arc names, at its port and at a place of its own
-        alike, and the refusal says to go through the net the body holds, since
-        marking a port below would let nothing in from the body.
+    def test_an_encapsulated_net_two_levels_down_takes_no_token_from_the_transition_function(self, exposed):
+        """The transition function holds the outer post, ``exposed`` or not, and reads
+        its way down to a post in the outer post's own place of nets. A transition
+        function writes only in the net its own token carries: a write in the post
+        below is refused as ``deeper`` whatever the arc names, at its port and at a
+        place of its own alike, and the refusal says to go through the net the function
+        holds, since marking a port below would let nothing in from the function.
         The program writes the port once every net around the post below is
         declared exposed; until then it is refused too, by the nearest encapsulated net
         around (``around``)."""
@@ -613,7 +614,7 @@ class TestABodyOnOtherNets:
         refusal = fails_with(net, EncapsulatedNetError).__cause__
         assert refusal.deeper and type(refusal) is EncapsulatedNetError and (refusal.net, refusal.place, refusal.act) == (
             "Test Post", "Inbox", "a put")
-        assert "a body writes only in the net its own token carries" in str(refusal) and tokens(sack, "Inbox") == []
+        assert "a transition function writes only in the net its own token carries" in str(refusal) and tokens(sack, "Inbox") == []
         refusal = fails_with(office_passing_on(into_the_sack("Ledger"), outer_post(post())),
                              EncapsulatedNetError).__cause__
         assert refusal.deeper and refusal.place == "Ledger" and "mark the place as a port" not in str(refusal)
@@ -623,16 +624,17 @@ class TestABodyOnOtherNets:
         sack = post()
         net = office_passing_on(into_the_sack("Inbox"), outer_post(sack, declared_exposed=True), ("Inbox",),
                                 exposed=True)
-        assert fails_with(net, EncapsulatedNetError).__cause__.deeper, "the body is refused as before"
+        assert fails_with(net, EncapsulatedNetError).__cause__.deeper, "the transition function is refused as before"
         NestedNets.put(sack, "Inbox", ["From the program"])
         assert tokens(sack, "Inbox") == ["From the program"]
 
     @pytest.mark.parametrize("unit_exposed", [False, True], ids=["encapsulated unit", "exposed unit"])
-    def test_a_net_two_levels_down_that_is_declared_exposed_takes_no_token_from_the_body_either(self, unit_exposed):
+    def test_a_net_two_levels_down_that_is_declared_exposed_takes_no_token_from_the_transition_function_either(self, unit_exposed):
         """The sack is exposed, so its own rule lets a write land anywhere, and the
-        unit the body holds around it is encapsulated or declared exposed. Either
-        way the sack is a net inside the one the body's token carries, so the body's
-        write there is refused as ``deeper``, naming the sack's place."""
+        unit the transition function holds around it is encapsulated or declared
+        exposed. Either way the sack is a net inside the one the transition
+        function's token carries, so its write there is refused as ``deeper``,
+        naming the sack's place."""
         sack = post(exposed=True)
         unit = construct(
             [Place("Sacks", Net, [sack], nested=True, stepping="passive")],
@@ -643,31 +645,32 @@ class TestABodyOnOtherNets:
         assert refusal.deeper and refusal.around is None and (refusal.net, refusal.place) == ("Test Post", "Ledger")
         assert tokens(sack, "Ledger") == [] and tokens(net, "Posts") == [unit]
 
-    def test_a_subnet_scope_on_a_held_net_holds_the_subnet_for_the_body(self):
-        """In the block the body reads the subnet; the subnet is a net inside the one
-        it holds, so an encapsulated one takes no token from the body, at its port
-        (``deeper``, whatever the arc names) or elsewhere, and keeps its knobs.
-        The program's block puts a token at the port when the branch office and
-        the office around it are declared exposed, and none otherwise."""
+    def test_a_subnet_scope_on_a_held_net_holds_the_subnet_for_the_transition_function(self):
+        """In the block the transition function reads the subnet; the subnet is a net
+        inside the one it holds, so an encapsulated one takes no token from the
+        transition function, at its port (``deeper``, whatever the arc names) or
+        elsewhere, and keeps its knobs. The program's block puts a token at the port
+        when the branch office and the office around it are declared exposed, and
+        none otherwise."""
         def branch_office(exposed: bool = False) -> Net:
             return construct([Place("Desk", str, port=True), SubnetPlace("Branch", post())], exposed=exposed)
 
         def through_scope(action):
             def act(net):
                 with NestedNets.subnet_scope(net, "Branch") as branch:
-                    assert branch._held_by_body
+                    assert branch._held_by_firing
                     action(branch)
             return act
 
         unit, seen = branch_office(), []
         run(office_passing_on(through_scope(lambda b: seen.append(tokens(b, "Inbox"))), unit))
-        assert seen == [[]] and not unit.subnet("Branch")._held_by_body
+        assert seen == [[]] and not unit.subnet("Branch")._held_by_firing
         unit = branch_office()
         net = office_passing_on(through_scope(lambda b: NestedNets.put(b, "Inbox", ["Letter"])), unit, ("Inbox",))
         refusal = fails_with(net, EncapsulatedNetError).__cause__
         assert refusal.deeper and refusal.place == "Inbox" and tokens(unit.subnet("Branch"), "Inbox") == []
         for action, kind in (
-            (lambda b: NestedNets.set_param(b, "speed", 9), HeldByBodyError),
+            (lambda b: NestedNets.set_param(b, "speed", 9), HeldByFiringError),
             (lambda b: b.place_named("Ledger").tokens.append("Forgery"), TypeError),
         ):
             fails_with(office_passing_on(through_scope(action), branch_office()), kind)
@@ -683,11 +686,11 @@ class TestABodyOnOtherNets:
 
     def test_a_port_pair_through_a_held_net_reaches_no_subnet(self):
         """The port of a subnet place is a place of the subnet, a net inside the net
-        the body holds, so the body is refused the pair as ``deeper``, naming the
-        subnet and its port, as it is through ``subnet_scope``: whether the held net
-        and the subnet are encapsulated or declared exposed. The program writes the pair
-        when the office around the exposed net is declared exposed too: inside an
-        encapsulated office it is refused (``around``)."""
+        the transition function holds, so the function is refused the pair as
+        ``deeper``, naming the subnet and its port, as it is through ``subnet_scope``:
+        whether the held net and the subnet are encapsulated or declared exposed. The
+        program writes the pair when the office around the exposed net is declared
+        exposed too: inside an encapsulated office it is refused (``around``)."""
         def branch_office(exposed: bool, branch: Net) -> Net:
             return construct([Place("Desk", str, port=True), SubnetPlace("Branch", branch)], exposed=exposed)
 
@@ -706,7 +709,7 @@ class TestABodyOnOtherNets:
         assert refused.value.around == f"#{net.net_id}" and tokens(unit.subnet("Branch"), "Inbox") == []
         unit = branch_office(True, post())
         net = office_passing_on(write, unit, exposed=True)
-        assert fails_with(net, EncapsulatedNetError).__cause__.deeper, "the body is refused as before"
+        assert fails_with(net, EncapsulatedNetError).__cause__.deeper, "the transition function is refused as before"
         NestedNets.put(unit, Port("Branch", "Inbox"), ["From the program"])
         assert tokens(unit.subnet("Branch"), "Inbox") == ["From the program"]
         unit = branch_office(True, post(exposed=True))
@@ -714,7 +717,7 @@ class TestABodyOnOtherNets:
         assert refusal.deeper and (refusal.net, refusal.place) == ("Test Post", "Inbox")
         assert tokens(unit.subnet("Branch"), "Inbox") == []
 
-    def test_a_body_that_builds_a_new_net_has_made_its_own(self):
+    def test_a_transition_function_that_builds_a_new_net_has_made_its_own(self):
         """The new net starts with its tokens in its definition; the old one was
         not touched, so nothing is found."""
         def renew(order: str, unit: Net) -> Net:
@@ -733,9 +736,9 @@ class TestABodyOnOtherNets:
         run(net)
         assert tokens(tokens(net, "Renewed")[0], "Ledger") == ["Fresh"]
 
-    def test_nothing_the_body_wrote_before_the_refusal_lands(self):
-        """A body that took the post writes into it as its firing lands, so a refused
-        firing leaves it as it was."""
+    def test_nothing_the_transition_function_wrote_before_the_refusal_lands(self):
+        """A transition function that took the post writes into it as its firing
+        lands, so a refused firing leaves it as it was."""
         def both(net):
             NestedNets.put(net, "Inbox", ["Letter"])
             NestedNets.put(net, "Ledger", ["Forgery"])
@@ -746,7 +749,7 @@ class TestABodyOnOtherNets:
 
     def test_the_failure_is_told_with_the_named_error(self):
         net = office(Arcs.take("unit", "Posts"),
-                       body_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), False), post(), record=True)
+                       function_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), False), post(), record=True)
         net.drain_events()
         fails_with(net, EncapsulatedNetError)
         failed = the_failure(net.drain_events())
@@ -757,7 +760,7 @@ class TestABodyOnOtherNets:
         being the net, and is the token put back."""
         unit = post()
         net = office(Arcs.take("unit", "Posts"),
-                       body_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), False), unit)
+                       function_doing(lambda net: NestedNets.put(net, "Ledger", ["Forgery"]), False), unit)
         failure = fails_with(net, EncapsulatedNetError)
         assert tokens(net, "Posts") == [unit] and net.place_named("Posts").tokens[0] is unit
         assert failure.consumed["unit"] is unit
@@ -768,12 +771,12 @@ class TestABodyOnOtherNets:
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         with pytest.raises(TransitionFailedError) as failed:
             asyncio.run(Runner.run(ctx))
-        assert isinstance(failed.value.__cause__, EncapsulatedNetError) and not unit._held_by_body
+        assert isinstance(failed.value.__cause__, EncapsulatedNetError) and not unit._held_by_firing
         assert tokens(net, "Orders") == ["Letter"]
 
-    def test_a_step_of_a_net_a_body_holds_chooses_with_the_nets_own_selector(self):
+    def test_a_step_of_a_net_a_transition_function_holds_chooses_with_the_nets_own_selector(self):
         """Through ``fire_one_transition`` and ``execute_net``, which take no selector of
-        the caller's own: stepping a net a body holds stays allowed,
+        the caller's own: stepping a net a transition function holds stays allowed,
         and the net's own selector chooses."""
         def inc(x: int) -> int:
             return x + 1
@@ -815,8 +818,8 @@ LOADS = {
 
 
 def holding_nets_inside(exposed: bool = True) -> Net:
-    """A net a body may hold, with a post carried by a token of its own and a post
-    in a subnet place."""
+    """A net a transition function may hold, with a post carried by a token of its
+    own and a post in a subnet place."""
     return construct([
         Place("Sacks", Net, [post()], nested=True, stepping="passive"),
         SubnetPlace("Branch", post()),
@@ -829,9 +832,9 @@ class TestTheWholeStateActs:
 
     @pytest.mark.parametrize("load", LOADS.values(), ids=LOADS)
     @pytest.mark.parametrize("exposed", [False, True], ids=["encapsulated", "exposed"])
-    def test_a_body_may_not_load_a_net_it_holds(self, load, exposed):
+    def test_a_transition_function_may_not_load_a_net_it_holds(self, load, exposed):
         unit = post(exposed=exposed)
-        refusal = fails_with(office_passing_on(load, unit, ("Inbox",)), HeldByBodyError).__cause__
+        refusal = fails_with(office_passing_on(load, unit, ("Inbox",)), HeldByFiringError).__cause__
         assert refusal.act.startswith("loading a") and refusal.net == "Test Post"
         assert tokens(unit, "Inbox") == [] and tokens(unit, "Ledger") == [], "nothing was loaded"
 
@@ -845,11 +848,11 @@ class TestTheWholeStateActs:
 
         for reach in (lambda net: load(tokens(net, "Sacks")[0]), lambda net: load(net.subnet("Branch")), in_scope):
             unit = holding_nets_inside()
-            fails_with(office_passing_on(reach, unit), HeldByBodyError)
+            fails_with(office_passing_on(reach, unit), HeldByFiringError)
             assert tokens(tokens(unit, "Sacks")[0], "Ledger") == [] and tokens(unit.subnet("Branch"), "Ledger") == []
 
     @pytest.mark.parametrize("load", LOADS.values(), ids=LOADS)
-    def test_the_program_loads_the_nets_the_body_could_not_when_the_net_around_them_is_declared_exposed(self, load):
+    def test_the_program_loads_the_nets_the_transition_function_could_not_when_the_net_around_them_is_declared_exposed(self, load):
         """A load writes every place of a net, so an encapsulated net shields the nets
         inside it from one as from a put: the program loads the
         net around as a whole, or the net around is declared exposed."""
@@ -857,7 +860,7 @@ class TestTheWholeStateActs:
             unit = holding_nets_inside(exposed=unit_exposed)
             # Kept, and exposed with the unit: every net around the posts counts.
             around = office_passing_on(lambda net: load(net.subnet("Branch")), unit, exposed=unit_exposed)
-            fails_with(around, HeldByBodyError)
+            fails_with(around, HeldByFiringError)
             assert tokens(around, "Posts") == [unit], "the failed firing put the unit back"
             sack = tokens(unit, "Sacks")[0]
 
@@ -879,21 +882,23 @@ class TestTheWholeStateActs:
 
 class TestWhoIsRefusedAndWhoIsFailedForIt:
 
-    def test_a_body_sets_no_knob_of_a_net_inside_the_net_it_holds(self):
+    def test_a_transition_function_sets_no_knob_of_a_net_inside_the_net_it_holds(self):
         """As it writes no port there: a post a token of the held net carries, and
         the held net's subnet."""
         for reach in (lambda net: tokens(net, "Sacks")[0], lambda net: net.subnet("Branch")):
             unit = holding_nets_inside()
             refusal = fails_with(office_passing_on(
-                lambda net, reach=reach: NestedNets.set_param(reach(net), "speed", 9), unit), HeldByBodyError).__cause__
-            assert refusal.holder == "inside" and "inside a net that the running body holds" in str(refusal)
+                lambda net, reach=reach: NestedNets.set_param(reach(net), "speed", 9), unit),
+                HeldByFiringError).__cause__
+            assert refusal.holder == "inside" and "inside a net that the running transition function holds" in str(refusal)
             assert reach(unit).params["speed"] == 1, "nothing was set"
 
-    def test_the_program_is_refused_while_a_body_holds_the_net_and_the_body_is_not_failed_for_it(self):
-        """A knob or a load from the program while a body holds the net would be
-        found as the body's own change when it returns, so the program is refused,
-        told to wait for the landing, and the refusal is the program's alone: the
-        firing lands. Afterwards the program has the net again."""
+    def test_the_program_is_refused_while_a_transition_function_holds_the_net_and_the_function_is_not_failed_for_it(self):
+        """A knob or a load from the program while a transition function holds the
+        net would be found as the transition function's own change when it
+        returns, so the program is refused, told to wait for the landing, and the
+        refusal is the program's alone: the firing lands. Afterwards the program
+        has the net again."""
         async def go():
             entered, gate = asyncio.Event(), asyncio.Event()
 
@@ -907,16 +912,17 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             net = office_passing_on(wait, unit, asynchronous=True, exposed=True)
             firing = asyncio.ensure_future(fire_and_land(net, times=1))
             await asyncio.wait_for(entered.wait(), 5)
-            with pytest.raises(HeldByBodyError) as knob:
+            with pytest.raises(HeldByFiringError) as knob:
                 NestedNets.set_param(unit, "speed", 9)
-            with pytest.raises(HeldByBodyError) as load:
+            with pytest.raises(HeldByFiringError) as load:
                 NetJson.import_marking(unit, {"Ledger": ["Forgery"]})
             assert knob.value.holder == load.value.holder == "other"
             assert load.value.whole_state and not knob.value.whole_state
-            assert "until its firing lands" in str(knob.value) and "loading replaces the tokens" in str(load.value)
+            assert "a firing holds the net until it lands" in str(knob.value) \
+                and "loading replaces the tokens" in str(load.value)
             gate.set()
             await asyncio.wait_for(firing, 5)
-            assert tokens(net, "Done") == ["Letter"], "the body's firing landed"
+            assert tokens(net, "Done") == ["Letter"], "the transition function's firing landed"
             assert unit.params["speed"] == 1 and tokens(unit, "Ledger") == []
             NestedNets.set_param(unit, "speed", 9)
             NetJson.import_marking(unit, {"Ledger": ["Filed"]})
@@ -932,7 +938,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
     ], ids=["inject at a port", "inject at its own place", "set a parameter", "fire", "switch"])
     @pytest.mark.parametrize("how", ["apply_control", "by_control"])
     @pytest.mark.parametrize("strict", [True, False], ids=["strict", "not strict"])
-    def test_the_program_is_refused_a_press_while_a_body_holds_the_net_and_the_body_is_not_failed_for_it(
+    def test_the_program_is_refused_a_press_while_a_transition_function_holds_the_net_and_the_function_is_not_failed_for_it(
         self, control, how, strict,
     ):
         """As a knob is: pressed with ``apply_control`` it is
@@ -971,7 +977,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
 
             before = (tokens(unit, "Inbox"), tokens(unit, "Ledger"), dict(unit.params))
             if how == "apply_control" or strict:
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     press()
                 assert refused.value.holder == "other" and "Press it again once the firing has landed" in str(
                     refused.value)
@@ -980,7 +986,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             assert (tokens(unit, "Inbox"), tokens(unit, "Ledger"), dict(unit.params)) == before
             gate.set()
             await asyncio.wait_for(firing, 5)
-            assert tokens(net, "Done") == ["Letter"], "the body's firing landed"
+            assert tokens(net, "Done") == ["Letter"], "the transition function's firing landed"
             assert press() == 1, "the press lands once the firing has"
         asyncio.run(go())
 
@@ -1002,22 +1008,22 @@ def two_desk_post() -> Net:
 
 
 def caught(action):
-    """``action``, its refusal caught, as a body that tries to carry on would."""
+    """``action``, its refusal caught, as a transition function that tries to carry on would."""
     def attempt(net):
         try:
             action(net)
-        except HeldByBodyError:
+        except HeldByFiringError:
             pass
     return attempt
 
 
 def posting_two_then(action):
-    """A body that posts two letters at the held post's ``Inbox``, which its arc
-    reaches, and then awaits ``action`` on the post."""
-    async def body(net):
+    """A transition function that posts two letters at the held post's
+    ``Inbox``, which its arc reaches, and then awaits ``action`` on the post."""
+    async def function(net):
         NestedNets.put(net, "Inbox", ["First", "Second"])
         await action(net)
-    return body
+    return function
 
 
 def holding_posts_inside() -> Net:
@@ -1028,8 +1034,8 @@ def holding_posts_inside() -> Net:
     ], exposed=True)
 
 
-# Each net a body reaches through the net it holds: the net itself, a post a token
-# of it carries and its subnet.
+# Each net a transition function reaches through the net it holds: the net itself, a post a
+# token of it carries and its subnet.
 REACHES = {
     "held": lambda net: net,
     "carried": lambda net: tokens(net, "Sacks")[0],
@@ -1037,24 +1043,25 @@ REACHES = {
 }
 
 
-class TestWhatElseABodyLeavesToTheProgram:
-    """A body leaves three more things of a net it holds, or of a
+class TestWhatElseATransitionFunctionLeavesToTheProgram:
+    """A transition function leaves three more things of a net it holds, or of a
     net inside one, to the program and the runner: its events, its tie-break cursor
-    and its controls. Each refusal is a ``HeldByBodyError`` that fails the firing
-    when the body returns, also when the body caught it, as a knob's does. A body
-    runs no net it took in either driver, whatever its ``RunContext`` switches off,
-    and the program's run with switches waits for the body's firing to land."""
+    and its controls. Each refusal is a ``HeldByFiringError`` that fails the firing
+    when the transition function returns, also when the function caught it, as a
+    knob's does. A transition function runs no net it took in either driver,
+    whatever its ``RunContext`` switches off, and the program's run with switches
+    waits for the transition function's firing to land."""
 
     @pytest.mark.parametrize("reach", REACHES.values(), ids=REACHES)
-    def test_a_body_drains_no_events_of_a_net_it_holds_nor_of_one_inside_it(self, reach):
+    def test_a_transition_function_drains_no_events_of_a_net_it_holds_nor_of_one_inside_it(self, reach):
         unit = holding_nets_inside() if reach is not REACHES["held"] else post()
         net = office_passing_on(caught(lambda net: reach(net).drain_events()), unit, record=True)
-        refusal = fails_with(net, HeldByBodyError).__cause__
+        refusal = fails_with(net, HeldByFiringError).__cause__
         assert refusal.act == "draining its events" and "the log of the net around it" in str(refusal)
 
     @pytest.mark.parametrize("reach", REACHES.values(), ids=REACHES)
     @pytest.mark.parametrize("act", ["select", "forget"])
-    def test_a_body_moves_no_tie_break_cursor_of_a_net_it_holds_without_firing_it(self, reach, act):
+    def test_a_transition_function_moves_no_tie_break_cursor_of_a_net_it_holds_without_firing_it(self, reach, act):
         def move(net):
             net = reach(net)
             if act == "select":
@@ -1064,7 +1071,7 @@ class TestWhatElseABodyLeavesToTheProgram:
 
         unit = holding_nets_inside() if reach is not REACHES["held"] else two_desk_post()
         reach(unit)._last_pick = 0
-        refusal = fails_with(office_passing_on(caught(move), unit), HeldByBodyError).__cause__
+        refusal = fails_with(office_passing_on(caught(move), unit), HeldByFiringError).__cause__
         assert "tie-break cursor" in str(refusal) and reach(unit)._last_pick == 0, "the cursor did not move"
 
     @pytest.mark.parametrize("reach", REACHES.values(), ids=REACHES)
@@ -1077,7 +1084,7 @@ class TestWhatElseABodyLeavesToTheProgram:
     ], ids=["inject at a port", "inject at its own place", "set a parameter", "fire", "switch"])
     @pytest.mark.parametrize("how", ["apply_control", "by_control"])
     @pytest.mark.parametrize("strict", [True, False], ids=["strict", "not strict"])
-    def test_a_body_presses_no_control_of_a_net_it_holds_nor_of_one_inside_it(self, reach, control, how, strict):
+    def test_a_transition_function_presses_no_control_of_a_net_it_holds_nor_of_one_inside_it(self, reach, control, how, strict):
         """Pressed with ``apply_control``, or given ``by_control`` and drained; at a
         port the arc names too. The program and the viewer keep their presses
         (``TestTheRuntimesCommands``)."""
@@ -1092,28 +1099,28 @@ class TestWhatElseABodyLeavesToTheProgram:
         unit = holding_posts_inside() if reach is not REACHES["held"] else post(steps=True)
         reached = reach(unit)
         net = office_passing_on(caught(press), unit, ("Inbox",))
-        refusal = fails_with(net, HeldByBodyError).__cause__
+        refusal = fails_with(net, HeldByFiringError).__cause__
         assert "its controls are pressed by the program and the viewer" in str(refusal)
         assert tokens(reached, "Inbox") == tokens(reached, "Ledger") == [] and reached.params["speed"] == 1
 
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT], ids=["sequential", "concurrent"])
-    def test_both_drivers_refuse_a_body_a_run_of_a_net_it_took(self, mode):
+    def test_both_drivers_refuse_a_transition_function_a_run_of_a_net_it_took(self, mode):
         """A carried net fires on its own turn, so the run is refused, and what the
-        body posted first does not land."""
+        transition function posted first does not land."""
         async def drive(net):
             await Runner.run(RunContext(net=net, mode=mode))
 
         unit = two_desk_post()
         net = office_passing_on(posting_two_then(drive), unit, ("Inbox",), asynchronous=True)
-        refusal = fails_with(net, HeldByBodyError).__cause__
-        assert refusal.act == "a run" and refusal.holder == "body" and "fires on its own turn" in str(refusal)
+        refusal = fails_with(net, HeldByFiringError).__cause__
+        assert refusal.act == "a run" and refusal.holder == "caller" and "fires on its own turn" in str(refusal)
         assert FiringCounts.of_net(unit) == Counts() and tokens(unit, "Inbox") == tokens(unit, "Ledger") == []
         assert tokens(net, "Posts")[0] is unit
 
     @pytest.mark.parametrize("command", [SwitchOff, SwitchOn], ids=["off", "on"])
-    def test_the_program_is_refused_a_switch_of_a_net_a_body_holds(self, command):
-        """The net's switches are its one set, a knob: while a body holds the net the
-        program's switch is refused and the set stays as it was."""
+    def test_the_program_is_refused_a_switch_of_a_net_a_transition_function_holds(self, command):
+        """The net's switches are its one set, a knob: while a transition function
+        holds the net the program's switch is refused and the set stays as it was."""
         async def go():
             entered, gate = asyncio.Event(), asyncio.Event()
 
@@ -1130,12 +1137,12 @@ class TestWhatElseABodyLeavesToTheProgram:
             await asyncio.wait_for(entered.wait(), 5)
             ctx = RunContext(net=unit, inbox=asyncio.Queue(), strict=True)
             ctx.inbox.put_nowait(command("File"))
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 Runner.drain_inbox(ctx)
             assert refused.value.holder == "other" and unit.switched_off == before
             gate.set()
             await asyncio.wait_for(firing, 5)
-            assert tokens(net, "Done") == ["Letter"], "the body is not failed for the program's refusal"
+            assert tokens(net, "Done") == ["Letter"], "the transition function is not failed for the program's refusal"
         asyncio.run(go())
 
 
@@ -1210,7 +1217,8 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
     too, its ``around`` the nearest encapsulated net around, unless every net around is
     declared exposed; the inner net's own rule applies on top. A net is inside the
     net whose place the engine last saw it come to rest in, while that place
-    still holds it. Bodies and the engine's own moves are not affected."""
+    still holds it. Transition functions and the engine's own moves are not
+    affected."""
 
     @pytest.mark.parametrize("act", ACTS)
     def test_a_port_of_a_subnet_takes_nothing_through_subnet_scope_or_through_the_subnet(self, act):
@@ -1364,10 +1372,10 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
         NestedNets.put(sack, "Inbox", ["After"])
         assert tokens(sack, "Inbox") == ["Before", "After"]
 
-    def test_a_net_in_flight_held_by_a_body_is_shielded_until_the_firing_lands(self):
-        """The body took the post from the office, so it rests in no place; it is
-        inside the office until the firing lands, and inside nothing afterwards,
-        the firing having put it nowhere."""
+    def test_a_net_in_flight_held_by_a_transition_function_is_shielded_until_the_firing_lands(self):
+        """The transition function took the post from the office, so it rests in
+        no place; it is inside the office until the firing lands, and inside
+        nothing afterwards, the firing having put it nowhere."""
         async def go():
             entered, gate = asyncio.Event(), asyncio.Event()
 
@@ -1376,17 +1384,17 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
                 await gate.wait()
 
             unit = post()
-            net = office(Arcs.take("unit", "Posts"), body_doing(wait, False, asynchronous=True),
+            net = office(Arcs.take("unit", "Posts"), function_doing(wait, False, asynchronous=True),
                            unit)
             firing = asyncio.ensure_future(fire_and_land(net, times=1))
             await asyncio.wait_for(entered.wait(), 5)
-            assert tokens(net, "Posts") == [] and unit._held_by_body
+            assert tokens(net, "Posts") == [] and unit._held_by_firing
             with pytest.raises(EncapsulatedNetError) as refused:
                 NestedNets.put(unit, "Inbox", ["Letter"])
             assert refused.value.around == f"#{net.net_id}"
             gate.set()
             await asyncio.wait_for(firing, 5)
-            assert tokens(net, "Done") == ["Letter"], "the body's firing landed"
+            assert tokens(net, "Done") == ["Letter"], "the transition function's firing landed"
             NestedNets.put(unit, "Inbox", ["Letter"])
             assert tokens(unit, "Inbox") == ["Letter"]
         asyncio.run(go())
@@ -1447,9 +1455,9 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
 
     def test_the_knobs_of_a_net_inside_stay_with_the_program_and_a_load_into_it_does_not(self):
         """The shield is on tokens. Setting a parameter puts no token anywhere, and
-        is the program's on a net inside an encapsulated net as on any net no body holds.
-        Loading a marking or a saved form writes every place of the net, so it is
-        refused as a put is, and lands when the net around is
+        is the program's on a net inside an encapsulated net as on any net no transition
+        function holds. Loading a marking or a saved form writes every place of the net,
+        so it is refused as a put is, and lands when the net around is
         declared exposed."""
         loads = {
             "import_marking": lambda net: NetJson.import_marking(net, {"Inbox": ["Loaded"], "Ledger": ["Loaded"]}),
@@ -1470,7 +1478,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
                 load(net)
                 assert tokens(net, "Ledger") == ["Loaded"], (how, name)
 
-    def test_a_body_that_does_not_hold_the_net_is_refused_the_load_as_the_program_is(self):
+    def test_a_transition_function_that_does_not_hold_the_net_is_refused_the_load_as_the_program_is(self):
         sack = post()
         office = sorting_office([sack])
 
@@ -1487,19 +1495,19 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
         assert refusal.around == "Test Office" and refusal.place is None
         assert tokens(sack, "Ledger") == [] and tokens(office, "Sacks") == [sack]
 
-    def test_a_body_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net(self):
+    def test_a_transition_function_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net(self):
         """The office is carried by a token of an encapsulated top, and its ``Use`` fires
-        as a deep step of the top: the body is governed by its arc's reach, not by
-        the nets around, while the program is refused at the same port."""
+        as a deep step of the top: the transition function is governed by its arc's
+        reach, not by the nets around, while the program is refused at the same port."""
         unit = post()
-        net = office_passing_on(lambda net: NestedNets.put(net, "Inbox", ["From the body"]), unit, ("Inbox",))
+        net = office_passing_on(lambda net: NestedNets.put(net, "Inbox", ["From the transition function"]), unit, ("Inbox",))
         top = construct([Place("Offices", Net, [net], nested=True)], template="Test Top")
         with pytest.raises(EncapsulatedNetError) as refused:
             NestedNets.put(unit, "Inbox", ["From the program"])
         assert refused.value.around == f"#{net.net_id}"
         fired = asyncio.run(fire_one(top))
         assert isinstance(fired, InnerFiring) and fired.transition == "Use"
-        assert tokens(unit, "Inbox") == ["From the body"] and tokens(net, "Done") == ["Letter"]
+        assert tokens(unit, "Inbox") == ["From the transition function"] and tokens(net, "Done") == ["Letter"]
         assert tokens(net, "Posts")[0] is unit
 
     @staticmethod
@@ -1510,11 +1518,12 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
             Transition("Build", build, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("built", "Built")]),
         ])
 
-    def test_a_body_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed(self):
-        """A net a body builds is inside nothing, so its ports take the body's
-        tokens. The nets inside it are inside an encapsulated net unless the body built it
-        exposed, and the body is outside that net as the program is. Once the firing
-        has put the office into a place, the program is refused there too."""
+    def test_a_transition_function_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed(self):
+        """A net a transition function builds is inside nothing, so its ports take the
+        function's tokens. The nets inside it are inside an encapsulated net unless the
+        function built it exposed, and the function is outside that net as the program is.
+        Once the firing has put the office into a place, the program is refused there
+        too."""
         def build(order: str) -> Net:
             built = sorting_office(exposed=True, template="Exposed Office")
             NestedNets.put(built, "Desk", [order])
@@ -1543,14 +1552,15 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
             assert refusal.around == "Test Office" and refusal.place == "Inbox", reach
 
     @pytest.mark.parametrize("office_exposed", [False, True], ids=["encapsulated office", "exposed office"])
-    def test_a_body_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is(self, office_exposed):
-        """No arc handed the body the sack, so it holds nothing: the office around
-        the sack shields it from the body exactly as from the program."""
+    def test_a_transition_function_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is(self, office_exposed):
+        """No arc handed the transition function the sack, so it holds nothing:
+        the office around the sack shields it from the transition function exactly
+        as from the program."""
         sack = post()
         office = sorting_office([sack], exposed=office_exposed)  # kept: a net whose outer net is gone is inside nothing
 
         def meddle(order: str) -> str:
-            NestedNets.put(sack, "Inbox", ["From a body"])
+            NestedNets.put(sack, "Inbox", ["From a transition function"])
             return order
 
         other = construct([
@@ -1560,7 +1570,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
         ])
         if office_exposed:
             run(other)
-            assert tokens(sack, "Inbox") == ["From a body"]
+            assert tokens(sack, "Inbox") == ["From a transition function"]
         else:
             refusal = fails_with(other, EncapsulatedNetError).__cause__
             assert refusal.around == "Test Office" and tokens(sack, "Inbox") == []
@@ -1569,7 +1579,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
     def test_a_net_loaded_by_pickle_is_a_new_net_and_the_nets_inside_it_are_inside_it(self):
         office = sorting_office()
         loaded = pickle.loads(pickle.dumps(office))
-        assert loaded.net_id != office.net_id and not loaded._held_by_body
+        assert loaded.net_id != office.net_id and not loaded._held_by_firing
         for name, net in inside(loaded).items():
             with pytest.raises(EncapsulatedNetError) as refused:
                 NestedNets.put(net, "Inbox", ["Letter"])
@@ -1649,8 +1659,8 @@ class Courier(BaseModel):
 
 
 def new_round(courier: Courier, order: str) -> Results:
-    """A courier starts a new round: the body puts back a new courier, carrying a new
-    net, in place of the one it took."""
+    """A courier starts a new round: the transition function puts back a new courier,
+    carrying a new net, in place of the one it took."""
     return Results(done=order, courier=courier.model_copy(update={"round": post(steps=True, inbox=("Parcel",))}))
 
 
@@ -1668,14 +1678,14 @@ def depot() -> Net:
     ], record_events=True, template="Test Depot")
 
 
-@petri_net(name="test-depot", description="A courier whose round a body replaces")
+@petri_net(name="test-depot", description="A courier whose round a transition function replaces")
 def depot_entry() -> Net:
     return depot()
 
 
-class TestABodyReplacesTheNetOfATokenItTook:
-    """A body that takes a token may put back a new one that carries a new net: the
-    net is part of the token, as when a game respawns a character.
+class TestATransitionFunctionReplacesTheNetOfATokenItTook:
+    """A transition function that takes a token may put back a new one that carries a
+    new net: the net is part of the token, as when a game respawns a character.
     The new token has a new id, and its net is told as a new net, with its own
     ``net_id``, the old id gone from the state, the log and the wire; it is inside the
     place as the old one was, shielded by the encapsulated net around."""
@@ -1733,7 +1743,7 @@ class TestABodyReplacesTheNetOfATokenItTook:
         asyncio.run(go())
 
 
-# --- what the record of the knobs keeps --------------------------------------------------------------------
+# --- what is read-only to the function that holds the net --------------------------------------------------
 
 
 def file_keeping(letter: str, **knobs) -> str:
@@ -1754,208 +1764,58 @@ def post_keeping(params: dict | None = None, kwargs: dict | None = None) -> Net:
     ], params={"speed": 1, **(params or {})}, template="Test Post")
 
 
-# Where a knob's value is kept that a body holding the post can change: how to make a
-# post with it there, and how the body reaches it. A transition's constants are no
-# such place, being read-only (``TestTheConstantsOfANetItHolds``).
-KNOBS = {
-    "params": (lambda value: post_keeping(params={"knob": value}), lambda net: net.params["knob"]),
-}
-
-
 def constant_of(net: Net) -> Any:
-    """The constant ``knob`` of the post's ``File``, as a body holding the post reads it."""
+    """The constant ``knob`` of the post's ``File``, as a transition function holding the post reads it."""
     constants = net.transition_named("File").kwargs
     assert constants is not None
     return constants["knob"]
 
 
 def held(unit: Net, action) -> Net:
-    """The office with ``unit``, whose body does ``action`` to the post it holds and
-    passes it on."""
+    """The office with ``unit``, whose transition function does ``action`` to the
+    post it holds and passes it on."""
     return office_passing_on(action, unit)
 
 
-class Opaque:
-    """No ``==`` of its own: equal to itself alone."""
+class TestWhatIsReadOnlyToItsHolder:
+    """A transition function holding a net edits none of what it reads there."""
 
-    def __init__(self):
-        self.rate = 3
+    @pytest.mark.parametrize("value, edit", [
+        (["a"], lambda knob: knob.append("sneaky")),
+        ([{"limits": [1, 2]}], lambda knob: knob[0]["limits"].append(3)),
+        ({"inner": {"a": 1}}, lambda knob: knob["inner"].update(a=2, b=2)),
+        (([1, 2], 3), lambda knob: knob[0].pop()),
+    ], ids=["a list", "a list in a dict in a list", "a dict in a dict", "a list in a tuple"])
+    def test_an_edit_in_place_of_a_parameter_changes_only_the_copy_it_read(self, value, edit):
+        unit = post_keeping(params={"knob": value})
+        before, edited = deepcopy(value), []
 
+        def act(net):
+            knob = net.params["knob"]
+            edit(knob)
+            edited.append(knob)
 
-class EqualityRaises:
-    def __eq__(self, other):
-        raise RuntimeError("cannot compare")
+        net = run(held(unit, act))
+        assert tokens(net, "Done") == ["Letter"], "the firing lands: nothing of the post changed"
+        assert edited[0] != before == unit.params["knob"] and not unit._held_by_firing
 
-    __hash__ = object.__hash__
-
-
-class EqualityVague:
-    """An ``==`` whose answer has no truth value, as a numpy array's has not."""
-
-    def __eq__(self, other):
-        return self
-
-    def __bool__(self):
-        raise ValueError("the truth value is ambiguous")
-
-    __hash__ = object.__hash__
-
-
-class Tally(list):
-    """A subclass of a plain container, which the record keeps as a leaf."""
-
-
-UNCHANGING = {
-    "an object without equality": Opaque,
-    "a random.Random": lambda: random.Random(1),
-    "NaN": lambda: float("nan"),
-    "an object whose equality raises": EqualityRaises,
-    "an object whose equality is no bool": EqualityVague,
-    "a lock, which cannot be deep-copied": threading.Lock,
-    "all of them in plain containers": lambda: {
-        "list": [Opaque(), float("nan"), random.Random(1)],
-        "set": {EqualityRaises(), EqualityVague(), float("nan")},
-        "tuple": (Opaque(), [EqualityVague()], frozenset({EqualityRaises()})),
-        EqualityRaises(): {EqualityVague(): [float("nan")]},
-    },
-}
-
-
-def ended(action, seconds: float = 30):
-    """``action()`` run where a check that never ends cannot hang the suite: what
-    it returns, or what it raises raised here."""
-    outcome = []
-
-    def attempt():
-        try:
-            outcome.append((True, action()))
-        except BaseException as error:
-            outcome.append((False, error))
-
-    worker = threading.Thread(target=attempt, daemon=True)
-    worker.start()
-    worker.join(seconds)
-    assert outcome, f"still running after {seconds} seconds"
-    [(returned, value)] = outcome
-    if not returned:
-        raise value
-    return value
-
-
-class TestTheRecordOfItsKnobs:
-
-    @pytest.mark.parametrize("where", KNOBS)
-    @pytest.mark.parametrize("make", UNCHANGING.values(), ids=UNCHANGING)
-    def test_a_body_that_changes_nothing_never_fails_whatever_the_values_are(self, where, make):
-        keep, _reach = KNOBS[where]
-        unit = keep(make())
-        net = run(held(unit, lambda net: None))
-        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_body
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_numpy_array_is_no_change_while_it_is_the_same_array(self, where):
-        numpy = pytest.importorskip("numpy")
-        keep, _reach = KNOBS[where]
-        net = run(held(keep({"weights": numpy.zeros(3), "rows": [numpy.ones(2)]}), lambda net: None))
-        assert tokens(net, "Done") == ["Letter"]
-
-    def test_an_append_to_a_list_in_its_parameters_is_found(self):
-        unit = post_keeping(params={"tags": ["a"]})
-        net = office(Arcs.take("unit", "Posts"),
-                       body_doing(lambda net: net.params["tags"].append("sneaky"), False), unit)
-        failure = fails_with(net, HeldByBodyError)
-        assert "a change by a body to its parameters" in str(failure.__cause__)
-        assert unit.params["tags"] == ["a", "sneaky"], "what the body did stays done"
-
-    @pytest.mark.parametrize("where", KNOBS)
-    @pytest.mark.parametrize("make, edit", [
-        (lambda: [{"limits": [1, 2]}], lambda knob: knob[0]["limits"].append(3)),
-        (lambda: {"inner": {"a": 1}}, lambda knob: knob["inner"].update(b=2)),
-        (lambda: {"inner": {"a": 1}}, lambda knob: knob["inner"].update(a=2)),
-        (lambda: [(1, [2])], lambda knob: knob[0][1].pop()),
-        (lambda: ({"a"},), lambda knob: knob[0].add("b")),
-        (lambda: [frozenset({1}), [Opaque()]], lambda knob: knob[1].__setitem__(0, Opaque())),
-    ], ids=[
-        "a list in a dict in a list", "a key put in a dict in a dict", "a value set in a dict in a dict",
-        "a list in a tuple in a list", "a set in a tuple", "an item replaced in a list in a list",
-    ])
-    def test_an_edit_in_place_of_a_plain_container_is_found_at_any_depth(self, where, make, edit):
-        keep, reach = KNOBS[where]
-        fails_with(held(keep(make()), lambda net: edit(reach(net))), HeldByBodyError)
-
-    def test_a_container_nested_deeper_than_python_recurses_is_kept_whole(self):
-        def nest(depth: int) -> tuple[list, list]:
-            top = bottom = []
-            for _ in range(depth):
-                bottom.append([])
-                bottom = bottom[0]
-            return top, bottom
-
-        top, _bottom = nest(5000)
-        run(held(post_keeping(params={"knob": top}), lambda net: None))
-        top, bottom = nest(5000)
-        fails_with(held(post_keeping(params={"knob": top}), lambda net: bottom.append("deep")), HeldByBodyError)
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_value_put_in_place_of_another_is_found_and_an_equal_one_is_not(self, where):
-        """Inside a plain container, which a body can still change in place: the
-        knob itself is set only through the library, so setting it is refused at once."""
-        keep, reach = KNOBS[where]
-
-        def put(value):
-            def act(net):
-                reach(net)[0] = value
-            return act
-
-        for value in (2, "two", [1, 2, 3], (1, 2), Opaque()):
-            fails_with(held(keep([[1, 2]]), put(value)), HeldByBodyError)
-        for value in ([1, 2], [1.0, 2]):
-            unit = keep([[1, 2]])
-            run(held(unit, put(value)))
-            assert reach(unit)[0] is value, "an equal value is no change"
-        unit = keep([1, 2])
+    def test_setting_a_parameter_past_the_library_is_refused_at_once(self):
+        unit = post_keeping(params={"knob": [1, 2]})
         fails_with(held(unit, lambda net: net.params.__setitem__("knob", 2)), TypeError)
-        assert reach(unit) == [1, 2]
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_change_inside_another_object_where_it_lies_goes_unseen_as_inside_a_token(self, where):
-        keep, reach = KNOBS[where]
-
-        def edit(knob):
-            knob["opaque"].rate = 4
-            knob["tally"].append(1)
-
-        unit = keep({"opaque": Opaque(), "tally": Tally()})
-        net = run(held(unit, lambda net: edit(reach(net))))
-        assert tokens(net, "Done") == ["Letter"] and reach(unit)["opaque"].rate == 4 and reach(unit)["tally"] == [1]
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_container_that_holds_itself_is_kept_round_the_cycle_and_the_check_ends(self, where):
-        keep, reach = KNOBS[where]
-
-        def cycle():
-            loop, table = [], {}
-            loop.append(loop)
-            table["self"] = table
-            table["loop"] = (loop,)
-            return {"table": table, "loop": loop}
-
-        net = ended(lambda: run(held(keep(cycle()), lambda net: None)))
-        assert tokens(net, "Done") == ["Letter"]
-        ended(lambda: fails_with(held(keep(cycle()), lambda net: reach(net)["loop"].append(1)), HeldByBodyError))
+        assert unit.params["knob"] == [1, 2]
 
 
 class TestTheConstantsOfANetItHolds:
-    """A body holding a net reads the constants of its transitions read-only, as the
-    program does: an assignment is refused,
+    """A transition function holding a net reads the constants of its transitions
+    read-only, as the program does: an assignment is refused,
     and a list or a dict it reads is a copy of its own."""
 
     KNOB = {"limits": [{"low": [1, 2]}], "inner": {"a": 1}, "rate": 2}
 
-    def test_a_body_that_reads_them_and_changes_nothing_never_fails(self):
+    def test_a_transition_function_that_reads_them_and_changes_nothing_never_fails(self):
         unit = post_keeping(kwargs={"knob": self.KNOB})
         net = run(held(unit, lambda net: constant_of(net)))
-        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_body
+        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_firing
         assert constant_of(unit) == self.KNOB
 
     @pytest.mark.parametrize("edit", [
@@ -1979,7 +1839,7 @@ class TestTheConstantsOfANetItHolds:
 
         net = run(held(unit, act))
         assert tokens(net, "Done") == ["Letter"], "the firing lands: nothing of the post changed"
-        assert edited[0] != self.KNOB, "the body's copy took the edit"
+        assert edited[0] != self.KNOB, "the transition function's copy took the edit"
         assert constant_of(unit) == self.KNOB
 
     @pytest.mark.parametrize("value", [2, "two", [1, 2, 3], [1, 2]], ids=["a number", "a string", "a list", "an equal list"])
@@ -1995,7 +1855,7 @@ class TestTheConstantsOfANetItHolds:
         assert "the constants of transition 'File' are read-only once it is built, so 'knob' cannot be set" in str(
             failure.__cause__,
         )
-        assert constant_of(unit) == [1, 2] and not unit._held_by_body
+        assert constant_of(unit) == [1, 2] and not unit._held_by_firing
 
 
 # --- the nets a refusal names ------------------------------------------------------------------------------
@@ -2004,7 +1864,7 @@ class TestTheConstantsOfANetItHolds:
 # Every form of the refusals that name a net, made as the rule makes them, of the
 # post ``net`` and the office ``around`` it.
 def forge_the_ledger(net: Net) -> None:
-    """Write the private ledger of the post a body holds."""
+    """Write the private ledger of the post a transition function holds."""
     NestedNets.put(net, "Ledger", ["Forgery"])
 
 
@@ -2019,10 +1879,10 @@ FORMS = {
     "deeper": lambda net, around: _Refusals.encapsulated_net(net, "Inbox", "a put", deeper=True),
     "around": lambda net, around: _Refusals.encapsulated_net(net, "Inbox", "a put", around=around),
     "around, a load": lambda net, around: _Refusals.encapsulated_net(net, None, "loading a marking", around=around),
-    "held": lambda net, around: _Refusals.held_by_body(net, "setting parameter 'speed'"),
-    "held, a load in flight": lambda net, around: _Refusals.held_by_body(
+    "held": lambda net, around: _Refusals.held_by_firing(net, "setting parameter 'speed'"),
+    "held, a load in flight": lambda net, around: _Refusals.held_by_firing(
         net, "loading a marking", "in_flight", whole_state=True, who="a firing of its transition 'File' is in flight"),
-    "held, why": lambda net, around: _Refusals.held_by_body(net, "pressing control 'x'", "inside", why="it is not."),
+    "held, why": lambda net, around: _Refusals.held_by_firing(net, "pressing control 'x'", "inside", why="it is not."),
     "read only": lambda net, around: _Refusals.read_only("the guard of transition 'File'", net, "a put at place 'Inbox'"),
 }
 
@@ -2079,7 +1939,7 @@ class TestTheNetsARefusalNames:
             Questions.ask("guard", "File", lambda: NestedNets.put(world, "Desk", ["Letter"]))
         hold = EncapsulatedNets.hold(sack)
         try:
-            with pytest.raises(HeldByBodyError) as held:
+            with pytest.raises(HeldByFiringError) as held:
                 NestedNets.set_param(sack, "speed", 2)
         finally:
             EncapsulatedNets.unhold(hold)
@@ -2091,13 +1951,13 @@ class TestTheNetsARefusalNames:
 
     def test_a_refusal_the_library_did_not_raise_and_any_other_error_have_no_nets_to_name(self):
         for error in (EncapsulatedNetError("#1", "Ledger", "a put"), ReadOnlyError("a guard", "#1", "a put"),
-                      HeldByBodyError("#1", "a load"), UndeclaredReachError("#1", "Inbox", "a put", "Deliver", "post"),
-                      ValueError("no net")):
+                      HeldByFiringError("#1", "a load"),
+                      UndeclaredReachError("#1", "Inbox", "a put", "Deliver", "post"), ValueError("no net")):
             assert _Refusals.words(error, lambda net, around: ("a net", "it")) is None, error
 
     def test_the_failed_of_a_firing_a_refusal_failed_keeps_a_twin_of_it(self):
-        """A twin made anew, so the event keeps no traceback of the body; a failure
-        that is no such refusal keeps nothing."""
+        """A twin made anew, so the event keeps no traceback of the transition
+        function; a failure that is no such refusal keeps nothing."""
         unit = post()
         net = office_passing_on(forge_the_ledger, unit, record=True)
         fails_with(net, EncapsulatedNetError)

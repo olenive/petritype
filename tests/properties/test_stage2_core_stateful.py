@@ -8,7 +8,7 @@ inhibitor arcs, and net parameters, verifying:
 - Capacity and minimum invariants (``places.md`` 1-18).
 - Atomicity of every refused operation (``from-outside.md`` 2, ``firing.md`` 3).
 - Exact rollback of failed firings (token ids and arrival order) and count
-  invariants (``firing.md`` 7, 19, 24).
+  invariants (``firing.md`` 7, 21, 26).
 - Equivalence of ``duplicate(net)`` and ``restore(save(net))`` at any state,
   including with reservations or firings between tries (``from-outside.md`` 10-15).
 """
@@ -113,7 +113,7 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
     batch_at_most: int = spec["batch_at_most"]
     batch_switch_off: bool = spec["batch_switch_off"]
 
-    def reserve_body(x: Item, mode: str, firing: FiringInfo, r: Item) -> Results:
+    def reserve_function(x: Item, mode: str, firing: FiringInfo, r: Item) -> Results:
         action = firing.launch_value if firing.launch_value in MODES else mode
         if action == "fail":
             raise RuntimeError("reserve failed")
@@ -123,7 +123,7 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             return Results(out=x)
         return Results(out=PassOn(x))
 
-    def reserve_body_no_read(x: Item, mode: str, firing: FiringInfo) -> Results:
+    def reserve_function_no_read(x: Item, mode: str, firing: FiringInfo) -> Results:
         action = firing.launch_value if firing.launch_value in MODES else mode
         if action == "fail":
             raise RuntimeError("reserve failed")
@@ -133,7 +133,7 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             return Results(out=x)
         return Results(out=PassOn(x))
 
-    def batch_body(xs: list[Item], mode: str) -> list[Item]:
+    def batch_function(xs: list[Item], mode: str) -> list[Item]:
         if mode == "fail":
             raise RuntimeError("batch failed")
         if mode == "bad_count":
@@ -151,14 +151,14 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             for t in xs
         ]
 
-    def flush_body(xs: list[Item], refs: list[Item], mode: str) -> list[Item]:
+    def flush_function(xs: list[Item], refs: list[Item], mode: str) -> list[Item]:
         if mode == "fail":
             raise RuntimeError("flush failed")
         if mode == "bad_count":
             return []
         return list(xs)
 
-    def bounce_body(x: Item, mode: str, firing: FiringInfo) -> PassOn[Item]:
+    def bounce_function(x: Item, mode: str, firing: FiringInfo) -> PassOn[Item]:
         action = firing.launch_value if firing.launch_value in MODES else mode
         if action == "fail":
             raise RuntimeError("bounce failed")
@@ -198,14 +198,14 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             Place("Ref", Item, list(spec["init_ref"]), keys=ITEM_KEYS, capacity=cap_ref, minimum=min_ref),
             Transition(
                 "Reserve",
-                reserve_body if reserve_reads_ref else reserve_body_no_read,
+                reserve_function if reserve_reads_ref else reserve_function_no_read,
                 inputs=reserve_inputs,
                 outputs=[Arcs.output("out", "Mid", passes_on="x")],
                 **reserve_kwargs,
             ),
             Transition(
                 "BatchMove",
-                batch_body,
+                batch_function,
                 inputs=[
                     Arcs.take("xs", "Inbox", list_of=1),
                     Arcs.inhibit("inh", "Ref", count=3),
@@ -215,7 +215,7 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             ),
             Transition(
                 "Flush",
-                flush_body,
+                flush_function,
                 inputs=[
                     Arcs.take("xs", "Mid", list_of="all", at_least=1),
                     Arcs.read("refs", "Ref", list_of="all"),
@@ -225,7 +225,7 @@ def _build_family_net(spec: dict[str, Any], template_name: str) -> Net:
             ),
             Transition(
                 "Bounce",
-                bounce_body,
+                bounce_function,
                 inputs=[Arcs.take("x", "Out")],
                 outputs=[Arcs.output("out", "Out", passes_on="x")],
                 waits_for_launch=True,
@@ -740,7 +740,7 @@ class CoreLifecycleMachine(RuleBasedStateMachine):
         reserved = NetOperations.firings_reserved(self.net)
         between = NetOperations.firings_between_tries(self.net)
         in_flight = NetOperations.firings_in_flight(self.net)
-        # All bodies are inline, so nothing stays in flight between calls
+        # All transition functions are inline, so nothing stays in flight between calls
         assert in_flight == ()
 
         total_r = total_l = total_ok = total_fail = 0

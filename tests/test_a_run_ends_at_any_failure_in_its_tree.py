@@ -1,12 +1,12 @@
-"""A run ends at any failure in its tree (``firing.md`` 4 and 20, PROTOCOL.md §6.3).
+"""A run ends at any failure in its tree (``firing.md`` 4 and 22, PROTOCOL.md §6.3).
 
 While a run goes, a firing that fails in its net or in a net inside it, at any depth,
 ends it with that failure as its error, whoever launched the firing and whoever landed
-it: the run, the program's own wait, or the program's fire of an inline body. A
-cancelled firing ends nothing: it is counted failed, and the run goes on. The run ends
-at its first chance: it launches nothing more, lands what is in flight, and gives the
-first failure told as its error, a note for each other. A failure before it started
-ends nothing. The protocol runner's started net stops the same way.
+it: the run, the program's own wait, or the program's fire of an inline transition
+function. A cancelled firing ends nothing: it is counted failed, and the run goes on.
+The run ends at its first chance: it launches nothing more, lands what is in flight, and
+gives the first failure told as its error, a note for each other. A failure before it
+started ends nothing. The protocol runner's started net stops the same way.
 
 A bell tower: ``Ring`` takes a rope and rings, switched off so that the run leaves it to
 the program, which switches it on and fires it; ``Toll`` takes a bell and tolls;
@@ -16,7 +16,7 @@ the program, which switches it on and fires it; ``Toll`` takes a bell and tolls;
 The source of real time is moved only by the test (``ManualTime``) and the clock
 stands still. A run that goes on until stopped is given a pace on that source, so it
 sleeps between rounds until the test moves it: what the program does meanwhile, the run
-sees only in its next round. Bodies are inline, or async and gated."""
+sees only in its next round. Transition functions are inline, or async and gated."""
 
 import asyncio
 import datetime
@@ -58,15 +58,15 @@ MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
 
 
 class Gate:
-    """An async body that says it has started, waits until the test opens the gate,
-    then hands back what it took or, if it ``fails``, raises."""
+    """An async transition function that says it has started, waits until the test
+    opens the gate, then hands back what it took or, if it ``fails``, raises."""
 
     def __init__(self, fails: bool = False) -> None:
         self.started = asyncio.Event()
         self.open = asyncio.Event()
         self.fails = fails
 
-    async def body(self, x: int) -> int:
+    async def function(self, x: int) -> int:
         self.started.set()
         await self.open.wait()
         if self.fails:
@@ -87,16 +87,16 @@ def ring(x: int) -> int:
 
 
 def tower(
-    source: ManualTime, ring_body: Any = snap, *, ropes: tuple[int, ...] = (1,), bells: tuple[int, ...] = (),
+    source: ManualTime, ring_function: Any = snap, *, ropes: tuple[int, ...] = (1,), bells: tuple[int, ...] = (),
     toll: Any = ring, candles: tuple[int, ...] = (), **ringing: Any,
 ) -> Net:
-    """The bell tower, ``Ring`` switched off: inline unless its body is async."""
+    """The bell tower, ``Ring`` switched off: inline unless its transition function is async."""
     net = NetOperations.build([
         Place("Ropes", int, list(ropes)), Place("Rung", int),
         Place("Bells", int, list(bells)), Place("Tolled", int),
         Place("Candles", int, list(candles)), Place("Blessed", int),
-        Transition("Ring", ring_body, inputs=[Arcs.take("x", "Ropes")], outputs=[Arcs.output("y", "Rung")],
-                   inline=not inspect.iscoroutinefunction(ring_body), **ringing),
+        Transition("Ring", ring_function, inputs=[Arcs.take("x", "Ropes")], outputs=[Arcs.output("y", "Rung")],
+                   inline=not inspect.iscoroutinefunction(ring_function), **ringing),
         Transition("Toll", toll, inputs=[Arcs.take("x", "Bells")], outputs=[Arcs.output("y", "Tolled")],
                    inline=not inspect.iscoroutinefunction(toll)),
         Transition("Bless", ring, inline=True, waits_for_launch=True, inputs=[Arcs.take("x", "Candles")],
@@ -110,11 +110,11 @@ def keep(ship: Net) -> Net:
     return ship
 
 
-def ship(body: Any = snap, template: str = "Ship", **inspecting: Any) -> Net:
+def ship(function: Any = snap, template: str = "Ship", **inspecting: Any) -> Net:
     return NetOperations.build([
         Place("Checks", int, [1]), Place("Logged", int),
-        Transition("Inspect", body, inputs=[Arcs.take("x", "Checks")], outputs=[Arcs.output("y", "Logged")],
-                   inline=not inspect.iscoroutinefunction(body), **inspecting),
+        Transition("Inspect", function, inputs=[Arcs.take("x", "Checks")], outputs=[Arcs.output("y", "Logged")],
+                   inline=not inspect.iscoroutinefunction(function), **inspecting),
     ], template=template)
 
 
@@ -159,7 +159,7 @@ async def ringing(net: Net) -> Firing:
     return firing
 
 
-def failed_with(firing: Firing, kind: str = "body") -> TransitionFailedError:
+def failed_with(firing: Firing, kind: str = "transition_function") -> TransitionFailedError:
     outcome = firing.outcome
     assert outcome is not None and not outcome.landed and outcome.kind == kind, outcome
     assert outcome.error is not None
@@ -173,7 +173,7 @@ def failed_with(firing: Firing, kind: str = "body") -> TransitionFailedError:
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_firing_the_program_leaves_in_flight_that_fails_ends_the_run(mode):
     source, gate = ManualTime(NINE), Gate(fails=True)
-    net = tower(source, gate.body)
+    net = tower(source, gate.function)
     run = asyncio.ensure_future(Runner.run_indefinitely(RunContext(net=net, mode=mode, stop=asyncio.Event())))
     await turns()
     firing = await ringing(net)
@@ -191,14 +191,14 @@ async def test_a_firing_the_program_waits_for_itself_that_fails_ends_the_run(mod
     """The race: the program's own wait lands the failure while the run sleeps; the run
     ends at its next round all the same, counting the failure."""
     source, gate = ManualTime(NINE), Gate(fails=True)
-    net = tower(source, gate.body)
+    net = tower(source, gate.function)
     context, run = await asleep(net, mode)
     firing = await ringing(net)
     waiting = asyncio.ensure_future(NetOperations.wait(net, [firing]))
     await turns()
     gate.open.set()
     [outcome] = await asyncio.wait_for(waiting, 5)
-    assert outcome is not None and outcome.kind == "body", "the program's wait landed it"
+    assert outcome is not None and outcome.kind == "transition_function", "the program's wait landed it"
     await turns()
     assert not run.done(), "the run sleeps between rounds"
     source.move_on(PACE * SECOND)
@@ -233,7 +233,7 @@ async def test_an_inline_failure_ends_a_run_that_ends_and_what_is_in_flight_land
     """``Toll``, the run's own, is in flight; the program's inline ``Ring`` fails. The run
     launches nothing more, waits for ``Toll`` and lands it, then ends with the failure."""
     source, gate = ManualTime(NINE), Gate()
-    net = tower(source, bells=(1, 2), toll=gate.body)
+    net = tower(source, bells=(1, 2), toll=gate.function)
     context = RunContext(net=net, mode=mode)
     run = asyncio.ensure_future(Runner.run(context))
     await asyncio.wait_for(gate.started.wait(), 5)
@@ -254,7 +254,7 @@ async def test_a_failure_the_programs_wait_lands_in_a_passive_net_ends_the_run(m
     """``Inspect`` in a ship in the passive yard, launched by the program, fails, and
     the program's wait lands it while the run sleeps."""
     source, gate = ManualTime(NINE), Gate(fails=True)
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(source, first)
     inspect = await NetOperations.fire(first, "Inspect")
     assert inspect is not None
@@ -310,14 +310,14 @@ async def test_a_failure_before_the_run_started_does_not_end_it(mode):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["body", "result", "timed_out", "deadline_passed"])
+@pytest.mark.parametrize("kind", ["transition_function", "result", "timed_out", "deadline_passed"])
 @pytest.mark.parametrize("mode", MODES)
 async def test_every_kind_of_failure_but_a_cancel_ends_the_run(mode, kind):
     """The function failed, the result could not be placed, the real-time limit, the
     deadline on the net's clock: each landed by the program while the run sleeps."""
     source = ManualTime(NINE)
-    if kind in ("body", "result"):
-        net = tower(source, snap if kind == "body" else mute)
+    if kind in ("transition_function", "result"):
+        net = tower(source, snap if kind == "transition_function" else mute)
         context, run = await asleep(net, mode)
         firing = await ringing(net)
     else:
@@ -326,7 +326,7 @@ async def test_every_kind_of_failure_but_a_cancel_ends_the_run(mode, kind):
             {"real_time_limit": 5} if kind == "timed_out"
             else {"net_time_deadline": Timings.after(5 * SECOND), "real_time_limit": 600}
         )
-        net = tower(source, gate.body, **limits)
+        net = tower(source, gate.function, **limits)
         context, run = await asleep(net, mode)
         firing = await ringing(net)
         waiting = asyncio.ensure_future(NetOperations.wait(net, [firing]))
@@ -410,7 +410,7 @@ async def test_the_programs_cancel_of_a_firing_of_the_runs_in_flight_ends_nothin
     (``cancel_in_flight``): the run goes on, launches ``Toll`` again on the bell put
     back, and quiesces, the cancelled firing counted failed."""
     source, gate = ManualTime(NINE), Gate()
-    net = tower(source, bells=(1,), toll=gate.body)
+    net = tower(source, bells=(1,), toll=gate.function)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
     await asyncio.wait_for(gate.started.wait(), 5)
     [cancelled] = await NetOperations.cancel_in_flight(net)
@@ -493,7 +493,7 @@ async def test_a_run_counts_what_the_program_does_in_its_tree_while_it_goes(mode
     within its fire. The run counts both: its summary agrees with what moved on the
     net's transitions."""
     source, gate = ManualTime(NINE), Gate()
-    net = tower(source, ring, bells=(1,), toll=gate.body)
+    net = tower(source, ring, bells=(1,), toll=gate.function)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
     await asyncio.wait_for(gate.started.wait(), 5)
     firing = await ringing(net)
@@ -512,7 +512,7 @@ async def test_the_programs_launch_while_a_run_goes_counts_against_its_limit(mod
     """A limit of two launches: the run's ``Toll`` and the program's ``Ring``. ``Ring``
     is left switched on with a rope to spare, and the run launches it no more."""
     source, gate = ManualTime(NINE), Gate()
-    net = tower(source, ring, ropes=(1, 2), bells=(1,), toll=gate.body)
+    net = tower(source, ring, ropes=(1, 2), bells=(1,), toll=gate.function)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode), stop_after_n_firings=2))
     await asyncio.wait_for(gate.started.wait(), 5)
     NetOperations.switch_on(net, "Ring")
@@ -527,18 +527,18 @@ async def test_the_programs_launch_while_a_run_goes_counts_against_its_limit(mod
 
 
 async def gives_up(x: int) -> int:
-    raise asyncio.CancelledError("the body gave up")
+    raise asyncio.CancelledError("the transition function gave up")
 
 
 def halts(x: int) -> int:
-    raise SystemExit("the body halted")
+    raise SystemExit("the transition function halted")
 
 
-def belltower(body: Any) -> Net:
-    """``Toll`` takes the one bell; its body, never inline, is ``body``."""
+def belltower(function: Any) -> Net:
+    """``Toll`` takes the one bell; its transition function, never inline, is ``function``."""
     return NetOperations.build([
         Place("Bells", int, [1]), Place("Tolled", int),
-        Transition("Toll", body, inputs=[Arcs.take("x", "Bells")], outputs=[Arcs.output("y", "Tolled")]),
+        Transition("Toll", function, inputs=[Arcs.take("x", "Bells")], outputs=[Arcs.output("y", "Tolled")]),
     ], template="Belltower")
 
 
@@ -550,26 +550,27 @@ def kinds_failed(net: Net) -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", [gives_up, halts], ids=["a body that ends as cancelled", "a body that raises SystemExit"])
+@pytest.mark.parametrize("function", [gives_up, halts], ids=["a transition function that ends as cancelled", "a transition function that raises SystemExit"])
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_firing_cancelled_at_no_ones_asking_ends_the_run(mode, body):
+async def test_a_firing_cancelled_at_no_ones_asking_ends_the_run(mode, function):
     """Told as cancelled, but no one asked for it: an unexpected failure."""
-    net = belltower(body)
+    net = belltower(function)
     told = kinds_failed(net)
     context = RunContext(net=net, mode=mode)
     with pytest.raises(TransitionFailedError) as raised:
         await asyncio.wait_for(Runner.run(context), 5)
     assert raised.value.transition_name == "Toll" and told == ["cancelled"]
-    assert isinstance(raised.value.__cause__, asyncio.CancelledError if body is gives_up else SystemExit)
+    assert isinstance(raised.value.__cause__, asyncio.CancelledError if function is gives_up else SystemExit)
     assert tokens(net, "Bells") == [1] and context._n_failed == 1
 
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_firing_whose_event_loop_closed_under_it_ends_the_run(mode):
-    """The program fires ``Toll`` on one event loop, which closes with its body still
-    running; a run on another loop lands it, cancelled, and ends with it."""
+    """The program fires ``Toll`` on one event loop, which closes with its transition
+    function still running; a run on another loop lands it, cancelled, and ends with
+    it."""
     gate = Gate()
-    net = belltower(gate.body)
+    net = belltower(gate.function)
     told = kinds_failed(net)
     first = asyncio.new_event_loop()
     try:
@@ -643,35 +644,35 @@ async def test_a_hosts_request_whose_firing_fails_while_the_net_runs_stops_it(re
     assert "landed" in methods(lines) and "launched" not in methods(lines), "Toll lands; nothing more launches"
 
 
-def hesitant(body_gives: str):
-    """``Toll`` takes the one bell. Its body, the first time, ends as cancelled by
-    itself (``"cancelled"``, async) or raises ``SystemExit`` (on a thread), and lands
-    after that."""
+def hesitant(function_gives: str):
+    """``Toll`` takes the one bell. Its transition function, the first time, ends as
+    cancelled by itself (``"cancelled"``, async) or raises ``SystemExit`` (on a
+    thread), and lands after that."""
     tries: list[int] = []
 
     async def wavers(x: int) -> int:
         tries.append(x)
         if len(tries) == 1:
-            raise asyncio.CancelledError("the body gave up")
+            raise asyncio.CancelledError("the transition function gave up")
         return x
 
     def stalls(x: int) -> int:
         tries.append(x)
         if len(tries) == 1:
-            raise SystemExit("the body halted")
+            raise SystemExit("the transition function halted")
         return x
 
     @petri_net(name="hesitant")
     def factory() -> Net:
-        return belltower(wavers if body_gives == "cancelled" else stalls)
+        return belltower(wavers if function_gives == "cancelled" else stalls)
 
     return factory
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body_gives", ["cancelled", "SystemExit"])
-async def test_a_runs_firing_cancelled_at_no_ones_asking_stops_the_net(body_gives):
-    h = Harness(hesitant(body_gives))
+@pytest.mark.parametrize("function_gives", ["cancelled", "SystemExit"])
+async def test_a_runs_firing_cancelled_at_no_ones_asking_stops_the_net(function_gives):
+    h = Harness(hesitant(function_gives))
     await h.loaded("hesitant")
     lines = await h.send("start")
     said = methods(lines)
@@ -679,7 +680,7 @@ async def test_a_runs_firing_cancelled_at_no_ones_asking_stops_the_net(body_give
     [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
     assert failed["kind"] == "cancelled"
     stopped = lines[-1]["params"]
-    expected = "CancelledError" if body_gives == "cancelled" else "SystemExit"
+    expected = "CancelledError" if function_gives == "cancelled" else "SystemExit"
     assert (stopped["reason"], stopped["error_type"]) == ("transition_failed", expected) and not h.owner.running
 
 
@@ -694,8 +695,11 @@ async def test_a_hosts_cancel_while_the_net_runs_stops_nothing():
     assert h.owner.running
     gate.set()
     lines = await h.land()
-    stopped = [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"]
-    assert stopped == ["waiting_for_launch"], "it went on: Toll landed, Bless was reserved again, and it came to rest"
+    stopped = [
+        (line["params"]["reason"], line["params"]["waiting"]["kind"]) for line in lines
+        if line.get("method") == "execution_stopped"
+    ]
+    assert stopped == [("waiting", "launch")], "it went on: Toll landed, Bless was reserved again, and it came to rest"
 
 
 @pytest.mark.asyncio

@@ -4,8 +4,8 @@ The library records both moments of every firing itself: ``Launched`` as the
 tokens are taken, then ``Landed`` as the outputs are placed, or ``Failed``. Each
 carries the firing's id, a whole number counted per net from 1, never used twice
 in one net: the protocol runner, which builds its net afresh at a reset, carries
-the count over, and a copied, unpickled or restored net counts from 1. The
-protocol runner tells what the library recorded, in the fields the library uses.
+the count over, and a copied, unpickled or restored net goes on from its landed
+and failed firings. The protocol runner tells what the library recorded, in the fields the library uses.
 """
 
 from unittest.mock import ANY
@@ -37,11 +37,11 @@ def explode(x: int) -> int:
     raise ValueError(f"cannot take {x}")
 
 
-def chain(tokens=(1, 2, 3), body=increment) -> Net:
+def chain(tokens=(1, 2, 3), function=increment) -> Net:
     """``In`` -(Inc)-> ``Out``."""
     return NetOperations.build([
         Place("In", int, list(tokens)),
-        Transition("Inc", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Transition("Inc", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
         Place("Out", int),
     ], record_events=True)
 
@@ -91,7 +91,7 @@ class TestTheId:
             calls.append(x)
             return explode(x) if len(calls) == 1 else increment(x)
 
-        net = chain(tokens=(1,), body=explode_once)
+        net = chain(tokens=(1,), function=explode_once)
         with pytest.raises(TransitionFailedError):
             fire(net)
         fire(net)
@@ -127,7 +127,7 @@ class TestTheId:
         fire(net)
         assert moments(net.drain_events()) == [("Launched", 3), ("Landed", 3)]
 
-    def test_a_copied_an_unpickled_and_a_restored_net_count_from_one(self):
+    def test_a_copied_an_unpickled_and_a_restored_net_count_on(self):
         Templates.register("Firing Id Chain", lambda: chain())
         try:
             net = Templates.build("Firing Id Chain")
@@ -137,7 +137,7 @@ class TestTheId:
             for other in (deepcopy(net), pickle.loads(pickle.dumps(net)), NetJson.restore(NetJson.save(net))):
                 other.record_events = True
                 fire(other)
-                assert moments(other.drain_events()) == [("Launched", 1), ("Landed", 1)], type(other)
+                assert moments(other.drain_events()) == [("Launched", 3), ("Landed", 3)], type(other)
             fire(net)
             assert moments(net.drain_events()) == [("Launched", 3), ("Landed", 3)], "the original goes on"
         finally:
@@ -181,7 +181,7 @@ class TestTheId:
 
 class TestTheTwoMoments:
 
-    def test_launched_is_recorded_as_the_tokens_are_taken_before_the_body_runs(self):
+    def test_launched_is_recorded_as_the_tokens_are_taken_before_the_transition_function_runs(self):
         """Told to an observer as it is recorded: the token taken, nothing landed yet."""
         net = chain(tokens=(5,))
         seen = []
@@ -238,7 +238,7 @@ class TestTheTwoMoments:
 
 class TestAFailure:
 
-    def test_a_body_that_raises_fails_of_kind_body_and_puts_back_what_it_took_not_what_it_read(self):
+    def test_a_transition_function_that_raises_fails_of_kind_transition_function_and_puts_back_what_it_took_not_what_it_read(self):
         def charge(order: int, rate: int) -> int:
             raise ValueError("no rate for that")
 
@@ -255,13 +255,13 @@ class TestAFailure:
         assert launched.tokens == (
             LaunchedToken("order", "Orders", 1, "take"), LaunchedToken("rate", "Rates", 2, "read"),
         )
-        assert failed == Failed(1, "Charge", "body", "ValueError: no rate for that", (ArcToken("order", "Orders", 1),))
+        assert failed == Failed(1, "Charge", "transition_function", "ValueError: no rate for that", (ArcToken("order", "Orders", 1),))
 
     def test_a_result_that_cannot_be_placed_fails_of_kind_result(self):
         def wrong(x: int) -> Results:
             return Results(nowhere=x)
 
-        net = chain(tokens=(4,), body=wrong)
+        net = chain(tokens=(4,), function=wrong)
         with pytest.raises(TransitionFailedError):
             fire(net)
         launched, failed = net.drain_events()
@@ -402,18 +402,18 @@ class TestTheRunnerTellsWhatTheLibraryRecorded:
     def test_a_failed_firing_is_told_with_its_kind_and_the_tokens_put_back(self):
         @petri_net(name="breaks")
         def breaks():
-            return chain(tokens=(1,), body=explode)
+            return chain(tokens=(1,), function=explode)
 
         runner = Wire(breaks)
         runner.send("load", {"net": "breaks"})
         lines = runner.send("fire", {"wait": True})
         [failed] = told(lines, "failed")
-        assert failed["firing"] == 1 and failed["kind"] == "body"
+        assert failed["firing"] == 1 and failed["kind"] == "transition_function"
         assert failed["put_back"] == [{"arc": "x", "place": "In", "id": "1"}]
         assert lines[-1]["result"] == {
-            "firings": [{"firing": 1, "transition": "Inc", "status": "failed", "kind": "body",
+            "firings": [{"firing": 1, "transition": "Inc", "status": "failed", "kind": "transition_function",
                          "error": "ValueError: cannot take 1"}],
-            "marking_version": failed["marking_version"], "running": False,
+            "marking_stamp": failed["marking_stamp"], "running": False, "running_stamp": 0,
         }
 
     def test_a_launch_that_raises_before_taking_anything_is_told_nothing(self):

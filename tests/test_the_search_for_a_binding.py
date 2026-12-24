@@ -13,7 +13,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, Counts, Net, NetCheck, NetOperations, Place, Transition, petri_net
+from petritype import Arcs, Counts, Net, NetOperations, Place, Transition, TransitionStatuses, petri_net
 from petritype.core.filters import Filters
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
@@ -58,10 +58,7 @@ BRAM = Worker(name="Bram", electrician=True, supervisor=False)
 
 
 def enabled(net: Net, name: str) -> bool:
-    places, incoming, reads = NetOperations.maps(net)
-    transition = net.transition_named(name)
-    assert transition is not None
-    return NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def tokens(net: Net, place: str) -> list:

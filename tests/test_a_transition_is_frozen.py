@@ -5,9 +5,10 @@ saying what to do instead: build a new transition with the change, and a new net
 with it. Unfrozen, an assignment skipped the transition's own checks and the
 checks its net made when it was built, and let a constant change mid-run.
 
-Its constants are read-only to the program, and a body is handed its own copy of
-each at each firing, of the type declared, as it is handed copies of its tokens.
-``model_copy(update=...)`` builds a new transition through every check.
+Its constants are read-only to the program, and a transition function is handed
+its own copy of each at each firing, of the type declared, as it is handed copies
+of its tokens. ``model_copy(update=...)`` builds a new transition through every
+check.
 """
 
 import asyncio
@@ -20,7 +21,8 @@ import pytest
 from pydantic import ValidationError
 
 from petritype import (
-    Arcs, ExternalState, Guards, NetOperations, Place, Priorities, ReadOnlyConstants, Results, Timings, Transition,
+    Arcs, BindingFunctions, ExternalState, Guards, NetOperations, Place, Placement, Priorities, ReadOnlyConstants,
+    Timings, Transition,
 )
 from firing_helpers import fire_and_land
 
@@ -33,8 +35,8 @@ def pay(order: int) -> int:
     return order
 
 
-def to_invoices(result: int) -> Results:
-    return Results(invoice=result)
+def to_invoices(result: int) -> Placement:
+    return Placement([("invoice", result)])
 
 
 def small(order: int) -> bool:
@@ -45,11 +47,16 @@ def urgency(order: int) -> float:
     return float(order)
 
 
+def any_order(order: int) -> dict[str, list[int]]:
+    return {}
+
+
 def built() -> Transition:
     """A transition that gives every field a value of its own, but ``per_thread``,
-    which an inline body, using no thread, leaves at 1."""
+    which an inline transition function, using no thread, leaves at 1."""
     return Transition(
-        "Bill", bill, to_invoices, {"rate": 2}, Guards.function(small), Priorities.function(urgency), "Till",
+        "Bill", bill, {"rate": 2}, Guards.function(small), Priorities.function(urgency), "Till",
+        placement_function=to_invoices,
         inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("invoice", "Invoices")],
         inline=True, real_time_limit=5.0, auto_concurrency=2,
     )
@@ -63,7 +70,8 @@ def net_of(transition: Transition):
 VALID = {
     "name": "Charge",
     "function": pay,
-    "output_distribution_function": None,
+    "binding_function": BindingFunctions.function(any_order),
+    "placement_function": None,
     "kwargs": {"rate": 3},
     "guard": None,
     "priority": 1.0,
@@ -135,7 +143,7 @@ class TestWhatTheFreezeKeeps:
             transition.auto_concurrency = 0
         assert transition.auto_concurrency == 2
 
-    def test_a_per_thread_on_an_inline_body_which_the_constructor_refuses(self):
+    def test_a_per_thread_on_an_inline_transition_function_which_the_constructor_refuses(self):
         transition = built()
         with pytest.raises(AttributeError):
             transition.per_thread = 4
@@ -242,17 +250,17 @@ class TestItsConstantsAreReadOnly:
 
 
 def collecting(seen: list):
-    """A body that keeps what it was handed and changes it, at every depth."""
-    def body(order: int, limits: list, table: dict, rate: int) -> int:
+    """A transition function that keeps what it was handed and changes it, at every depth."""
+    def function(order: int, limits: list, table: dict, rate: int) -> int:
         seen.append((limits, table))
         limits.append(order)
         table["seen"] = order
         table["inner"]["low"].append(order)
         return order * rate
-    return body
+    return function
 
 
-class TestABodyIsHandedItsOwnCopy:
+class TestATransitionFunctionIsHandedItsOwnCopy:
 
     def run_twice(self, given: dict) -> tuple[list, Transition]:
         seen: list = []
@@ -296,7 +304,7 @@ class TestACopyWithAChangeIsChecked:
 
     @pytest.mark.parametrize("update, said", [
         ({"auto_concurrency": 0}, "the auto_concurrency of transition 'Bill' is 0"),
-        ({"per_thread": 4}, "declares per_thread=4, but its body runs inline"),
+        ({"per_thread": 4}, "declares per_thread=4, but its transition function runs inline"),
         ({"real_time_limit": -1.0}, "real_time_limit"),
         ({"kwargs": {"rate": (1, 2)}}, "the constant 'rate' of transition 'Bill' is (1, 2), of type tuple"),
         ({"kwargs": {"firing": 1}}, "names an input arc or a constant 'firing'"),

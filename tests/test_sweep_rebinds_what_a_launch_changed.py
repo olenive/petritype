@@ -6,7 +6,7 @@ These tests hold it to a sweep that binds every transition of the step again eac
 round and gathers the tokens read in flight afresh for every binding, kept here as
 ``_reference_sweep``: the same maximal step, its members the
 transitions offered as it starts, each launching only at the priority level fixed
-then, and only while its body fits the run's capacity in threads.
+then, and only while its transition function fits the run's thread limit.
 On random nets built from a fixed seed the two must launch the same transitions in the
 same order, hand the selector the same lists, apply the same ``Fire`` commands and leave
 the same marking. How often a guard or a priority is asked is not promised, so their
@@ -21,7 +21,7 @@ from typing import Optional
 
 import pytest
 
-from petritype import runtime
+from petritype import PassOn, Results, runtime
 from petritype.core.net_components import (
     Key,
     Arcs,
@@ -33,7 +33,7 @@ from petritype.core.net_components import (
     Transition,
     Place,
     NestedNets,
-    BodyThreads,
+    ThreadLimits,
     Firable,
     Selection,
 )
@@ -66,18 +66,25 @@ def _reference_launchable(net, transition, maps, held, bindings=None):
     )
 
 
-def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset()):
+def _reference_sweep(
+    net, thread_limit, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset(), begun=None,
+    goes_on=None,
+    due_by=None,
+):
     """One maximal step: the transitions offered as it starts are its members; each time
     round every member is bound again, and those with a binding at the step's priority
-    level whose bodies fit the capacity are handed to the selector. These nets have no
-    timed transition, so none is chosen before the step."""
-    assert not timed_chosen
+    level whose transition functions fit the thread limit are handed to the selector. These
+    nets have no timed transition, so none is chosen before the step. The net is noted in
+    ``begun``, as a step notes it."""
+    assert not timed_chosen and goes_on is None and due_by is None
     if Firable.holding_it(net) is not None:
         return []
+    if begun is not None:
+        begun.append(net)
     maps = NetOperations.maps(net)
     place_nodes = maps[0]
     net._kept = {}  # nothing kept: the offer is worked out afresh
-    offer = Firable.offer(net, maps, HeldTokens.by_place(net, place_nodes), capacity)
+    offer = Firable.offer(net, maps, HeldTokens.by_place(net, place_nodes), thread_limit)
     Firable._hold(net, offer)
     level = offer.level
     members = set(offer.bindings)
@@ -92,7 +99,7 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
             binding = _reference_launchable(net, transition, maps, held)
             if binding is None or Firable.priority(net, transition, binding) != level:
                 continue
-            if not BodyThreads.fits(capacity, transition):
+            if not ThreadLimits.fits(thread_limit, transition):
                 continue
             candidates.append(transition)
             bindings[transition.name] = binding
@@ -100,10 +107,10 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
             break
         chosen = Selection.pick(net, candidates)
         if before_launch is not None:
-            before_launch(chosen)
-        flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, capacity)
+            before_launch(net, chosen)
+        flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, thread_limit)
         launched.append(flight)
-        Flights.start(flight)  # an inline body runs as it launches
+        Flights.start(flight)  # an inline transition function runs as it launches
         if after_launch is not None:
             after_launch(flight)
     if launched:
@@ -124,7 +131,8 @@ KINDS = ("a", "b", "c")
 KEYS = {"kind": Key(lambda token: token.kind, kind=str), "n": Key(lambda token: token.n % 3, kind=int)}
 ONE_TOKEN = ("take", "take with a filter", "read", "read with a filter")
 MANY_TOKENS = ("take all, at least 1", "reset", "survey, at least 1", "survey")
-SHARE = ("take", "take with a filter")  # the arcs that take a number, which may share a place
+EVERY = {"take all, at least 1": "reset", "reset": "reset", "survey, at least 1": "survey", "survey": "survey"}
+TAKES = ("take", "take with a filter", "paired take", "take all, at least 1", "reset")  # the arcs that take
 PAIRED = ("paired take", "paired read")  # arcs ``same_key`` pairs with an earlier arc
 PAIRABLE = ("take", "take with a filter", "read", "read with a filter")  # the earlier arcs it may pair
 SELECTORS = ("none", "none", "none", "none", "middle", "last", "decline", "reverse", "by_parameter", "not_offered")
@@ -155,14 +163,13 @@ def _arc(label: str, place: str, argument: str, where: Optional[Filter]):
 
 def _inputs(rng: random.Random, places: list[str]) -> tuple[list[tuple[str, str, Optional[Filter]]], list[Guard]]:
     """One to three input arcs, as (label, place, filter), that a built net accepts, and
-    the ``same_key`` guards that pair them: only arcs that take a number share a place,
-    a paired arc's place and that of the arc it is paired with have no other arc of the
-    transition, and each arc is in one pair at most."""
+    the ``same_key`` guards that pair them: any arcs share a place, but for two reset
+    arcs or two survey arcs, a paired arc often on the place of the arc it is paired
+    with, and each arc is in one pair at most."""
     chosen: list[tuple[str, str, Optional[Filter]]] = []
     pairs: list[Guard] = []
-    alone: set[str] = set()  # places no further arc of the transition may name
-    paired: set[str] = set()  # places of a pair's arcs, which pair no other arc
-    used: dict[str, int] = {}
+    paired: set[int] = set()  # the arcs in a pair
+    every: set[tuple[str, str]] = set()  # a reset arc's or a survey arc's kind and place
     for _ in range(rng.randint(1, 3)):
         roll = rng.random()
         if not chosen and roll < 0.85:  # mostly a transition that consumes
@@ -172,30 +179,40 @@ def _inputs(rng: random.Random, places: list[str]) -> tuple[list[tuple[str, str,
         else:
             label = rng.choice(ONE_TOKEN + MANY_TOKENS)
         if label in PAIRED:
-            sources = [i for i, (k, p, _where) in enumerate(chosen) if k in PAIRABLE and used[p] == 1 and p not in paired]
-            free = [p for p in places if p not in used]
-            if not sources or not free:
+            sources = [i for i, (k, _p, _where) in enumerate(chosen) if k in PAIRABLE and i not in paired]
+            if not sources:
                 continue
             source = rng.choice(sources)
-            place = rng.choice(free)
+            place = rng.choice([chosen[source][1], *places])
             key = rng.choice(("kind", "n"))
             pairs.append(Guards.same_key((f"a{source}", key), (f"a{len(chosen)}", key)))
             where = Filters.equal("kind", rng.choice(KINDS)) if rng.random() < 0.3 else None
+            paired.update((source, len(chosen)))
             chosen.append((label, place, where))
-            alone.update((chosen[source][1], place))
-            paired.update((chosen[source][1], place))
-            used[place] = 1
             continue
-        options = [p for p in places if p not in alone and (label in SHARE or p not in used)]
+        options = [p for p in [*(p for _k, p, _w in chosen), *places] if (EVERY.get(label), p) not in every]
         if not options:
             continue
-        place = rng.choice(options)
+        place = rng.choice(options)  # an earlier arc's place drawn often, so that the arcs share it
+        if label in EVERY:
+            every.add((EVERY[label], place))
         where = _filter(rng) if label in ("take with a filter", "read with a filter") else None
         chosen.append((label, place, where))
-        used[place] = used.get(place, 0) + 1
-        if label not in SHARE:
-            alone.add(place)
     return chosen, pairs
+
+
+def _outputs(rng: random.Random, places: list[str], inputs: list, output: bool) -> list:
+    """The output arcs: the transition function's result into a place where it has
+    one, and, now and then, an arc passing on what an arc that takes took, often into
+    the place of the result or into the place the tokens came from, so that two or
+    more output arcs of the transition share a place, each carrying something
+    else."""
+    arcs = [Arcs.output("result", rng.choice(places))] if output else []
+    for i, (label, place, _where) in enumerate(inputs):
+        if label in TAKES and rng.random() < 0.35:
+            into = rng.choice([place, *(arc.place for arc in arcs), *places])
+            arcs.append(Arcs.output(f"passes_a{i}", into, passes_on=f"a{i}"))
+    return arcs
 
 
 def _guard(rng: random.Random, name: str, labels: list[str]) -> Guard:
@@ -221,21 +238,33 @@ def _guard(rng: random.Random, name: str, labels: list[str]) -> Guard:
     return Guards.function(fits, name=f"{name}_fits")
 
 
-def _body(name: str, labels: list[str], log: list, asynchronous: bool, output: bool, threaded: bool = False):
-    """A body of arguments a0, a1, ... annotated as the arcs want, that logs its run,
-    unless it runs on a thread beside others, and returns a token made from its inputs
-    if it has an output place, else None."""
+def _function(
+    name: str, labels: list[str], log: list, asynchronous: bool, output: bool, threaded: bool = False,
+    passes: tuple[str, ...] = (),
+):
+    """A transition function of arguments a0, a1, ... annotated as the arcs want, that
+    logs its run, unless it runs on a thread beside others, and returns a token made
+    from its inputs if it has an output place, else None; by arc name, beside what the
+    arguments in ``passes`` took passed on along ``passes_`` and the argument's name,
+    where it passes any on."""
     arguments = [f"a{i}" for i in range(len(labels))]
     lists = {f"a{i}" for i, label in enumerate(labels) if label in MANY_TOKENS}
 
-    def result(given: dict) -> tuple[Optional[Tok], int]:
+    def result(given: dict) -> tuple[Optional[Tok | Results], int]:
         total = 0
         for argument, value in given.items():
             tokens = value if argument in lists else [value]
             total += len(tokens) + sum(token.n for token in tokens)
         if not threaded:
-            log.append(("body", name, total))
-        return (Tok(KINDS[total % 3], total % 5) if output else None), total % 3
+            log.append(("function", name, total))
+        made = Tok(KINDS[total % 3], total % 5) if output else None
+        if not passes:
+            return made, total % 3
+        passed = {
+            f"passes_{argument}": [PassOn(token) for token in (given[argument] if argument in lists else [given[argument]])]
+            for argument in passes
+        }
+        return Results(**({"result": made} if output else {}), **passed), total % 3
 
     async def run_async(**given):
         made, pause = result(given)
@@ -249,18 +278,18 @@ def _body(name: str, labels: list[str], log: list, asynchronous: bool, output: b
     signature = ", ".join(arguments)
     passed = ", ".join(f"{argument}={argument}" for argument in arguments)
     source = (
-        f"async def body({signature}):\n    return await run({passed})\n"
+        f"async def function({signature}):\n    return await run({passed})\n"
         if asynchronous
-        else f"def body({signature}):\n    return run({passed})\n"
+        else f"def function({signature}):\n    return run({passed})\n"
     )
     scope: dict = {"run": run_async if asynchronous else run_sync}
     exec(source, scope)
-    body = scope["body"]
-    body.__annotations__ = {
+    function = scope["function"]
+    function.__annotations__ = {
         **{argument: list[Tok] if argument in lists else Tok for argument in arguments},
-        "return": Tok if output else None,
+        "return": Results if passes else Tok if output else None,
     }
-    return body
+    return function
 
 
 def _selector(kind: str, log: list):
@@ -310,10 +339,11 @@ def _priority(rng: random.Random, name: str, labels: list[str]):
 def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tuple[Net, dict, list[Fire], int]:
     """A random net, a transition of it switched off now and then, the RunContext
     arguments to run it with, the Fire commands in its inbox at the start, and the cap
-    on its firings. ``threaded``: synchronous bodies on threads of their own, each
-    transition with a ``per_thread`` of 1 to 3 and the run with 1 to 3 threads."""
+    on its firings. ``threaded``: synchronous transition functions on threads of their
+    own, each transition with a ``per_thread`` of 1 to 3 and the run with 1 to 3
+    threads."""
     rng = random.Random(seed)
-    # Drawn apart too, so that the nets are those drawn before the capacity.
+    # Drawn apart too, so that the nets are those drawn before the thread limit.
     sharing = random.Random(-1000 - seed)
     places = [f"P{i}" for i in range(rng.randint(2, 5))]
     nodes: list = [
@@ -326,6 +356,8 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
     # Drawn apart, so that the nets are those drawn before auto-concurrency, each
     # transition's raised above 1 one time in three.
     concurrency = random.Random(-1 - seed)
+    # Drawn apart too, so that the nets are those drawn before output arcs that pass on.
+    passing = random.Random(-2000 - seed)
     for name in names:
         inputs, parts = _inputs(rng, places)
         labels = [label for label, _place, _where in inputs]
@@ -336,12 +368,15 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
         if inputs and rng.random() < 0.4:
             priority = _priority(rng, name, labels)
         output = rng.random() < 0.8
-        body = _body(name, labels, log, asynchronous, output, threaded)
+        outputs = _outputs(passing, places, inputs, output)
+        passes = tuple(arc.passes_on for arc in outputs if arc.passes_on is not None)
+        function = _function(name, labels, log, asynchronous, output, threaded, passes)
         nodes.append(Transition(
-            name, body, guard=guard, priority=priority,
+            name, function, guard=guard, priority=priority,
             inputs=[_arc(label, place, f"a{i}", where) for i, (label, place, where) in enumerate(inputs)],
-            outputs=[Arcs.output("result", rng.choice(places))] if output else [],
-            # Inline, so that the order the bodies run in is the order they were launched.
+            outputs=outputs,
+            # Inline, so that the order the transition functions run in is the order they
+            # were launched.
             inline=not asynchronous and not threaded,
             auto_concurrency=concurrency.choice((1, 1, 2, 3)),
             per_thread=sharing.choice((1, 1, 2, 3)) if threaded else 1,
@@ -362,12 +397,12 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
 
 
 class _InLaunchOrder:
-    """``asyncio`` for the runtime module, but, with ``every``, for bodies on threads,
-    which end in no fixed order: so that two runs of one net land the same firings in
-    the same rounds, a run waits for the body of every firing launched to return before
-    its next round (``sleep``, the turn of the loop between rounds) and before its land
-    phase (``landing``). The land phase lands in the order launched whatever order they
-    end in."""
+    """``asyncio`` for the runtime module, but, with ``every``, for transition
+    functions on threads, which end in no fixed order: so that two runs of one net land
+    the same firings in the same rounds, a run waits for the transition function of
+    every firing launched to return before its next round (``sleep``, the turn of the
+    loop between rounds) and before its land phase (``landing``). The land phase lands
+    in the order launched whatever order they end in."""
 
     def __init__(self, launched: list, every: bool = False):
         self._launched = launched
@@ -389,12 +424,13 @@ class _InLaunchOrder:
         return await asyncio.sleep(delay, *args)
 
     def landing(self, land):
-        """The land phase ``land``, after every body launched has returned, with ``every``:
-        a body on a thread lands in the round it has returned by."""
-        async def at_once(ctx, *args):
+        """The land phase ``land``, and the landing a round begins with, after every
+        transition function launched has returned, with ``every``: a transition function
+        on a thread lands in the round it has returned by."""
+        async def at_once(ctx, *args, **kwargs):
             if self._every:
                 await self._all_returned()
-            return await land(ctx, *args)
+            return await land(ctx, *args, **kwargs)
         return at_once
 
 
@@ -435,7 +471,7 @@ def _run(seed: int, asynchronous: bool, reference: bool, monkeypatch, threaded: 
             def observer(_event, _path, _net):
                 nonlocal calls
                 calls += 1
-                if calls in (3, 6):  # a Fire drained while bodies may be in flight
+                if calls in (3, 6):  # a Fire drained while transition functions may be in flight
                     inbox.put_nowait(Fire(net.transitions[calls % len(net.transitions)].name))
 
             NetOperations.observe(net, observer)
@@ -444,7 +480,8 @@ def _run(seed: int, asynchronous: bool, reference: bool, monkeypatch, threaded: 
                 summary = await Runner.run(ctx, stop_after_n_firings=cap)
                 return ("returned", summary.quiesced, summary.counts)
             except Exception as error:  # noqa: BLE001 - compared, not handled
-                # A repr names a body by its address, which differs between the two nets.
+                # A repr names a transition function by its address, which differs between
+                # the two nets.
                 return ("raised", type(error).__name__, re.sub(r" at 0x[0-9a-f]+", "", str(error)))
 
         ending = asyncio.run(go())
@@ -460,19 +497,23 @@ def _run(seed: int, asynchronous: bool, reference: bool, monkeypatch, threaded: 
     ids=["synchronous", "asynchronous", "on threads"],
 )
 def test_the_sweep_does_what_binding_everything_again_did(asynchronous, threaded, monkeypatch):
-    """Sixty random nets: shared places, takes of one token and of all with a least,
-    reset arcs, read arcs, survey arcs with a least or without, arcs with a filter and
-    arcs paired by ``same_key``, priorities that are numbers or functions of the
+    """Sixty random nets: takes of one token and of all with a least, reset arcs, read
+    arcs, survey arcs with a least or without, arcs with a filter and arcs paired by
+    ``same_key``, any of them sharing a place but two reset arcs or two survey arcs;
+    output arcs passing on what an arc took, beside the result in its place or back
+    into the place the tokens came from; priorities that are numbers or functions of the
     transition's own arcs and of a parameter, guards of the transition's own arcs and
     of a parameter, every tie-break, net selectors (one that reorders the list it is
     handed, one that asks for a parameter, one that declines, one that answers a name it
     was not offered), auto-concurrency of 1 to 3, a transition switched off, the fuse,
-    and ``Fire`` commands, some drained while bodies are in flight. Synchronous bodies, declared
-    inline, land before the next sweep (bodies on threads of their own run at once, in
-    no fixed order); asynchronous ones wait a few turns of the loop, so later sweeps
-    run beside the reads of firings still in flight. On threads, each transition counts
-    1 to 3 of its bodies for each thread, each on a thread of its own, and the run has 1 to 3 threads, so a step stops
-    where the capacity is full; every firing in flight lands before the next sweep."""
+    and ``Fire`` commands, some drained while transition functions are in flight.
+    Synchronous transition functions, declared inline, land before the next sweep
+    (transition functions on threads of their own run at once, in no fixed order);
+    asynchronous ones wait a few turns of the loop, so later sweeps run beside the reads
+    of firings still in flight. On threads, each transition counts 1 to 3 calls of its
+    transition function for each thread, each on a thread of its own, and the run has 1
+    to 3 threads, so a step stops where nothing more fits the thread limit; every firing in flight
+    lands before the next sweep."""
     launches = 0
     for seed in range(60):
         expected = _run(seed, asynchronous, True, monkeypatch, threaded)

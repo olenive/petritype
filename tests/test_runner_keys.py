@@ -197,7 +197,7 @@ class TestQueryAndDistinct:
             ("Savanna", "Egret"), ("Tundra", "Snowy Owl"),
         ]
         assert answer["matches"][0]["json"]["class"] == "Bird" and answer["matches"][0]["json"]["population"] == 120
-        assert answer["marking_version"] == 0
+        assert answer["marking_stamp"] == 0
 
     async def test_query_restricted_and_capped(self):
         harness = await loaded_wildlife()
@@ -221,7 +221,8 @@ class TestQueryAndDistinct:
     async def test_distinct(self):
         harness = await loaded_wildlife()
         assert result(await harness.send("distinct", {"key": "class"})) == {
-            "marking_version": 0, "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
+            "marking_stamp": 0, "running": False, "running_stamp": 0,
+            "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
         }
         assert result(await harness.send("distinct", {"key": "diet", "places": ["Tundra"]}))["values"] == [
             "Omnivore", "Herbivore", "Carnivore",
@@ -230,7 +231,7 @@ class TestQueryAndDistinct:
         assert error(await harness.send("distinct", {"key": "class", "places": ["Nowhere"]})) == "unknown_place"
 
     @pytest.mark.counts_calls
-    async def test_distinct_while_a_body_runs_tells_one_from_true_and_extracts_only_its_key(self):
+    async def test_distinct_while_a_transition_function_runs_tells_one_from_true_and_extracts_only_its_key(self):
         gate = asyncio.Event()
         started = asyncio.Event()
         other_calls = 0
@@ -289,7 +290,7 @@ class TestQueryAndDistinct:
         ({"filter": {"function": "all_of", "filters": []}}, "joins no filters"),
         ({"filter": {"function": "all_of", "filters": [{"function": "nope"}]}}, "no standard filter"),
         ({"filter": {"function": "equal", "key": "class", "value": 1.5}}, "with 1.5, a number with a fraction"),
-        ({"filter": {"function": "equal", "key": "class", "value": True}}, "with True, true or false"),
+        ({"filter": {"function": "equal", "key": "class", "value": True}}, "with true, true or false"),
         ({"filter": {"function": "equal", "key": "class", "parameter": "nope"}}, "which the net does not have"),
         ({"filter": {"function": "equal", "key": "class", "parameter": "spread_threshold"}}, "which is 200"),
         ({"prefix": 3}, '"prefix" is a string'),
@@ -322,7 +323,9 @@ class TestProjection:
 
     async def test_reads_list_only_matching_tokens_and_count_both(self):
         harness = await loaded_wildlife()
-        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {"marking_version": 0}
+        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {
+            "marking_stamp": 0, "running": False, "running_stamp": 0,
+        }
         state = result(await harness.send("get_state"))
         forest = state["marking"]["places"]["Forest"]
         assert (forest["count"], forest["matching"]) == (4, 2)
@@ -347,12 +350,12 @@ class TestProjection:
         gecko = {"name": "Gecko", "class": "Reptile", "diet": "Insectivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": gecko})
         assert methods(lines) == ["hidden", "result"]
-        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_version": 1, "running": False}
+        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_stamp": 1, "running": False, "running_stamp": 0}
         owl = {"name": "Owl", "class": "Bird", "diet": "Carnivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": owl})
         assert methods(lines) == ["added", "result"]
         assert lines[0]["params"]["keys"]["species"] == "Owl"
-        assert lines[0]["params"]["marking_version"] == 2, "hidden moved the version too"
+        assert lines[0]["params"]["marking_stamp"] == 2, "hidden moved the stamp too"
         state = result(await harness.send("get_state"))
         assert (state["marking"]["places"]["Forest"]["count"], state["marking"]["places"]["Forest"]["matching"]) == (6, 3)
 

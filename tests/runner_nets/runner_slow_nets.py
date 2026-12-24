@@ -1,6 +1,7 @@
-"""Nets whose body blocks for a minute, for heartbeats during a body and for
-``shutdown`` abandoning it: ``sleeper``, a body of the loaded net, and
-``deep-sleeper``, the same body in a subnet inside a net that a token carries."""
+"""Nets whose transition function blocks for a minute, for heartbeats while it
+runs and for ``shutdown`` abandoning it: ``sleeper``, a transition function of
+the loaded net, and ``deep-sleeper``, the same function in a subnet inside a net
+that a token carries."""
 
 import time
 

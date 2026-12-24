@@ -212,15 +212,15 @@ def test_uncheckable_place_types_refused_at_build(uncheckable: Any) -> None:
 # --- 2. Build-time vs run-time output arc & annotation agreement (in-python.md 7-13, 18) -------
 
 
-def _make_annotated_body(return_ann: Any, has_return_ann: bool, value_fn: Any, input_ann: Any) -> Any:
-    def body(x: Any) -> Any:
+def _make_annotated_function(return_ann: Any, has_return_ann: bool, value_fn: Any, input_ann: Any) -> Any:
+    def function(x: Any) -> Any:
         return value_fn(x)
 
     anns: dict[str, Any] = {"x": input_ann}
     if has_return_ann:
         anns["return"] = return_ann
-    body.__annotations__ = anns
-    return body
+    function.__annotations__ = anns
+    return function
 
 
 # Parameterized place families covering scalars, Optional, Annotated, aliases, lists, Any, and subclasses.
@@ -293,14 +293,14 @@ def test_build_and_landing_agree_on_output_shapes(
     def make_val(_x: Any) -> Any:
         return Results(out=valid_ret) if use_results else valid_ret
 
-    body = _make_annotated_body(ret_ann, True, make_val, Any)
+    function = _make_annotated_function(ret_ann, True, make_val, Any)
     net = NetOperations.build(
         [
             Place("In", Any, [seed_val]),
             Place("Out", place_type),
             Transition(
                 "T",
-                body,
+                function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out", **arc_kw)],
                 inline=True,
@@ -313,14 +313,14 @@ def test_build_and_landing_agree_on_output_shapes(
 
     # Now check bad value at runtime (via Results so build allows it): must fail as it lands!
     bad_ret = bad_val if single_or_opt else [bad_val, bad_val]
-    bad_body = _make_annotated_body(Results, True, lambda _x: Results(out=bad_ret), Any)
+    bad_function = _make_annotated_function(Results, True, lambda _x: Results(out=bad_ret), Any)
     bad_net = NetOperations.build(
         [
             Place("In", Any, [seed_val]),
             Place("Out", place_type),
             Transition(
                 "T",
-                bad_body,
+                bad_function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out", **arc_kw)],
                 inline=True,
@@ -380,7 +380,7 @@ def test_none_empty_list_and_list_of_none_semantics(
     }
     ret_val = {"none": None, "empty_list": [], "list_of_none": [None]}[ret_kind]
 
-    def body(x: int) -> Results:
+    def function(x: int) -> Results:
         return Results(out=ret_val)
 
     net = NetOperations.build(
@@ -389,7 +389,7 @@ def test_none_empty_list_and_list_of_none_semantics(
             Place("Out", place_type),
             Transition(
                 "T",
-                body,
+                function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out", **arc_map[arc_kind])],
                 inline=True,
@@ -435,7 +435,7 @@ def test_batch_return_annotation_and_runtime_list_rule(
     bad_runtime: Any,
 ) -> None:
     """in-python.md 19: batch transitions refuse scalar return annotations and non-list values."""
-    bad_body = _make_annotated_body(bad_ann, True, lambda xs: [1], list[int])
+    bad_function = _make_annotated_function(bad_ann, True, lambda xs: [1], list[int])
     with pytest.raises((TypeError, ValueError)):
         NetOperations.build(
             [
@@ -443,7 +443,7 @@ def test_batch_return_annotation_and_runtime_list_rule(
                 Place("Out", int),
                 Transition(
                     "B",
-                    bad_body,
+                    bad_function,
                     inputs=[Arcs.take("xs", "In", list_of=1)],
                     outputs=[Arcs.output("out", "Out")],
                     batch=True,
@@ -554,7 +554,7 @@ def test_by_type_routing_ambiguity_and_subclass_annotations(n: int) -> None:
     token_kind=st.sampled_from(("dataclass", "pydantic", "list", "dict")),
     arc_does=st.sampled_from(("read", "take_and_fail")),
 )
-def test_mutating_non_frozen_token_in_body_never_mutates_place_token(
+def test_mutating_non_frozen_token_in_transition_function_never_mutates_place_token(
     val: int,
     nums: list[int],
     extra: int,
@@ -632,7 +632,7 @@ def test_shared_field_is_never_copied_while_sibling_mutable_field_is_isolated(
     tok = SharedHolder(label="orig", local_items=list(local_nums), shared_items=Shared(backing))
     observed_same_shared: list[bool] = []
 
-    def body(h: SharedHolder) -> None:
+    def function(h: SharedHolder) -> None:
         observed_same_shared.append(h.shared_items.value is backing)
         h.label = "changed"
         h.local_items.append(added)
@@ -640,7 +640,7 @@ def test_shared_field_is_never_copied_while_sibling_mutable_field_is_isolated(
     net = NetOperations.build(
         [
             Place("P", SharedHolder, [tok]),
-            Transition("T", body, inputs=[Arcs.read("h", "P")], inline=True),
+            Transition("T", function, inputs=[Arcs.read("h", "P")], inline=True),
         ]
     )
     firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
@@ -710,7 +710,7 @@ def test_pass_on_rejects_mutated_copies_and_accepts_unchanged_ones(
         snapshot: Any = FrozenBox(value=val, tags=("a",))
         actually_mutated = False
 
-        def body(x: FrozenBox) -> PassOn[FrozenBox]:
+        def function(x: FrozenBox) -> PassOn[FrozenBox]:
             return PassOn(x)
 
     elif token_kind == "mutable_dc":
@@ -719,7 +719,7 @@ def test_pass_on_rejects_mutated_copies_and_accepts_unchanged_ones(
         snapshot = MutableBox(value=val, items=list(nums))
         actually_mutated = mutate_before_pass
 
-        def body(x: MutableBox) -> PassOn[MutableBox]:
+        def function(x: MutableBox) -> PassOn[MutableBox]:
             if mutate_before_pass:
                 x.value += 1
             return PassOn(x)
@@ -730,7 +730,7 @@ def test_pass_on_rejects_mutated_copies_and_accepts_unchanged_ones(
         snapshot = MutableModel(value=val, items=list(nums))
         actually_mutated = mutate_before_pass
 
-        def body(x: MutableModel) -> PassOn[MutableModel]:
+        def function(x: MutableModel) -> PassOn[MutableModel]:
             if mutate_before_pass:
                 x.items.append(999)
             return PassOn(x)
@@ -741,7 +741,7 @@ def test_pass_on_rejects_mutated_copies_and_accepts_unchanged_ones(
         snapshot = list(nums)
         actually_mutated = mutate_before_pass
 
-        def body(x: list[int]) -> PassOn[list[int]]:
+        def function(x: list[int]) -> PassOn[list[int]]:
             if mutate_before_pass:
                 x.append(999)
             return PassOn(x)
@@ -752,7 +752,7 @@ def test_pass_on_rejects_mutated_copies_and_accepts_unchanged_ones(
             Place("Out", place_type),
             Transition(
                 "T",
-                body,
+                function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out", passes_on="x")],
                 inline=True,

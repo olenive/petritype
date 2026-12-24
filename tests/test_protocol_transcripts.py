@@ -1,4 +1,5 @@
-"""The shared protocol transcripts in ``tests/protocol/*.json`` (PROTOCOL.md §11),
+"""The shared protocol transcripts in ``tests/protocol/*.json`` (PROTOCOL.md §11), or
+in the folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names, as the Rust harness reads it,
 replayed through ``Owner`` with no process, and those in ``OVER_PIPES`` over pipes
 against ``python -m petritype.runner`` too.
 
@@ -10,20 +11,22 @@ the same to both:
   request without its ``id``: the harness numbers them ``"1"``, ``"2"``, ... in
   order, and a missing ``params`` is ``{}``. ``expect`` is every line the request
   causes, in order: its notifications, then its response, and, for a ``start``,
-  the firings that follow it. A launched body is awaited at once and its landing
-  fed back, so the lines of a whole firing belong to the exchange that caused it.
-  A function the engine abandoned (``function_returned``, PROTOCOL.md §6.3) is
-  awaited only by an exchange that expects more lines than its request caused,
-  as a reader over pipes waits for the lines it expects; its return is fed back
-  and what it causes belongs to that exchange.
+  the firings that follow it. A launched transition function is awaited at once and
+  its landing fed back, so the lines of a whole firing belong to the exchange that
+  caused it. A function the engine abandoned (``function_returned``, PROTOCOL.md
+  §6.3) is awaited only by an exchange that expects more lines than its request
+  caused, as a reader over pipes waits for the lines it expects; its return is fed
+  back and what it causes belongs to that exchange.
 - Masks in any value position: ``"<label>"``, ``"<time>"`` and ``"<id>"`` match
-  any string; ``"<ms>"`` and ``"<version>"`` any number (a boolean is not a
+  any string; ``"<ms>"`` and ``"<stamp>"`` any number (a boolean is not a
   number). Numbers compare by value (``0`` matches ``0.0``); objects must have
   exactly the expected keys; arrays must have the expected length and match
   element by element; anything else compares equal.
 - A firing is told in two pieces, ``launched`` and then ``landed`` or
   ``failed``, each compared as it stands. A firing's id, ``firing``, is a
-  number both runtimes count alike, so it stands in a transcript as it is.
+  number both runtimes count alike, so it stands in a transcript as it is, and so
+  do ``running_stamp``, which counts the changes of ``running``, and
+  ``last_applied``, the number of a request the transcript sent.
 
 Two more masks, each needed for a transcript that holds against both runtimes:
 
@@ -56,6 +59,7 @@ import re
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -64,7 +68,19 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
 ROOT = Path(__file__).resolve().parent.parent
-TRANSCRIPTS = sorted((ROOT / "tests" / "protocol").glob("*.json"))
+# The folder to read the transcripts from in place of ``tests/protocol``, for a set recorded elsewhere.
+TRANSCRIPTS_ENV = "PETRITYPE_PROTOCOL_TRANSCRIPTS"
+
+
+def transcripts_folder(environ: Mapping[str, str]) -> Path:
+    """Where the transcripts are: the folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names in
+    ``environ``, or ``tests/protocol``."""
+    named = environ.get(TRANSCRIPTS_ENV)
+    return Path(named) if named else ROOT / "tests" / "protocol"
+
+
+TRANSCRIPTS_FOLDER = transcripts_folder(os.environ)
+TRANSCRIPTS = sorted(TRANSCRIPTS_FOLDER.glob("*.json"))
 # The module carrying each conformance net; a transcript replays against its own net alone.
 NET_MODULES = {
     "parcel-distribution": "tests.protocol_nets.parcel_distribution",
@@ -105,7 +121,10 @@ NET_MODULES = {
 # the filters as functions and the search for a binding, whose designer's functions the
 # process must have; the bakery's timed transitions, whose designer's timing and runs
 # the process must have; and the kiln's limits and batch firing, whose crates' template
-# and control must import there too.
+# and control must import there too; the arcs of one transition sharing a place; a
+# placement function, whose order the process must keep; the depot's binding
+# functions, which the process must have; and a refused write's reasons, told in
+# their order by a real process.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
@@ -114,12 +133,15 @@ OVER_PIPES = (
     "21_arc_order_running.json", "22_inhibitor_arcs_and_weights.json", "23_filters_and_optional_keys.json",
     "24_the_search_for_a_binding.json", "25_timed_transitions.json", "26_a_deadline_on_the_net_clock.json",
     "27_runs_by_the_clock.json", "28_a_place_s_limits.json", "29_batch_firing.json",
+    "30_arcs_sharing_a_place.json", "31_a_placement_function.json", "32_a_binding_function.json",
+    "33_a_refused_write_tells_every_reason.json", "34_what_a_net_was_built_with.json",
+    "35_a_recheck_and_a_switch.json",
 )
 
 PROCESS_TIMEOUT = 60.0
 
 STRING_MASKS = frozenset({"<label>", "<time>", "<id>"})
-NUMBER_MASKS = frozenset({"<ms>", "<version>"})
+NUMBER_MASKS = frozenset({"<ms>", "<stamp>"})
 ANY = "<any>"
 CAPTURE_PREFIX, CAPTURE_SUFFIX = "<id:", ">"
 
@@ -287,7 +309,16 @@ async def run(owner: Owner, line: dict, returning: list | None = None, expected:
 
 
 def test_the_transcripts_are_there():
-    assert len(TRANSCRIPTS) >= 4, f"the transcripts are missing from {ROOT / 'tests' / 'protocol'}"
+    assert len(TRANSCRIPTS) >= 4, f"the transcripts are missing from {TRANSCRIPTS_FOLDER}"
+
+
+def test_the_transcripts_are_read_from_the_folder_the_environment_names():
+    """A set recorded elsewhere, before it replaces the shared one, is replayed from the
+    folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names."""
+    assert transcripts_folder({TRANSCRIPTS_ENV: "/recorded/elsewhere"}) == Path("/recorded/elsewhere")
+    assert transcripts_folder({}) == transcripts_folder({TRANSCRIPTS_ENV: ""}) == ROOT / "tests" / "protocol"
+    assert TRANSCRIPTS_FOLDER == transcripts_folder(os.environ)
+    assert {path.parent for path in TRANSCRIPTS} == {TRANSCRIPTS_FOLDER}
 
 
 @pytest.mark.asyncio
@@ -309,15 +340,16 @@ async def test_transcript_holds(path: Path):
 
 
 @pytest.mark.asyncio
-async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypatch):
-    """``12_failures`` shows ``Dry`` run out of time while its body runs, abandoned:
-    the workshop reads real time from a source only that body moves, so a body that
-    begins long after its launch, as on a loaded machine, changes nothing. Each body
-    here begins four of ``Dry``'s limits late."""
-    from petritype.core.net_components import BodyThreads
+async def test_the_failures_transcript_holds_however_late_a_transition_function_begins(monkeypatch):
+    """``12_failures`` shows ``Dry`` run out of time while its transition function
+    runs, abandoned: the workshop reads real time from a source only that transition
+    function moves, so a transition function that begins long after its launch, as
+    on a loaded machine, changes nothing. Each transition function here begins four
+    of ``Dry``'s limits late."""
+    from petritype.core.net_components import ThreadLimits
     from tests.protocol_nets.workshop import DRY_LIMIT
 
-    hand = BodyThreads.hand
+    hand = ThreadLimits.hand
 
     def late(thread, run) -> None:
         def after_a_while() -> None:
@@ -326,8 +358,8 @@ async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypa
 
         hand(thread, after_a_while)
 
-    monkeypatch.setattr(BodyThreads, "hand", staticmethod(late))
-    await test_transcript_holds(ROOT / "tests" / "protocol" / "12_failures.json")
+    monkeypatch.setattr(ThreadLimits, "hand", staticmethod(late))
+    await test_transcript_holds(TRANSCRIPTS_FOLDER / "12_failures.json")
 
 
 def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
@@ -367,8 +399,8 @@ def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
 
 # Keys whose value is the runtime's own and so must be masked in a shared transcript.
 MASKED_KEYS = {
-    "marking_version": NUMBER_MASKS,
-    "outer_marking_version": NUMBER_MASKS,
+    "marking_stamp": NUMBER_MASKS,
+    "outer_marking_stamp": NUMBER_MASKS,
     "duration_ms": NUMBER_MASKS,
     "type_name": STRING_MASKS,
     "label": STRING_MASKS,
@@ -386,14 +418,19 @@ MASKED_KEYS = {
     "next_due": STRING_MASKS,
     "idle_since": STRING_MASKS,
     "now": STRING_MASKS,
+    "at": STRING_MASKS,
+    "words": STRING_MASKS,
     "detail": {ANY},
 }
+
+# Keys whose value both runtimes count alike, which a shared transcript holds as it is (§11).
+COUNTED_KEYS = frozenset({"running_stamp", "last_applied"})
 
 # The instants a net tells on its clock (§5): masked, unless the transcript's clock
 # stands still, a simulated clock at rate 0, which reads alike in every runtime (§11).
 CLOCK_INSTANTS = frozenset({
     "now", "reserved_at", "launched_at", "started_at", "idle_since", "last_progress_at", "due_at", "deadline_at",
-    "enabled_since", "due", "next_due",
+    "enabled_since", "due", "next_due", "at",
 })
 
 
@@ -470,10 +507,10 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 continue  # what the net declares (§5.1), labels included: the same in both
             if key == "path":
                 problems.extend(_unsafe_path(item, here))
-            elif key == "subnet_marking_versions":
-                # Subnet place names, the net's own, each to a version, the runtime's (§12.7).
-                if not isinstance(item, dict) or any(version not in NUMBER_MASKS for version in item.values()):
-                    problems.append(f"{here}: every version in it must be one of {sorted(NUMBER_MASKS)}")
+            elif key == "subnet_marking_stamps":
+                # Subnet place names, the net's own, each to a stamp, the runtime's (§12.7).
+                if not isinstance(item, dict) or any(stamp not in NUMBER_MASKS for stamp in item.values()):
+                    problems.append(f"{here}: every stamp in it must be one of {sorted(NUMBER_MASKS)}")
             elif key == "fill":
                 if not _hex(item):
                     problems.append(f"{here}: a shared transcript carries a fill only as #rrggbb")
@@ -481,6 +518,9 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 # A failure's text (``failed``, a log entry): the runtime's own words.
                 if item not in STRING_MASKS:
                     problems.append(f"{here}: {item!r} must be one of {sorted(STRING_MASKS)}")
+            elif key in COUNTED_KEYS:
+                if not _is_number(item):
+                    problems.append(f"{here}: {item!r} must be the number itself")
             elif key in MASKED_KEYS and item not in MASKED_KEYS[key]:
                 problems.append(f"{here}: {item!r} must be one of {sorted(MASKED_KEYS[key])}")
             elif key in ("id", "nested_id") and not top and not (item == "<id>" or _capture_name(item)):
@@ -495,7 +535,7 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
 
 @pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
 def test_transcript_is_shared_safe(path: Path):
-    """Every token id, version, label, duration, time, type name, failure's
+    """Every token id, stamp, label, duration, time, type name, failure's
     ``error`` and ``error_type`` and ``detail`` masked, and a ``fill`` only as a hex ``#rrggbb`` (§11),
     so the Rust runner can replay it too."""
     transcript = load_transcript(path)
@@ -508,6 +548,69 @@ def test_transcript_is_shared_safe(path: Path):
     assert not problems, f"{path.name}:\n" + "\n".join(problems)
 
 
+def _running_told(line: dict) -> list[tuple]:
+    """``(running, running_stamp)`` as a line says them (§4): in a notification, once more
+    in the event a ``nested`` wraps, in a result and in an ``overtaken``'s ``data``. None for
+    a line that says neither."""
+    body = next((line[key] for key in ("params", "result") if key in line), line.get("error", {}).get("data", {}))
+    said = [(body.get("running"), body.get("running_stamp"))] if body.keys() & {"running", "running_stamp"} else []
+    return said + (_running_told(_event(line)) if _event(line) else [])
+
+
+def _out_of_step(transcript: dict) -> list[str]:
+    """Where a transcript's ``running_stamp`` is not the count of the changes of ``running``
+    from 0 at rest (§4): from line to line it rises by one where ``running`` changes and
+    stays where it does not, a ``nested`` and the event it wraps saying the same."""
+    problems = []
+    last = (False, 0)
+    for index, exchange in enumerate(transcript["exchanges"]):
+        for n, line in enumerate(exchange["expect"]):
+            for running, stamp in _running_told(line):
+                expected = last[1] + (running != last[0])
+                if stamp != expected:
+                    problems.append(f"exchange {index} line {n}: running {running} at {stamp!r}, not {expected}")
+                last = (running, stamp)
+    return problems
+
+
+@pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
+def test_a_transcripts_running_stamp_rises_where_running_changes_and_nowhere_else(path: Path):
+    transcript = load_transcript(path)
+    assert any(_running_told(line) for exchange in transcript["exchanges"] for line in exchange["expect"])
+    problems = _out_of_step(transcript)
+    assert not problems, f"{path.name}:\n" + "\n".join(problems)
+
+
+def test_a_transcript_with_one_stamp_altered_is_out_of_step():
+    """Whichever it is: a notification's, inside a ``nested``, a result's or an
+    ``overtaken``'s; and so is one whose ``running`` is."""
+    pair = {"running": True, "running_stamp": 1}
+    event = {"method": "landed", "params": {**pair}}
+    transcript = {"exchanges": [
+        {"expect": [{"method": "reloaded", "params": {"running": False, "running_stamp": 0}},
+                    {"id": "1", "result": {"running": False, "running_stamp": 0}}]},
+        {"expect": [{"id": "2", "result": {**pair}}, {"method": "nested", "params": {"event": event, **pair}}]},
+        {"expect": [{"id": "3", "error": {"code": "overtaken", "data": {"last_applied": 2, **pair}}}]},
+        {"expect": [{"id": "4", "error": {"code": "not_enabled"}}, {"id": "5", "result": {"status": "ok"}}]},
+        {"expect": [{"id": "6", "result": {"running": False, "running_stamp": 2}}]},
+    ]}
+    assert _out_of_step(transcript) == []
+
+    def pairs(value) -> list[dict]:
+        inside = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+        return [value] * (isinstance(value, dict) and "running" in value) + [each for item in inside for each in pairs(item)]
+
+    assert len(pairs(transcript)) == 7
+    for said in pairs(transcript):
+        kept = dict(said)
+        for altered in ({"running_stamp": kept["running_stamp"] + 1}, {"running_stamp": kept["running_stamp"] - 1},
+                        {"running": not kept["running"]}):
+            said.update(altered)
+            assert _out_of_step(transcript), altered
+            said.update(kept)
+    assert _out_of_step(transcript) == []
+
+
 # --- the harness itself --------------------------------------------------------------------
 
 
@@ -515,7 +618,7 @@ def test_the_masks():
     b: dict = {}
     assert matches({"a": "<time>", "b": "<ms>"}, {"a": "x", "b": 1.5}, b)
     assert not matches({"a": "<ms>"}, {"a": "1"}, b)
-    assert not matches({"a": "<version>"}, {"a": True}, b), "a boolean is not a number"
+    assert not matches({"a": "<stamp>"}, {"a": True}, b), "a boolean is not a number"
     assert not matches({"a": 1}, {"a": 1, "b": 2}, b), "exact keys"
     assert matches(0, 0.0, b)
     assert not matches(1, True, b) and not matches(True, 1, b)
@@ -587,7 +690,7 @@ def test_the_recorder_keeps_a_hex_fill_the_controls_and_the_styles():
     line = masker.line({"method": "landed", "params": {
         "firing": 3, "transition": "Change",
         "produced": [{"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"}],
-        "duration_ms": 0.1, "marking_version": 2, "running": False,
+        "duration_ms": 0.1, "marking_stamp": 2, "running": False,
     }})
     assert line["params"]["firing"] == 3, "a firing's id is the same in every runtime"
     assert line["params"]["produced"] == [
@@ -608,27 +711,30 @@ def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_record
     masker = Masker()
     cabin = [{"place": "Depot", "token": "17", "net": "cabin"}]
     state = masker.line({"id": "2", "result": {"marking": {"places": {"Depot": {"count": 1, "tokens": [
-        {"id": "17", "label": '{"name": "Bus 1"}', "nets": [{"name": "cabin", "nested_id": "3", "path": cabin, "count": 0}]},
+        {"id": "17", "label": '{"name": "Bus 1"}', "nets": [
+            {"name": "cabin", "nested_id": "3", "path": cabin, "marking_stamp": 2, "count": 0},
+        ]},
     ]}}}}})
     bus = state["result"]["marking"]["places"]["Depot"]["tokens"][0]
     assert bus["id"] == "<id:bus>"
     assert bus["nets"] == [{"name": "cabin", "nested_id": "<id:bus_cabin>",
-                            "path": [{"place": "Depot", "token": "<id:bus>", "net": "cabin"}], "count": 0}]
+                            "path": [{"place": "Depot", "token": "<id:bus>", "net": "cabin"}],
+                            "marking_stamp": "<stamp>", "count": 0}]
     moved = masker.line({"method": "nested", "params": {
         "path": [{"place": "In Transit", "token": "21", "net": "cabin"}], "nested_id": "3",
-        "event": {"method": "param_changed", "params": {"param": "stopped", "marking_version": 1, "running": False}},
-        "marking_version": 4, "running": False}})
+        "event": {"method": "param_changed", "params": {"param": "stopped", "marking_stamp": 1, "running": False}},
+        "marking_stamp": 4, "running": False}})
     assert moved["params"]["path"] == [{"place": "In Transit", "token": "<id>", "net": "cabin"}], \
         "a token first seen in a path is masked, and named where its label is seen"
     assert moved["params"]["nested_id"] == "<id:bus_cabin>"
 
     keeper = Masker()
     old = {"method": "added", "params": {"place": "Receiving", "id": "<id:new>", "label": "<label>",
-                                         "marking_version": "<version>", "running": False}}
+                                         "marking_stamp": "<stamp>", "running": False}}
     line = keeper.line({"method": "added", "params": {"place": "Receiving", "id": "9", "label": "{}",
-                                                      "marking_version": 3, "running": False}}, old=old)
+                                                      "marking_stamp": 3, "running": False}}, old=old)
     assert line["params"]["id"] == "<id:new>" and keeper.bindings["new"] == "9", "the re-recorded name is kept"
-    plain = keeper.line({"method": "removed", "params": {"place": "Receiving", "id": "9", "marking_version": 4,
+    plain = keeper.line({"method": "removed", "params": {"place": "Receiving", "id": "9", "marking_stamp": 4,
                                                          "running": False}},
                         old={"method": "removed", "params": {"place": "Receiving", "id": "<id>"}})
     assert plain["params"]["id"] == "<id>", "and so is a plain mask"
@@ -667,8 +773,8 @@ def test_a_shared_transcript_masks_a_failures_error():
     assert _unsafe({"error": "Cracked: Cracked bowl broke"}, "x")
     assert not _unsafe({"error": {"message": "<label>", "code": "invalid_params"}}, "x", top=True)
     failed = Masker().line({"method": "failed", "params": {
-        "firing": 1, "transition": "Glaze", "kind": "body", "error": "Cracked: Cracked bowl broke",
-        "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_version": 3, "running": False}})
+        "firing": 1, "transition": "Glaze", "kind": "transition_function", "error": "Cracked: Cracked bowl broke",
+        "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_stamp": 3, "running": False}})
     assert failed["params"]["error"] == "<label>"
     assert failed["params"]["put_back"] == [{"arc": "cup", "place": "Bench", "id": "<id:bench>"}]
     refused = Masker().line({"id": "4", "error": {"message": "no such place", "code": "unknown_place"}})
@@ -683,7 +789,7 @@ def test_a_shared_transcript_masks_the_time_of_a_reservation_as_it_masks_a_launc
     assert not _unsafe({"reserved_at": "<time>"}, "x")
     reserved = Masker().line({"method": "reserved", "params": {
         "firing": 1, "transition": "Hold", "reserved_at": "2026-12-11T09:00:00.000Z", "tokens": [],
-        "marking_version": 3, "running": False}})
+        "marking_stamp": 3, "running": False}})
     assert reserved["params"]["reserved_at"] == "<time>"
 
 
@@ -697,7 +803,7 @@ def test_a_shared_transcript_masks_the_reading_of_a_clock_that_moves():
     assert not _unsafe({"clock": {"kind": "real", "now": "<time>"}}, "x")
     state = Masker().line({"id": "2", "result": {"running": False, "clock": {"kind": "real", "now": instant}}})
     assert state["result"]["clock"] == {"kind": "real", "now": "<time>"}
-    told = Masker().line({"method": "clock", "params": {"now": instant, "rate": 1, "marking_version": 0,
+    told = Masker().line({"method": "clock", "params": {"now": instant, "rate": 1, "marking_stamp": 0,
                                                          "running": False}})
     assert told["params"]["now"] == "<time>" and told["params"]["rate"] == 1
 
@@ -755,9 +861,43 @@ def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
     assert _unsafe({"error_type": "TwoLeftFeet"}, "x")
     stopped = Masker().line({"method": "execution_stopped", "params": {
         "reason": "transition_failed", "error_type": "TwoLeftFeet", "message": "Fred treads on Eve's toes",
-        "marking_version": 8, "running": False}})
+        "marking_stamp": 8, "running": False}})
     assert stopped["params"] == {"reason": "transition_failed", "error_type": "<label>", "message": "<label>",
-                                 "marking_version": "<version>", "running": False}
+                                 "marking_stamp": "<stamp>", "running": False}
+
+
+def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
+    """A ``waiting`` object's ``words`` are each runtime's sentence, masked as a label;
+    its ``at`` an instant, masked unless the clock stands still; its ``what`` says what
+    is due, kept; its token's id and the ids on its paths are captures (§5, §11). A
+    ``due`` is an instant wherever it stands, in a clock wait too."""
+    from tests.record_transcript import Masker
+
+    clock = {"kind": "clock", "words": "<label>", "at": "<time>", "what": "fire", "transition": "Ring",
+             "switched_off": False}
+    assert not _unsafe({"waiting": clock}, "x")
+    assert _unsafe({"waiting": {**clock, "words": "waits for the clock: ..."}}, "x")
+    assert _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x")
+    assert not _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x", still=True)
+    assert _unsafe({"due": "fire"}, "x"), "a transition's due is an instant"
+    assert _unsafe({"waiting": {**clock, "due": "fire"}}, "x"), "and so is a due in a clock wait"
+    assert Masker().line({"method": "idle", "params": {"waiting": {**clock, "due": "fire"}}})["params"]["waiting"][
+        "due"] == "<time>"
+    masker = Masker()
+    stopped = masker.line({"method": "execution_stopped", "params": {
+        "reason": "waiting", "marking_stamp": 3, "running": False, "waiting": {
+            "kind": "free_token", "words": "transition 'Change' waits for a free token: ...", "transition": "Change",
+            "token": {"place": "Light", "id": "2"}, "use": "take",
+            "holder": {"firing": 1, "transition": "Look", "state": "reads"},
+            "clock": {**clock, "words": "w", "at": "2026-12-12T09:00:10.000Z"},
+        }}})
+    waiting = stopped["params"]["waiting"]
+    assert waiting["words"] == "<label>" and waiting["token"] == {"place": "Light", "id": "<id:light>"}
+    assert waiting["clock"] == clock, "at masked on a clock that moves, what is due kept"
+    masker.still = True
+    told = masker.line({"method": "idle", "params": {"idle_since": "2026-12-12T09:00:00.000Z", "waiting": {
+        **clock, "words": "w", "at": "2026-12-12T09:00:10.000Z"}}})
+    assert told["params"]["waiting"]["at"] == "2026-12-12T09:00:10.000Z" and told["params"]["waiting"]["what"] == "fire"
 
 
 def test_the_recorder_names_a_hidden_inject_after_its_token():
@@ -767,7 +907,7 @@ def test_the_recorder_names_a_hidden_inject_after_its_token():
 
     masker = Masker()
     masker.injected = {"name": "Merlot", "years": 0}
-    answer = masker.line({"id": "6", "result": {"status": "injected", "id": "2", "marking_version": 5}})
+    answer = masker.line({"id": "6", "result": {"status": "injected", "id": "2", "marking_stamp": 5}})
     assert answer["result"]["id"] == "<id:merlot>"
 
 
@@ -781,11 +921,44 @@ def test_the_recorder_names_an_object_without_a_name_by_its_first_text():
     assert readable('{"years": 3}') is None
 
 
-def test_a_shared_transcript_masks_the_versions_across_a_port():
-    masked = {"subnet_marking_versions": {"Level 1": "<version>"}, "outer_marking_version": "<version>"}
+def test_a_shared_transcript_masks_the_stamps_across_a_port():
+    masked = {"subnet_marking_stamps": {"Level 1": "<stamp>"}, "outer_marking_stamp": "<stamp>"}
     assert not _unsafe(masked, "x")
-    assert _unsafe({"subnet_marking_versions": {"Level 1": 8}}, "x")
-    assert _unsafe({"outer_marking_version": 8}, "x")
+    assert _unsafe({"subnet_marking_stamps": {"Level 1": 8}}, "x")
+    assert _unsafe({"outer_marking_stamp": 8}, "x")
+
+
+def test_a_shared_transcript_holds_the_running_stamp_as_a_number():
+    """Both runtimes change ``running`` at the same line (§4), so its stamp stands
+    unmasked beside it, in a notification, inside a ``nested`` and in a result."""
+    from tests.record_transcript import Masker
+
+    pair = {"running": True, "running_stamp": 3}
+    assert not _unsafe({"marking_stamp": "<stamp>", **pair}, "x")
+    for mask in ("<stamp>", ANY):
+        assert _unsafe({**pair, "running_stamp": mask}, "x")
+    masker = Masker()
+    event = {"method": "param_changed", "params": {"param": "stopped", "marking_stamp": 1, **pair}}
+    told = masker.line({"method": "nested", "params": {
+        "path": [{"place": "Level 1"}], "nested_id": "7", "event": event, "marking_stamp": 4, **pair}})
+    kept = {"marking_stamp": "<stamp>", **pair}
+    assert told["params"].items() >= kept.items() and told["params"]["event"]["params"].items() >= kept.items()
+    assert masker.line({"id": "4", "result": {"status": "stopped", "marking_stamp": 4, **pair}})["result"] == {
+        "status": "stopped", **kept,
+    }
+
+
+def test_a_shared_transcript_holds_the_last_number_applied_as_a_number():
+    """An ``overtaken`` answer's ``last_applied`` is a number the transcript sent (§6.7),
+    so it stands unmasked, as the ``running_stamp`` beside it does."""
+    from tests.record_transcript import Masker
+
+    data = {"last_applied": 2, "running": True, "running_stamp": 3}
+    assert not _unsafe({"data": data}, "x")
+    for mask in ("<stamp>", ANY):
+        assert _unsafe({"data": {**data, "last_applied": mask}}, "x")
+    refused = {"id": "20", "error": {"message": "overtaken", "code": "overtaken", "data": data}}
+    assert Masker().line(refused)["error"] == {"message": "<label>", "code": "overtaken", "data": data}
 
 
 def test_the_recorder_names_a_ports_tokens_in_their_subnet():
@@ -798,17 +971,18 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     masker = Masker()
     state = masker.line({"id": "3", "result": {"marking": {"places": {
         "Door": {"count": 1, "tokens": [{"id": "1", "label": '{"name": "Ada"}'}]},
-        "Level 1": {"subnet": {"nested_id": "7", "path": [{"place": "Level 1"}], "count": 1},
+        "Level 1": {"subnet": {"nested_id": "7", "path": [{"place": "Level 1"}], "marking_stamp": 3, "count": 1},
                     "ports": {"Lobby": {"count": 1, "tokens": [{"id": "1", "label": '{"name": "Bo"}'}]}}},
     }}}})
     places = state["result"]["marking"]["places"]
     assert places["Door"]["tokens"][0]["id"] == "<id:ada>"
     assert places["Level 1"]["subnet"]["nested_id"] == "<id:level_1>"
+    assert places["Level 1"]["subnet"]["marking_stamp"] == "<stamp>"
     assert places["Level 1"]["ports"]["Lobby"]["tokens"][0]["id"] == "<id:level_1_bo>"
     told = masker.line({"method": "launched", "params": {
         "firing": 2, "transition": "Climb",
         "tokens": [{"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "1", "does": "take"}],
-        "subnet_marking_versions": {"Level 1": 3}, "marking_version": 4, "running": False}})
+        "subnet_marking_stamps": {"Level 1": 3}, "marking_stamp": 4, "running": False}})
     assert told["params"]["tokens"] == [
         {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>", "does": "take"},
     ]
@@ -818,18 +992,18 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     assert logged["result"]["entries"][0]["consumed"] == [
         {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>"},
     ]
-    assert told["params"]["subnet_marking_versions"] == {"Level 1": "<version>"}
+    assert told["params"]["subnet_marking_stamps"] == {"Level 1": "<stamp>"}
     added = masker.line({"method": "added", "params": {"place": "Level 1", "port": "Lobby", "id": "2",
-                                                       "label": '{"name": "Cy"}', "marking_version": 5,
+                                                       "label": '{"name": "Cy"}', "marking_stamp": 5,
                                                        "running": False}})
     assert added["params"]["id"] == "<id:level_1_cy>"
     inside = masker.line({"method": "nested", "params": {
         "path": [{"place": "Level 1"}], "nested_id": "7",
-        "event": {"method": "added", "params": {"place": "Lobby", "id": "2", "label": "x", "outer_marking_version": 6,
-                                                "marking_version": 3, "running": False}},
-        "marking_version": 6, "running": False}})
+        "event": {"method": "added", "params": {"place": "Lobby", "id": "2", "label": "x", "outer_marking_stamp": 6,
+                                                "marking_stamp": 3, "running": False}},
+        "marking_stamp": 6, "running": False}})
     assert inside["params"]["event"]["params"]["id"] == "<id:level_1_cy>", "the same token, told by the subnet"
-    assert inside["params"]["event"]["params"]["outer_marking_version"] == "<version>"
+    assert inside["params"]["event"]["params"]["outer_marking_stamp"] == "<stamp>"
 
 
 # --- over pipes ----------------------------------------------------------------------------
@@ -851,8 +1025,11 @@ class Process:
         )
         self.lines: queue.Queue = queue.Queue()
         self.stderr = bytearray()
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self.readers = [
+            threading.Thread(target=self._read_stdout, daemon=True), threading.Thread(target=self._read_stderr, daemon=True),
+        ]
+        for reader in self.readers:
+            reader.start()
 
     def _read_stdout(self):
         for raw in iter(self.process.stdout.readline, b""):
@@ -887,21 +1064,36 @@ class Process:
         return lines
 
     def close(self) -> list[dict]:
-        """Close stdin and return whatever else the process wrote."""
+        """Close stdin and return whatever else the process wrote, once it has ended
+        (``end``)."""
         self.process.stdin.close()
         rest = []
         while (line := self.next_line()) is not None:
             rest.append(line)
         self.process.wait(timeout=PROCESS_TIMEOUT)
+        self.end()
         return rest
 
+    def end(self) -> None:
+        """Kill the process if it still runs, and once it has ended and its readers have
+        read its output to the end, close the three pipes, so that none is left open."""
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=PROCESS_TIMEOUT)
+        for reader in self.readers:
+            reader.join()
+        for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
+            pipe.close()
 
+
+@pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("name", OVER_PIPES)
 def test_a_transcript_over_pipes(name: str):
     """The owner-level replay and the real process agree, on a transcript whose
     firings arrive after the response that set them off, on the nested one, and on
-    the two over the arcs that accept an empty place."""
-    path = ROOT / "tests" / "protocol" / name
+    the two over the arcs that accept an empty place. Every warning is an error
+    here, so that a pipe left open fails the case (``Process.end``)."""
+    path = TRANSCRIPTS_FOLDER / name
     transcript = load_transcript(path)
     runner = Process(transcript["net"])
     try:
@@ -915,6 +1107,4 @@ def test_a_transcript_over_pipes(name: str):
         assert runner.close() == [], "lines after the last exchange"
         assert runner.process.returncode == 0
     finally:
-        if runner.process.poll() is None:
-            runner.process.kill()
-            runner.process.wait()
+        runner.end()

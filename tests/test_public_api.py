@@ -2,35 +2,53 @@
 library name the README uses, and the library's errors, each a ``PetritypeError``
 that keeps its standard-library base."""
 
+import ast
 import importlib
 import re
+import typing
 from pathlib import Path
 
 import petritype
 from petritype import (
+    BeingReadError,
     BelowMinimumError,
+    BeyondReachError,
     CarrierBusyError,
     ClockNotSimulatedError,
     DueFirstError,
     EncapsulatedNetError,
     FunctionStillRunningError,
-    HeldByBodyError,
+    HeldByFiringError,
+    InFlightError,
+    IncompleteSaveError,
     KeptAnswerError,
+    KeyFailedError,
+    MalformedSaveError,
     NetHeldError,
+    NetInTwoPlacesError,
+    NoSuchTokenError,
     NotCarriedError,
     NotDueError,
     NotEnabledError,
     NotReservedError,
     OutrankedError,
+    ParamNotSerializableError,
+    ParamTypeMismatchError,
     PetritypeError,
     PlaceFullError,
+    ReachWithoutMostError,
     ReadOnlyError,
+    RemovalBeyondReachError,
+    RemovedAlreadyError,
     SubnetHeldError,
+    SubnetNotSavedError,
     ThreadUnavailableError,
     TimedOutError,
     DeadlinePassedError,
     TokensBeingReadError,
+    TooFewTokensError,
     TooManyFiringsError,
+    TypeMismatchError,
     TransitionFailedError,
     UndeclaredReachError,
     UnknownTransitionError,
@@ -54,10 +72,25 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     DueFirstError: RuntimeError,
     EncapsulatedNetError: ValueError,
     UndeclaredReachError: ValueError,
+    BeyondReachError: ValueError,
+    RemovalBeyondReachError: ValueError,
+    RemovedAlreadyError: ValueError,
     FunctionStillRunningError: RuntimeError,
+    IncompleteSaveError: KeyError,
     KeptAnswerError: AssertionError,
+    KeyFailedError: ValueError,
+    MalformedSaveError: TypeError,
     ThreadUnavailableError: RuntimeError,
-    HeldByBodyError: ValueError,
+    HeldByFiringError: ValueError,
+    BeingReadError: HeldByFiringError,
+    InFlightError: HeldByFiringError,
+    NetInTwoPlacesError: ValueError,
+    NoSuchTokenError: KeyError,
+    ParamNotSerializableError: ValueError,
+    ParamTypeMismatchError: TypeError,
+    ReachWithoutMostError: ValueError,
+    TooFewTokensError: ValueError,
+    TypeMismatchError: TypeError,
     OutrankedError: ValueError,
     UnknownTransitionError: LookupError,
     NetHeldError: RuntimeError,
@@ -72,6 +105,7 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     WaitingForThreadError: RuntimeError,
     ReadOnlyError: RuntimeError,
     SubnetHeldError: RuntimeError,
+    SubnetNotSavedError: TypeError,
     TimedOutError: TimeoutError,
     DeadlinePassedError: TimeoutError,
     TooManyFiringsError: RuntimeError,
@@ -83,6 +117,8 @@ def test_petritype_error_hierarchy_preserves_stdlib_bases():
     for error, base in ERROR_BASES.items():
         assert issubclass(error, PetritypeError), f"{error.__name__} is not a PetritypeError"
         assert issubclass(error, base), f"{error.__name__} has lost its {base.__name__} base"
+    for error in (TypeMismatchError, ParamTypeMismatchError, MalformedSaveError):
+        assert issubclass(error, ValueError), f"{error.__name__} is a ValueError too"
 
 
 def test_every_error_the_library_defines_is_in_the_table_and_exported():
@@ -113,6 +149,7 @@ LIBRARY_MODULES = (
     "petritype.core.type_comparisons",
 )
 README = Path(__file__).resolve().parent.parent / "README.md"
+USER_CODE = Path(__file__).resolve().parent / "typecheck" / "user_code.py"
 
 
 def library_names() -> dict[str, object]:
@@ -130,7 +167,7 @@ def names_the_readme_uses() -> set[str]:
     """The identifiers in the README's Python blocks and in its backticks (the
     first part of a dotted one, ``NestedNets.put`` giving ``NestedNets``)."""
     text = README.read_text()
-    in_code = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "\n".join(re.findall(r"```python\n(.*?)```", text, flags=re.S)))
+    in_code = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "\n".join(re.findall(r"```python[^\n]*\n(.*?)```", text, flags=re.S)))
     in_ticks = [ticked.split(".")[0] for ticked in re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)", text)]
     return set(in_code) | set(in_ticks)
 
@@ -145,6 +182,21 @@ def test_every_library_name_the_readme_uses_comes_from_the_top_level():
         assert getattr(petritype, name) is library[name], f"petritype.{name} is not the library's own {name}"
 
 
+def test_every_public_name_the_readme_uses_is_in_the_type_checked_user_code():
+    """A type checker is shown a use of each public name the README uses, and of each
+    member it names of one, ``NestedNets.put`` say."""
+    tree = ast.parse(USER_CODE.read_text())
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    members = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    text = README.read_text()
+    missing = sorted(name for name in names_the_readme_uses() if name in petritype.__all__ and name not in names)
+    assert not missing, f"tests/typecheck/user_code.py uses none of these, which the README does: {missing}"
+    dotted = {(name, member) for name, member in re.findall(r"\b([A-Z]\w*)\.([a-z]\w*)", text) if name in petritype.__all__}
+    assert len(dotted) > 40, "the README's members were not found: has its layout changed?"
+    missing = sorted(f"{name}.{member}" for name, member in dotted if member not in members)
+    assert not missing, f"tests/typecheck/user_code.py uses none of these, which the README does: {missing}"
+
+
 def test_the_readme_imports_library_names_from_the_top_level():
     """A README example imports from ``petritype`` itself; only the plotting modules,
     which need the ``viz`` extra, are imported by their own path."""
@@ -153,6 +205,16 @@ def test_the_readme_imports_library_names_from_the_top_level():
         if not line.startswith("petritype.plotting")
     ]
     assert not deep, f"README examples import from {sorted(set(deep))}; import those names from `petritype`"
+
+
+def test_the_firings_a_net_lists_are_of_types_the_top_level_gives():
+    """What ``NetOperations`` answers of a net's firings, reserved, in flight and
+    between tries, is a tuple of a type ``petritype.__all__`` lists."""
+    for listed in ("firings_reserved", "firings_in_flight", "firings_between_tries"):
+        hints = typing.get_type_hints(getattr(petritype.NetOperations, listed), vars(net_components))
+        of, _ = typing.get_args(hints["return"])
+        assert of.__name__ in petritype.__all__, f"NetOperations.{listed} answers {of.__name__}, which is not exported"
+        assert getattr(petritype, of.__name__) is of
 
 
 def test_the_data_structures_hold_no_unused_alias():

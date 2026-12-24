@@ -7,7 +7,8 @@ Covers ``rules/time.md`` and the timing/deadline rules of ``rules/firing.md``:
 - Stateful machine on a simulated clock at rate 0 interleaving ``advance`` (to
   instant, by length, to next due), ``fire``, ``step``, ``catch_up``,
   ``set_parameter``, ``switch_on``/``switch_off``, ``net_time_deadline``, and
-  multi-try waits.
+  multi-try waits, with a guard that may fail at any stage of the working out, and
+  the status of each transition its entry in the listing throughout.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from petritype import (
     Arcs,
     Clock,
     DueFirstError,
-    Firable,
+    Guards,
     FiringCounts,
     Net,
     NetOperations,
@@ -35,6 +36,7 @@ from petritype import (
     Place,
     Timings,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.clock import ClockStates, EPOCH
 
@@ -243,36 +245,53 @@ def _clock_spec(draw: st.DrawFn) -> dict[str, Any]:
         "init_low": draw(st.integers(min_value=0, max_value=3)),
         "init_retry": draw(st.integers(min_value=0, max_value=2)),
         "init_instant": draw(st.integers(min_value=0, max_value=2)),
+        "init_picky": draw(st.integers(min_value=0, max_value=3)),
+        "picky_fails": draw(st.booleans()),
     }
 
 
+class PickyError(RuntimeError):
+    """What ``Picky``'s guard raises."""
+
+
 class SimulatedClockMachine(RuleBasedStateMachine):
-    """Stateful machine on a still simulated clock (rate 0) exercising timing, priority, deadlines, and retries."""
+    """Stateful machine on a still simulated clock (rate 0) exercising timing, priority, deadlines, and retries.
+
+    ``Picky``, of priority 7, may fire twice at once, and its guard raises for any
+    token but 0 while the parameter ``picky_fails`` holds: with 0 the oldest of two
+    tokens or more, it fails only as its enabling degree is worked out, and with 0
+    gone, as its binding is searched for. A fire or a step that meets the failure
+    raises it."""
 
     def __init__(self) -> None:
         super().__init__()
         self.net: Optional[Net] = None
         self.prev_now: Optional[datetime.datetime] = None
-        self.instant_body_calls: int = 0
+        self.instant_function_calls: int = 0
 
     @initialize(spec=_clock_spec())
     def init_net(self, spec: dict[str, Any]) -> None:
-        self.instant_body_calls = 0
+        self.instant_function_calls = 0
 
-        def timed_body(x: int) -> int:
+        def timed_function(x: int) -> int:
             return x + 1
 
-        def low_body(x: int) -> int:
+        def low_function(x: int) -> int:
             return x + 10
 
-        def retry_body(x: int, fail_retry: bool) -> int:
+        def retry_function(x: int, fail_retry: bool) -> int:
             if fail_retry:
                 raise RuntimeError("retry fail")
             return x + 100
 
-        def instant_deadline_body(x: int) -> int:
-            self.instant_body_calls += 1
+        def instant_deadline_function(x: int) -> int:
+            self.instant_function_calls += 1
             return x
+
+        def picky_guard(x: int, picky_fails: bool) -> bool:
+            if picky_fails and x != 0:
+                raise PickyError(f"Picky's guard fails for {x}")
+            return True
 
         self.net = NetOperations.build(
             [
@@ -280,10 +299,11 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 Place("LowIn", int, list(range(spec["init_low"]))),
                 Place("RetryIn", int, list(range(spec["init_retry"]))),
                 Place("InstantIn", int, list(range(spec["init_instant"]))),
+                Place("PickyIn", int, list(range(spec["init_picky"]))),
                 Place("Out", int),
                 Transition(
                     "Timed",
-                    timed_body,
+                    timed_function,
                     priority=10,
                     timing=Timings.after(Parameter("delay")),
                     inputs=[Arcs.take("x", "TimedIn")],
@@ -292,7 +312,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "Low",
-                    low_body,
+                    low_function,
                     priority=0,
                     inputs=[Arcs.take("x", "LowIn")],
                     outputs=[Arcs.output("out", "Out")],
@@ -300,7 +320,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "RetryDeadline",
-                    retry_body,
+                    retry_function,
                     priority=5,
                     tries=3,
                     wait_between_tries=Timings.after(Parameter("retry_wait")),
@@ -311,10 +331,20 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "InstantDeadline",
-                    instant_deadline_body,
+                    instant_deadline_function,
                     priority=-5,
                     net_time_deadline=Timings.after(datetime.timedelta(0)),
                     inputs=[Arcs.take("x", "InstantIn")],
+                    outputs=[Arcs.output("out", "Out")],
+                    inline=True,
+                ),
+                Transition(
+                    "Picky",
+                    lambda x: x,
+                    priority=7,
+                    auto_concurrency=2,
+                    guard=Guards.function(picky_guard, name="picky_guard"),
+                    inputs=[Arcs.take("x", "PickyIn")],
                     outputs=[Arcs.output("out", "Out")],
                     inline=True,
                 ),
@@ -324,6 +354,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 "retry_wait": datetime.timedelta(milliseconds=spec["retry_wait_ms"]),
                 "deadline_len": datetime.timedelta(milliseconds=spec["deadline_ms"]),
                 "fail_retry": spec["fail_retry"],
+                "picky_fails": spec["picky_fails"],
             },
             clock=Clock.simulated(spec["start"], rate=0),
             exposed=True,
@@ -420,6 +451,10 @@ class SimulatedClockMachine(RuleBasedStateMachine):
             if not had_pending_between:
                 assert _clock_snapshot(self.net) == before
             return
+        except PickyError:
+            if not had_pending_between:
+                assert _clock_snapshot(self.net) == before
+            return
         except PetritypeError:
             if not had_pending_between:
                 assert _clock_snapshot(self.net) == before
@@ -431,16 +466,20 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 )
             return
         if firing is not None and firing.transition == "InstantDeadline":
-            # Deadline already reached at launch fails at once without running body (time.md 17)
+            # Deadline already reached at launch fails at once without running the transition
+            # function (time.md 17)
             assert firing.outcome is not None
             assert not firing.outcome.landed
             assert firing.outcome.kind == "deadline_passed"
-            assert self.instant_body_calls == 0
+            assert self.instant_function_calls == 0
 
     @rule()
     def step_and_catch_up(self) -> None:
         assert self.net is not None
-        asyncio.run(NetOperations.step(self.net, wait=True))
+        try:
+            asyncio.run(NetOperations.step(self.net, wait=True))
+        except PickyError:
+            pass  # what the step launched before it met the failure lands as it catches up
         ended = asyncio.run(NetOperations.catch_up(self.net))
         for f in ended:
             if f.transition == "InstantDeadline":
@@ -450,16 +489,16 @@ class SimulatedClockMachine(RuleBasedStateMachine):
     def change_delay_param(self, new_delay_ms: int) -> None:
         """Changing a parameter recomputes ``due`` from the same ``enabled_since`` start (time.md 12)."""
         assert self.net is not None
-        since_before = NetOperations.enabled_since(self.net, "Timed")
+        since_before = TransitionStatuses.of(self.net, "Timed").enabled_since
         new_delay = datetime.timedelta(milliseconds=new_delay_ms)
         NestedNets.set_param(self.net, "delay", new_delay)
-        since_after = NetOperations.enabled_since(self.net, "Timed")
-        assert since_after == since_before
-        if since_after is not None:
+        after = TransitionStatuses.of(self.net, "Timed")
+        assert after.enabled_since == since_before
+        if after.enabled_since is not None:
             expected_due = ClockStates.instant(
-                Timings.standard_due(Timings.after(new_delay), _to_ms(since_after), {}, "Timed")
+                Timings.standard_due(Timings.after(new_delay), _to_ms(after.enabled_since), {}, "Timed")
             )
-            assert NetOperations.due(self.net, "Timed") == expected_due
+            assert after.due == expected_due
 
     @rule(
         retry_wait_ms=st.sampled_from((500, 1500, 3000)),
@@ -472,6 +511,11 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         NestedNets.set_param(self.net, "deadline_len", datetime.timedelta(milliseconds=deadline_ms))
         NestedNets.set_param(self.net, "fail_retry", fail_retry)
 
+    @rule(fails=st.booleans())
+    def set_picky_fails(self, fails: bool) -> None:
+        assert self.net is not None
+        NestedNets.set_param(self.net, "picky_fails", fails)
+
     @rule(
         transition=st.sampled_from(("Timed", "Low", "RetryDeadline")),
         on=st.booleans(),
@@ -483,7 +527,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         else:
             NetOperations.switch_off(self.net, transition)
 
-    @rule(place=st.sampled_from(("TimedIn", "LowIn", "RetryIn", "InstantIn")))
+    @rule(place=st.sampled_from(("TimedIn", "LowIn", "RetryIn", "InstantIn", "PickyIn")))
     def add_token(self, place: str) -> None:
         assert self.net is not None
         if len(self.net.place(place).tokens) < 4:
@@ -497,8 +541,8 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         assert self.prev_now is not None and now >= self.prev_now
         self.prev_now = now
 
-        # InstantDeadline body can never have executed
-        assert self.instant_body_calls == 0
+        # InstantDeadline transition function can never have executed
+        assert self.instant_function_calls == 0
 
         # Still-clock advance refusal invariants (time.md 15):
         # 1) While anything is due (next_due <= now), advancing by +1ms is refused atomically.
@@ -516,9 +560,12 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 assert _clock_snapshot(self.net) == snap
 
         # Waiting transitions hold nothing of lower priority back; due transitions hold lower back (time.md 13, 14)
-        standing = Firable.of_net(self.net)
-        timed_s = standing["Timed"]
-        low_s = standing["Low"]
+        statuses = TransitionStatuses.of_net(self.net)
+        assert {name: TransitionStatuses.of(self.net, name) for name in statuses} == statuses, (
+            "the status of one transition is its entry in the listing"
+        )
+        timed_s = statuses["Timed"]
+        low_s = statuses["Low"]
         if timed_s.enabling.enabled:
             assert timed_s.due is not None
             if now < timed_s.due:
@@ -531,7 +578,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 assert timed_s.firable
                 # Advancing by 0 keeps Timed due (time.md 14)
                 NetOperations.advance(self.net, by=datetime.timedelta(0))
-                assert Firable.of_net(self.net)["Timed"].firable
+                assert TransitionStatuses.of_net(self.net)["Timed"].firable
                 if low_s.enabling.enabled:
                     assert not low_s.firable
                     assert low_s.outranked_by is not None and low_s.outranked_by.transition == "Timed"

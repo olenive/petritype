@@ -11,11 +11,11 @@ from petritype.core.net_components import (
 
 
 def greet(x: int) -> int:
-    print("hello from a body")
+    print("hello from a transition function")
     return x + 1
 
 
-@petri_net(name="greeter", description="Prints from a body")
+@petri_net(name="greeter", description="Prints from a transition function")
 def greeter(n: int = 1):
     return NetOperations.build([
         Place("In", int, list(range(n))),

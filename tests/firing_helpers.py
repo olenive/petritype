@@ -3,13 +3,65 @@ tests that do that.
 
 ``fire(net, wait=True)`` hands back the firing with its outcome, a failure among them;
 these helpers raise a failure's ``TransitionFailedError``, so a test that expects a
-landing fails when a firing fails, and one that expects a failure catches it."""
+landing fails when a firing fails, and one that expects a failure catches it.
+``HeldStarts`` holds the threads transition functions run on back from calling
+them, and ``as_the_program`` makes a change in the middle of a call."""
 
 import asyncio
+import contextvars
+import threading
 import time
-from typing import Callable, Optional, Union
+from typing import Any, Callable, Optional, Union
 
-from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runner
+import pytest
+
+from petritype import CommandRefused, Firing, InnerFiring, Net, NetOperations, RunContext, Runner, ThreadLimits
+
+
+class HeldStarts:
+    """A gate on the threads transition functions run on: each thread handed a
+    transition function waits at the gate until the test opens it before it goes
+    on to the function, so that the function's firing can end before its thread
+    calls it. ``reached`` counts the threads that have come to the gate,
+    ``gone_on`` those that have gone on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.open = threading.Event()
+        self.reached = threading.Semaphore(0)
+        self.gone_on = threading.Semaphore(0)
+        hand = ThreadLimits.hand
+
+        def held(thread, run) -> None:
+            def after_the_gate() -> None:
+                try:
+                    self.reached.release()
+                    assert self.open.wait(5), "the test never opened the gate"
+                    run()
+                finally:
+                    self.gone_on.release()
+
+            hand(thread, after_the_gate)
+
+        monkeypatch.setattr(ThreadLimits, "hand", staticmethod(held))
+
+    async def at_the_gate(self, count: int = 1) -> None:
+        """Wait until ``count`` more threads have come to the gate."""
+        for _ in range(count):
+            assert await asyncio.to_thread(self.reached.acquire, True, 5), "no thread came to the gate"
+
+    async def let_through(self, count: int) -> None:
+        """Open the gate, and wait until ``count`` held threads have gone on."""
+        self.open.set()
+        for _ in range(count):
+            assert await asyncio.to_thread(self.gone_on.acquire, True, 5), "a held thread never went on"
+
+
+def as_the_program(change: Callable[[], Any]) -> None:
+    """Make ``change`` from inside an inline transition function, which runs as its call
+    works, as code that tells no firing: the library takes it for the program's, as it
+    does a thread's that a transition function starts itself
+    (``EncapsulatedNets.ensure_may_read``)."""
+    contextvars.Context().run(change)
 
 
 async def fire_and_land(net: Net, times: Optional[int] = 1) -> int:
@@ -57,8 +109,9 @@ async def run_one(ctx: RunContext) -> int:
 
 async def until(condition: Callable[[], bool], within: float = 5.0) -> None:
     """Until ``condition`` holds; ``AssertionError`` if it has not within ``within``
-    seconds. For what waits on a body on a thread: it returns once the system gives its
-    thread a turn, which no number of turns of the event loop makes sure of."""
+    seconds. For what waits on a transition function on a thread: it returns once the
+    system gives its thread a turn, which no number of turns of the event loop makes
+    sure of."""
     deadline = time.monotonic() + within
     while not condition():
         if time.monotonic() > deadline:
@@ -76,3 +129,11 @@ async def land_in_flight(net: Net) -> list[Firing]:
         if not NetOperations.firings_in_flight(net):
             return ended
         await asyncio.sleep(0.001)
+
+
+def refusals_told(net: Net) -> list[Exception]:
+    """The refusals ``net`` told since its record was last read, of commands taken from an
+    inbox (``CommandRefused``): it told nothing else, so nothing in it changed."""
+    told = net.drain_events()
+    assert all(isinstance(event, CommandRefused) for event in told), told
+    return [event.refusal for event in told if isinstance(event, CommandRefused)]

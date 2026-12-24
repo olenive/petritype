@@ -34,6 +34,9 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optio
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
+from petritype.core.async_functions import AsyncFunctions
+from petritype.core.characters import Characters, JsonWords
+
 
 __all__ = ["ArcKey", "Filter", "FilterJson", "Filters", "Guard", "GuardJson", "Guards", "KeyValue", "Parameter"]
 
@@ -51,6 +54,8 @@ STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present"}
 GUARDS = frozenset({"same_key", "all_of"})
 # The standard timings (``petritype.core.timings``).
 TIMINGS = frozenset({"after", "every", "daily_at", "doubling"})
+# The standard binding functions (``petritype.core.binding_functions``).
+BINDING_FUNCTIONS = frozenset({"as_much_as_fits", "declaration_order", "even_shares"})
 
 # The members a filter may have beside its function, in the order the wire writes them.
 MEMBERS = ("key", "value", "parameter", "values", "filters", "over", "call")
@@ -83,8 +88,9 @@ def _is_value(value: Any) -> bool:
 def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
     """Why a filter of ``function`` with the members ``given`` (by name, those
     that are not ``None``) does not fit its function, or ``None`` when it does."""
-    if not function:
-        return "a filter's function is named by the empty string"
+    unfit = Characters.unfit_name(function, "a filter's function")
+    if unfit is not None:
+        return unfit
     if function not in STANDARD:
         if "call" not in given:
             return f"{function!r} is no standard filter, and a designer's filter is given its function"
@@ -107,8 +113,11 @@ def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
     if "value" in given and not _is_value(given["value"]):
         return (
             f"the value of filter {function!r} is a string, a whole number, true or false, or a finite number "
-            f"with a fraction, not {given['value']!r}"
+            f"with a fraction, not {JsonWords.of(given['value'])}"
         )
+    unfit = Characters.unfit_text(given.get("value"), f"the value of filter {function!r}")
+    if unfit is not None:
+        return unfit
     if "values" in given:
         values = given["values"]
         if not values:
@@ -118,6 +127,10 @@ def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
                 "the values of filter 'one_of' are strings, whole numbers, true or false, or finite numbers with a "
                 "fraction"
             )
+        for value in values:
+            unfit = Characters.unfit_text(value, "a value of filter 'one_of'")
+            if unfit is not None:
+                return unfit
     if "filters" in given:
         filters = given["filters"]
         if not filters:
@@ -216,29 +229,38 @@ def _made(function: str, **given: Any) -> Filter:
     return Filter(function=function, **given)
 
 
-def unfit_name(function: str, what: str, timing: bool = False) -> Optional[str]:
+def unfit_name(function: str, what: str, timing: bool = False, binding: bool = False) -> Optional[str]:
     """Why ``function`` cannot name a designer's ``what`` (``"priority"``), or
-    ``None``: the empty name; a standard filter's or guard's, and, for a
-    ``timing``, a standard timing's, since the wire names a standard function by
-    its name alone. Asked however the object is built; its maker asks first
-    (``_named``)."""
-    if not function:
-        return f"a {what}'s function is named by the empty string; a name holds at least one character"
+    ``None``: one no name may be (``Characters.unfit_name``); a standard filter's or guard's, for a ``timing``, a
+    standard timing's, and for a ``binding`` function, a standard binding
+    function's, since the wire names a standard function by its name alone. Asked
+    however the object is built; its maker asks first (``_named``)."""
+    unfit = Characters.unfit_name(function, f"a {what}'s function")
+    if unfit is not None:
+        return unfit
     if function in STANDARD | GUARDS:
         return f"{function!r} is a standard filter's or guard's name; a designer's {what} is named otherwise"
     if timing and function in TIMINGS:
         return f"{function!r} is a standard timing's name; a designer's {what} is named otherwise"
+    if binding and function in BINDING_FUNCTIONS:
+        return f"{function!r} is a standard binding function's name; a designer's {what} is named otherwise"
     return None
 
 
-def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False) -> str:
+def _named(
+    call: Any, name: Optional[str], made_by: str, timing: bool = False, async_refused: bool = True,
+    binding: bool = False,
+) -> str:
     """The name a designer's function goes by: ``name`` when given, else its own.
     ``ValueError`` for a lambda, a partial or a callable object given without
-    one, and for a standard filter's or guard's name, and, for a ``timing``, a
-    standard timing's."""
+    one, and for a standard filter's or guard's name, for a ``timing``, a
+    standard timing's, and for a ``binding`` function, a standard binding
+    function's. ``TypeError`` for an async function, unless not
+    ``async_refused``, for a function whose transition refuses it when the net is
+    built (a placement function, ``NetCheck.ensure_placement_asks_for_the_result_alone``)."""
     if not callable(call):
         raise TypeError(f"{made_by} takes a function, not {type(call).__name__}")
-    if inspect.iscoroutinefunction(call) or inspect.isasyncgenfunction(call):
+    if async_refused and (AsyncFunctions.is_async(call) or AsyncFunctions.is_async_generator(call)):
         raise TypeError(f"{made_by} takes a function that answers at once; an async function cannot answer it")
     if name is None:
         own = getattr(call, "__name__", None)
@@ -254,6 +276,10 @@ def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False) -
         raise ValueError(f"{name!r} is a standard filter's or guard's name; a designer's function is named otherwise")
     if timing and name in TIMINGS:
         raise ValueError(f"{name!r} is a standard timing's name; a designer's timing is named otherwise")
+    if binding and name in BINDING_FUNCTIONS:
+        raise ValueError(
+            f"{name!r} is a standard binding function's name; a designer's binding function is named otherwise"
+        )
     return name
 
 
@@ -349,10 +375,11 @@ class Filters:
         """A filter over all the tokens, for an arc of ``list_of="all"`` and on no
         other: ``call`` is handed, as a list, every token of the place free to the
         arc, oldest first, and returns the ones to use, each once. The arc's least
-        counts what it returns, and the body is handed them oldest first, in
-        whatever order they were returned. A return that holds a token it was not
-        handed, or one token twice, fails whatever asked, as a guard that raises
-        does. Named as ``function`` is, and handed the tokens themselves as it is."""
+        counts what it returns, and the transition function is handed them oldest
+        first, in whatever order they were returned. A return that holds a token it
+        was not handed, or one token twice, fails whatever asked, as a guard that
+        raises does. Named as ``function`` is, and handed the tokens themselves as it
+        is."""
         return _made(_named(call, name, "Filters.over_all"), call=call, over="all")
 
 
@@ -452,7 +479,10 @@ def _asked(call: Callable[..., Any], function: str, what: str = "guard") -> tupl
             )
         names.append(name)
     if not names:
-        instead = "To hold a transition back, switch it off" if what == "guard" else "Declare the number instead"
+        instead = {
+            "guard": "To hold a transition back, switch it off",
+            "binding function": "It names each arc of all it decides, and what it reads",
+        }.get(what, "Declare the number instead")
         raise TypeError(
             f"the {what} {function!r} asks for nothing, so it gives one answer always; it names the input arcs and "
             f"parameters it asks for as its arguments. {instead}"
@@ -463,8 +493,9 @@ def _asked(call: Callable[..., Any], function: str, what: str = "guard") -> tupl
 def unfit_guard(function: str, given: dict[str, Any]) -> Optional[str]:
     """Why a guard of ``function`` with the members ``given`` (by name, those that
     are not ``None``) does not fit its function, or ``None`` when it does."""
-    if not function:
-        return "a guard's function is named by the empty string"
+    unfit = Characters.unfit_name(function, "a guard's function")
+    if unfit is not None:
+        return unfit
     if function == "same_key":
         if set(given) != {"arcs"}:
             return "guard 'same_key' is its two arcs, each an arc's name and a key's, and nothing else"
@@ -571,7 +602,7 @@ class Guards:
     def function(call: Callable[..., Any], *, name: Optional[str] = None) -> Guard:
         """A designer's guard: ``call`` names, as its arguments, the input arcs of
         its transition and the parameters of the net it asks for, some or all, and
-        answers yes or no. An arc hands the guard what it hands the body: one
+        answers yes or no. An arc hands the guard what it hands the transition function: one
         token, or, where it declares ``list_of``, a 1 included, a list, oldest
         first; a parameter its value as it stands. Every argument names an input
         arc that is no inhibitor arc, or a parameter, checked when the net is built.

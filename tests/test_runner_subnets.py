@@ -1,6 +1,6 @@
 """The protocol runner over subnet places and port places (PROTOCOL.md §12.7),
 driven through ``Owner`` directly: what the shared transcript
-``09_subnet_places.json`` cannot show, chiefly the rule on versions in each of its
+``09_subnet_places.json`` cannot show, chiefly the rule on stamps in each of its
 cases, keys and filters on a port, two depths, a subnet inside a token's net and a
 token's net inside a port, and the reads that wait or are served from a snapshot
 while a firing touches a port.
@@ -40,10 +40,11 @@ pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 11, 21, 9, 0, 0, tzinfo=timezone.utc)
 L1, L2 = [{"place": "Level 1"}], [{"place": "Level 2"}]
 construct = NetOperations.build
-# The capacity in threads every net is loaded with.
+# The thread limit every net is loaded with.
 THREADS = 4
-# The gate the bodies of this file's nets wait at on their threads: open, but while a
-# test holds a body in flight (``held_fire``), so that it cannot return meanwhile.
+# The gate the transition functions of this file's nets wait at on their threads: open, but
+# while a test holds a transition function in flight (``held_fire``), so that it cannot
+# return meanwhile.
 HELD = threading.Event()
 HELD.set()
 
@@ -149,9 +150,9 @@ def named(beat):
 
 
 async def held_fire(harness):
-    """One ``fire`` that waits, its body held on its thread (``HELD`` closed) while
-    the heartbeat is read, then let go: the heartbeat meanwhile, and the firing as
-    the answer gives it once it has landed."""
+    """One ``fire`` that waits, its transition function held on its thread
+    (``HELD`` closed) while the heartbeat is read, then let go: the heartbeat
+    meanwhile, and the firing as the answer gives it once it has landed."""
     HELD.clear()
     lines = await harness.send("fire", {"wait": True}, land=False)
     beat = heartbeat(harness)
@@ -160,9 +161,9 @@ async def held_fire(harness):
     return beat, fired(lines)
 
 
-def names_no_body(beat):
+def names_no_function(beat):
     """Nothing in flight: no ``longest``."""
-    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_version", "running"} \
+    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_stamp", "running", "running_stamp"} \
         and beat["in_flight"] == 0
 
 
@@ -242,8 +243,8 @@ def keyed_world() -> Net:
 
 
 def let_go() -> None:
-    """Wait at ``HELD``, as each body of the nets below does before it returns."""
-    assert HELD.wait(5), "the test never let the body go"
+    """Wait at ``HELD``, as each transition function of the nets below does before it returns."""
+    assert HELD.wait(5), "the test never let the transition function go"
 
 
 def moves(hero: Hero) -> Hero:
@@ -428,10 +429,24 @@ def booked_level() -> Net:
     ], exposed=True)
 
 
-# --- slow bodies on a port, outside and inside ----------------------------------------------------
+def refuses(hero: Hero) -> Hero:
+    raise ValueError("the door is stuck")
 
 
-GATE = {"open": None}  # an asyncio.Event the slow bodies wait on, set per test
+@petri_net(name="failing-entry", description="A hero's entry into a level fails and waits for its next try")
+def failing_entry() -> Net:
+    return construct([
+        Place("Door", Hero, [Hero(name="Bo", xp=0, fought=False)]),
+        SubnetPlace("Level 1", level()),
+        Transition("Enter", refuses, inputs=[Arcs.take("hero", "Door")],
+                   outputs=[Arcs.output("hero", Port("Level 1", "Lobby"))], inline=True, tries=2),
+    ], exposed=True)
+
+
+# --- slow transition functions on a port, outside and inside --------------------------------------
+
+
+GATE = {"open": None}  # an asyncio.Event the slow transition functions wait on, set per test
 
 
 async def slow(hero: Hero) -> Hero:
@@ -467,10 +482,11 @@ def lone_level() -> Net:
     return level()
 
 
-@petri_net(name="held-levels", description="A hero enters a level and walks in, each body held at HELD")
+@petri_net(name="held-levels", description="A hero enters a level and walks in, each transition function held at HELD")
 def held_levels() -> Net:
     """The world of ``levels`` cut down to a door and level 1's lobby and arena,
-    its bodies those of this file, which a test can hold in flight."""
+    its transition functions those of this file, which a test can hold in
+    flight."""
     inside = construct([
         Place("Lobby", Hero, port=True),
         Place("Arena", Hero),
@@ -511,7 +527,7 @@ class TestLoadingAndRecords:
         entry = state["marking"]["places"]["Level 1"]
         assert set(entry) == {"subnet", "ports"}
         assert entry["subnet"] == {"nested_id": entry["subnet"]["nested_id"], "path": L1, "template": "Level",
-                                   "count": 0}
+                                   "marking_stamp": 0, "count": 0}
         by_id = result(await h.send("get_state", {"nested_id": entry["subnet"]["nested_id"]}))
         by_path = result(await h.send("get_state", {"path": L1}))
         assert by_id == by_path
@@ -649,12 +665,12 @@ class TestAddresses:
         [(wrapper, launched)] = inner(lines, "launched")
         [(_, landed)] = inner(lines, "landed")
         assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Hold", "Bay")
-        assert set(landed["subnet_marking_versions"]) == {"Hold"}
-        assert wrapper["marking_version"] == result(lines)["marking_version"], "the world sees no port of the hold"
+        assert set(landed["subnet_marking_stamps"]) == {"Hold"}
+        assert wrapper["marking_stamp"] == result(lines)["marking_stamp"], "the world sees no port of the hold"
         lines = await h.send("fire", {"wait": True})  # the hold's Stow, two levels down
         assert fired(lines)["path"] == hold_path
         [(wrapper, launched)] = inner(lines, "launched")
-        assert wrapper["path"] == hold_path and "outer_marking_version" in launched
+        assert wrapper["path"] == hold_path and "outer_marking_stamp" in launched
 
     async def test_a_subnet_dies_with_the_token_whose_net_holds_it(self):
         h = await loaded(harbour, net="harbour")
@@ -689,24 +705,25 @@ class TestAddresses:
 class TestHeartbeat:
     """While a firing flies, the heartbeat counts it and names it as ``longest``, and
     names the inner net it is in by the ``path`` and ``nested_id`` that its ``fire``
-    answer carries. Each body is held on its thread while the heartbeat is read."""
+    answer carries. Each transition function is held on its thread while the
+    heartbeat is read."""
 
-    async def test_a_body_in_a_subnet_and_one_in_the_loaded_net(self, held):
+    async def test_a_transition_function_in_a_subnet_and_one_in_the_loaded_net(self, held):
         h = await loaded(held_levels, net="held-levels")
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
         beat, answer = await held_fire(h)
         assert answer["transition"] == named(beat)["transition"] == "Enter"
         assert named(beat)["launched_at"].endswith("Z") and named(beat)["firing"] == answer["firing"]
         assert "path" not in named(beat) and "nested_id" not in named(beat), "a firing of the loaded net"
         assert "path" not in answer and "nested_id" not in answer
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
         level_1 = await nested_id(h, L1)
         beat, answer = await held_fire(h)
         assert (named(beat)["transition"], named(beat)["path"], named(beat)["nested_id"]) == ("Walk In", L1, level_1)
         assert (answer["transition"], answer["path"], answer["nested_id"]) == ("Walk In", L1, level_1)
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
 
-    async def test_a_body_in_a_tokens_net_and_in_a_subnet_inside_it(self, held):
+    async def test_a_transition_function_in_a_tokens_net_and_in_a_subnet_inside_it(self, held):
         h = await loaded(harbour, net="harbour")
         token = result(await h.send("get_state"))["marking"]["places"]["Harbour"]["tokens"][0]
         ship_path = [{"place": "Harbour", "token": token["id"], "net": ""}]
@@ -718,13 +735,13 @@ class TestHeartbeat:
                 transition, path, net_id,
             )
             assert (answer["transition"], answer["path"], answer["nested_id"]) == (transition, path, net_id)
-            assert names_no_body(heartbeat(h))
+            assert names_no_function(heartbeat(h))
         beat, answer = await held_fire(h)
         assert answer["transition"] == named(beat)["transition"] == "Scrap"
         assert "path" not in named(beat) and "nested_id" not in named(beat), "a firing of the loaded net"
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
 
-    async def test_a_body_in_a_tokens_net_inside_a_port(self, held):
+    async def test_a_transition_function_in_a_tokens_net_inside_a_port(self, held):
         h = await loaded(yard_world, net="yard")
         await h.send("fire", {"wait": True})  # Hire: the worker onto the yard's bench
         [token] = result(await h.send("get_place_tokens", {"place": "Yard", "port": "Bench"}))["tokens"]
@@ -776,7 +793,7 @@ class TestReferences:
         assert {key: produced[key] for key in ("arc", "place", "port", "id", "keys")} == {
             "arc": "knight", **lobby, "id": "3", "keys": {"name": "Ada", "role": "Lord"},
         }, "a new token, under a new id"
-        assert set(launched["subnet_marking_versions"]) == set(landed["subnet_marking_versions"]) == {"Level"}
+        assert set(launched["subnet_marking_stamps"]) == set(landed["subnet_marking_stamps"]) == {"Level"}
         now = result(await h.send("get_place_tokens", lobby))["tokens"]
         assert [(t["id"], t["keys"]["name"]) for t in now] == [("2", "Bo"), ("3", "Ada")], "the newest in the lobby"
         lines = await h.send("press", {"control": "clear"})
@@ -793,7 +810,7 @@ class TestReferences:
         lines = await h.send("press", {"control": "admit", "value": "Ada"})
         [hidden] = outer(lines, "hidden")
         assert (hidden["kind"], hidden["place"], hidden["port"]) == ("added", "Level", "Lobby")
-        assert set(hidden["subnet_marking_versions"]) == {"Level"}
+        assert set(hidden["subnet_marking_stamps"]) == {"Level"}
         lines = await h.send("press", {"control": "admit", "value": "Bo"})
         assert outer(lines, "added")[0]["port"] == "Lobby"
 
@@ -846,9 +863,9 @@ class TestRequests:
         inside = result(await h.send("get_place_tokens", {"place": "Lobby", "path": L1}))
         assert outside["tokens"] == inside["tokens"] and [t["id"] for t in inside["tokens"]] == ["1", "2"]
         assert (outside["place"], outside["port"]) == ("Level 1", "Lobby") and "port" not in inside
-        # Each answered with the version of the net it addressed.
-        assert outside["marking_version"] == result(await h.send("get_state"))["marking_version"]
-        assert inside["marking_version"] == result(await h.send("get_state", {"path": L1}))["marking_version"]
+        # Each answered with the stamp of the net it addressed.
+        assert outside["marking_stamp"] == result(await h.send("get_state"))["marking_stamp"]
+        assert inside["marking_stamp"] == result(await h.send("get_state", {"path": L1}))["marking_stamp"]
 
     async def test_a_ports_token_is_read_through_its_subnet(self):
         h = await loaded(levels, net="levels")
@@ -907,7 +924,7 @@ class TestAHeldLevel:
         h = await loaded(booked_level, net="booked-level")
         await h.send("fire", {"transition": "Enter"})
         cy = {"name": "Cy", "xp": 0, "fought": False}
-        held = "is held still while 'Enter', which has an arc on one of its ports, has a firing reserved"
+        held = "is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, is reserved"
         for method, params in [
             ("inject", {"place": "Lobby", "path": L1, "token": cy}),
             ("inject", {"place": "Level 1", "port": "Lobby", "token": cy}),
@@ -923,11 +940,29 @@ class TestAHeldLevel:
         assert result(await h.send("inject", {"place": "Lobby", "path": L1, "token": cy}))["status"] == "injected"
 
 
+    @pytest.mark.parametrize("factory, net, path, state", [
+        (slow_door, "slow-door", [{"place": "Level"}], "is in flight"),
+        (failing_entry, "failing-entry", L1, "is between tries, until it lands, fails for good or is cancelled"),
+    ], ids=["in flight", "between tries"])
+    async def test_a_refusal_a_held_level_leads_names_the_firing(self, factory, net, path, state, gate):
+        """Named as where the reason follows another (``rules/nets-inside-nets.md`` 5)."""
+        h = await loaded(factory, net=net)
+        await h.send("fire", {"transition": "Enter"}, land=False)
+        lines = await h.send("launch", {"transition": "Walk In", "path": path}, land=False)
+        assert error(lines) == "held_by_firing"
+        assert lines[-1]["error"]["message"].endswith(
+            f"is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, {state}"
+        )
+        for launch in h.pending:  # not followed: a try waits for a clock no one moves
+            launch.coroutine.close()
+
+
 class TestTwoViews:
     async def test_a_change_is_told_once_by_the_net_through_which_it_was_made(self):
         """The world's ``enabled`` tells, besides its own transitions, the threads in
         use in it and every net inside it, so a firing in the level writes one for the
-        world, telling the thread the body holds and gives back, its transitions empty."""
+        world, telling the thread the transition function holds and gives back, its
+        transitions empty."""
         h = await loaded(levels, net="levels")
         # Enter, told by the world, whose set loses Enter while it is in flight and has
         # it back once it lands, Bram waiting at the door.
@@ -937,9 +972,9 @@ class TestTwoViews:
         assert sequence(lines) == [
             "nested:launched", "enabled", "nested:enabled", "nested:landed", "enabled", "nested:enabled", "result",
         ]
-        assert [(params["transitions"], params["capacity"]) for params in outer(lines, "enabled")] == [
-            ({}, {"threads": THREADS, "in_use": [[1, 1]]}), ({}, {"threads": THREADS, "in_use": []}),
-        ], "the world tells only the thread the level's body holds"
+        assert [(params["transitions"], params["threads"]) for params in outer(lines, "enabled")] == [
+            ({}, {"limit": THREADS, "in_use": [[1, 1]]}), ({}, {"limit": THREADS, "in_use": []}),
+        ], "the world tells only the thread the level's transition function holds"
 
     async def test_after_a_change_of_a_port_both_nets_enabled_sets_are_compared_the_outer_first(self):
         """The landing of the last ``Enter``, which changes no transition of the world,
@@ -971,10 +1006,10 @@ class TestTwoViews:
         lines = await h.send("fire", {"wait": True})
         assert fired(lines)["transition"] == "Enter"
         assert sequence(lines) == ["launched", "enabled", "landed", "enabled", "nested:enabled", "result"]
-        assert [(params["transitions"], params["capacity"]) for params in outer(lines, "enabled")] == [
+        assert [(params["transitions"], params["threads"]) for params in outer(lines, "enabled")] == [
             ({"Enter": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
-                        "waiting_for_thread": False}}, {"threads": THREADS, "in_use": [[1, 1]]}),
-            ({}, {"threads": THREADS, "in_use": []}),
+                        "waiting_for_thread": False}}, {"limit": THREADS, "in_use": [[1, 1]]}),
+            ({}, {"limit": THREADS, "in_use": []}),
         ]
         lines = await h.send("inject", {"place": "Lobby", "path": L2, "token": {"name": "Di", "xp": 0, "fought": False}})
         assert sequence(lines) == ["nested:added", "nested:enabled", "result"], "the world's set did not change"
@@ -987,29 +1022,43 @@ class TestTwoViews:
         assert [wrapper["path"] for wrapper, _ in enabled_lines] == [FLOOR, ROOM]
 
 
-class TestVersions:
-    async def test_told_by_the_outer_net_the_subnets_version_rides_along_and_it_goes_on_from_there(self):
+class TestStamps:
+    async def test_told_by_the_outer_net_the_subnets_stamp_rides_along_and_it_goes_on_from_there(self):
         h = await loaded(levels, net="levels")
-        level_before = result(await h.send("get_state", {"path": L1}))["marking_version"]
+        level_before = result(await h.send("get_state", {"path": L1}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # Enter, into level 1's lobby
         [landed] = outer(lines, "landed")
-        assert landed["subnet_marking_versions"] == {"Level 1": level_before + 1}
+        assert landed["subnet_marking_stamps"] == {"Level 1": level_before + 1}
         [(_, enabled)] = inner(lines, "enabled")
-        assert enabled["marking_version"] == level_before + 1, "the level's own lines carry on from it"
+        assert enabled["marking_stamp"] == level_before + 1, "the level's own lines carry on from it"
         lines = await h.send("fire", {"wait": True})  # Walk In, told by the level
         [(_, launched)] = inner(lines, "launched")
-        assert launched["marking_version"] == level_before + 2, "no version of the level skipped"
+        assert launched["marking_stamp"] == level_before + 2, "no stamp of the level skipped"
 
-    async def test_told_by_the_subnet_the_outer_version_rides_along_and_on_the_wrapper(self):
+    async def test_told_by_the_subnet_the_outer_stamp_rides_along_and_on_the_wrapper(self):
         h = await loaded(levels, net="levels")
         await h.send("fire", {"wait": True})  # Enter
-        world_before = result(await h.send("get_state"))["marking_version"]
+        world_before = result(await h.send("get_state"))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # Walk In, out of the lobby
         [(wrapper, launched)] = inner(lines, "launched")
-        assert launched["outer_marking_version"] == world_before + 1 == wrapper["marking_version"]
+        assert launched["outer_marking_stamp"] == world_before + 1 == wrapper["marking_stamp"]
         [(wrapper, landed)] = inner(lines, "landed")
-        assert "outer_marking_version" not in landed and wrapper["marking_version"] == world_before + 1
-        assert result(await h.send("get_state"))["marking_version"] == world_before + 1
+        assert "outer_marking_stamp" not in landed and wrapper["marking_stamp"] == world_before + 1
+        assert result(await h.send("get_state"))["marking_stamp"] == world_before + 1
+
+    async def test_a_subnets_entry_and_a_token_read_in_it_carry_its_stamp(self):
+        """§12.7, §6.5: ``subnet`` says the ``marking_stamp`` the subnet's own state says, at
+        any depth, and ``get_token`` that of the subnet it was addressed to."""
+        h = await loaded(tower, net="tower")
+        for _ in range(3):  # Enter, the floor's Go In, which moves the room too, and Enter again
+            await h.send("fire", {"wait": True})
+        world, floor, room = [result(await h.send("get_state", {"path": path})) for path in ([], FLOOR, ROOM)]
+        assert world["marking"]["places"]["Floor"]["subnet"]["marking_stamp"] == floor["marking_stamp"]
+        assert floor["marking"]["places"]["Room"]["subnet"]["marking_stamp"] == room["marking_stamp"]
+        assert len({world["marking_stamp"], floor["marking_stamp"], room["marking_stamp"], 0}) == 4, "each its own"
+        [bo] = floor["marking"]["places"]["Lobby"]["tokens"]
+        read = result(await h.send("get_token", {"id": bo["id"], "path": FLOOR}))
+        assert read["marking_stamp"] == floor["marking_stamp"]
 
     async def test_one_notification_may_carry_both_fields(self):
         h = await loaded(tower, net="tower")  # the room passive: its den keeps what it is given
@@ -1017,28 +1066,28 @@ class TestVersions:
         lines = await h.send("fire", {"wait": True})  # the floor's Go In: out of its lobby, into the room's den
         [(_, launched)] = inner(lines, "launched")
         [(_, landed)] = inner(lines, "landed")
-        assert set(launched) >= {"outer_marking_version"} and "subnet_marking_versions" not in launched
-        assert set(landed["subnet_marking_versions"]) == {"Room"} and "outer_marking_version" not in landed
+        assert set(launched) >= {"outer_marking_stamp"} and "subnet_marking_stamps" not in launched
+        assert set(landed["subnet_marking_stamps"]) == {"Room"} and "outer_marking_stamp" not in landed
         await h.send("fire", {"wait": True})  # Enter Bo
         lines = await h.send("fire", {"wait": True})  # the floor's Gather: from its lobby and from the room's den at once
         [(wrapper, launched)] = inner(lines, "launched")
         assert launched["transition"] == "Gather"
-        assert set(launched["subnet_marking_versions"]) == {"Room"} and "outer_marking_version" in launched
-        assert wrapper["marking_version"] == launched["outer_marking_version"], "the world is the floor's outer net"
+        assert set(launched["subnet_marking_stamps"]) == {"Room"} and "outer_marking_stamp" in launched
+        assert wrapper["marking_stamp"] == launched["outer_marking_stamp"], "the world is the floor's outer net"
         room_state = result(await h.send("get_state", {"path": ROOM}))
-        assert room_state["marking_version"] == launched["subnet_marking_versions"]["Room"]
+        assert room_state["marking_stamp"] == launched["subnet_marking_stamps"]["Room"]
 
-    async def test_deeper_down_the_wrapper_carries_the_loaded_nets_version_unchanged(self):
+    async def test_deeper_down_the_wrapper_carries_the_loaded_nets_stamp_unchanged(self):
         h = await loaded(tower, net="tower", params={"room": "inner_first"})
         await h.send("fire", {"wait": True})  # Enter
         await h.send("fire", {"wait": True})  # Go In
-        world = result(await h.send("get_state"))["marking_version"]
-        floor_version = result(await h.send("get_state", {"path": FLOOR}))["marking_version"]
+        world = result(await h.send("get_state"))["marking_stamp"]
+        floor_stamp = result(await h.send("get_state", {"path": FLOOR}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # the room's Sit, out of its den, which the floor sees
         [(wrapper, launched)] = inner(lines, "launched")
-        assert launched["outer_marking_version"] == floor_version + 1
-        assert wrapper["marking_version"] == world, "the world does not see the den"
-        assert result(await h.send("get_state", {"path": FLOOR}))["marking_version"] == floor_version + 1
+        assert launched["outer_marking_stamp"] == floor_stamp + 1
+        assert wrapper["marking_stamp"] == world, "the world does not see the den"
+        assert result(await h.send("get_state", {"path": FLOOR}))["marking_stamp"] == floor_stamp + 1
 
     async def test_a_reader_that_follows_one_net_sees_a_change_told_by_the_other_as_a_gap(self):
         h = await loaded(exposed_levels, net="exposed-levels")  # exposed, so that an inject by path reaches a level
@@ -1053,16 +1102,16 @@ class TestVersions:
                 elif "method" in line and line["method"] != "nested":
                     world_lines.append(line["params"])
 
-        def steps(stamps):
-            versions = [params["marking_version"] for params in stamps if "transitions" not in params]
-            return [after - before for before, after in zip(versions, versions[1:])]
+        def steps(told):
+            stamps = [params["marking_stamp"] for params in told if "transitions" not in params]
+            return [after - before for before, after in zip(stamps, stamps[1:])]
 
         # Walk In and Win moved the world, told by the level; each Enter the level,
         # told by the world: each reader meets the next value more than one on.
         assert steps(world_lines) == [1, 3, 1]
         assert max(steps(level_lines)) > 1
 
-    async def test_a_reader_that_follows_both_nets_sees_no_version_skipped_in_either(self):
+    async def test_a_reader_that_follows_both_nets_sees_no_stamp_skipped_in_either(self):
         held = {"world": 0, "level": 0}
         h2 = await loaded(levels, net="levels")
         level_id = await nested_id(h2, L1)
@@ -1071,19 +1120,19 @@ class TestVersions:
                 if line.get("method") == "nested" and line["params"]["nested_id"] == level_id:
                     event = line["params"]["event"]
                     if event["method"] != "enabled":
-                        assert event["params"]["marking_version"] == held["level"] + 1
-                        held["level"] = event["params"]["marking_version"]
-                    if "outer_marking_version" in event["params"]:
-                        assert event["params"]["outer_marking_version"] == held["world"] + 1
-                        held["world"] = event["params"]["outer_marking_version"]
+                        assert event["params"]["marking_stamp"] == held["level"] + 1
+                        held["level"] = event["params"]["marking_stamp"]
+                    if "outer_marking_stamp" in event["params"]:
+                        assert event["params"]["outer_marking_stamp"] == held["world"] + 1
+                        held["world"] = event["params"]["outer_marking_stamp"]
                 elif line.get("method") in ("launched", "landed", "added", "removed", "hidden"):
-                    assert line["params"]["marking_version"] == held["world"] + 1
-                    held["world"] = line["params"]["marking_version"]
-                    if "Level 1" in line["params"].get("subnet_marking_versions", {}):
-                        assert line["params"]["subnet_marking_versions"]["Level 1"] == held["level"] + 1
-                        held["level"] = line["params"]["subnet_marking_versions"]["Level 1"]
-        assert held["world"] == result(await h2.send("get_state"))["marking_version"]
-        assert held["level"] == result(await h2.send("get_state", {"path": L1}))["marking_version"]
+                    assert line["params"]["marking_stamp"] == held["world"] + 1
+                    held["world"] = line["params"]["marking_stamp"]
+                    if "Level 1" in line["params"].get("subnet_marking_stamps", {}):
+                        assert line["params"]["subnet_marking_stamps"]["Level 1"] == held["level"] + 1
+                        held["level"] = line["params"]["subnet_marking_stamps"]["Level 1"]
+        assert held["world"] == result(await h2.send("get_state"))["marking_stamp"]
+        assert held["level"] == result(await h2.send("get_state", {"path": L1}))["marking_stamp"]
 
 
 class TestReadsDuringAFiring:
@@ -1094,7 +1143,7 @@ class TestReadsDuringAFiring:
         lines = await h.send("fire", land=False)
         assert outer(lines, "launched")[0]["tokens"] == [{"arc": "hero", "place": "Door", "id": "1", "does": "take"}]
         assert lines[-1] == {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Enter"}],
-                                                   "marking_version": 1, "running": False}}, "answered at launch"
+                                                   "marking_stamp": 1, "running": False, "running_stamp": 0}}, "answered at launch"
         level = result(await h.send("get_state", {"path": [{"place": "Level"}]}))
         assert level["marking"]["places"]["Lobby"]["count"] == 0 and "held_by" not in level, "answered at once"
         state = result(await h.send("get_state"))
@@ -1112,12 +1161,12 @@ class TestReadsDuringAFiring:
         assert sequence(lines) == ["nested:launched", "nested:enabled"], "a firing inside is answered as it ends"
         [(wrapper, launched)] = inner(lines, "launched")
         state = result(await h.send("get_state"))
-        assert state["marking_version"] == launched["outer_marking_version"] == wrapper["marking_version"]
+        assert state["marking_stamp"] == launched["outer_marking_stamp"] == wrapper["marking_stamp"]
         lobby = state["marking"]["places"]["Level"]["ports"]["Lobby"]
         assert lobby["count"] == 1 and [t["id"] for t in lobby["tokens"]] == ["2"], "Ada is out, Bo waits"
         assert state["marking"]["places"]["Level"]["subnet"]["count"] == 1
         page = result(await h.send("get_place_tokens", {"place": "Level", "port": "Lobby"}))
-        assert page["count"] == 1 and page["marking_version"] == state["marking_version"]
+        assert page["count"] == 1 and page["marking_stamp"] == state["marking_stamp"]
         gate.set()
         answer = fired(await h.land())
         assert (answer["transition"], answer["path"], answer["status"]) == ("Walk In", [{"place": "Level"}], "landed")

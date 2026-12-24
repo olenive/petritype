@@ -17,7 +17,7 @@ import pytest
 from petritype import Arcs, ControlSpec, Net, NetOperations, PassOn, Place, SubnetPlace, Transition, petri_net
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
-from tests.test_runner_owner import Harness, methods, result
+from tests.test_runner_owner import AT_REST, Harness, methods, result
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,8 +86,8 @@ async def test_a_launch_of_a_reservation_switched_off_is_not_enabled_by_every_pa
     h = await loaded()
     await h.send("fire", {"transition": "Load"})
     await h.send("press", {"control": "load_switch", "value": False})
-    version = result(await h.send("get_state"))["marking_version"]
-    words = "transition 'Load' is not enabled: switched off; firing 1 stays reserved"
+    stamp = result(await h.send("get_state"))["marking_stamp"]
+    words = "transition 'Load' is not enabled: switched off; its firing 1 stays reserved"
     for params, act in (
         ({"transition": "Load"}, "launching 'Load'"), ({"firing": 1, "value": 2}, "launching firing 1"),
     ):
@@ -96,7 +96,7 @@ async def test_a_launch_of_a_reservation_switched_off_is_not_enabled_by_every_pa
     [line] = await h.send("press", {"control": "launch_load"})
     assert line["error"] == {"code": "not_enabled", "message": f"a press of 'launch_load' is refused: {words}"}
     state = result(await h.send("get_state"))
-    assert state["marking_version"] == version, "nothing changed"
+    assert state["marking_stamp"] == stamp, "nothing changed"
     entry = state["transitions"]["Load"]
     assert entry["switched_on"] is False and [each["firing"] for each in entry["reserved"]] == [1]
     assert entry["reserved"][0]["room_reserved"] == [{"place": "Kiln", "room": 2}]
@@ -134,18 +134,18 @@ async def test_a_cancel_tells_failed_and_answers_as_a_launch_does_with_the_firin
     h = await loaded()
     await h.send("fire", {"transition": "Load"})
     await h.send("switch_off", {"transition": "Load"})
-    before = result(await h.send("get_state"))["marking_version"]
+    before = result(await h.send("get_state"))["marking_stamp"]
     lines = await h.send("cancel", {"firing": 1})
     assert methods(lines) == ["failed", "result"]
     [failed] = told(lines, "failed")
     assert (failed["firing"], failed["transition"], failed["kind"]) == (1, "Load", "cancelled")
     assert "abandoned" not in failed and [token["arc"] for token in failed["put_back"]] == ["pots", "pots"]
-    assert failed["marking_version"] == before + 1, "a cancel moves the version by one, its failed"
+    assert failed["marking_stamp"] == before + 1, "a cancel moves the stamp by one, its failed"
     assert result(lines) == {
         "firings": [{
             "firing": 1, "transition": "Load", "status": "failed", "kind": "cancelled", "error": failed["error"],
         }],
-        "marking_version": before + 1, "running": False,
+        "marking_stamp": before + 1, "running": False, "running_stamp": 0,
     }
     state = result(await h.send("get_state"))
     places = state["marking"]["places"]
@@ -172,7 +172,7 @@ async def test_a_cancel_addressed_to_a_net_inside_cancels_there_and_names_that_n
         if line.get("method") == "nested" and line["params"]["event"]["method"] == "failed"
     ]
     assert (nested["nested_id"], nested["event"]["method"]) == (carried["nested_id"], "failed")
-    version = nested["event"]["params"]["marking_version"]
+    stamp = nested["event"]["params"]["marking_stamp"]
     answer = result(lines)
     assert answer == {
         "firings": [{
@@ -180,8 +180,8 @@ async def test_a_cancel_addressed_to_a_net_inside_cancels_there_and_names_that_n
             "nested_id": carried["nested_id"], "status": "failed", "kind": "cancelled",
             "error": nested["event"]["params"]["error"],
         }],
-        "marking_version": version, "running": False, "path": carried["path"], "nested_id": carried["nested_id"],
-    }, "answered as a launch there is, naming the net, with its version"
+        "marking_stamp": stamp, "running": False, "running_stamp": 0, "path": carried["path"], "nested_id": carried["nested_id"],
+    }, "answered as a launch there is, naming the net, with its stamp"
     answer = result(await h.send("cancel", {"firing": works["firing"], "path": [{"place": "Works"}]}))
     assert [entry["kind"] for entry in answer["firings"]] == ["cancelled"]
     assert (answer["path"], answer["nested_id"]) == ([{"place": "Works"}], works["nested_id"])
@@ -279,7 +279,7 @@ async def test_the_topology_shows_a_cancel_control_and_its_press_cancels_the_old
     [failed] = told(lines, "failed")
     assert failed["firing"] == 1
     assert result(lines) == {
-        "status": "pressed", "marking_version": failed["marking_version"],
+        "status": "pressed", "marking_stamp": failed["marking_stamp"], **AT_REST,
         "firings": [{"firing": 1, "transition": "Load", "status": "failed", "kind": "cancelled",
                      "error": failed["error"]}],
     }

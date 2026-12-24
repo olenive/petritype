@@ -1,17 +1,17 @@
 """Tests for Runner cancellation semantics.
 
-Cancelling a concurrent run must not orphan in-flight transition bodies: inputs
+Cancelling a concurrent run must not orphan in-flight transition functions: inputs
 are consumed at launch and outputs are deposited by the loop. Both concurrent
 loops cancel their in-flight tasks and clear ``net.in_flight`` on the way out. A
-failed firing, and a stop, let the other bodies in flight land first, each by its
-own real-time limit at the latest.
+failed firing, and a stop, let the other transition functions in flight land first,
+each by its own real-time limit at the latest.
 
 A cancelled firing is a failed firing, in every way of running:
 what it took is back where it was, ``Failed`` of kind ``"cancelled"`` is recorded
 and counted, and the cancellation goes on to whoever cancelled. A function that does
-not stop, on a thread or an async body that carries on, runs on, abandoned: what it
-returns goes nowhere, a change it tries to a net is refused, and ``FunctionReturned``
-is recorded by the next call on the net once it returns.
+not stop, on a thread or an async transition function that carries on, runs on,
+abandoned: what it returns goes nowhere, a change it tries to a net is refused, and
+``FunctionReturned`` is recorded by the next call on the net once it returns.
 """
 
 import asyncio
@@ -33,7 +33,7 @@ from petritype.core.net_components import (
 from petritype.runtime import ExecutionMode, RunContext, Runner
 
 
-def _slow_net(started: asyncio.Event, body_state: dict):
+def _slow_net(started: asyncio.Event, function_state: dict):
     """In -(Slow)-> Out where Slow blocks until cancelled, recording what happened."""
 
     async def slow(x: int) -> int:
@@ -41,7 +41,7 @@ def _slow_net(started: asyncio.Event, body_state: dict):
         try:
             await asyncio.sleep(60)
         except asyncio.CancelledError:
-            body_state['cancelled'] = True
+            function_state['cancelled'] = True
             raise
         return x
 
@@ -62,16 +62,16 @@ class TestConcurrentCancellation:
     @pytest.mark.asyncio
     async def test_run_to_completion_cancels_in_flight_tasks(self):
         started = asyncio.Event()
-        body_state = {'cancelled': False}
-        net = _slow_net(started, body_state)
+        function_state = {'cancelled': False}
+        net = _slow_net(started, function_state)
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         run = asyncio.ensure_future(Runner.run_to_completion(ctx))
-        await started.wait()  # the body is mid-flight
+        await started.wait()  # the transition function is mid-flight
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await run
         await _settle()
-        assert body_state['cancelled'] is True
+        assert function_state['cancelled'] is True
         assert net.in_flight == set()
         # The token it took is back where it was, with its id, and the firing failed.
         assert net.place_named('In').tokens == [1]
@@ -88,8 +88,8 @@ class TestConcurrentCancellation:
     @pytest.mark.asyncio
     async def test_run_indefinitely_cancels_in_flight_tasks(self):
         started = asyncio.Event()
-        body_state = {'cancelled': False}
-        net = _slow_net(started, body_state)
+        function_state = {'cancelled': False}
+        net = _slow_net(started, function_state)
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         run = asyncio.ensure_future(Runner.run_indefinitely(ctx, pace=0.01))
         await started.wait()
@@ -97,24 +97,25 @@ class TestConcurrentCancellation:
         with pytest.raises(asyncio.CancelledError):
             await run
         await _settle()
-        assert body_state['cancelled'] is True
+        assert function_state['cancelled'] is True
         assert net.in_flight == set()
         assert net.place_named('In').tokens == [1]
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
 
     @pytest.mark.asyncio
     async def test_failed_firing_does_not_orphan_a_peer_still_running_at_its_limit(self):
-        # When one lane's body raises, the other lane's body may land, by its own
-        # real-time limit. Still running then, it fails as timed out, cancelled, and named.
+        # When one lane's transition function raises, the other lane's transition function
+        # may land, by its own real-time limit. Still running then, it fails as timed out,
+        # cancelled, and named.
         started = asyncio.Event()
-        body_state = {'cancelled': False}
+        function_state = {'cancelled': False}
 
         async def slow(x: int) -> int:
             started.set()
             try:
                 await asyncio.sleep(60)
             except asyncio.CancelledError:
-                body_state['cancelled'] = True
+                function_state['cancelled'] = True
                 raise
             return x
 
@@ -134,7 +135,7 @@ class TestConcurrentCancellation:
         with pytest.raises(TransitionFailedError) as raised:
             await Runner.run_to_completion(ctx)
         await _settle()
-        assert body_state['cancelled'] is True
+        assert function_state['cancelled'] is True
         assert net.in_flight == set()
         [note] = raised.value.__notes__
         assert 'Slow' in note and 'failed as it landed' in note
@@ -144,7 +145,7 @@ class TestConcurrentCancellation:
         assert FiringCounts.of_transition(net, 'Slow') == Counts(reserved=1, launched=1, failed=1)
         assert FiringCounts.of_transition(net, 'Boom') == Counts(reserved=1, launched=1, failed=1)
         failures = {event.transition: event.kind for event in net.drain_events() if isinstance(event, Failed)}
-        assert failures == {'Boom': 'body', 'Slow': 'timed_out'}
+        assert failures == {'Boom': 'transition_function', 'Slow': 'timed_out'}
 
 
 def _two_slow_lanes(started: asyncio.Event, **settings) -> Net:
@@ -229,7 +230,7 @@ class TestACancelledFiringIsAFailedFiring:
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ['timed_out'] * 2
 
     @pytest.mark.asyncio
-    async def test_a_body_that_would_not_stop_is_let_go_of_with_its_tokens_back_and_its_writes_refused(self):
+    async def test_a_transition_function_that_would_not_stop_is_let_go_of_with_its_tokens_back_and_its_writes_refused(self):
         released = asyncio.Event()
         refused: list = []
 
@@ -257,7 +258,9 @@ class TestACancelledFiringIsAFailedFiring:
         run.cancel()
         with pytest.raises(asyncio.CancelledError) as raised:
             await run
-        assert 'Stubborn' in raised.value.__notes__[0] and 'abandoned' in raised.value.__notes__[0]
+        assert raised.value.__notes__[0].startswith(
+            "petritype: had not returned as the run ended, so abandoned: Stubborn. What they took is back"
+        )
         assert net.place_named('Boxes').tokens == [box]
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
         assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [('Stubborn', 1)]
@@ -292,23 +295,21 @@ class TestACancelledFiringIsAFailedFiring:
         assert outer._ring_cursor == inner.net_id
 
 
-def _thread_net(release: threading.Event, finished: threading.Event, calls: list) -> Net:
-    """``In -(Slow)-> Out`` whose body runs on a thread: the first call waits for
-    ``release``, then tries to write into the net its token carries and raises."""
+def _thread_net(release: threading.Event, calls: list) -> Net:
+    """``In -(Slow)-> Out`` whose transition function runs on a thread: the first
+    call waits for ``release``, then tries to write into the net its token carries
+    and raises."""
     box = NetOperations.build([Place('Port', int, port=True)])
 
     def slow(box: Net) -> PassOn:
         calls.append(len(calls) + 1)
         if len(calls) == 1:
+            release.wait(10)
             try:
-                release.wait(10)
-                try:
-                    NestedNets.put(box, 'Port', [1])
-                except Exception as error:
-                    calls.append(error)
-                raise RuntimeError('late')
-            finally:
-                finished.set()
+                NestedNets.put(box, 'Port', [1])
+            except Exception as error:
+                calls.append(error)
+            raise RuntimeError('late')
         return PassOn(box)
 
     return NetOperations.build([
@@ -319,12 +320,12 @@ def _thread_net(release: threading.Event, finished: threading.Event, calls: list
     ], record_events=True, exposed=True)
 
 
-class TestABodyOnAThreadThatOutlivesItsRun:
+class TestATransitionFunctionOnAThreadThatOutlivesItsRun:
 
     @pytest.mark.parametrize('mode', [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
     def test_its_firing_fails_as_cancelled_and_what_it_does_later_lands_nowhere(self, mode):
-        release, finished, calls = threading.Event(), threading.Event(), []
-        net = _thread_net(release, finished, calls)
+        release, calls = threading.Event(), []
+        net = _thread_net(release, calls)
         [box] = net.place_named('In').tokens
 
         async def cancelled_run():
@@ -338,22 +339,19 @@ class TestABodyOnAThreadThatOutlivesItsRun:
             assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
             [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
             assert failed.kind == 'cancelled' and failed.put_back == (ArcToken('box', 'In', 1),)
-            # The body runs on after the run has ended, and finishes now.
+            # The transition function runs on after the run has ended, and finishes now.
             release.set()
-            while not finished.is_set():
-                await asyncio.sleep(0.001)
-            for _ in range(10):
-                await asyncio.sleep(0)
+            await NetOperations.until_returned(net)
             await NetOperations.catch_up(net)  # the next call on the net tells its return
 
         asyncio.run(cancelled_run())
-        # Its write was refused, its error raised nowhere, and nothing landed.
+        # Its write was refused and nothing landed; its error, raised out of no call, is told with its return.
         assert isinstance(calls[1], ReadOnlyError)
         assert box.place_named('Port').tokens == []
         assert net.place_named('Out').tokens == []
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
         assert [event for event in net.drain_events() if not isinstance(event, (Launched, Failed))] == [
-            FunctionReturned(firing=1, transition='Slow'),
+            FunctionReturned(firing=1, transition='Slow', error='RuntimeError: late'),
         ]
         # A later run fires the token again, once, and lands it.
         summary = asyncio.run(Runner.run(RunContext(net=net, mode=mode)))

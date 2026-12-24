@@ -9,7 +9,7 @@ the auto-concurrency. It comes after ``NotReservedError`` and before
 ``WaitingForThreadError``, on both paths. Switched on again, the firing launches as if
 nothing had happened, and a cancel fails it while it is off as while it is on.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
@@ -25,16 +25,17 @@ from petritype.core.events import Failed, Launched
 from petritype.core.net_components import (
     EnablingDegrees, FunctionStillRunningError, NotEnabledError, PlaceLimits, WaitingForThreadError,
 )
+from firing_helpers import refusals_told
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, job: str) -> str:
+    def function(self, job: str) -> str:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return job
@@ -88,7 +89,7 @@ def test_a_launch_of_a_reservation_switched_off_is_refused_as_a_fire_of_it_and_t
                 await NetOperations.launch(net, firing=reserved.id, value=1)
         act = "launching 'Load'" if named == "transition" else f"launching firing {reserved.id}"
         assert str(refused.value) == (
-            f"{act} is refused: transition 'Load' is not enabled: switched off; firing {reserved.id} stays reserved"
+            f"{act} is refused: transition 'Load' is not enabled: switched off; its firing {reserved.id} stays reserved"
         )
         assert (refused.value.transition, refused.value.act) == ("Load", act)
         with pytest.raises(NotEnabledError, match="switched off$"):
@@ -150,14 +151,15 @@ def test_a_launch_given_as_input_or_by_a_launch_control_is_refused_while_switche
         inbox.put_nowait(Launch("Load", 2))
         inbox.put_nowait(Launch(firing=reserved.id))
         assert Runner.drain_inbox(ctx) == 0 and ctx.n_launched == 0, "both refused, and dropped"
-        assert caplog.text.count("transition 'Load' is not enabled: switched off; firing 1 stays reserved") == 2
+        assert caplog.text.count("transition 'Load' is not enabled: switched off; its firing 1 stays reserved") == 2
         command = apply_control(ctx, ControlSpec.launch("Load", "Launch Load"), None)
         assert command == Launch("Load", None)
         assert Runner.drain_inbox(ctx) == 0, "a launch control's press is refused alike"
         strict = RunContext(net, inbox=inbox, strict=True)
         inbox.put_nowait(Launch(firing=reserved.id))
-        with pytest.raises(NotEnabledError, match="switched off; firing 1 stays reserved"):
+        with pytest.raises(NotEnabledError, match="switched off; its firing 1 stays reserved"):
             Runner.drain_inbox(strict)
+        assert [type(each) for each in refusals_told(net)] == [NotEnabledError] * 4
         stands(net, reserved.id)
 
     asyncio.run(go())
@@ -196,7 +198,7 @@ def test_a_launch_refused_as_switched_off_comes_after_not_reserved_and_before_wa
     gate = Gate()
     net = kiln(
         ("g1", "g2"), Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     )
 
     def launch(firing: int, **settings):
@@ -231,7 +233,7 @@ def test_a_function_still_running_refuses_a_launch_before_its_switch_does(named)
     gate = Gate()
     worker = NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     net = kiln(("g1", "g2"), Place("Workers", Net, [worker], nested=True, stepping="passive"))
 

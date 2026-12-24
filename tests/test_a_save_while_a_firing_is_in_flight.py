@@ -5,9 +5,10 @@ lands, so a saved net, an exported marking, a copy and a pickle write it in its
 place, where it was among the others by order of arrival, as if the firing had not
 been made: a token being read is in its place and is written there once, a take at
 a port of a subnet is written in the subnet, and a token that carries a net is
-written with that net as it was, since what a body writes into it lands with the
-firing. The firing itself is not saved and its counts are not yet landed or
-failed, so after a restore its tokens are free and its transition fires again.
+written with that net as it was, since what a transition function writes into it
+lands with the firing. The firing itself is not saved and its counts are not yet
+landed or failed, so after a restore its tokens are free and its transition fires
+again.
 """
 
 import asyncio
@@ -24,10 +25,10 @@ from petritype import (
 
 
 class Gate:
-    """Bodies on threads that wait until the test opens the gate; each entry is
-    counted, so the test knows how many are in flight. The bodies are plain
-    functions, which a copy of a net shares, where a bound method's gate, and its
-    lock, would be copied."""
+    """Transition functions on threads that wait until the test opens the gate;
+    each entry is counted, so the test knows how many are in flight. The
+    transition functions are plain functions, which a copy of a net shares, where
+    a bound method's gate, and its lock, would be copied."""
 
     def __init__(self) -> None:
         self.entered = threading.Semaphore(0)
@@ -38,7 +39,7 @@ class Gate:
             entered.release()
             assert opened.wait(5), "the test never opened the gate"
 
-        def body(n: int) -> int:
+        def function(n: int) -> int:
             wait()
             return n * 2
 
@@ -46,11 +47,11 @@ class Gate:
             wait()
             return f"{n} {rule}"
 
-        self.wait, self.body, self.checked = wait, body, checked
+        self.wait, self.function, self.checked = wait, function, checked
 
     def entries(self, count: int) -> None:
         for _ in range(count):
-            assert self.entered.acquire(timeout=5), "a body never started"
+            assert self.entered.acquire(timeout=5), "a transition function never started"
 
 
 def is_even(n: int) -> bool:
@@ -91,7 +92,7 @@ def test_tokens_two_firings_took_are_written_where_they_were_before_one_put_mean
     templates("Doubler", lambda: NetOperations.build([
         Place("Inbox", int, [1, 2, 3, 4]),
         Place("Out", int),
-        Transition("Double", gate.body, inputs=[Arcs.take("n", "Inbox", filter=Filters.function(is_even))],
+        Transition("Double", gate.function, inputs=[Arcs.take("n", "Inbox", filter=Filters.function(is_even))],
                    outputs=[Arcs.output("out", "Out")], auto_concurrency=2),
     ], template="Doubler", exposed=True))
     net = Templates.build("Doubler")
@@ -197,7 +198,7 @@ def world(gate: Gate):
         return NetOperations.build([
             SubnetPlace("Level", level()),
             Place("Gone", int),
-            Transition("Leave", gate.body, inputs=[Arcs.take("n", Port("Level", "Lobby"), filter=Filters.function(is_two))],
+            Transition("Leave", gate.function, inputs=[Arcs.take("n", Port("Level", "Lobby"), filter=Filters.function(is_two))],
                        outputs=[Arcs.output("out", "Gone")]),
         ], template="Mid Flight World")
     return build
@@ -251,7 +252,7 @@ def garage() -> Net:
     return NetOperations.build([Place("Bays", int, port=True)], template="Mid Flight Garage", exposed=True)
 
 
-def test_a_net_a_firing_took_is_written_as_it_was_though_its_body_wrote_into_it(templates):
+def test_a_net_a_firing_took_is_written_as_it_was_though_its_transition_function_wrote_into_it(templates):
     gate = Gate()
 
     def park(garage: Net) -> PassOn:
@@ -293,7 +294,7 @@ def crates(gate: Gate):
         return NetOperations.build([
             Place("Todo", int, [1, 2]),
             Place("Done", int),
-            Transition("Work", gate.body, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("out", "Done")]),
+            Transition("Work", gate.function, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("out", "Done")]),
         ], template="Mid Flight Crate")
     return crate
 

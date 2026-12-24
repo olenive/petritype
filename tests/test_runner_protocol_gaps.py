@@ -25,9 +25,10 @@ from petritype.core.net_components import (  # noqa: E402
     Place,
     NestedNets,
 )
-from petritype.core.serialisation import Templates  # noqa: E402
+from petritype.core.serialisation import JsonForm, Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
+from saved_form_helpers import saved_form  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -74,7 +75,7 @@ def nested_events(lines, method=None):
             if line.get("method") == "nested" and (method is None or line["params"]["event"]["method"] == method)]
 
 
-# --- a net whose outer bodies reach into crates holding tallies ---------------------------------
+# --- a net whose outer transition functions reach into crates holding tallies -------------------
 
 
 def tick(x: int) -> int:
@@ -113,8 +114,8 @@ def make(label: str) -> Crate:
 
 @petri_net(name="crates", description="Crates are made, then filled")
 def crates(seeded: bool = False, labels: Optional[list[str]] = None, exposed: bool = False) -> Net:
-    """Passive places, so the driver never fires a tally: only the outer bodies
-    change one, which is what an ``enabled`` baseline is about. ``Labels`` and
+    """Passive places, so the driver never fires a tally: only the outer transition
+    functions change one, which is what an ``enabled`` baseline is about. ``Labels`` and
     ``Spare`` are ports, where the runner injects; it injects into a tally only
     when ``exposed`` declares the net exposed, an encapsulated net shielding the nets inside
     it."""
@@ -160,7 +161,7 @@ class TestEnabledBaselines:
         harness = Harness(crates)
         await harness.send("load", {"net": "crates"})
         lines = await harness.send("inject", {"place": "Spare", "token": {
-            "label": "i", "tally": {"template": "Tally", "marking": {}}}})
+            "label": "i", "tally": saved_form(build_tally(), {})}})
         assert [line.get("method") for line in lines[:-1]] == ["added", "enabled"]
         tally = (await tally_of(harness, "Spare"))["nested_id"]
         lines = await harness.send("fire", {"wait": True})
@@ -192,7 +193,7 @@ class TestInnerInject:
     """A2 (§12.3, §12.5): ``inject`` into an inner net answers with its address. The
     crates are declared exposed: inside an encapsulated net the runner reaches no inner net."""
 
-    async def test_the_result_names_the_inner_net_and_carries_its_version(self):
+    async def test_the_result_names_the_inner_net_and_carries_its_stamp(self):
         encapsulated = Harness(crates)
         await encapsulated.send("load", {"net": "crates", "params": {"seeded": True}})
         tally = await tally_of(encapsulated, "Spare")
@@ -202,12 +203,14 @@ class TestInnerInject:
         await harness.send("load", {"net": "crates", "params": {"seeded": True, "exposed": True}})
         tally = await tally_of(harness, "Spare")
         by_id = result(await harness.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]}))
-        assert by_id == {"status": "injected", "id": by_id["id"], "marking_version": 1,
+        assert by_id == {"status": "injected", "id": by_id["id"], "marking_stamp": 1, "running": False, "running_stamp": 0,
                          "path": tally["path"], "nested_id": tally["nested_id"]}
         by_path = result(await harness.send("inject", {"place": "Low", "token": 2, "path": tally["path"]}))
-        assert (by_path["marking_version"], by_path["path"], by_path["nested_id"]) == (2, tally["path"], tally["nested_id"])
+        assert (by_path["marking_stamp"], by_path["path"], by_path["nested_id"]) == (2, tally["path"], tally["nested_id"])
         outer = result(await harness.send("inject", {"place": "Labels", "token": "x"}))
-        assert set(outer) == {"status", "id", "marking_version"}, "the outer net's result names no net"
+        assert set(outer) == {"status", "id", "marking_stamp", "running", "running_stamp"}, (
+            "the outer net's result names no net"
+        )
 
 
 class TestOuterOnly:
@@ -256,8 +259,25 @@ class TestNetParameters:
         await harness.send("load", {"net": "transit", "params": {"destination": "Central"}})
         assert harness.owner._loaded.outer.net.params["destination"] == "Central"
         assert error(await harness.send("load", {"net": "transit", "params": {"destination": 3}})) == "invalid_params"
+        assert error(await harness.send("load", {"net": "transit", "params": {"destination": "Nowhere"}})) == "invalid_params"
         described = harness.owner.describe()["nets"][0]["params"]
-        assert described == [{"name": "destination", "type_name": "str | None", "required": False, "default": None}]
+        assert described == [{"name": "destination", "type_name": "Location | None", "required": False, "default": None}]
+
+    async def test_transit_takes_only_a_stop_of_its_loop_as_a_destination(self):
+        """As the Rust library's twin does: a net sent nowhere could not arrive."""
+        harness = Harness(transit)
+        await harness.send("load", {"net": "transit"})
+        params = harness.owner._loaded.outer.net.params
+        for stop in ("Depot", "Central", "Harbour", "Airport"):
+            assert (await harness.send("set_param", {"param": "destination", "value": stop}))[0]["method"] == "param_changed"
+            assert params["destination"] == stop
+        for value in ("Nowhere", "airport", "", ["Airport"]):
+            assert error(await harness.send("set_param", {"param": "destination", "value": value})) == "invalid_params"
+        assert params["destination"] == "Airport", "refused, so it stands"
+        bus = JsonForm.encode(harness.owner._loaded.outer.net.place("Depot").tokens[0])
+        assert error(await harness.send("inject", {"place": "Depot", "token": {**bus, "destination": "Nowhere"}})) == (
+            "invalid_token")
+        assert result(await harness.send("inject", {"place": "Depot", "token": {**bus, "destination": "Central"}}))
 
     async def test_an_unannotated_parameter_keeps_the_json_type_of_its_value(self):
         harness = Harness(wildlife)
@@ -281,7 +301,9 @@ class TestNullIsAbsent:
         assert result(await harness.send("get_state", {"token_limit": None})) == result(await harness.send("get_state"))
         assert result(await harness.send("get_place_tokens", {"place": "Forest", "offset": None, "limit": None})) == \
             result(await harness.send("get_place_tokens", {"place": "Forest"}))
-        assert result(await harness.send("get_log", {"after": None, "limit": None, "path": None})) == {"entries": []}
+        assert result(await harness.send("get_log", {"after": None, "limit": None, "path": None})) == {
+            "entries": [], "running": False, "running_stamp": 0,
+        }
 
     async def test_a_null_that_is_a_value_stays_one(self):
         harness = Harness(transit)
@@ -328,8 +350,8 @@ class TestFailedUnderAFilter:
         assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]
         assert lines[0]["params"]["tokens"] == [] and lines[2]["params"]["put_back"] == [], "sent, though empty"
         assert result(lines) == {"firings": [{"firing": 1, "transition": "Break Red", "status": "failed",
-                                              "kind": "body", "error": "RuntimeError: a broke"}],
-                                 "marking_version": 2, "running": False}
+                                              "kind": "transition_function", "error": "RuntimeError: a broke"}],
+                                 "marking_stamp": 2, "running": False, "running_stamp": 0}
         await harness.send("switch_off", {"transition": "Break Red"})
         lines = await harness.send("fire", {"wait": True})  # Break Blue: its job is shown, and comes back
         assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]

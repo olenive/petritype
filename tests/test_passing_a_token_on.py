@@ -1,11 +1,11 @@
-"""Passing a token on: a body hands back the very object it was
+"""Passing a token on: a transition function hands back the very object it was
 handed for a token it took, wrapped in ``PassOn``, wherever a result holds a token,
 and the engine moves the token it kept to the output's place, where it lands as the
 newest token with the id it had, or, passed on to the place it was taken from,
 keeps the position it had there; through a port into another
-net it takes an id of that net. A copy the body changed fails the firing, where its class can be
-compared, and so does every misuse. A place keeps its order of arrival apart from
-ids: a failed firing puts a token back by when it arrived, and every listing of a
+net it takes an id of that net. A copy the transition function changed fails the firing, where
+its class can be compared, and so does every misuse. A place keeps its order of arrival apart
+from ids: a failed firing puts a token back by when it arrived, and every listing of a
 place, query, save and load keeps that order."""
 
 from unittest.mock import ANY
@@ -16,7 +16,7 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
-from petritype import PassOn, Results, Shared, petri_net
+from petritype import PassOn, Placement, Placements, Results, Shared, petri_net
 from petritype.core.events import ArcToken, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filters
 from petritype.core.keys import Query
@@ -63,7 +63,7 @@ def pass_on(parcel: Parcel) -> PassOn[Parcel]:
 
 
 def a_net(
-    body, *, a: Optional[list] = None, b: Optional[list] = None, kind: Any = Parcel, output: Optional[dict] = None,
+    function, *, a: Optional[list] = None, b: Optional[list] = None, kind: Any = Parcel, output: Optional[dict] = None,
     **settings,
 ) -> Net:
     """``A -Move-> B``: ``A`` declared first, so that its seed has the lower ids. The
@@ -71,7 +71,7 @@ def a_net(
     return NetOperations.build([
         Place("A", kind, a if a is not None else [Parcel(id=1)]),
         Place("B", kind, b or []),
-        Transition("Move", body, inputs=[Arcs.take("parcel", "A")],
+        Transition("Move", function, inputs=[Arcs.take("parcel", "A")],
                    outputs=[Arcs.output("b", "B", **(output if output is not None else {"passes_on": "parcel"}))]),
     ], **settings)
 
@@ -96,15 +96,15 @@ class TestWhereAResultHoldsAToken:
         assert net.next_token_id == counter, "no id is minted for it"
 
     @pytest.mark.parametrize("how", HOW)
-    def test_the_token_kept_lands_not_the_body_s_copy(self, how):
+    def test_the_token_kept_lands_not_the_transition_function_s_copy(self, how):
         kept = Parcel(id=1)
         handed = []
 
-        def body(parcel: Parcel) -> PassOn[Parcel]:
+        def function(parcel: Parcel) -> PassOn[Parcel]:
             handed.append(parcel)
             return PassOn(parcel)
 
-        net = a_net(body, a=[kept])
+        net = a_net(function, a=[kept])
         asyncio.run(fire(net, how, firings=1))
         [landed] = net.place("B").tokens
         assert landed is kept and handed[0] is not kept
@@ -173,18 +173,18 @@ class TestWhereAResultHoldsAToken:
         assert tokens_and_ids(net, "A") == before and net.place("B").tokens == []
 
     @pytest.mark.parametrize("how", HOW)
-    def test_through_a_distribution_function(self, how):
-        def body(parcel: Parcel) -> Parcel:
+    def test_through_a_placement_function(self, how):
+        def function(parcel: Parcel) -> Parcel:
             return parcel
 
-        def route(parcel: Parcel) -> Results:
-            return Results(**{"even" if parcel.id % 2 == 0 else "odd": PassOn(parcel)})
+        def route(parcel: Parcel) -> Placement:
+            return Placement([("even" if parcel.id % 2 == 0 else "odd", PassOn(parcel))])
 
         net = NetOperations.build([
             Place("A", Parcel, [Parcel(id=2)]),
             Place("Even", Parcel),
             Place("Odd", Parcel),
-            Transition("Route", body, output_distribution_function=route,
+            Transition("Route", function, placement_function=route,
                        inputs=[Arcs.take("parcel", "A")],
                        outputs=[Arcs.output("even", "Even", passes_on="parcel", at_least=0, at_most=1),
                                 Arcs.output("odd", "Odd", passes_on="parcel", at_least=0, at_most=1)]),
@@ -257,7 +257,7 @@ class TestToThePlaceItWasTakenFrom:
         ])
         before = tokens_and_ids(net, "A")
         asyncio.run(fire(net, how, firings=1))
-        assert tokens_and_ids(net, "A") == before, "1 and 3 where they stood, whatever order the body named them in"
+        assert tokens_and_ids(net, "A") == before, "1 and 3 where they stood, whatever order the transition function named them in"
 
     @pytest.mark.parametrize("how", HOW)
     def test_a_new_token_beside_those_passed_back_fails_the_firing(self, how):
@@ -459,7 +459,7 @@ class Batch(BaseModel):
 
 class Carrier:
     """A token that carries a net, equal to another that carries the same net: a
-    body is handed a copy that shares the net."""
+    transition function is handed a copy that shares the net."""
 
     def __init__(self) -> None:
         self.net = NetOperations.build([Place("Inside", int)])
@@ -482,11 +482,11 @@ def keeps(token: Any) -> PassOn[Any]:
     return PassOn(token)
 
 
-def of(kind: type, token: Any, body, **settings) -> Net:
+def of(kind: type, token: Any, function, **settings) -> Net:
     return NetOperations.build([
         Place("A", kind, [token], **settings),
         Place("B", kind, **settings),
-        Transition("Move", body, inputs=[Arcs.take("token", "A")], outputs=[Arcs.output("b", "B", passes_on="token")]),
+        Transition("Move", function, inputs=[Arcs.take("token", "A")], outputs=[Arcs.output("b", "B", passes_on="token")]),
     ])
 
 
@@ -586,14 +586,15 @@ class TestATokenThatCannotBeComparedIsNotPassedOn:
         ])
         ways_out(lands_back(net).__cause__)
 
-    def test_through_a_distribution_function(self):
-        def body(token: Plain) -> Plain:
+    def test_through_a_placement_function(self):
+        def function(token: Plain) -> Plain:
             return token
 
         net = NetOperations.build([
             Place("A", Plain, [Plain(1)]),
             Place("B", Plain),
-            Transition("Move", body, output_distribution_function=lambda token: Results(b=PassOn(token)),
+            Transition("Move", function, placement_function=Placements.function(
+                lambda token: Placement([("b", PassOn(token))]), name="to_b"),
                        inputs=[Arcs.take("token", "A")], outputs=[Arcs.output("b", "B", passes_on="token")]),
         ])
         ways_out(lands_back(net).__cause__)
@@ -622,39 +623,39 @@ class TestATokenThatCannotBeComparedIsNotPassedOn:
         (PassOn[Plain | Equal], [Arcs.output("b", "B")]),
     ], ids=["alone", "in a list", "beside a new token", "in a union", "a union inside"])
     def test_a_return_annotation_that_passes_one_on_is_refused_at_build(self, annotation, outputs):
-        def body(token: Plain):
+        def function(token: Plain):
             return PassOn(token)
 
-        body.__annotations__ = {"token": Plain, "return": annotation}
+        function.__annotations__ = {"token": Plain, "return": annotation}
         with pytest.raises(TypeError) as refused:
             NetOperations.build([
                 Place("A", Plain, [Plain(1)]), Place("B", Plain), Place("C", Plain),
-                Transition("Move", body, inputs=[Arcs.take("token", "A")], outputs=outputs),
+                Transition("Move", function, inputs=[Arcs.take("token", "A")], outputs=outputs),
             ])
         assert "'Move'" in str(refused.value)
         ways_out(refused.value)
 
     @pytest.mark.parametrize("kind", [Equal, FrozenPlain, Holder, Carrier])
     def test_a_return_annotation_of_a_way_out_builds(self, kind):
-        def body(token):
+        def function(token):
             return PassOn(token)
 
-        body.__annotations__ = {"token": kind, "return": PassOn[kind]}
+        function.__annotations__ = {"token": kind, "return": PassOn[kind]}
         NetOperations.build([
             Place("A", kind, nested=kind is Carrier), Place("B", kind, nested=kind is Carrier),
-            Transition("Move", body, inputs=[Arcs.take("token", "A")],
+            Transition("Move", function, inputs=[Arcs.take("token", "A")],
                        outputs=[Arcs.output("b", "B", passes_on="token")]),
         ])
 
     @pytest.mark.parametrize("annotation", [PassOn[Any], PassOn, list[PassOn[Any]]])
     def test_an_annotation_that_names_no_class_is_left_to_the_landing(self, annotation):
-        def body(token: Plain):
+        def function(token: Plain):
             return PassOn(token)
 
-        body.__annotations__ = {"token": Plain, "return": annotation}
+        function.__annotations__ = {"token": Plain, "return": annotation}
         net = NetOperations.build([
             Place("A", Plain, [Plain(1)]), Place("B", Plain),
-            Transition("Move", body, inputs=[Arcs.take("token", "A")],
+            Transition("Move", function, inputs=[Arcs.take("token", "A")],
                        outputs=[Arcs.output("b", "B", passes_on="token")]),
         ])
         ways_out(lands_back(net).__cause__)
@@ -683,14 +684,14 @@ class TestMisuseFailsTheFiring:
         self.fails(a_net(forge), "did not take", how)
 
     def test_a_token_it_only_read(self):
-        def body(parcel: Parcel, label: Parcel) -> PassOn[Parcel]:
+        def function(parcel: Parcel, label: Parcel) -> PassOn[Parcel]:
             return PassOn(label)
 
         net = NetOperations.build([
             Place("A", Parcel, [Parcel(id=1)]),
             Place("Labels", Parcel, [Parcel(id=9)]),
             Place("B", Parcel),
-            Transition("Move", body, inputs=[Arcs.take("parcel", "A"), Arcs.read("label", "Labels")],
+            Transition("Move", function, inputs=[Arcs.take("parcel", "A"), Arcs.read("label", "Labels")],
                        outputs=[Arcs.output("b", "B", passes_on="parcel")]),
         ])
         self.fails(net, "did not take")
@@ -701,14 +702,14 @@ class TestMisuseFailsTheFiring:
 
         self.fails(a_net(twice), "a second time")
 
-    def along_b_and_c(self, body, kind: Any = Parcel, token: Any = None, passing: tuple[str, ...] = ("b", "c")) -> Net:
+    def along_b_and_c(self, function, kind: Any = Parcel, token: Any = None, passing: tuple[str, ...] = ("b", "c")) -> Net:
         """``A -Move-> B, C``, the arcs named in ``passing`` passing on the token."""
         nested = kind is Carrier
         return NetOperations.build([
             Place("A", kind, [token if token is not None else Parcel(id=1)], nested=nested),
             Place("B", kind, nested=nested),
             Place("C", kind, nested=nested),
-            Transition("Move", body, inputs=[Arcs.take("token", "A")], outputs=[
+            Transition("Move", function, inputs=[Arcs.take("token", "A")], outputs=[
                 Arcs.output(name, name.upper(), **({"passes_on": "token"} if name in passing else {}))
                 for name in ("b", "c")
             ]),
@@ -883,7 +884,7 @@ class TestTypes:
     def test_a_return_annotation_reads_what_is_passed_on_as_its_token(self, annotation, read):
         assert CompareTypes.passed_on_as_tokens(annotation) == read
 
-    def test_a_net_whose_body_passes_on_another_type_is_refused(self):
+    def test_a_net_whose_transition_function_passes_on_another_type_is_refused(self):
         def wrong(parcel: Parcel) -> PassOn[int]:
             return PassOn(parcel.id)
 
@@ -891,14 +892,14 @@ class TestTypes:
             a_net(wrong)
 
     def test_a_pass_on_is_routed_by_its_token_s_type(self):
-        def body(n: int) -> PassOn[int] | str:
+        def function(n: int) -> PassOn[int] | str:
             return PassOn(n)
 
         net = NetOperations.build([
             Place("A", int, [3]),
             Place("Words", str),
             Place("Numbers", int),
-            Transition("Move", body, inputs=[Arcs.take("n", "A")],
+            Transition("Move", function, inputs=[Arcs.take("n", "A")],
                        outputs=[Arcs.output("words", "Words", at_least=0, at_most=1),
                                 Arcs.output("numbers", "Numbers", passes_on="n", at_least=0, at_most=1)]),
         ])

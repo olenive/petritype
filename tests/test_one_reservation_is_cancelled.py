@@ -6,11 +6,11 @@ firing fails as cancelled, exactly as each reservation fails when all of a net's
 firings are cancelled: its tokens go back with their ids where they stood, the room it
 held is free, it counts as failed, ``Failed`` is told; the handle is handed back. It
 works whether its transition is switched on or off. It is refused as a launch is in
-the like case, and nothing changes; what keeps a body from starting does not refuse
-it. A firing in flight is not cancelled this way. The runtime's ``Cancel`` and a
-``cancel`` control do the same.
+the like case, and nothing changes; what keeps a transition function from starting
+does not refuse it. A firing in flight is not cancelled this way. The runtime's
+``Cancel`` and a ``cancel`` control do the same.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
@@ -19,25 +19,25 @@ import threading
 import pytest
 
 from petritype import (
-    Arcs, Cancel, ControlSpec, Counts, ExecutionMode, FiringCounts, Net, NetOperations, NotReservedError, PassOn,
-    Place, RunContext, Runner, SubnetPlace, Transition, apply_control,
+    Arcs, Cancel, ControlSpec, Counts, ExecutionMode, FiringCounts, LaunchWaiting, Net, NetOperations, NotReservedError,
+    PassOn, Place, RunContext, Runner, SubnetPlace, Transition, apply_control,
 )
 from petritype.core.events import Failed, Landed, Nested, Reserved
 from petritype.core.net_components import (
-    FunctionStillRunningError, HeldByBodyError, NetHeldError, NotEnabledError, PlaceLimits, UnknownTransitionError,
+    FunctionStillRunningError, HeldByFiringError, NetHeldError, NotEnabledError, PlaceLimits, UnknownTransitionError,
     WaitingForThreadError,
 )
 from petritype.runtime import CONTROL_ACTIONS
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, job: str) -> str:
+    def function(self, job: str) -> str:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return job
@@ -188,7 +188,7 @@ def test_a_cancel_by_transition_fails_the_oldest_reservation():
 def test_a_cancel_first_lands_what_has_returned_as_every_call_that_lands():
     gate = Gate()
     net = kiln(3, Place("Jobs", str, ["j"]), Place("Done", str), Transition(
-        "Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
+        "Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
     ))
 
     async def go():
@@ -212,7 +212,7 @@ def test_a_cancel_first_lands_what_has_returned_as_every_call_that_lands():
 def test_a_cancel_is_refused_as_a_launch_is_in_the_like_case_and_nothing_changes():
     gate = Gate()
     net = kiln(3, Place("Jobs", str, ["j"]), Place("Done", str), Transition(
-        "Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
+        "Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
         waits_for_launch=True,
     ))
     label = f"#{net.net_id}"
@@ -270,9 +270,9 @@ def test_a_cancel_in_a_net_a_firing_holds_is_refused_as_a_launch_there_is():
     async def go():
         await NetOperations.fire(inner, "Load")
         await NetOperations.fire(outer, "Move")
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.launch(inner, "Load")
-        with pytest.raises(HeldByBodyError, match="cancelling 'Load'"):
+        with pytest.raises(HeldByFiringError, match="cancelling 'Load'"):
             await NetOperations.cancel(inner, "Load")
         assert NetOperations.firings_reserved(inner), "the reservation stands"
         gate.open.set()
@@ -282,11 +282,11 @@ def test_a_cancel_in_a_net_a_firing_holds_is_refused_as_a_launch_there_is():
     asyncio.run(go())
 
 
-def test_what_keeps_a_body_from_starting_refuses_a_launch_and_not_a_cancel():
+def test_what_keeps_a_transition_function_from_starting_refuses_a_launch_and_not_a_cancel():
     gate = Gate()
     worker = NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     net = kiln(4, Place("Workers", Net, [worker], nested=True, stepping="passive"))
 
@@ -310,7 +310,7 @@ def test_what_keeps_a_body_from_starting_refuses_a_launch_and_not_a_cancel():
 def test_a_net_held_still_refuses_a_launch_there_and_not_a_cancel():
     gate = Gate()
     inner = kiln(3, Place("Jobs", str, ["j"]), Place("Done", str), Transition(
-        "Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
+        "Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
     ))
     outer = NetOperations.build([
         Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
@@ -375,7 +375,7 @@ def test_a_cancel_given_to_a_run_counts_as_failed_and_the_run_goes_on(mode):
         inbox.put_nowait(Cancel("Load"))
         summary = await Runner.run(RunContext(net, mode=mode, threads=2, inbox=inbox))
         assert summary.counts == Counts(reserved=2, launched=1, landed=1, failed=1), "Sell, then Load again"
-        assert summary.waiting is not None and "waits for a launch" in summary.waiting
+        assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Load"
         assert FiringCounts.of_net(net) == Counts(reserved=3, launched=1, landed=1, failed=1)
 
     asyncio.run(go())

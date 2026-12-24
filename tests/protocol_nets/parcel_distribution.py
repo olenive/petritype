@@ -10,10 +10,10 @@ seeded with seven parcels. ``Receiving`` is a port, where parcels arrive from
 outside: a transcript ``inject``s one there, which lands only at a port of an
 encapsulated net. ``Dispatch Truck`` takes the whole platform at once (a reset arc
 with a least of 2) and writes the parcels it leaves behind back to it (``left``);
-every fourth parcel misses its first truck. ``Dispatch Last Truck``, the same body
-and arcs with a least of 1, takes what is left once nothing more is coming:
-inhibitor arcs on ``Receiving`` and ``Sorting`` hold it back while either holds a
-parcel. Parcel 4, left behind alone, goes on the last truck.
+every fourth parcel misses its first truck. ``Dispatch Last Truck``, the same
+transition function and arcs with a least of 1, takes what is left once nothing more is
+coming: inhibitor arcs on ``Receiving`` and ``Sorting`` hold it back while either holds
+a parcel. Parcel 4, left behind alone, goes on the last truck.
 
 ``Parcel`` is a pydantic model, so every place is ``serializable`` (the Rust
 side needs ``Serialize``/``Deserialize`` on its ``Parcel`` and every place

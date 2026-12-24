@@ -4,9 +4,9 @@ A tree of nets has one clock: real, following the time of day, or simulated, wit
 start, a rate and ``advance`` (``Clock``). A clock reads real time from a source
 handed in with it (``RealTime``, the machine's unless another is given;
 ``ManualTime``, moved by hand, for a test). Every instant a net tells is read from
-its clock, a whole millisecond; the real-time limit, a body's duration and the
-pace of a run are read from the clock's source. The outermost net holds the
-clock's state (``ClockState``) and every net inside it shares it
+its clock, a whole millisecond; the real-time limit, a transition function's
+duration and the pace of a run are read from the clock's source. The outermost net
+holds the clock's state (``ClockState``) and every net inside it shares it
 (``net_components.NetClocks``); the functions here read it, move it and wait on it
 (``ClockStates``). Nothing here is global: a source and a clock are values handed
 in.
@@ -21,9 +21,12 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, field_validator, model_validator
+
+from petritype.core.characters import JsonWords
 
 UTC = datetime.timezone.utc
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=UTC)
@@ -32,10 +35,12 @@ _MICROSECOND = datetime.timedelta(microseconds=1)
 # since the Unix epoch: an instant on the wire has a year of four digits.
 _LAST_MS = (datetime.datetime(9999, 12, 31, 23, 59, 59, 999000, tzinfo=UTC) - EPOCH) // datetime.timedelta(milliseconds=1)
 LAST_WORDS = "9999-12-31T23:59:59.999Z"
-# A reading is a sum of floats, and a sum of decimal fractions falls a hair short of
-# the whole millisecond it means (0.29 s is 289.99999999999997 ms): a reading forgives
-# this much before it takes a millisecond down.
+# A length in seconds is a float, and a decimal fraction can be a hair off the whole
+# millisecond it means (0.29 s is 289.99999999999997 ms): a length forgives this much
+# before it takes a millisecond up.
 _SLACK_MS = 1e-6
+# The largest denominator of a fraction a rate is read as (``ClockStates.pace``).
+_PACE_DENOMINATOR = 10**6
 
 # A wait's wake: called, from any thread, when what the wait watches moves.
 Wake = Callable[[], None]
@@ -234,13 +239,17 @@ class Clock(BaseModel):
 class ClockState:
     """The clock of a tree of nets as it stands, held by the outermost net and shared
     by every net inside it (``net_components.NetClocks``): whether it is simulated,
-    its source and its rate; for a simulated clock its exact reading, in
-    milliseconds since the Unix epoch, at its last change (``base``), and its
-    source's ``elapsed`` then (``base_elapsed``); the last reading told (``told``),
+    its source and its rate; for a simulated clock the number its rate is (``pace``),
+    its exact reading, in milliseconds since the Unix epoch, at its last change
+    (``base``), and its source's ``elapsed`` then, in whole microseconds
+    (``base_elapsed``), so that its reading is the exact sum of what it was advanced
+    and what each rate gave, however often either changed; the last reading told (``told``),
     below which no reading goes; the outermost net it belongs to (``owner``, a weak
     reference) and the nets that took it on as they entered that net's tree, by
     ``net_id`` (``members``); the wakes of the waits on it, each called when it is
-    moved, its rate set or it is replaced; and whether a new clock has replaced it
+    moved, its rate set or it is replaced; the runs asleep in a net that goes by it
+    (``asleep``, ``firings._Waiter``), found there by a firing that comes to hold the net and by a change in its tree;
+    and whether a new clock has replaced it
     (``replaced``), which ends every wait on it. A deep copy is a clock of its own
     that starts as a copy of this one (``ClockStates.copy``); a pickle keeps the
     reading and the rate."""
@@ -248,12 +257,14 @@ class ClockState:
     simulated: bool
     source: RealTime
     rate: float = 0.0
-    base: float = 0.0
-    base_elapsed: float = 0.0
+    pace: Fraction = Fraction(0)
+    base: Fraction = Fraction(0)
+    base_elapsed: int = 0
     told: int = 0
     owner: Optional[weakref.ref] = None
     members: weakref.WeakValueDictionary = field(default_factory=weakref.WeakValueDictionary)
     wakes: list[Wake] = field(default_factory=list)
+    asleep: list[Any] = field(default_factory=list)
     replaced: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -269,7 +280,8 @@ class ClockState:
     def __setstate__(self, state: dict[str, Any]) -> None:
         fresh = ClockState(
             simulated=state["simulated"], source=state["source"], rate=state["rate"], base=state["base"],
-            base_elapsed=state["source"].elapsed(), told=state["told"],
+            pace=ClockStates.pace(state["rate"]), base_elapsed=ClockStates.elapsed_us(state["source"]),
+            told=state["told"],
         )
         self.__dict__.update(fresh.__dict__)
 
@@ -277,7 +289,7 @@ class ClockState:
 class ClockStates:
     """Functions that read, move and wait on the state of a clock (``ClockState``).
     An instant inside is a number of milliseconds since the Unix epoch: exact, a
-    float, where the clock works it out, and whole, an int, where it is told."""
+    ``Fraction``, where the clock works it out, and whole, an int, where it is told."""
 
     # --- making and copying ---
 
@@ -293,16 +305,17 @@ class ClockStates:
             assert setting.start is not None
             state = ClockState(
                 simulated=True, source=source, rate=setting.rate,
-                base=ClockStates.exact_ms(setting.start), base_elapsed=source.elapsed(),
+                pace=ClockStates.pace(setting.rate), base=ClockStates.exact_ms(setting.start),
+                base_elapsed=ClockStates.elapsed_us(source),
             )
-        state.told = ClockStates.floor(ClockStates.exact(state))
+        state.told = math.floor(ClockStates.exact(state))
         return state
 
     @staticmethod
     def real() -> ClockState:
         """The real clock on the machine's source: a net's until another is chosen."""
         state = ClockState(simulated=False, source=RealTime())
-        state.told = ClockStates.floor(ClockStates.exact(state))
+        state.told = math.floor(ClockStates.exact(state))
         return state
 
     @staticmethod
@@ -313,24 +326,29 @@ class ClockStates:
             exact = ClockStates.exact(state)
             return ClockState(
                 simulated=state.simulated, source=state.source, rate=state.rate,
-                base=exact, base_elapsed=state.source.elapsed(), told=state.told,
+                pace=state.pace, base=exact, base_elapsed=ClockStates.elapsed_us(state.source), told=state.told,
             )
 
     # --- reading ---
 
     @staticmethod
-    def exact(state: ClockState) -> float:
+    def exact(state: ClockState) -> Fraction:
         """The clock's reading as worked out, unheld, in exact milliseconds: a clock
         that moves holds at the last instant it keeps (``_LAST_MS``)."""
         if not state.simulated:
             exact = ClockStates.exact_ms(state.source.time_of_day())
+        elif not state.pace:
+            exact = state.base
         else:
-            exact = state.base + state.rate * (state.source.elapsed() - state.base_elapsed) * 1000.0
-        return min(exact, float(_LAST_MS))
+            passed = ClockStates.elapsed_us(state.source) - state.base_elapsed
+            exact = state.base + Fraction(state.pace.numerator * passed, state.pace.denominator * 1000)
+        return min(exact, Fraction(_LAST_MS))
 
     @staticmethod
-    def floor(exact: float) -> int:
-        return math.floor(exact + _SLACK_MS)
+    def elapsed_us(source: RealTime) -> int:
+        """What ``source`` reads as ``elapsed``, in whole microseconds, which it counts
+        exactly however long it has run."""
+        return round(source.elapsed() * 1_000_000)
 
     @staticmethod
     def reading(state: ClockState) -> int:
@@ -338,7 +356,10 @@ class ClockStates:
         the one before, and a reading never goes below the last told (the machine's
         time of day set back holds it until the machine passes it again)."""
         with state.lock:
-            now = ClockStates.floor(ClockStates.exact(state))
+            if state.simulated:
+                now = math.floor(ClockStates.exact(state))
+            else:  # the same, without the fractions
+                now = (state.source.time_of_day() - EPOCH) // _MICROSECOND // 1000
             if now > state.told:
                 state.told = now
             return state.told
@@ -366,9 +387,14 @@ class ClockStates:
         return (instant - EPOCH) // _MICROSECOND > _LAST_MS * 1000
 
     @staticmethod
-    def exact_ms(instant: datetime.datetime) -> float:
+    def exact_ms(instant: datetime.datetime) -> Fraction:
         """An aware datetime as exact milliseconds since the Unix epoch."""
-        return ((instant - EPOCH) // _MICROSECOND) / 1000.0
+        return ClockStates.length_ms(instant - EPOCH)
+
+    @staticmethod
+    def length_ms(length: datetime.timedelta) -> Fraction:
+        """A length of time as exact milliseconds."""
+        return Fraction(length // _MICROSECOND, 1000)
 
     @staticmethod
     def ceil_ms(seconds: float) -> int:
@@ -381,10 +407,18 @@ class ClockStates:
         """``value`` as a clock's rate: a finite number, 0 or more; anything else,
         ``True`` and ``False`` included, is refused with ``ValueError``."""
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"a clock's rate is a number, 0 or more, not {value!r}")
+            raise ValueError(f"a clock's rate is a number, 0 or more, not {JsonWords.of(value)}")
         if not math.isfinite(value) or value < 0:
             raise ValueError(f"a clock's rate is a finite number, 0 or more, not {value!r}")
         return float(value)
+
+    @staticmethod
+    def pace(rate: float) -> Fraction:
+        """The number a rate, a float, stands for: the fraction of a small denominator
+        it is the nearest float to, ``1/3`` for ``1 / 3``, or else the decimal it is
+        written as, ``0.1234567``."""
+        fraction = Fraction(rate).limit_denominator(_PACE_DENOMINATOR)
+        return fraction if float(fraction) == rate else Fraction(repr(rate))
 
     @staticmethod
     def stands_still(state: ClockState) -> bool:
@@ -394,15 +428,15 @@ class ClockStates:
     # --- moving ---
 
     @staticmethod
-    def advance(state: ClockState, to: float) -> int:
+    def advance(state: ClockState, to: Fraction) -> int:
         """Move a simulated clock forward to ``to``, exact milliseconds, and hand back
         its reading; a ``to`` it has passed moves it nowhere. The caller has checked
         what may be refused. Wakes every wait on the clock."""
         with state.lock:
             exact = ClockStates.exact(state)
             state.base = max(to, exact)
-            state.base_elapsed = state.source.elapsed()
-            state.told = max(state.told, ClockStates.floor(state.base))
+            state.base_elapsed = ClockStates.elapsed_us(state.source)
+            state.told = max(state.told, math.floor(state.base))
             told = state.told
         ClockStates._wake(state)
         return told
@@ -413,8 +447,8 @@ class ClockStates:
         after. Wakes every wait on the clock."""
         with state.lock:
             state.base = ClockStates.exact(state)
-            state.base_elapsed = state.source.elapsed()
-            state.rate = rate
+            state.base_elapsed = ClockStates.elapsed_us(state.source)
+            state.rate, state.pace = rate, ClockStates.pace(rate)
         ClockStates._wake(state)
 
     @staticmethod
@@ -468,7 +502,7 @@ class ClockStates:
         which no time brings there."""
         with state.lock:
             exact = ClockStates.exact(state)
-        left = (at - exact) / 1000.0
+        left = float((at - exact) / 1000)
         if not state.simulated:
             return max(0.0, left)
         if state.rate == 0:

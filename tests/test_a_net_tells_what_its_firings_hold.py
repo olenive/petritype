@@ -13,19 +13,19 @@ working none of it out itself (PROTOCOL.md §5.2, §5.3, §7.1).
   write into a held net is refused naming each of them.
 - Holders are listed oldest launched first, then the firing of the net nearer the
   outermost net, then by firing id.
-- ``NetOperations.outranked_by`` and ``priority_failed``: what holds an enabled
+- ``TransitionStatus.outranked_by`` and ``priority_failed``: what holds an enabled
   transition back by priority, the one the ``OutrankedError`` refusal names.
 - ``Failed.abandoned``, and the record of an abandoned function with its ``kind`` and
   ``launched_at``.
-- The ``Added`` and ``Removed`` of a body's write into a net its token carries name
-  the firing.
+- The ``Added`` and ``Removed`` of a transition function's write into a net its token
+  carries name the firing.
 - An abandoned function's return is told by the next call on its net, never by
   itself; and ``until_returned`` does not end over and over for a net its step passes
   over.
 - ``NetOperations.in_flight_summary``: the firings in flight and the abandoned
   functions of a tree, and the firing launched earliest, for the heartbeat.
 
-Every body that matters to an order waits on a gate the test opens.
+Every transition function that matters to an order waits on a gate the test opens.
 """
 
 import asyncio
@@ -35,7 +35,10 @@ from typing import Optional
 
 import pytest
 
-from petritype import Arcs, Clock, ManualTime, Net, NetOperations, Place, Priorities, SubnetPlace, Transition
+from petritype import (
+    Arcs, Clock, ManualTime, Net, NetOperations, PassOn, Place, Priorities, SubnetPlace, Timings, Transition,
+    TransitionStatuses,
+)
 from petritype.core.events import (
     Added, Failed, FunctionReturned, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
 )
@@ -43,7 +46,8 @@ from petritype.core.net_components import (
     AbandonedFunctions,
     ExternalState,
     FiringInFlight,
-    HeldByBodyError,
+    HeldByFiringError,
+    SubnetHeldError,
     Holder,
     NestedNets,
     OutrankedError,
@@ -56,13 +60,13 @@ ONE_INSTANT = datetime.datetime(2026, 12, 8, 12, 0, tzinfo=datetime.timezone.utc
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, parcel: int, rate: str) -> int:
+    def function(self, parcel: int, rate: str) -> int:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return parcel
@@ -82,7 +86,7 @@ def sorting(gate: Gate, clock: Optional[Clock] = None, **settings) -> Net:
     """``Sort`` takes a parcel and reads the rates; it may launch twice at once."""
     return NetOperations.build([
         Place("Parcels", int, [1, 2]), Place("Rates", str, ["r"]), Place("Out", int),
-        Transition("Sort", gate.body, inputs=[Arcs.take("parcel", "Parcels"), Arcs.read("rate", "Rates")],
+        Transition("Sort", gate.function, inputs=[Arcs.take("parcel", "Parcels"), Arcs.read("rate", "Rates")],
                    outputs=[Arcs.output("y", "Out")], auto_concurrency=2, **settings),
     ], record_events=True, clock=clock)
 
@@ -161,7 +165,7 @@ def test_a_timed_out_firing_whose_function_runs_on_is_failed_abandoned_and_recor
     async def go():
         handle = await NetOperations.fire(net, threads=4)
         assert handle is not None
-        assert await asyncio.to_thread(gate.entered.wait, 5), "the body began"
+        assert await asyncio.to_thread(gate.entered.wait, 5), "the transition function began"
         source.move_on(datetime.timedelta(seconds=31))
         [outcome] = await NetOperations.wait(net, [handle])
         assert outcome.kind == "timed_out"
@@ -189,7 +193,7 @@ def test_a_failure_that_leaves_nothing_running_is_not_abandoned():
     async def go():
         await NetOperations.fire(net, wait=True, threads=4)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
-        assert failed.kind == "body" and failed.abandoned is False
+        assert failed.kind == "transition_function" and failed.abandoned is False
         assert AbandonedFunctions.of(net) == ()
 
     asyncio.run(go())
@@ -246,10 +250,10 @@ def test_a_port_token_is_held_by_the_firings_of_both_nets_at_the_port_whichever_
     inner, outer = Gate(), Gate()
 
     def peek(x: str) -> int:
-        return inner.body(1, x)
+        return inner.function(1, x)
 
     def look(x: str) -> int:
-        return outer.body(2, x)
+        return outer.function(2, x)
 
     net = NetOperations.build([
         SubnetPlace("Level", NetOperations.build([
@@ -347,7 +351,7 @@ def test_a_net_whose_token_an_abandoned_function_keeps_is_held_by_it_until_its_r
         assert NetOperations.firings_in_flight(net) == ()
         [inspect] = NetOperations.net_held_by(read)
         assert (inspect.firing, inspect.transition) == (1, "Inspect") and inspect.net is net
-        with pytest.raises(HeldByBodyError, match="abandoned when it was cancelled"):
+        with pytest.raises(HeldByFiringError, match="abandoned when its firing was cancelled"):
             NestedNets.put(read, "Hold", [8])
         gate.open.set()
         await told_returned(net)
@@ -384,7 +388,7 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
     inner, outer = Gate(), Gate()
 
     def peek(tick: int, x: Net) -> int:
-        return inner.body(tick, "")
+        return inner.function(tick, "")
 
     def look(x: Net) -> int:
         return outer.read(x)
@@ -406,25 +410,28 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         assert [(held.firing, held.transition, held.net) for held in NetOperations.net_held_by(cargo)] == [
             (1, "Peek", level), (2, "Peek", level),
         ]
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             NestedNets.put(cargo, "Hold", [8])
         assert f"firing 1 of transition 'Peek' of net '#{level.net_id}' reads the token that carries the net" in str(
             refused.value
         )
-        assert str(refused.value).endswith("Make the change once those firings have landed.")
+        assert "Make the change once that firing has landed; also, firing 2 of transition 'Peek'" in str(refused.value)
+        assert [(each.firing, each.transition) for each in (refused.value, *refused.value.also)] == [(1, "Peek"), (2, "Peek")]
         assert cargo.place("Hold").tokens == [7], "nothing changes"
         await NetOperations.fire(net, "Look", threads=4)
         await asyncio.to_thread(outer.entered.wait, 5)
         assert [(held.firing, held.transition, held.net) for held in NetOperations.net_held_by(cargo)] == [
             (1, "Look", net), (1, "Peek", level), (2, "Peek", level),
         ], "a firing of the net around, at a port, first at one instant"
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             NestedNets.put(cargo, "Hold", [8])
         said = str(refused.value)
         assert said.index("firing 1 of transition 'Look'") < said.index("firing 1 of transition 'Peek'") < said.index(
             "firing 2 of transition 'Peek'"
         ), "each, in the order the holders are listed"
-        assert said.endswith("Make the change once those firings have landed.")
+        assert [(type(each), each.transition) for each in (refused.value, *refused.value.also)] == [
+            (HeldByFiringError, "Look"), (HeldByFiringError, "Peek"), (HeldByFiringError, "Peek"), (SubnetHeldError, "Look"),
+        ], "and the subnet the net is inside, which the firing at its port holds too"
         assert cargo.place("Hold").tokens == [7], "nothing changes"
         inner.open.set()
         outer.open.set()
@@ -445,7 +452,7 @@ def test_holders_launched_at_one_instant_are_listed_the_net_around_first_then_by
     inner, outer = Gate(), Gate()
 
     def peek(tick: int, x: Net) -> int:
-        return inner.body(tick, "")
+        return inner.function(tick, "")
 
     def look(x: Net) -> int:
         return outer.read(x)
@@ -501,7 +508,7 @@ def ranked(gate: Gate, failing: bool = False) -> Net:
         Place("Out", int),
         Transition("Low", lambda x: x, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")], priority=0),
         Transition("Mid", lambda x: x, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")], priority=1),
-        Transition("High", lambda parcel: gate.body(parcel, ""), inputs=[Arcs.take("parcel", "B")],
+        Transition("High", lambda parcel: gate.function(parcel, ""), inputs=[Arcs.take("parcel", "B")],
                    outputs=[Arcs.output("y", "Out")], priority=2),
         Transition("Peer", lambda x: x, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "Out")], priority=2),
         Transition("Odd", lambda x: x, inputs=[Arcs.take("x", "C")], outputs=[Arcs.output("y", "Out")],
@@ -514,30 +521,30 @@ def test_an_outranked_transition_names_what_outranks_it_as_the_refusal_does():
     net = ranked(gate)
 
     async def go():
-        assert NetOperations.outranked_by(net, "Low") == Outranker(transition="Mid", priority=1.0)
-        assert NetOperations.outranked_by(net, "Mid") is None, "firable"
-        assert NetOperations.outranked_by(net, "High") is None, "not enabled"
+        assert TransitionStatuses.of(net, "Low").outranked_by == Outranker(transition="Mid", priority=1.0)
+        assert TransitionStatuses.of(net, "Mid").outranked_by is None, "firable"
+        assert TransitionStatuses.of(net, "High").outranked_by is None, "not enabled"
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Low", threads=4)
         assert "transition 'Mid', of priority 1, is firable" in str(refused.value)
         NestedNets.put(net, "B", [5])
-        assert NetOperations.outranked_by(net, "Mid") == Outranker(transition="High", priority=2.0)
+        assert TransitionStatuses.of(net, "Mid").outranked_by == Outranker(transition="High", priority=2.0)
         await NetOperations.fire(net, "High", threads=4)
         outranker = Outranker(transition="High", priority=2.0, firing=1)
-        assert NetOperations.outranked_by(net, "Mid") == outranker, "a firing in flight outranks"
-        assert NetOperations.outranked_by(net, "Low") == outranker
+        assert TransitionStatuses.of(net, "Mid").outranked_by == outranker, "a firing in flight outranks"
+        assert TransitionStatuses.of(net, "Low").outranked_by == outranker
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Mid", threads=4)
         assert "a firing of transition 'High', of priority 2, is in flight" in str(refused.value)
         NestedNets.put(net, "P", [6])
-        assert NetOperations.outranked_by(net, "Mid") == Outranker(transition="Peer", priority=2.0), (
+        assert TransitionStatuses.of(net, "Mid").outranked_by == Outranker(transition="Peer", priority=2.0), (
             "a firable transition is named before a firing in flight at the same priority"
         )
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Mid", threads=4)
         assert "transition 'Peer', of priority 2, is firable" in str(refused.value)
         with pytest.raises(UnknownTransitionError):
-            NetOperations.outranked_by(net, "Nowhere")
+            TransitionStatuses.of(net, "Nowhere")
         gate.open.set()
         await NetOperations.cancel_in_flight(net)
 
@@ -546,18 +553,16 @@ def test_an_outranked_transition_names_what_outranks_it_as_the_refusal_does():
 
 def test_a_transition_whose_priority_function_failed_says_so_and_names_no_outranker():
     net = ranked(Gate(), failing=True)
-    assert NetOperations.priority_failed(net, "Odd") is True
-    assert NetOperations.outranked_by(net, "Odd") is None
-    assert NetOperations.priority_failed(net, "Low") is False
-    assert NetOperations.outranked_by(net, "Low") == Outranker(transition="Mid", priority=1.0), (
-        "a failed priority holds nothing back"
-    )
+    odd, low = TransitionStatuses.of(net, "Odd"), TransitionStatuses.of(net, "Low")
+    assert odd.priority_failed is True and odd.outranked_by is None
+    assert low.priority_failed is False
+    assert low.outranked_by == Outranker(transition="Mid", priority=1.0), "a failed priority holds nothing back"
 
 
-# --- a body's write into a net its token carries -------------------------------------------
+# --- a transition function's write into a net its token carries ----------------------------
 
 
-def test_a_bodys_write_into_a_net_its_token_carries_names_its_firing():
+def test_a_transition_function_s_write_into_a_net_its_token_carries_names_its_firing():
     def unload(x: Net) -> Net:
         NestedNets.take(x, "Hold", 1)
         NestedNets.put(x, "Hold", [8])
@@ -611,12 +616,13 @@ def test_an_abandoned_functions_return_is_told_by_the_next_call_on_its_net_and_n
     asyncio.run(go())
 
 
-# --- the wait at a body's return and a net held ---------------------------------------------
+# --- the wait at a transition function's return and a net held ------------------------------
 
 
 def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_past_its_time():
     """The net a token carries rechecks an answer after a microsecond; while a firing
-    reads the token, no step enters it to ask again, so the wait waits for the body."""
+    reads the token, no step enters it to ask again, so the wait waits for the
+    transition function."""
     gate = Gate()
     inner = NetOperations.build([
         Place("Sky", int, [1]), Place("Seen", int),
@@ -630,9 +636,10 @@ def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_
     ], clock=Clock.real(source))
 
     async def go():
-        NetOperations.priority_failed(inner, "Look")  # a reading: the answer is kept, for a microsecond
+        TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a microsecond
         source.move_on(datetime.timedelta(seconds=1))
-        assert NetOperations.recheck_in(inner) == datetime.timedelta(0), "its time has passed"
+        due = NetOperations.next_due(inner)
+        assert due is not None and due <= NetOperations.now(inner), "its time has passed"
         await NetOperations.fire(net, "Inspect", threads=4)
         assert NetOperations.net_held_by(inner)
         wait = asyncio.ensure_future(NetOperations.until_returned(net))
@@ -655,7 +662,7 @@ def test_a_net_in_a_place_that_takes_no_turn_sets_no_time_to_look_again(stepping
     ])
     net = NetOperations.build([Place("Shelf", Net, [inner], nested=True, stepping=stepping)],
                               clock=Clock.simulated(ONE_INSTANT))
-    NetOperations.priority_failed(inner, "Look")  # a reading: the answer is kept, for a minute
+    TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a minute
     minute = datetime.timedelta(minutes=1)
     assert NetOperations.recheck_in(inner) == minute
     assert NetOperations.recheck_in(net) == (minute if counted else None), "only a net a step of the net enters counts"
@@ -711,5 +718,57 @@ def test_the_summary_counts_a_trees_firings_and_abandoned_functions_and_names_th
             await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
         await NetOperations.catch_up(built_anew)
         assert NetOperations.in_flight_summary(built_anew).abandoned == 0
+
+    asyncio.run(go())
+
+
+class Declined(Exception):
+    """The card was declined."""
+
+
+def test_a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands():
+    """A till whose ``Charge`` is between tries sits at the port ``Bay`` of the subnet
+    ``Desk``; ``Move``, of the net around, takes it through that port, reserved, then
+    launched, and passes it on to ``Moved``. Each summary counts the till's firing: in
+    both nets at the port, and while ``Move``'s reservation holds the till, which was
+    taken from there (``rules/firing.md`` 7); and in the net around alone once ``Move``
+    has landed, the subnet counting it no longer."""
+
+    def charge(order: int) -> int:
+        raise Declined(f"order {order} declined")
+
+    def move(till: Net) -> PassOn[Net]:
+        return PassOn(till)
+
+    till = NetOperations.build([
+        Place("Orders", int, [1]), Place("Paid", int),
+        Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+                   inline=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(seconds=60))),
+    ], exposed=True)
+    desk = NetOperations.build([Place("Bay", Net, [till], nested=True, port=True)])
+    net = NetOperations.build([
+        SubnetPlace("Desk", desk), Place("Moved", Net, nested=True),
+        Transition("Move", move, inputs=[Arcs.take("till", Port("Desk", "Bay"))],
+                   outputs=[Arcs.output("till", "Moved", passes_on="till")], waits_for_launch=True, inline=True),
+    ], clock=Clock.simulated(ONE_INSTANT))
+
+    def counted() -> tuple[int, int, int]:
+        """The net around's reserved and between tries, and the subnet's between tries."""
+        around, subnet = NetOperations.in_flight_summary(net), net.subnet("Desk")
+        assert subnet is not None
+        return around.reserved, around.between_tries, NetOperations.in_flight_summary(subnet).between_tries
+
+    async def go() -> None:
+        charging = await NetOperations.fire(till, "Charge")
+        assert charging is not None and charging.between_tries
+        assert counted() == (0, 1, 1), "at the port"
+        reserved = await NetOperations.fire(net, "Move")
+        assert reserved is not None and reserved.reserved
+        assert counted() == (1, 1, 1), "taken from the port by the reservation"
+        landed = await NetOperations.launch(net, "Move", wait=True)
+        assert landed is not None and landed.outcome is not None and landed.outcome.landed
+        assert net.place("Moved").tokens == [till] and desk.place("Bay").tokens == []
+        assert charging.between_tries
+        assert counted() == (0, 1, 0), "in Moved alone"
 
     asyncio.run(go())

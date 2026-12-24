@@ -33,15 +33,20 @@ class SimpleGraphvizVisualization:
     def place_node_text(node: Place) -> str:
         """The text of ``place_node_label``, not yet escaped."""
         label = "\n".join([node.name, f"({TypeNames.of(node.type)})", *NodeLabel.limit_lines(node)])
-        value_strings = [str(x) for x in node.tokens]
+        ids = node.token_ids
+        value_strings = [
+            NodeLabel.whole(str(x), f"token {ids[at]} of" if at < len(ids) else "a token of", node.name)
+            for at, x in enumerate(node.tokens)
+        ]
         tokens_string = "\n".join(value_strings)
         return f"{label}\n{tokens_string}"
 
 
     @staticmethod
     def transition_node_label(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> str:
-        """Its rows, its body's name the last (``NodeLabel.default_transition``); ``failing``
-        what a firing of it does when it fails, as its net resolves it."""
+        """Its rows, its transition function's name the last
+        (``NodeLabel.default_transition``); ``failing`` what a firing of it does when it
+        fails, as its net resolves it."""
         return NodeLabel.default_transition(node, failing)
 
 
@@ -108,17 +113,25 @@ class SimpleGraphvizVisualization:
         dotted frame titled with its name (``RustworkxToGraphviz.draw``), a port is
         dotted, and the places of a net declared exposed that are no ports are
         dashed (``RustworkxGraph.is_exposed``). An arc's reach is drawn as arrows to
-        and from a cell on its place for each place reached (``ArcMarks.of_reach``)."""
+        and from a cell on its place for each place reached (``ArcMarks.of_reach``). A
+        transition's box ends with the net parameters its function is handed
+        (``NodeLabel._name_params``)."""
         cells = NodeLabel.port_cells(executable_pydigraph.nodes())
         reached = NodeLabel.reached_places(executable_pydigraph.nodes())
         exposed_net = RustworkxGraph.is_exposed(executable_pydigraph)
         attrs = getattr(executable_pydigraph, "attrs", None)
         failing = attrs.get("failing") if isinstance(attrs, dict) else None
+        params = attrs.get("params", {}) if isinstance(attrs, dict) else {}
+
+        def node_attr_fn(node):
+            drawn = SimpleGraphvizVisualization.flow_node_attr_fn(
+                node, exposed=exposed_net, failing=failing, reached=reached,
+            )
+            return NodeLabel._name_params(drawn, params.get(node.name, ())) if isinstance(node, Transition) else drawn
+
         return RustworkxToGraphviz.draw(
             executable_pydigraph,
-            node_attr_fn=lambda node: SimpleGraphvizVisualization.flow_node_attr_fn(
-                node, exposed=exposed_net, failing=failing, reached=reached,
-            ),
+            node_attr_fn=node_attr_fn,
             edge_attr_fn=lambda arc: {**ArcMarks.of_edge(arc), **NodeLabel.arc_port(arc, cells, reached)},
             method=method,
         )

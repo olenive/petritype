@@ -9,12 +9,15 @@ choice. What a guard may ask for is checked when the net is built."""
 
 import asyncio
 import re
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, Counts, Guard, Guards, Net, NetCheck, NetOperations, Place, Transition, petri_net
+from petritype import (
+    Arcs, Counts, Guard, Guards, InputArc, Net, NetOperations, Place, Priorities, Timings, Transition,
+    TransitionStatuses, petri_net,
+)
 from petritype.core.filters import Filters, GuardJson
 from petritype.core.net_components import NestedNets, NetParams, ReadOnlyError
 from petritype.runner.owner import Owner
@@ -61,10 +64,7 @@ def tokens(net: Net, place: str) -> list:
 
 
 def enabled(net: Net, name: str) -> bool:
-    places, incoming, reads = NetOperations.maps(net)
-    transition = net.transition_named(name)
-    assert transition is not None
-    return NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def fire_all(net: Net) -> int:
@@ -233,11 +233,11 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
             depot([], [], Guards.function(heavy))
         assert depot([], [], Guards.function(heavy), scale=3) is not None
 
-    def test_a_fixed_keyword_of_the_body_is_not_offered(self):
+    def test_a_fixed_keyword_of_the_transition_function_is_not_offered(self):
         def heavy(parcel: Parcel, scale: int) -> bool:
             return True
 
-        with pytest.raises(ValueError, match="a keyword the transition fixes for its body is not handed to a guard"):
+        with pytest.raises(ValueError, match="a keyword the transition fixes for its transition function is not handed to a guard"):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),
                 Transition("Load", lambda parcel, scale: "x", kwargs={"scale": 3}, guard=Guards.function(heavy),
@@ -263,19 +263,75 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
         def heavy_guard(parcel: Parcel) -> bool:
             return parcel.weight > 50
 
-        with pytest.raises(ValueError, match="a name names one function in a net, among its filters, guards, priorities, selector and timings"):
+        with pytest.raises(ValueError, match=(
+            "a name names one function in a net, among its filters, guards, priorities, selector, timings, deadlines, "
+            "waits between tries, placement functions and binding functions"
+        )):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),
                 Transition("Load", lambda parcel: "x", guard=Guards.function(heavy_guard, name="heavy"),
                            inputs=[Arcs.take("parcel", "Parcels", filter=Filters.function(heavy_parcel, name="heavy"))],
                            outputs=[Arcs.output("loaded", "Loaded")]),
             ])
-        assert NetOperations.build([
-            Place("Parcels", Parcel), Place("Loaded", str),
-            Transition("Load", lambda parcel: "x", guard=Guards.function(heavy_parcel, name="heavy"),
-                       inputs=[Arcs.take("parcel", "Parcels", filter=Filters.function(heavy_parcel, name="heavy"))],
-                       outputs=[Arcs.output("loaded", "Loaded")]),
-        ]) is not None, "one function under its name, as a filter and as a guard"
+
+    def test_one_function_given_as_functions_of_two_kinds_is_two_functions(self):
+        """Each kind is handed something else and answers something else, so one name
+        would stand for two (``rules/nets-and-tokens.md`` 15)."""
+        def heavy(parcel: Any) -> Any:
+            return True
+
+        def one(parcel: Any) -> str:
+            return "x"
+
+        def every(parcel: list[Parcel]) -> str:
+            return "x"
+
+        def in_a_filter(made: Any) -> InputArc:
+            return Arcs.take("parcel", "Parcels", list_of="all" if made.over == "all" else None, filter=made)
+
+        plain = Arcs.take("parcel", "Parcels")
+        guard, filter, over_all = Guards.function(heavy), Filters.function(heavy), Filters.over_all(heavy)
+        priority, timing = Priorities.function(heavy), Timings.function(heavy)
+
+        def built(first: InputArc = plain, second: InputArc = plain, *, on_first: Any = None, on_second: Any = None):
+            sent = every if second.list_of == "all" else one
+            return NetOperations.build([
+                Place("Parcels", Parcel), Place("Loaded", str),
+                Transition("Load", lambda parcel: "x", inputs=[first], outputs=[Arcs.output("loaded", "Loaded")],
+                           **on_first or {}),
+                Transition("Ship", sent, inputs=[second], outputs=[Arcs.output("loaded", "Loaded")],
+                           **on_second or {}),
+            ])
+
+        filtered = "input arc 'parcel' of transition 'Ship' has a filter named 'heavy'"
+        load, ship = "of transition 'Load'", "of transition 'Ship'"
+        for arrange, said in [
+            (lambda: built(in_a_filter(filter), on_first={"guard": guard}),
+             f"input arc 'parcel' {load} has a filter named 'heavy', as a function of the guard {load} is, but it is a "
+             "filter where that is a guard, and so another function; a name names one function in a net, among its "
+             "filters, guards, priorities, selector, timings, deadlines, waits between tries, placement functions and "
+             "binding functions: name the two apart"),
+            (lambda: built(in_a_filter(filter), on_second={"guard": guard}),
+             f"the guard {ship} is named 'heavy', as a function of input arc 'parcel' {load} is, but it is a guard "
+             "where that is a filter, and so another function"),
+            (lambda: built(in_a_filter(filter), in_a_filter(over_all)),
+             f"{filtered}, as a function of input arc 'parcel' {load} is, but it is a filter over all where that is a "
+             "filter, and so another function"),
+            (lambda: built(on_first={"priority": priority}, on_second={"guard": guard}),
+             f"the guard {ship} is named 'heavy', as a function of the priority {load} is, but it is a guard where "
+             "that is a priority, and so another function"),
+            (lambda: built(on_first={"priority": priority}, on_second={"timing": timing}),
+             f"the timing {ship} is named 'heavy', as a function of the priority {load} is, but it is a timing where "
+             "that is a priority, and so another function"),
+        ]:
+            with pytest.raises(ValueError, match=re.escape(said)):
+                arrange()
+
+        assert built(in_a_filter(filter), in_a_filter(filter)) is not None, "one filter on two arcs"
+        assert built(on_first={"guard": guard}, on_second={"guard": Guards.function(heavy)}) is not None
+        assert built(on_first={"timing": timing}, on_second={"net_time_deadline": timing}) is not None, (
+            "a deadline is a timing function, as a timing is"
+        )
 
 
 # --- same_key and all_of -----------------------------------------------------------------------------
@@ -362,13 +418,13 @@ def into_many(parcel: Parcel, van: list[Van]) -> str:
     return "x"
 
 
-def pair_net(guard: Guard, *inputs, parcel_keys=("zone",), van_type=Van, body=lambda **arcs: "x") -> Net:
+def pair_net(guard: Guard, *inputs, parcel_keys=("zone",), van_type=Van, function=lambda **arcs: "x") -> Net:
     return NetOperations.build([
         Place("Parcels", Parcel, keys=parcel_keys),
         Place("Vans", van_type, keys=("zone",)),
         Place("Drivers", Van, keys=("zone",)),
         Place("Loaded", str),
-        Transition("Load", body, guard=guard, inputs=list(inputs), outputs=[Arcs.output("loaded", "Loaded")]),
+        Transition("Load", function, guard=guard, inputs=list(inputs), outputs=[Arcs.output("loaded", "Loaded")]),
     ])
 
 
@@ -377,12 +433,24 @@ class TestSameKeyRefusals:
     @pytest.mark.parametrize("inputs, why", [
         ([Arcs.take("parcel", "Parcels")], "the transition has no input arc 'van'"),
         ([Arcs.take("parcel", "Parcels"), Arcs.inhibit("van", "Vans")], "an inhibitor arc hands none"),
-        ([Arcs.take("parcel", "Parcels"), Arcs.take("van", "Vans"), Arcs.take("spare", "Vans")],
-         "which input arc 'spare' takes or reads too"),
     ])
     def test_the_arcs_it_pairs(self, inputs, why):
         with pytest.raises(ValueError, match=re.escape(why)):
             pair_net(SAME_ZONE, *inputs)
+
+    def test_an_arc_it_pairs_may_share_its_place(self):
+        """The spare van is the oldest the paired van left."""
+        net = NetOperations.build([
+            Place("Parcels", Parcel, [HEAVY], keys=("zone",)),
+            Place("Vans", Van, [SMALL, BIG, Van(name="spare", room=1, zone=2)], keys=("zone",)),
+            Place("Loaded", str),
+            Transition(
+                "Load", lambda parcel, van, spare: f"{van.name} and {spare.name}", guard=SAME_ZONE,
+                inputs=[Arcs.take("parcel", "Parcels"), Arcs.take("van", "Vans"), Arcs.take("spare", "Vans")],
+                outputs=[Arcs.output("loaded", "Loaded")],
+            ),
+        ])
+        assert fire_all(net) == 1 and tokens(net, "Loaded") == ["big and small"]
 
     @pytest.mark.parametrize("van, why", [
         (Arcs.take("van", "Vans", list_of=2), "which declares list_of=2"),
@@ -391,7 +459,7 @@ class TestSameKeyRefusals:
     ])
     def test_both_arcs_give_one_token(self, van, why):
         with pytest.raises(ValueError, match=re.escape(why)):
-            pair_net(SAME_ZONE, Arcs.take("parcel", "Parcels"), van, body=into_many)
+            pair_net(SAME_ZONE, Arcs.take("parcel", "Parcels"), van, function=into_many)
 
     def test_a_key_the_place_does_not_declare(self):
         with pytest.raises(ValueError, match="pairs arc 'parcel' by key 'zone', which 'Parcels' does not declare"):
@@ -538,7 +606,7 @@ class TestTheTopologyAndTheDrawing:
 
         from petritype.runner import protocol as wire
 
-        load = {"name": "Load", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+        load = {"name": "Load", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
                 "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False}
         read = wire.TopologyTransition.model_validate({**load, "guard": {"function": "fits"}})
         assert read.guard == {"function": "fits"}

@@ -8,8 +8,8 @@ passes over it, the transition waiting for a free token, until the reservation i
 launched and has landed or failed, or is cancelled; a fire by name is refused with
 ``CarrierBusyError``, on the wire ``carrier_busy``. An arc whose every token is passed
 on (``PassingOn.whole``) takes it, and the reservation is launched where it arrives. A
-read takes nothing and goes ahead. A body's removal of such a token fails its firing.
-While a firing holds the net, a launch or a cancel of its reservation is refused.
+read takes nothing and goes ahead. A transition function's removal of such a token fails its
+firing. While a firing holds the net, a launch or a cancel of its reservation is refused.
 """
 
 import asyncio
@@ -23,8 +23,9 @@ from petritype import (
     Cancel,
     CarrierBusyError,
     Enabling,
-    EnablingDegrees,
-    HeldByBodyError,
+    HeldByFiringError,
+    InFlightError,
+    NoSuchTokenError,
     Fire,
     Launch,
     NestedNets,
@@ -37,6 +38,7 @@ from petritype import (
     Runner,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
     petri_net,
 )
 from petritype.core.net_components import PassingOn
@@ -50,8 +52,9 @@ FREE = Enabling(enabled=True, enabling_degree=1)
 
 
 def worker(gate: Optional[threading.Event] = None, fails: bool = False) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its body waits for
-    ``gate`` where one is given, and raises with ``fails``."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its transition
+    function waits for ``gate`` where one is given, and raises with
+    ``fails``."""
 
     def work(x: int) -> int:
         if gate is not None:
@@ -103,9 +106,7 @@ def move(**declared: Any) -> Transition:
 
 
 def standing(net: Net, name: str) -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 async def landed(net: Net, name: str) -> None:
@@ -273,7 +274,8 @@ SOME = {
 async def test_an_arc_whose_tokens_are_not_all_passed_on_as_the_net_is_built_waits(declared):
     """Only an output arc or a reach entry that passes the arc on with nothing else
     declared, the reach's own arc passed on so, guarantees every token is passed on:
-    the smallest rule. Any other declaration waits, however the body would behave."""
+    the smallest rule. Any other declaration waits, however the transition function
+    would behave."""
     work = worker()
     bus = NetOperations.build([Place("Seats", Net, nested=True, port=True)], template="Bus")
     transition = SOME[declared]()
@@ -302,18 +304,19 @@ def test_whole_names_each_arc_passed_on_with_nothing_else_declared_through_the_r
     assert PassingOn.whole(passed) == {"a", "b", "c"}
 
 
-# --- a body does not remove a busy carrier ----------------------------------------------------------
+# --- a transition function does not remove a busy carrier -------------------------------------------
 
 
 def holding(work: Net, depth: int) -> Net:
-    """The net whose ``Seats`` the body writes: its token carries ``work``, or a net
-    whose token carries it."""
+    """The net whose ``Seats`` the transition function writes: its token carries
+    ``work``, or a net whose token carries it."""
     return NetOperations.build([Place("Seats", Net, [carrying(work, depth)], nested=True, port=True)], template="Hall")
 
 
 def writer(how: str) -> Transition:
-    """``Drop`` takes the hall, its body removing its seat's token ``how`` says: by
-    ``NestedNets.remove`` or ``take``, or by a ``Remove`` or a ``SetTokens`` command."""
+    """``Drop`` takes the hall, its transition function removing its seat's token
+    ``how`` says: by ``NestedNets.remove`` or ``take``, or by a ``Remove`` or a
+    ``SetTokens`` command."""
 
     def drop(hall: Net) -> PassOn:
         [seat] = hall.place("Seats").token_ids
@@ -334,7 +337,7 @@ def writer(how: str) -> Transition:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("depth", [0, 1], ids=["the token carries the net", "one level deeper"])
 @pytest.mark.parametrize("how", ["remove", "take", "Remove", "SetTokens"])
-async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fails_its_firing(how, depth):
+async def test_a_transition_function_s_removal_of_a_carrier_whose_net_has_a_firing_reserved_fails_its_firing(how, depth):
     work = worker()
     hall = holding(work, depth)
     [carrier] = hall.place("Seats").tokens
@@ -342,11 +345,13 @@ async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fail
     net = around(hall, writer(how))
     await NetOperations.fire(work, "Work")
     firing = await NetOperations.fire(net, "Drop", wait=True)
-    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "body"
+    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "transition_function"
     error = firing.outcome.error
-    assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByBodyError)
+    assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByFiringError)
     refusal = error.__cause__
-    assert refusal.holder == "in_flight" and refusal._carrier_busy
+    assert isinstance(refusal, InFlightError) and refusal.holder == "in_flight"
+    assert (refusal.place, refusal.token, refusal.firing, refusal.transition) == ("Seats", token, 1, "Work")
+    assert refusal.reserved and not refusal.between_tries
     where = "a firing of its transition 'Work'" if depth == 0 else "a firing of transition 'Work' of net 'Worker', inside it,"
     act = {"remove": "a removal from", "take": "a take from", "Remove": "a Remove at", "SetTokens": "a SetTokens at"}[how]
     assert str(refusal) == (
@@ -366,7 +371,8 @@ async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fail
 
 def holding_net(carried: Net, does: str, holder: str, gate: threading.Event) -> Net:
     """The net around ``carried`` whose ``Hold`` takes, passing it on, or reads the token
-    that carries it, its body waiting for ``gate``; reserved, or launched as fired."""
+    that carries it, its transition function waiting for ``gate``; reserved, or launched
+    as fired."""
 
     def hold(m: Net) -> Any:
         assert gate.wait(5), "the test never opened the gate"
@@ -405,7 +411,7 @@ async def test_a_launch_and_a_cancel_of_a_reservation_in_a_net_a_firing_holds_ar
     what = "the net" if depth == 0 else "a net it is inside"
     said = f"firing {holding_firing.id} of transition 'Hold' of net '#{net.net_id}' {verb} the token that carries {what}"
     for refused in (lambda: NetOperations.launch(work, "Work"), lambda: NetOperations.cancel(work, "Work")):
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             await refused()
         assert said in str(refusal.value) and refusal.value.holder == "other"
     await let_go(net, work, holding_firing, holder, gate)
@@ -428,7 +434,8 @@ def drain(net: Net, *commands: Any) -> int:
 @pytest.mark.parametrize("given", ["by the program", "by a control"])
 async def test_a_launch_and_a_cancel_command_in_a_net_a_firing_holds_are_refused(given, does, depth, holder):
     """At any depth, as ``NetOperations.launch`` and ``cancel`` are; in the net whose
-    token the firing holds, with the refusal of a command while a body holds the net."""
+    token the firing holds, with the refusal of a command while a transition function
+    holds the net."""
     gate = threading.Event()
     work = worker()
     net = holding_net(carrying(work, depth), does, holder, gate)
@@ -436,11 +443,11 @@ async def test_a_launch_and_a_cancel_command_in_a_net_a_firing_holds_are_refused
     holding_firing = await NetOperations.fire(net, "Hold")
     verb = "has" if does == "take" else "reads"
     for command, act in ((Launch("Work"), "launching 'Work'"), (Cancel("Work"), "cancelling 'Work'")):
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             drain(work, command if given == "by the program" else by_control(command))
         assert refusal.value.holder == "other"
         if depth == 0:
-            assert "a body holds the net until its firing lands" in str(refusal.value)
+            assert "a firing holds the net until it lands" in str(refusal.value)
         else:
             assert str(refusal.value).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "
@@ -471,14 +478,17 @@ async def test_a_fire_a_controls_write_and_a_press_in_a_net_inside_a_net_a_firin
     }
     for act, given in commands.items():
         for command in given:
-            with pytest.raises(HeldByBodyError) as refusal:
+            with pytest.raises((HeldByFiringError, NoSuchTokenError)) as refusal:
                 drain(work, command)
-            assert str(refusal.value).startswith(
+            [held] = [each for each in (refusal.value, *refusal.value.also) if isinstance(each, HeldByFiringError)]
+            lead = NoSuchTokenError if isinstance(command, (Remove, Replace)) else HeldByFiringError
+            assert type(refusal.value) is lead, "a token the place does not hold leads"
+            assert str(held).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "
                 f"'#{net.net_id}' {verb} the token that carries a net it is inside, until it lands"
-            ), str(refusal.value)
+            ), str(held)
     ctx = RunContext(net=work, inbox=asyncio.Queue(), strict=True)
-    with pytest.raises(HeldByBodyError, match="pressing control 'Launch' on net 'Worker' is refused: firing"):
+    with pytest.raises(HeldByFiringError, match="pressing control 'Launch' on net 'Worker' is refused: firing"):
         apply_control(ctx, ControlSpec.launch("Work", "Launch"), None)
     assert ctx.inbox is not None and ctx.inbox.empty(), "the press is refused before its control is asked"
     await let_go(net, work, holding_firing, "in flight", gate)

@@ -1,9 +1,10 @@
 """A clock reads real time from a source handed in with it: the machine's
 (``RealTime()``) unless said, or one a test moves by hand (``ManualTime``). Every
 reading of real time the engine makes for a net goes through that source: the
-real-time limit and the time left of it, a body's measured duration, the pace of a
-run. A wait for a time on a source moved by hand wakes when the source is moved and
-sleeps no real time of its own, so none of these tests sleeps."""
+real-time limit and the time left of it, a transition function's measured duration,
+the pace of a run. A wait for a time on a source moved by hand wakes when the
+source is moved and sleeps no real time of its own, so none of these tests
+sleeps."""
 
 import asyncio
 import datetime
@@ -29,15 +30,15 @@ async def turns(n: int = 50) -> None:
 
 
 class Gate:
-    """A body on a thread that notes the real time left at its start, then waits until
-    the test opens the gate, and notes it again."""
+    """A transition function on a thread that notes the real time left at its start,
+    then waits until the test opens the gate, and notes it again."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
         self.left: list[float] = []
 
-    def body(self, x: int, firing: FiringInfo) -> int:
+    def function(self, x: int, firing: FiringInfo) -> int:
         self.left.append(firing.real_time_left)
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
@@ -45,10 +46,10 @@ class Gate:
         return x
 
 
-def one_step(body, clock: Clock, **transition) -> Net:
+def one_step(function, clock: Clock, **transition) -> Net:
     return NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
     ], clock=clock, record_events=True)
 
 
@@ -97,7 +98,7 @@ def test_the_real_time_limit_and_the_time_left_of_it_are_read_from_the_source(cl
     stands still."""
     source = ManualTime(NINE)
     gate = Gate()
-    net = one_step(gate.body, clock_of(source), real_time_limit=10)
+    net = one_step(gate.function, clock_of(source), real_time_limit=10)
 
     async def go():
         firing = await NetOperations.fire(net)
@@ -118,7 +119,7 @@ def test_the_real_time_limit_and_the_time_left_of_it_are_read_from_the_source(cl
 
 
 @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
-def test_a_body_duration_is_measured_on_the_source(inline):
+def test_a_transition_function_s_duration_is_measured_on_the_source(inline):
     source = ManualTime(NINE)
 
     def work(x: int) -> int:
@@ -132,7 +133,7 @@ def test_a_body_duration_is_measured_on_the_source(inline):
     assert landed.duration_ms == 1500.0
 
 
-def test_an_async_body_duration_is_measured_on_the_source():
+def test_an_async_transition_function_s_duration_is_measured_on_the_source():
     source = ManualTime(NINE)
 
     async def work(x: int) -> int:
@@ -149,10 +150,10 @@ def test_an_async_body_duration_is_measured_on_the_source():
 # --- A4: a wait on a manual source wakes when it is moved ----------------------------------------
 
 
-def test_a_wait_at_a_bodys_return_wakes_at_the_limit_when_the_source_is_moved_past_it():
+def test_a_wait_at_a_transition_function_s_return_wakes_at_the_limit_when_the_source_is_moved_past_it():
     source = ManualTime(NINE)
     gate = Gate()
-    net = one_step(gate.body, Clock.real(source), real_time_limit=30)
+    net = one_step(gate.function, Clock.real(source), real_time_limit=30)
 
     async def go():
         await NetOperations.fire(net)
@@ -174,11 +175,12 @@ def test_a_wait_at_a_bodys_return_wakes_at_the_limit_when_the_source_is_moved_pa
 
 
 def test_a_run_waits_at_its_limit_for_the_source_to_be_moved():
-    """A run with a body in flight wakes at the firing's real-time limit, on the
-    source: a move of the source past it fails the firing as timed out."""
+    """A run with a transition function in flight wakes at the firing's
+    real-time limit, on the source: a move of the source past it fails the
+    firing as timed out."""
     source = ManualTime(NINE)
     gate = Gate()
-    net = one_step(gate.body, Clock.real(source), real_time_limit=5)
+    net = one_step(gate.function, Clock.real(source), real_time_limit=5)
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=asyncio.Event())
 
     async def go():

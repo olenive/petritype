@@ -1,10 +1,10 @@
-"""What a transition hands its body beside its tokens, the net's parameters and its
-firing is a constant: plain data JSON can hold, fixed when the net
-is built, so that the definition says all a body is handed. ``None``, ``True`` and
-``False``, a whole number, a finite number with a fraction, a string, and lists and
-dicts with string keys of these, each of exactly these types. Anything else is
-refused when the transition is built, with an error that names the transition and
-the constant."""
+"""What a transition hands its transition function beside its tokens, the net's
+parameters and its firing is a constant: plain data JSON can hold, fixed when the
+net is built, so that the definition says all a transition function is handed.
+``None``, ``True`` and ``False``, a whole number, a finite number with a fraction,
+a string, and lists and dicts with string keys of these, each of exactly these
+types. Anything else is refused when the transition is built, with an error that
+names the transition and the constant."""
 
 import asyncio
 import enum
@@ -41,16 +41,16 @@ ACCEPTED = {
 
 
 @pytest.mark.parametrize("name", ACCEPTED)
-def test_plain_data_is_handed_to_the_body_as_it_was_given(name):
+def test_plain_data_is_handed_to_the_transition_function_as_it_was_given(name):
     handed: list = []
 
-    def body(x: int, value) -> int:
+    def function(x: int, value) -> int:
         handed.append(value)
         return x
 
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Transition("Work", body, kwargs={"value": ACCEPTED[name]},
+        Transition("Work", function, kwargs={"value": ACCEPTED[name]},
                    inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ])
     asyncio.run(fire_and_land(net))

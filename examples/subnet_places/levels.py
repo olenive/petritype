@@ -80,7 +80,7 @@ def moves(hero: Hero) -> PassOn[Hero]:
 
 def fight(hero: Hero, reward: int) -> Hero:
     """The hero fights, gains the level's reward and has fought: a new hero.
-    ``reward`` is the level's net parameter of that name, handed to the body
+    ``reward`` is the level's net parameter of that name, handed to the function
     because it declares a parameter so named and no arc supplies it."""
     return hero.model_copy(update={"xp": hero.xp + reward, "fought": True})
 
@@ -98,8 +98,8 @@ def has_fought(hero: Hero) -> bool:
 @Templates.template("Level")
 def level(reward: int = 1) -> Net:
     """A level: ``Lobby`` and ``Exit Hall`` are its ports, ``Arena`` is its own.
-    ``reward`` is the experience a fight here gives; the default is what rebuilding
-    a saved level starts from, before its saved parameters are loaded."""
+    ``reward`` is the experience a fight here gives; a saved level
+    is built again with the reward it was built with."""
     return NetOperations.build([
         Place("Lobby", Hero, port=True),
         Place("Arena", Hero),

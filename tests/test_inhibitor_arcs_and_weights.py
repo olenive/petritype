@@ -1,11 +1,12 @@
 """Inhibitor arcs, arc weights and leasts.
 
 An inhibitor arc enables its transition only while fewer than its ``count``
-tokens that its filter accepts are in its place; it hands the body nothing,
-holds nothing and takes nothing. A weight, ``list_of=n``, hands the body that
-many tokens, the oldest its filter accepts, as a list. A reset or survey arc
-takes or reads every token its filter accepts, and its least counts those.
-Each holds in every execution mode, and the runner's ``enabled`` agrees."""
+tokens that its filter accepts are in its place; it hands the transition
+function nothing, holds nothing and takes nothing. A weight, ``list_of=n``,
+hands the transition function that many tokens, the oldest its filter
+accepts, as a list. A reset or survey arc takes or reads every token its
+filter accepts, and its least counts those. Each holds in every execution
+mode, and the runner's ``enabled`` agrees."""
 
 from unittest.mock import ANY
 import asyncio
@@ -16,7 +17,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Counts, FiringCounts, Guards, InputArc, Net, NetCheck, NetOperations, Place, Transition, petri_net,
+    Arcs, Counts, FiringCounts, Guards, InputArc, Net, NetCheck, NetOperations, Place, Transition,
+    TransitionStatuses, petri_net,
 )
 from petritype.core.events import Added, ArcToken, Failed, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filter, Filters
@@ -60,8 +62,7 @@ def fire_all(net: Net, limit: int | None = None) -> int:
 
 
 def enabled(net: Net, name: str) -> bool:
-    places, incoming, read = NetOperations.maps(net)
-    return NetCheck.transition_is_enabled(net.transition_named(name), net, incoming, places, read)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def tokens(net: Net, place) -> list:
@@ -133,10 +134,10 @@ class TestDeclaringAnInhibitorArc:
          "at_least=2; an inhibitor arc has no least. Its count says how many tokens hold its transition back: "
          "declare count=2"),
         (lambda: InputArc(name="x", place="In", does="inhibit", reaches=("Door",)),
-         r"reaches \['Door'\]; an inhibitor arc hands the body nothing, so it reaches no port. Leave reaches out"),
+         r"reaches \['Door'\]; an inhibitor arc hands the transition function nothing, so it reaches no port. Leave reaches out"),
         (lambda: InputArc(name="x", place="In", does="inhibit", list_of=2),
-         "list_of=2; an inhibitor arc hands the body nothing. Its count says how many tokens hold its transition "
-         "back: declare count=n"),
+         "list_of=2; an inhibitor arc hands the transition function nothing. Its count says how many tokens hold its "
+         "transition back: declare count=n"),
     ], ids=["count all", "count 0", "count below 0", "a least", "a reach", "a list"])
     def test_what_it_refuses_says_what_to_write_instead(self, make, match):
         with pytest.raises(ValueError) as refused:
@@ -144,33 +145,33 @@ class TestDeclaringAnInhibitorArc:
         assert "inhibitor input arc 'x' on 'In'" in str(refused.value)
         assert re.search(match, str(refused.value)), str(refused.value)
 
-    def test_a_body_with_an_argument_by_its_name_is_refused(self):
-        def body(order: Order, urgent: Order) -> str:
+    def test_a_transition_function_with_an_argument_by_its_name_is_refused(self):
+        def function(order: Order, urgent: Order) -> str:
             return order.dish
 
         with pytest.raises(TypeError, match=(
-            "inhibitor arc 'urgent' from place 'Orders' to transition 'Serve': the body has an argument 'urgent', but an "
-            "inhibitor arc hands the body nothing and its name is no argument. Name the arc otherwise, or take or "
-            "read the place for a token"
+            "inhibitor arc 'urgent' from place 'Orders' to transition 'Serve': the transition function has an argument "
+            "'urgent', but an inhibitor arc hands it nothing and its name is no argument. Name the arc otherwise, or "
+            "take or read the place for a token"
         )):
             NetOperations.build([
                 Place("Orders", Order, keys=("priority",)),
-                Transition("Serve", body, inputs=[
+                Transition("Serve", function, inputs=[
                     Arcs.take("order", "Orders", filter=ROUTINE), Arcs.inhibit("urgent", "Orders", filter=URGENT),
                 ]),
             ])
 
-    def test_a_body_that_takes_any_keyword_is_handed_nothing_by_it(self):
+    def test_a_transition_function_that_takes_any_keyword_is_handed_nothing_by_it(self):
         seen = []
 
-        def body(order: Order, **rest) -> str:
+        def function(order: Order, **rest) -> str:
             seen.append(rest)
             return order.dish
 
         net = NetOperations.build([
             Place("Orders", Order, [order("toast")], keys=("priority",)),
             Place("Served", str),
-            Transition("Serve", body, inputs=[Arcs.take("order", "Orders"), Arcs.inhibit("urgent", "Orders", count=2)],
+            Transition("Serve", function, inputs=[Arcs.take("order", "Orders"), Arcs.inhibit("urgent", "Orders", count=2)],
                        outputs=[Arcs.output("served", "Served")]),
         ])
         assert fire_all(net) == 1 and seen == [{}]
@@ -191,7 +192,7 @@ class TestSharingAPlace:
         def every(call: str, units: list[str]) -> str:
             return call
 
-        for second, body in (
+        for second, function in (
             (Arcs.read("unit", "Units"), look),
             (Arcs.read("unit", "Units", filter=Filters.function(lambda unit: True, name="every")), look),
             (Arcs.read("units", "Units", list_of="all"), every),
@@ -200,24 +201,29 @@ class TestSharingAPlace:
         ):
             net = NetOperations.build([
                 Place("Calls", str, ["c"]), Place("Units", str, ["u"]), Place("Out", str),
-                Transition("T", body, inputs=[Arcs.take("call", "Calls"), second, Arcs.inhibit("crowd", "Units", count=2)],
+                Transition("T", function, inputs=[Arcs.take("call", "Calls"), second, Arcs.inhibit("crowd", "Units", count=2)],
                            outputs=[Arcs.output("out", "Out")]),
             ])
             assert enabled(net, "T"), second
 
-    def test_every_other_rule_about_two_arcs_on_one_place_stays(self):
-        def body(call: str, unit: str, again: str) -> None:
-            return None
+    @pytest.mark.parametrize("count, fires", [(2, False), (3, True)])
+    def test_it_counts_the_tokens_a_read_and_a_take_on_its_place_would_have(self, count, fires):
+        """A read arc and an arc that take share its place, each with a token of
+        its own, and it counts both before the firing."""
+        def function(call: str, unit: str, again: str) -> str:
+            return f"{unit} {again}"
 
-        with pytest.raises(ValueError, match="transition 'T' has read arc 'unit' and input arc 'again' on 'Units'; "
-                                             "only arcs that take a number of tokens share a place"):
-            NetOperations.build([
-                Place("Calls", str), Place("Units", str),
-                Transition("T", body, inputs=[
-                    Arcs.take("call", "Calls"), Arcs.read("unit", "Units"), Arcs.take("again", "Units"),
-                    Arcs.inhibit("crowd", "Units"),
-                ]),
-            ])
+        net = NetOperations.build([
+            Place("Calls", str, ["c"]), Place("Units", str, ["u1", "u2"]), Place("Out", str),
+            Transition("T", function, inputs=[
+                Arcs.take("call", "Calls"), Arcs.read("unit", "Units"), Arcs.take("again", "Units"),
+                Arcs.inhibit("crowd", "Units", count=count),
+            ], outputs=[Arcs.output("out", "Out")]),
+        ])
+        assert enabled(net, "T") is fires
+        if fires:
+            assert fire_all(net) == 1
+            assert net.place_named("Out").tokens == ["u1 u2"] and net.place_named("Units").tokens == ["u1"]
 
     def test_it_shares_a_place_with_either_arc_same_key_pairs(self):
         def pair(order: Order, plate: Order) -> str:
@@ -459,12 +465,12 @@ def cook(eggs: list[str]) -> str:
     return " ".join(eggs)
 
 
-def kitchen_of(*arcs: InputArc, body=cook, eggs=(), recipes=(), exposed=False) -> Net:
+def kitchen_of(*arcs: InputArc, function=cook, eggs=(), recipes=(), exposed=False) -> Net:
     return NetOperations.build([
         Place("Eggs", str, list(eggs), keys={"size": size}),
         Place("Recipes", str, list(recipes)),
         Place("Log", str),
-        Transition("Cook", body, inputs=arcs, outputs=[Arcs.output("dish", "Log")]),
+        Transition("Cook", function, inputs=arcs, outputs=[Arcs.output("dish", "Log")]),
     ], record_events=True, exposed=exposed)
 
 
@@ -498,17 +504,17 @@ class TestWeights:
         def two_then_one(pair: list[str], one: str) -> str:
             return f"{pair} {one}"
 
-        net = kitchen_of(Arcs.take("pair", "Eggs", list_of=2), Arcs.take("one", "Eggs"), body=two_then_one,
+        net = kitchen_of(Arcs.take("pair", "Eggs", list_of=2), Arcs.take("one", "Eggs"), function=two_then_one,
                          eggs=["large 1", "large 2", "large 3", "large 4"])
         assert enabled(net, "Cook")
         assert fire_all(net) == 1 and tokens(net, "Log") == ["['large 1', 'large 2'] large 3"]
         assert not enabled(net, "Cook"), "one egg left, three needed"
 
     def test_a_read_of_two_hands_over_two_and_leaves_them(self):
-        def body(egg: str, recipes: list[str]) -> str:
+        def function(egg: str, recipes: list[str]) -> str:
             return f"{egg} by {' and '.join(recipes)}"
 
-        net = kitchen_of(Arcs.take("egg", "Eggs"), Arcs.read("recipes", "Recipes", list_of=2), body=body,
+        net = kitchen_of(Arcs.take("egg", "Eggs"), Arcs.read("recipes", "Recipes", list_of=2), function=function,
                          eggs=["large 1", "large 2"], recipes=["Basque"], exposed=True)
         assert not enabled(net, "Cook")
         NestedNets.put(net, "Recipes", ["French", "Spanish"])
@@ -531,10 +537,10 @@ class TestWeights:
         ], "each firing lists the two oldest recipes as read, and they keep their ids"
 
     def test_a_read_of_two_holds_its_two_tokens_shared(self):
-        def body(egg: str, recipes: list[str]) -> str:
+        def function(egg: str, recipes: list[str]) -> str:
             return egg
 
-        net = kitchen_of(Arcs.take("egg", "Eggs"), Arcs.read("recipes", "Recipes", list_of=2), body=body,
+        net = kitchen_of(Arcs.take("egg", "Eggs"), Arcs.read("recipes", "Recipes", list_of=2), function=function,
                          eggs=["large 1"], recipes=["Basque", "French", "Spanish"])
         places, incoming, read = NetOperations.maps(net)
         recipes = places["Recipes"].token_ids
@@ -576,7 +582,7 @@ class TestWeights:
         def fail(eggs: list[str]) -> str:
             raise RuntimeError("dropped")
 
-        net = kitchen_of(Arcs.take("eggs", "Eggs", list_of=2), body=fail, eggs=["large 1", "large 2", "large 3"])
+        net = kitchen_of(Arcs.take("eggs", "Eggs", list_of=2), function=fail, eggs=["large 1", "large 2", "large 3"])
         ids = list(net.place_named("Eggs").token_ids)
         with pytest.raises(TransitionFailedError) as failed:
             fire_all(net)
@@ -585,18 +591,19 @@ class TestWeights:
         assert list(net.place_named("Eggs").token_ids) == ids
         assert net.drain_events() == [
             Launched(1, "Cook", ANY, tuple(LaunchedToken("eggs", "Eggs", egg, "take") for egg in ids[:2])),
-            Failed(1, "Cook", "body", "RuntimeError: dropped", tuple(ArcToken("eggs", "Eggs", egg) for egg in ids[:2])),
+            Failed(1, "Cook", "transition_function", "RuntimeError: dropped", tuple(ArcToken("eggs", "Eggs", egg) for egg in ids[:2])),
         ], "the failure names the two it put back, in order"
 
     @pytest.mark.parametrize("does", ["take", "read"])
     def test_the_annotation_is_a_list(self, does):
-        def body(eggs: str) -> str:
+        def function(eggs: str) -> str:
             return eggs
 
         arc = Arcs.take("eggs", "Eggs", list_of=3) if does == "take" else Arcs.read("eggs", "Eggs", list_of=3)
-        with pytest.raises(TypeError, match=r"argument 'eggs' must be annotated list\[str\], since the arc is "
-                                            r"declared to hand the body a list of 3 tokens of the place; it has str"):
-            kitchen_of(arc, body=body)
+        with pytest.raises(TypeError, match=r"argument 'eggs' must be annotated list\[str\], since the arc is declared "
+                                            r"to hand the transition function a list of 3 tokens of the place; it has "
+                                            r"str"):
+            kitchen_of(arc, function=function)
 
     @pytest.mark.parametrize("list_of", [1, 2, "all"])
     @pytest.mark.parametrize("weighted", ["eggs", "recipe"], ids=["the earlier arc", "the later arc"])
@@ -632,12 +639,12 @@ def stack(crates: list[str]) -> str:
     return " ".join(crates) or "none"
 
 
-def yard(*arcs: InputArc, crates=(), body=stack, exposed=False) -> Net:
+def yard(*arcs: InputArc, crates=(), function=stack, exposed=False) -> Net:
     return NetOperations.build([
         Place("Crates", str, list(crates), keys={"size": size}),
         Place("Calls", str, ["call"]),
         Place("Log", str),
-        Transition("Clear", body, inputs=arcs, outputs=[Arcs.output("stack", "Log")]),
+        Transition("Clear", function, inputs=arcs, outputs=[Arcs.output("stack", "Log")]),
     ], exposed=exposed)
 
 
@@ -652,11 +659,11 @@ class TestLeasts:
 
     @pytest.mark.parametrize("least, crates, expected", [(1, 0, False), (1, 1, True), (2, 1, False), (2, 2, True)])
     def test_a_survey_arc_waits_for_its_least(self, least, crates, expected):
-        def body(call: str, crates: list[str]) -> str:
+        def function(call: str, crates: list[str]) -> str:
             return f"{call}: {len(crates)}"
 
         net = yard(Arcs.take("call", "Calls"), Arcs.read("crates", "Crates", list_of="all", at_least=least),
-                   crates=[f"large {n}" for n in range(crates)], body=body)
+                   crates=[f"large {n}" for n in range(crates)], function=function)
         assert enabled(net, "Clear") is expected
         assert fire_all(net) == int(expected) and len(tokens(net, "Crates")) == crates
 
@@ -669,12 +676,12 @@ class TestLeasts:
         assert tokens(net, "Log") == ["small 1 small 4"] and tokens(net, "Crates") == ["large 2", "large 3"]
 
     def test_a_filter_on_a_reset_arc_with_no_least_may_take_nothing(self):
-        def body(call: str, crates: list[str]) -> str:
+        def function(call: str, crates: list[str]) -> str:
             return f"{call}: {stack(crates)}"
 
         net = yard(Arcs.take("call", "Calls"), Arcs.take("crates", "Crates", list_of="all",
                                                          filter=Filters.equal("size", "small")),
-                   crates=["large 1"], body=body)
+                   crates=["large 1"], function=function)
         net.record_events = True
         assert fire_all(net) == 1 and tokens(net, "Log") == ["call: none"] and tokens(net, "Crates") == ["large 1"]
         assert timeless(net.drain_events()) == [
@@ -683,12 +690,12 @@ class TestLeasts:
         ], "the reset arc, given no token, lists nothing"
 
     def test_a_filter_on_a_survey_arc_reads_what_it_accepts_and_holds_only_those(self):
-        def body(call: str, crates: list[str]) -> str:
+        def function(call: str, crates: list[str]) -> str:
             return f"{call}: {stack(crates)}"
 
         net = yard(Arcs.take("call", "Calls"), Arcs.read("crates", "Crates", list_of="all", at_least=1,
                                                          filter=Filters.equal("size", "small")),
-                   crates=["large 1", "small 2", "small 3"], body=body)
+                   crates=["large 1", "small 2", "small 3"], function=function)
         places, incoming, read = NetOperations.maps(net)
         binding = NetOperations.bind_stage_1(net.transitions[0], incoming, places, read, net.params)
         assert binding is not None and tuple(binding.reads[0].indices) == (1, 2), "the two small crates, held"
@@ -706,11 +713,11 @@ class TestLeasts:
 
     def test_a_survey_arc_with_no_filter_holds_the_tokens_it_was_handed_not_its_place(self):
         """A crate that arrives while the survey is in flight is free."""
-        def body(call: str, crates: list[str]) -> str:
+        def function(call: str, crates: list[str]) -> str:
             return call
 
         net = yard(Arcs.take("call", "Calls"), Arcs.read("crates", "Crates", list_of="all"), crates=["large 1"],
-                   body=body)
+                   function=function)
         places, incoming, read = NetOperations.maps(net)
         firing_ids = FiringTokenIds()
         NetOperations._stage_1_extract_argument_tokens_from_places(
@@ -723,16 +730,19 @@ class TestLeasts:
         assert HeldTokens.by_place(net, places) == {id(places["Crates"]): {first}}
         assert later not in HeldTokens.by_place(net, places)[id(places["Crates"])]
 
-    def test_a_filtered_reset_arc_beside_a_take_on_one_place_is_refused(self):
-        """A filter does not let a reset arc share its place: it would take every
-        token it accepts, each a token the take may want."""
-        def body(first: str, small: list[str]) -> str:
+    @pytest.mark.parametrize("reset_first", [False, True])
+    def test_a_filtered_reset_arc_beside_a_take_on_one_place_takes_what_the_take_left(self, reset_first):
+        """Whatever the order declared, the take chooses first."""
+        def function(first: str, small: list[str]) -> str:
             return f"{first} then {stack(small)}"
 
-        with pytest.raises(ValueError, match="transition 'Clear' has input arc 'first' and reset arc 'small' on "
-                                             "'Crates'"):
-            yard(Arcs.take("first", "Crates"), Arcs.take("small", "Crates", list_of="all",
-                                                         filter=Filters.equal("size", "small")), body=body)
+        first = Arcs.take("first", "Crates")
+        small = Arcs.take("small", "Crates", list_of="all", filter=Filters.equal("size", "small"))
+        net = yard(*((small, first) if reset_first else (first, small)), function=function,
+                   crates=["small 1", "large 2", "small 3"])
+        assert fire_all(net, 1) == 1
+        assert net.place_named("Log").tokens == ["small 1 then small 3"]
+        assert net.place_named("Crates").tokens == ["large 2"]
 
     def test_a_reset_arc_with_a_least_moves_tokens_for_sure(self):
         built = yard(Arcs.take("crates", "Crates", list_of="all", at_least=2))
@@ -752,11 +762,11 @@ class TestTheWire:
     def test_an_inhibitor_arc_says_what_it_declares_after_the_other_inputs(self):
         """The other inputs as declared, the read before the take, then the
         inhibitor arcs as declared, wherever they are written."""
-        def body(call: str, units: list[str]) -> None:
+        def function(call: str, units: list[str]) -> None:
             return None
 
         entries = listed(
-            Transition("T", body, inputs=[
+            Transition("T", function, inputs=[
                 Arcs.inhibit("busy", "Units", count=2, filter=Filters.equal("size", "small")),
                 Arcs.read("units", "Units", list_of="all", at_least=2, filter=Filters.equal("size", "small")),
                 Arcs.take("call", "Calls"),
@@ -777,11 +787,11 @@ class TestTheWire:
         ]
 
     def test_a_weight_is_its_list_of(self):
-        def body(eggs: list[str], recipes: list[str]) -> None:
+        def function(eggs: list[str], recipes: list[str]) -> None:
             return None
 
         entries = listed(
-            Transition("T", body,
+            Transition("T", function,
                        inputs=[Arcs.take("eggs", "Eggs", list_of=3), Arcs.read("recipes", "Recipes", list_of=2)]),
             Place("Eggs", str), Place("Recipes", str),
         )
@@ -870,8 +880,8 @@ class TestTheDrawing:
         (Arcs.read, {"style": "dotted", "color": "dimgray", "penwidth": "1", "arrowhead": "normal"}),
     ], ids=["take", "read"])
     def test_a_list_of_one_writes_its_1_and_one_token_nothing(self, make, line):
-        """A number at the tail says the body is handed a list, so ``list_of=1`` is
-        written, and the arc that declares none is not."""
+        """A number at the tail says the transition function is handed a list, so
+        ``list_of=1`` is written, and the arc that declares none is not."""
         from petritype.plotting.rustworkx_to_graphviz import ArcMarks
 
         assert ArcMarks.of(make("one", "A", list_of=1)) == {**line, "taillabel": "1"}

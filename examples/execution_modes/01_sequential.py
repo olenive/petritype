@@ -76,7 +76,7 @@ async def _(
         # Called at every change, each launch and each landing, on the run's own thread.
         _said = f"{type(event).__name__.lower()} {getattr(event, 'transition', '')}"
         mo.output.replace(mo.vstack([mo.md(f"### Sequential — {_said}"), _draw(net)]))
-        time.sleep(0.25)  # slow the animation for watchability; the bodies run on threads of their own
+        time.sleep(0.25)  # slow the animation for watchability
 
     NetOperations.observe(_net, _observe)
     _ctx = RunContext(net=_net, mode=ExecutionMode.SEQUENTIAL)

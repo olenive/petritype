@@ -15,13 +15,15 @@ replaced did, and that outer first steps as the old default did.
 
 import asyncio
 import copy
+import datetime
+import re
 import threading
 from typing import Optional
 
 import pytest
 
-from petritype import Counts, FiringCounts, PassOn, Results
-from petritype.core.events import Failed, InnerFiring, Landed, Launched, Nested, PathStep
+from petritype import Clock, ClockWaiting, Counts, FiringCounts, PassOn, Results, RunSummary, Timings
+from petritype.core.events import Failed, InnerFiring, Landed, Launched, Nested, PathStep, TryFailed, TryLaunched
 from petritype.core.net_components import (
     Arcs,
     Net,
@@ -54,7 +56,7 @@ def spin(n: int) -> int:
 def worker(jobs: int, inline: bool = False) -> Net:
     """A bare inner net with ``jobs`` things to do: ``Todo -Work-> Done``. ``Todo``
     is a port, where the program hands it more when every net around it is
-    declared exposed. ``Work``'s body is on a thread unless ``inline``."""
+    declared exposed. ``Work``'s function is on a thread unless ``inline``."""
     return NetOperations.build([
         Place("Todo", int, list(range(jobs)), port=True),
         Place("Done", int),
@@ -125,8 +127,8 @@ def office(
 ) -> tuple[Net, Net]:
     """An outer net with ``inbox`` jobs of its own (``Inbox -Forward-> Outbox``) and a
     ``Desk`` under ``stepping`` (the default when ``None``) holding one worker with
-    ``jobs``; and the worker. The bodies are on threads unless ``inline``; ``forward``
-    is Forward's body."""
+    ``jobs``; and the worker. The transition functions are on threads unless
+    ``inline``; ``forward`` is Forward's transition function."""
     desk_worker = worker(jobs, inline)
     net = NetOperations.build([
         Place("Desk", Net, [desk_worker], nested=True, stepping=stepping),
@@ -422,15 +424,15 @@ class TestTheCursorIsNeitherSavedNorCopied:
         assert NetJson.restore(saved).place_named("Desk").stepping == "take_turns", "the template's"
 
 
-# --- outer first and a body in flight --------------------------------------------------------
+# --- outer first and a transition function in flight -----------------------------------------
 
 
-class TestABodyInFlight:
+class TestATransitionFunctionInFlight:
 
     @pytest.mark.parametrize("stepping, goes", [
         ("inner_first", True), ("take_turns", True), ("outer_first", False), ("passive", False),
     ])
-    def test_outer_first_waits_for_a_body_in_flight_and_the_other_rules_do_not(self, stepping, goes):
+    def test_outer_first_waits_for_a_transition_function_in_flight_and_the_other_rules_do_not(self, stepping, goes):
         gate = threading.Event()
 
         def held(n: int) -> int:
@@ -438,7 +440,7 @@ class TestABodyInFlight:
             return n
 
         net, _ = office(stepping, 1, 1, forward=held)
-        forward = run(NetOperations.fire(net, "Forward"))  # in flight while its body runs
+        forward = run(NetOperations.fire(net, "Forward"))  # in flight while its transition function runs
         fired = run(NestedNets.take_turn(net, "ahead")) or run(NestedNets.take_turn(net, "behind"))
         assert (fired is not None) == goes, stepping
         gate.set()
@@ -446,9 +448,9 @@ class TestABodyInFlight:
         if stepping == "outer_first":
             assert run(NestedNets.take_turn(net, "behind")) is not None, "once it has landed, the worker's turn"
 
-    def test_the_concurrent_runtime_fires_a_take_turns_net_beside_a_body_and_outer_first_waits(self):
-        """``Slow``'s body waits for a gate that only the ring's worker opens, so the
-        run ends only if that worker fires while ``Slow`` is in flight; it then
+    def test_the_concurrent_runtime_fires_a_take_turns_net_beside_a_transition_function_and_outer_first_waits(self):
+        """``Slow``'s function waits for a gate that only the ring's worker opens, so
+        the run ends only if that worker fires while ``Slow`` is in flight; it then
         stays in flight a moment longer, while nothing else has work but the late
         worker, which, outer first, fires only after ``Slow`` has landed."""
         gate = {}
@@ -488,10 +490,11 @@ class TestABodyInFlight:
         assert FiringCounts.by_transition(opener) == {"Open": Counts(reserved=1, launched=1, landed=1)}
         assert FiringCounts.by_transition(nets_in(net, "Late")[0]) == {"Work": Counts(reserved=1, launched=1, landed=1)}
         log = [transition for _inside, transition in landings(net.drain_events())]
-        # Fast's body and Open's are on threads, and a round does not wait for Fast's.
+        # Fast's transition function and Open's are on threads, and a round does not wait
+        # for Fast's.
         assert sorted(log[:2]) == ["Fast", "Open"] and log[2:] == ["Slow", "Work"]
 
-    def test_a_token_an_outer_body_holds_is_not_stepped_while_the_body_runs(self):
+    def test_a_token_an_outer_transition_function_holds_is_not_stepped_while_the_function_runs(self):
         """``Inspect`` takes the box and waits for a gate the opener opens; the box's
         counter, in the ring before the opener, does not fire until ``Inspect`` has
         landed and passed the box on back to the shelf."""
@@ -532,8 +535,9 @@ class TestABodyInFlight:
         summary = run(go())
         assert summary.quiesced
         log = [transition for _inside, transition in landings(net.drain_events())]
-        # Tick's body and Open's are on threads, and a round does not wait for a body,
-        # so the first three land in an order their timing gives; the counter after.
+        # Tick's transition function and Open's are on threads, and a round does not wait
+        # for a transition function, so the first three land in an order their timing gives;
+        # the counter after.
         assert sorted(log[:3]) == ["Inspect", "Open", "Tick"] and log[3:] == ["Work", "Work"]
         [shelved] = net.place_named("Shelf").tokens
         assert shelved is box and todo(box) == 0, "passed on back to the shelf, and worked there"
@@ -569,10 +573,10 @@ class TestTheRuntime:
     @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on threads"])
     def test_the_concurrent_runtime_follows_each_rule(self, stepping, expected, left, inline):
         """Inline, each round lands what it launched, so the story is fixed. On
-        threads a round does not wait for its bodies: under
+        threads a round does not wait for its transition functions: under
         ``take_turns``, after the outer net's turn and then the ring's, whose turn is
-        next depends on whether ``Forward``'s body has returned; the other rules fix
-        the story whatever the bodies' timing."""
+        next depends on whether ``Forward``'s function has returned; the other rules
+        fix the story whatever the transition functions' timing."""
         net, desk_worker = office(stepping, 3, 2, inline=inline)
         launched, landed, summary = concurrent_story(net)
         if inline or stepping != "take_turns":
@@ -597,15 +601,86 @@ class TestTheRuntime:
         assert FiringCounts.of_net(desk_worker) == Counts(reserved=inner, launched=inner, landed=inner)
 
     @pytest.mark.parametrize("stepping, blamed", [
-        ("inner_first", "an inner net"), ("take_turns", "an inner net"),
-        ("outer_first", "Forward"), ("passive", "Forward"),
+        ("inner_first", "'Work' (in the net of token 1 of place 'Desk')"),
+        ("take_turns", "'Work' (in the net of token 1 of place 'Desk')"),
+        ("outer_first", "'Forward'"), ("passive", "'Forward'"),
     ])
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
     def test_the_fuse_blames_what_the_rule_would_try_next(self, stepping, blamed, mode):
         net, _ = office(stepping, 3, 3)
         ctx = RunContext(net=net, mode=mode, error_after_n_firings=1)
-        with pytest.raises(TooManyFiringsError, match=f"'{blamed}' attempted to fire"):
+        with pytest.raises(TooManyFiringsError, match=re.escape(f"transition {blamed} was about to launch")):
             run(Runner.run(ctx))
+
+
+# --- how long a firing a run launched inside holds the net around back ------------------------
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+class TestAFiringTheRunLaunchedInside:
+    """The net around an inner-first place fires once each firing the run launched there has
+    ended its first try (rules/nets-inside-nets.md 23): by landing or, where another try
+    follows, by failing. A later try holds it back no more."""
+
+    @staticmethod
+    def office(declines: int, wait: int = 0) -> tuple[Net, list[tuple[str, str]]]:
+        """``Work``, in the box, ends a try only some turns after its launch, the first
+        ``declines`` of its tries failing, the next ``wait`` seconds after; a later one ends
+        once ``Release``, in the net around, has fired. And what the net tells, in order."""
+        tried, released, told = [], asyncio.Event(), []
+
+        async def work(job: int) -> None:
+            tried.append(job)
+            for _turn in range(5):
+                await asyncio.sleep(0)
+            if len(tried) <= declines:
+                raise ValueError("declined")
+            if len(tried) > 1:
+                await released.wait()
+
+        box = NetOperations.build([
+            Place("Jobs", int, [1]),
+            Transition("Work", work, inputs=[Arcs.take("job", "Jobs")], tries=declines + 1,
+                       **({"wait_between_tries": Timings.after(datetime.timedelta(seconds=wait))} if declines else {})),
+        ], exposed=True)
+        net = NetOperations.build([
+            Place("Boxes", Net, [box], nested=True, stepping="inner_first"), Place("Asks", int, [1]),
+            Transition("Release", lambda x: released.set(), inputs=[Arcs.take("x", "Asks")], inline=True),
+        ], exposed=True, clock=Clock.simulated(datetime.datetime(2026, 12, 23, 9, tzinfo=datetime.timezone.utc)))
+
+        def hears(event, _path, _net) -> None:
+            inner = event.event if isinstance(event, Nested) else event
+            if isinstance(inner, (Launched, TryFailed, TryLaunched, Landed)):
+                told.append((type(inner).__name__, inner.transition))
+
+        NetOperations.observe(net, hears)
+        return net, told
+
+    @staticmethod
+    def ran(net: Net, mode: ExecutionMode) -> RunSummary:
+        """A run that held ``Release`` back until ``Work`` landed would never end."""
+        return run(asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5))
+
+    def test_one_with_no_other_try_holds_it_back_until_it_lands(self, mode):
+        net, told = self.office(declines=0)
+        assert self.ran(net, mode).quiesced
+        assert told == [("Launched", "Work"), ("Landed", "Work"), ("Launched", "Release"), ("Landed", "Release")]
+
+    def test_one_whose_next_try_is_due_at_once_holds_it_back_for_its_first(self, mode):
+        net, told = self.office(declines=1)
+        assert self.ran(net, mode).quiesced
+        assert told == [
+            ("Launched", "Work"), ("TryFailed", "Work"), ("TryLaunched", "Work"),
+            ("Launched", "Release"), ("Landed", "Release"), ("Landed", "Work"),
+        ]
+
+    def test_one_that_waits_for_its_next_try_holds_it_back_no_more(self, mode):
+        net, told = self.office(declines=1, wait=5)
+        summary = self.ran(net, mode)
+        assert not summary.quiesced and isinstance(summary.waiting, ClockWaiting) and summary.waiting.what == "try"
+        assert told == [
+            ("Launched", "Work"), ("TryFailed", "Work"), ("Launched", "Release"), ("Landed", "Release"),
+        ]
 
 
 # --- the build error -------------------------------------------------------------------------

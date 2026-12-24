@@ -7,15 +7,15 @@ so it counts tokens, filters, the guard, tokens in use, each place's minimum and
 the room at each output place. A batch transition whose ``times`` would be below
 its least is not enabled, and a refusal to fire it names the place and the limit
 that stopped the count. ``times`` is reckoned at the firing's first moment and
-fixed from then. The firing is one firing: one call of its body, handed a list
-of ``times`` times each taking arc's weight in the order of the times, and what
-one firing reads; its output arcs' numbers are for one time. Its enabling degree
-counts batch firings.
+fixed from then. The firing is one firing: one call of its transition function,
+handed a list of ``times`` times each taking arc's weight in the order of the
+times, and what one firing reads; its output arcs' numbers are for one time. Its
+enabling degree counts batch firings.
 
 The net is ``Chemistry``: ``React`` takes ``h`` 2 from ``H2`` (a list of 2) and
 ``o`` 1 from ``O2`` (a list of 1) and puts ``w`` 2 into ``Water``, of capacity
-10. Clocks stand still or are moved by hand, and bodies wait on events, so no
-test sleeps."""
+10. Clocks stand still or are moved by hand, and transition functions wait on
+events, so no test sleeps."""
 
 import asyncio
 import datetime
@@ -26,8 +26,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, Enabling, Filters, FiringInfo, Firable, Guards, Net, NetOperations, NotEnabledError,
-    PassOn, Place, PlaceLimits, Results, Timings, TokensBeingReadError, Transition,
+    Arcs, Clock, Enabling, Filters, FiringInfo, Guards, Net, NetOperations, NotEnabledError,
+    PassOn, Place, PlaceLimits, Results, Timings, TokensBeingReadError, Transition, TransitionStatuses,
 )
 from petritype.core.events import Launched, Reserved
 from petritype.core.net_components import NestedNets
@@ -43,7 +43,7 @@ def react(h: list[str], o: list[str]) -> list[str]:
 
 
 def chemistry(
-    body: Callable[..., Any] = react, *, h2: int = 100, o2: Any = 3, water: int = 6, minimum: int = 0,
+    function: Callable[..., Any] = react, *, h2: int = 100, o2: Any = 3, water: int = 6, minimum: int = 0,
     capacity: Optional[int] = 10, enzyme: int = 2, oxygen_filter: Any = None, inputs: tuple = (),
     outputs: tuple = (), extra: tuple = (), **declared: Any,
 ) -> Net:
@@ -59,7 +59,7 @@ def chemistry(
         Place("Water", str, ["w"] * water, capacity=capacity),
         Place("Enzyme", str, [f"e{n}" for n in range(1, enzyme + 1)]),
         Transition(
-            "React", body,
+            "React", function,
             inputs=[Arcs.take("h", "H2", list_of=2), Arcs.take("o", "O2", list_of=1, filter=oxygen_filter), *inputs],
             outputs=[Arcs.output("w", "Water", count=2), *outputs],
             **{"batch": True, **declared},
@@ -84,7 +84,7 @@ def fire(net: Net, transition: str = "React") -> Any:
 
 
 def enabling(net: Net, transition: str = "React") -> Enabling:
-    return EnablingDegrees.of(net, net.transition_named(transition))
+    return TransitionStatuses.of(net, transition).enabling
 
 
 # --- examples 1 to 5: how many times ---------------------------------------------------------------
@@ -107,7 +107,7 @@ def test_one_firing_takes_and_puts_what_its_times_would_and_calls_its_function_o
 def test_where_no_time_fits_it_is_not_enabled_and_the_refusal_names_the_place_and_its_limit():
     net = chemistry(water=9)
     assert enabling(net) == Enabling()
-    held_back = PlaceLimits.held_back(net, "React")
+    held_back = TransitionStatuses.of(net, "React").held_back
     assert held_back is not None and (held_back.limit, held_back.place) == ("room", "Water")
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
@@ -133,7 +133,7 @@ def test_a_most_of_1_does_it_once_and_leaves_the_transition_enabled_to_fire_agai
 def test_below_its_least_it_is_not_enabled_and_where_the_least_fits_it_does_its_least():
     net = chemistry(batch_at_least=3)
     assert enabling(net) == Enabling()
-    held_back = PlaceLimits.held_back(net, "React")
+    held_back = TransitionStatuses.of(net, "React").held_back
     assert held_back is not None and (held_back.limit, held_back.arc, held_back.place) == ("room", "w", "Water")
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
@@ -154,7 +154,7 @@ def test_below_its_least_it_is_not_enabled_and_where_the_least_fits_it_does_its_
 
 def test_below_its_least_for_want_of_tokens_it_is_refused_as_with_no_binding():
     net = chemistry(o2=2, water=0, batch_at_least=3)
-    assert enabling(net) == Enabling() and PlaceLimits.held_back(net, "React") is None
+    assert enabling(net) == Enabling() and TransitionStatuses.of(net, "React").held_back is None
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
     assert refused.value.why == "no binding"
@@ -168,12 +168,12 @@ def test_its_delay_starts_when_its_least_first_fits():
     drain = Transition("Drain", pour_away, inputs=[Arcs.take("w", "Water", list_of="all")], inline=True)
     net = chemistry(batch_at_least=3, timing=Timings.after(5 * SECOND), extra=(drain,))
     NetOperations.advance(net, by=10 * SECOND)
-    standing = Firable.of_net(net)["React"]
-    assert not standing.enabling.enabled and standing.enabled_since is None
+    status = TransitionStatuses.of_net(net)["React"]
+    assert not status.enabling.enabled and status.enabled_since is None
     fire(net, "Drain")
-    standing = Firable.of_net(net)["React"]
-    assert standing.enabling.enabled and standing.enabled_since == NINE + 10 * SECOND
-    assert standing.due == NINE + 15 * SECOND and not standing.firable
+    status = TransitionStatuses.of_net(net)["React"]
+    assert status.enabling.enabled and status.enabled_since == NINE + 10 * SECOND
+    assert status.due == NINE + 15 * SECOND and not status.firable
 
 
 # --- examples 7 to 11: guards, filters, read arcs and inhibitor arcs ------------------------------
@@ -184,7 +184,7 @@ class Parcel(BaseModel):
     number: int
 
 
-def shipping(body: Callable[..., Any], parcels: list[str], others: list[str], *, read: bool) -> Net:
+def shipping(function: Callable[..., Any], parcels: list[str], others: list[str], *, read: bool) -> Net:
     """``Parcels`` and ``Labels`` (or ``Vans``, read), each token keyed by its zone;
     ``Ship`` pairs a parcel with a label taken, or a van read, of its zone."""
     other = "van" if read else "label"
@@ -195,7 +195,7 @@ def shipping(body: Callable[..., Any], parcels: list[str], others: list[str], *,
               keys=("zone",)),
         Place("Shipped", Parcel),
         Transition(
-            "Ship", body, inputs=[Arcs.take("parcel", "Parcels", list_of=1), arc],
+            "Ship", function, inputs=[Arcs.take("parcel", "Parcels", list_of=1), arc],
             outputs=[Arcs.output("shipped", "Shipped", passes_on="parcel")],
             guard=Guards.same_key(("parcel", "zone"), (other, "zone")), batch=True,
         ),
@@ -511,10 +511,10 @@ def test_into_a_place_of_lists_an_arc_reads_a_list_as_a_list_of_tokens_each_a_li
     def pack(item: list[int]) -> list[list[int]]:
         return [[each] for each in item]
 
-    def packing(body: Callable[..., Any]) -> Net:
+    def packing(function: Callable[..., Any]) -> Net:
         return NetOperations.build([
             Place("Items", int, [1, 2, 3]), Place("Boxes", list[int]),
-            Transition("Pack", body, inputs=[Arcs.take("item", "Items", list_of=1)],
+            Transition("Pack", function, inputs=[Arcs.take("item", "Items", list_of=1)],
                        outputs=[Arcs.output("box", "Boxes")], batch=True),
         ])
 
@@ -556,7 +556,9 @@ def test_where_its_least_fits_only_counting_tokens_in_use_it_waits_for_a_free_to
 def test_where_its_tokens_alone_give_fewer_times_than_its_least_no_limit_is_told_as_holding_it_back():
     net = chemistry(o2=1, water=9, batch_at_least=2)
     assert enabling(net) == Enabling()
-    assert PlaceLimits.held_back(net, "React") is None, "one time's tokens, below the least, whatever the room"
+    assert TransitionStatuses.of(net, "React").held_back is None, (
+        "one time's tokens, below the least, whatever the room"
+    )
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
     assert refused.value.why == "no binding"

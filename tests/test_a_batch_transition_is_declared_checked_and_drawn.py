@@ -22,11 +22,11 @@ def react(h: list[str], o: list[str]) -> list[str]:
     return ["w"] * (2 * len(o))
 
 
-def transition(body: Any = react, inputs: Optional[list] = None, **declared: Any) -> Transition:
+def transition(function: Any = react, inputs: Optional[list] = None, **declared: Any) -> Transition:
     """``React``: ``h`` 2 from ``H2`` and ``o`` 1 from ``O2``, each a list, ``w`` 2
     into ``Water``, declaring ``declared``."""
     return Transition(
-        "React", body,
+        "React", function,
         inputs=inputs if inputs is not None else [Arcs.take("h", "H2", list_of=2), Arcs.take("o", "O2", list_of=1)],
         outputs=[Arcs.output("w", "Water", count=2)], **declared,
     )
@@ -144,13 +144,13 @@ class TestLimitsJudgedAtItsLeast:
         chemistry(transition(batch_at_least=5), h2_capacity=10)
 
     def test_arcs_that_take_from_one_place_whose_numbers_at_the_least_no_place_could_hold_are_refused(self):
-        def body(h: list[str], g: list[str]) -> list[str]:
+        def function(h: list[str], g: list[str]) -> list[str]:
             return []
 
         def built(least: int):
             return NetOperations.build([
                 Place("H2", str, capacity=10), Place("Water", str),
-                Transition("React", body, inputs=[Arcs.take("h", "H2", list_of=2), Arcs.take("g", "H2", list_of=1)],
+                Transition("React", function, inputs=[Arcs.take("h", "H2", list_of=2), Arcs.take("g", "H2", list_of=1)],
                            outputs=[Arcs.output("w", "Water")], batch_at_least=least),
             ])
 
@@ -163,10 +163,10 @@ class TestLimitsJudgedAtItsLeast:
     def test_a_read_arc_reads_once_so_its_number_is_not_multiplied(self):
         reads = [Arcs.take("h", "H2", list_of=2), Arcs.take("o", "O2", list_of=1), Arcs.read("e", "Enzyme")]
 
-        def body(h: list[str], o: list[str], e: str) -> list[str]:
+        def function(h: list[str], o: list[str], e: str) -> list[str]:
             return react(h, o)
 
-        chemistry(transition(body, inputs=reads, batch_at_least=3), enzyme_capacity=1)
+        chemistry(transition(function, inputs=reads, batch_at_least=3), enzyme_capacity=1)
 
 
 class Parcel(BaseModel):
@@ -175,10 +175,10 @@ class Parcel(BaseModel):
 
 class TestTheReturnAnnotation:
 
-    def build(self, body: Any, **output: Any):
+    def build(self, function: Any, **output: Any):
         return NetOperations.build([
             Place("In", Parcel), Place("Out", Parcel),
-            Transition("Move", body, inputs=[Arcs.take("parcel", "In", list_of=1)],
+            Transition("Move", function, inputs=[Arcs.take("parcel", "In", list_of=1)],
                        outputs=[Arcs.output("out", "Out", **output)], batch=True),
         ])
 
@@ -234,11 +234,11 @@ def two_read(parcel: Parcel, van: Parcel, tag: list[str]) -> list[Parcel]:
 
 class TestSameKeyOnABatchTransition:
 
-    def build(self, body: Any, first: Any, second: Any):
+    def build(self, function: Any, first: Any, second: Any):
         return NetOperations.build([
             Place("Parcels", Parcel, keys=("zone",)), Place("Vans", Parcel, keys=("zone",)), Place("Tags", str),
             Place("Out", Parcel),
-            Transition("Ship", body, inputs=[first, second, Arcs.take("tag", "Tags", list_of=1)],
+            Transition("Ship", function, inputs=[first, second, Arcs.take("tag", "Tags", list_of=1)],
                        outputs=[Arcs.output("out", "Out")],
                        guard=Guards.same_key(("parcel", "zone"), ("van", "zone")), batch=True),
         ])

@@ -1,6 +1,6 @@
 """A marking is not loaded under a firing reserved or in flight (rules/from-outside.md,
 rule 13). Loading a marking or a saved form (``import_marking``, ``NetJson.load_into``)
-is refused with ``HeldByBodyError``, its ``holder`` ``"in_flight"``, while a firing is
+is refused with ``HeldByFiringError``, its ``holder`` ``"in_flight"``, while a firing is
 reserved or in flight in the net or in any net inside it, at any depth: a subnet, which
 a load fills, or a net a token carries, which a load replaces, so that the firing would
 land in a net in no tree. The refusal says which: "is in flight" or "is reserved". While
@@ -20,7 +20,7 @@ from petritype.core.net_components import (
     Net,
     NetOperations,
     Transition,
-    HeldByBodyError,
+    HeldByFiringError,
     Place,
     ReadOnlyError,
     SubnetHeldError,
@@ -32,12 +32,13 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, RunContext, Runner
 from firing_helpers import fire_and_land
+from saved_form_helpers import saved_form, with_subnets
 
 construct = NetOperations.build
 
 
 class Gate:
-    """An async body that holds its firing in flight until ``release``."""
+    """An async transition function that holds its firing in flight until ``release``."""
 
     def __init__(self) -> None:
         self.release = asyncio.Event()
@@ -56,7 +57,7 @@ def worker(gate: Gate, template: str = "Test Worker", **settings) -> Net:
 
 LOADS = {
     "import_marking": lambda net, marking: net.import_marking(marking),
-    "load_into": lambda net, marking: NetJson.load_into(net, {"marking": marking}),
+    "load_into": lambda net, marking: NetJson.load_into(net, saved_form(net, with_subnets(net, marking))),
 }
 
 
@@ -73,7 +74,7 @@ def test_a_load_is_refused_while_a_firing_of_the_net_is_in_flight_and_lands_afte
         net = worker(gate)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
         await in_flight(net)
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             LOADS[load](net, {"In": [5], "Out": []})
         assert refused.value.holder == "in_flight" and refused.value.whole_state
         assert "a firing of its transition 'Work' is in flight until it lands" in str(refused.value)
@@ -86,13 +87,14 @@ def test_a_load_is_refused_while_a_firing_of_the_net_is_in_flight_and_lands_afte
     asyncio.run(go())
 
 
-def test_a_body_is_refused_a_load_of_its_own_net():
-    """A body changes no net of its own tree: that refusal comes before the one of a
-    load under a firing in flight, and fails the firing though the body caught it."""
+def test_a_transition_function_is_refused_a_load_of_its_own_net():
+    """A transition function changes no net of its own tree: that refusal comes
+    before the one of a load under a firing in flight, and fails the firing though
+    the transition function caught it."""
     net: list[Net] = []
 
     def reload(a: int) -> int:
-        with pytest.raises(ReadOnlyError, match="the body of transition 'Reload' asked for it"):
+        with pytest.raises(ReadOnlyError, match="the transition function of transition 'Reload' asked for it"):
             net[0].import_marking({"In": [], "Out": [99]})
         return a
 
@@ -115,8 +117,8 @@ def test_a_load_of_the_net_around_a_subnet_is_refused_while_a_firing_of_the_subn
             shop = world.subnet("Shop")
             run = asyncio.ensure_future(fire_and_land(shop))
             await in_flight(shop)
-            saved = {"template": "Test Worker", "marking": {"In": [5], "Out": []}}
-            with pytest.raises(HeldByBodyError, match="'Work' inside subnet place 'Shop' is in flight"):
+            saved = saved_form(shop, {"In": [5], "Out": []})
+            with pytest.raises(HeldByFiringError, match="'Work' inside subnet place 'Shop' is in flight"):
                 world.import_marking({"Shop": [saved]})
             gate.release.set()
             await run
@@ -142,8 +144,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_firing_of_the_net_around_on_its_p
         run = asyncio.ensure_future(fire_and_land(world))
         await in_flight(world)
         with pytest.raises(SubnetHeldError, match=(
-            "is refused: the subnet of 'Shop' is held still while 'Work', which has an arc on one of its ports, is in "
-            "flight"
+            "is refused: the subnet of 'Shop' is held still while firing 1 of transition 'Work', which has an arc on "
+            "one of its ports, is in flight"
         )):
             shop.import_marking({"In": [], "Out": [7]})
         gate.release.set()
@@ -155,7 +157,7 @@ def test_a_load_of_a_subnet_is_refused_while_a_firing_of_the_net_around_on_its_p
 GATES: list[Gate] = []
 
 
-@petri_net(name="gated-worker", description="A worker whose body waits for a gate")
+@petri_net(name="gated-worker", description="A worker whose transition function waits for a gate")
 def gated_worker() -> Net:
     GATES.append(Gate())
     return worker(GATES[-1], exposed=True)
@@ -203,7 +205,7 @@ def test_a_load_is_refused_while_a_reservation_of_the_net_stands_and_once_cancel
     async def go():
         net = desk()
         await NetOperations.fire(net, "Work")
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             LOADS[load](net, {"In": [5], "Out": []})
         assert refused.value.holder == "in_flight" and refused.value.whole_state
         said = str(refused.value)
@@ -225,9 +227,9 @@ def test_a_load_of_the_net_around_a_subnet_is_refused_while_a_reservation_of_the
         try:
             world = construct([SubnetPlace("Shop", Templates.build("Test Desk"))], exposed=True)
             await NetOperations.fire(world.subnet("Shop"), "Work")
-            saved = {"template": "Test Desk", "marking": {"In": [5], "Out": []}}
+            saved = saved_form(world.subnet("Shop"), {"In": [5], "Out": []})
             with pytest.raises(
-                HeldByBodyError, match="'Work' inside subnet place 'Shop' is reserved, and loading .* Cancel the firing",
+                HeldByFiringError, match="'Work' inside subnet place 'Shop' is reserved, and loading .* Cancel the firing",
             ):
                 world.import_marking({"Shop": [saved]})
         finally:
@@ -246,8 +248,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_reservation_of_the_net_around_on_
         ], exposed=True)
         await NetOperations.fire(world, "Work")
         with pytest.raises(SubnetHeldError, match=(
-            "is refused: the subnet of 'Shop' is held still while 'Work', which has an arc on one of its ports, has a "
-            "firing reserved"
+            "is refused: the subnet of 'Shop' is held still while firing 1 of transition 'Work', which has an arc on "
+            "one of its ports, is reserved"
         )):
             shop.import_marking({"In": [], "Out": [7]})
         assert shop.place("Out").tokens == []
@@ -258,8 +260,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_reservation_of_the_net_around_on_
 
 
 def waiting_worker(gate: Gate) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its body held until
-    ``gate`` opens."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its transition
+    function held until ``gate`` opens."""
     return construct([
         Place("In", int, [1], port=True), Place("Out", int, port=True),
         Transition("Work", gate.work, inputs=[Arcs.take("a", "In")], outputs=[Arcs.output("out", "Out")],
@@ -326,7 +328,7 @@ def test_a_load_is_refused_while_a_firing_of_a_net_inside_is_reserved_or_in_flig
         reservation = await NetOperations.fire(work, "Work")
         handle = await NetOperations.launch(work, "Work") if state == "in flight" else reservation
         before = standing(net, work, place)
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             LOADS[load](net, {})
         assert refused.value.holder == "in_flight" and refused.value.whole_state
         within = "" if carried is None else f", a net inside net {carried.template!r}"
@@ -369,7 +371,7 @@ def test_a_load_of_the_net_around_a_subnet_names_the_subnet_place_as_before(stat
         await NetOperations.fire(work, "Work")
         if state == "in flight":
             await NetOperations.launch(work, "Work")
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             world.import_marking({})
         said = "is reserved, and loading" if state == "reserved" else "is in flight until it lands, and loading"
         assert f"is refused: a firing of transition 'Work' inside subnet place 'Bench' {said}" in str(refused.value)

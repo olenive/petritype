@@ -1,13 +1,13 @@
 """A run goes by rounds. A round takes the input that has arrived,
-launches step after step, and lands every firing whose body has returned, in the order
-the firings were launched. Nothing lands while it launches:
-an inline body runs as it launches and lands with the others, so a net that can always
-fire makes one move a round. A round that changed anything is followed by the next at
-once; otherwise the run waits, blocked, until a body returns, input arrives, a
-real-time limit passes or it is stopped, with no sleep of a fixed length and no
-polling. ``pace`` is the least time from the start of one round to the start of the
-next: it slows the rounds and never changes their order. In sequential mode a round is
-one firing, launched and landed.
+launches step after step, and lands every firing whose transition function has
+returned, in the order the firings were launched. Nothing lands while it launches:
+an inline transition function runs as it launches and lands with the others, so a net
+that can always fire makes one move a round. A round that changed anything is followed
+by the next at once; otherwise the run waits, blocked, until a transition function
+returns, input arrives, a real-time limit passes or it is stopped, with no sleep of a
+fixed length and no polling. ``pace`` is the least time from the start of one round to
+the start of the next: it slows the rounds and never changes their order. In
+sequential mode a round is one firing, launched and landed.
 
 The observers of a net are called at every change, not once a round, so where a test
 needs to see the rounds it gives the run an inbox that marks each round's look in it
@@ -144,7 +144,7 @@ def tokens(net: Net, *places: str) -> list[list]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
-async def test_an_always_firable_net_of_inline_bodies_makes_one_move_a_round(mode):
+async def test_an_always_firable_net_of_inline_transition_functions_makes_one_move_a_round(mode):
     """Each round launches ``Tick`` and lands it, its number seen once, at its landing.
     Rewritten from the observers' call once a round, which saw each number once."""
     net = counter()
@@ -168,7 +168,7 @@ async def test_an_always_firable_net_of_inline_bodies_makes_one_move_a_round(mod
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
-async def test_what_an_inline_body_puts_out_is_seen_by_the_next_round_not_its_own(mode):
+async def test_what_an_inline_transition_function_puts_out_is_seen_by_the_next_round_not_its_own(mode):
     """``B`` takes what ``A`` puts out, in the round after ``A``'s, and a run that ends
     makes one more round, which finds nothing to do. Rewritten from the observers' call
     once a round."""
@@ -198,6 +198,42 @@ async def test_a_run_that_ends_makes_one_move_a_round_until_none_is_left(mode):
         "round", ("Launched", []), ("Landed", [3]),
         "round",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_round_that_changed_the_net_only_before_its_choice_and_launched_nothing_is_the_last(mode):
+    """The run's round takes an ``Extend`` into ``Out``, from which nothing takes, and
+    launches nothing: nothing has changed since its choice, so the run ends with that
+    round, the net at rest, where it went round once more to find the same."""
+    net = idle_net()
+    rounds: list[int] = []
+    inbox = RoundMarks(lambda: rounds.append(1))
+    inbox.put_nowait(Extend("Out", [5]))
+    summary = await Runner.run(RunContext(net=net, mode=mode, inbox=inbox))
+    assert len(rounds) == 1 and (summary.quiesced, summary.waiting) == (True, None)
+    assert tokens(net, "In", "Out") == [[], [5]]
+
+
+async def echo(x: int) -> int:
+    return x
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_round_that_lands_the_last_firing_before_its_choice_is_the_last(mode):
+    """``Work`` is async. A concurrent round launches it, and the next lands it before
+    its choice, which finds nothing more to launch: that round is the run's last, where
+    it went round once more. One firing at a time, the round that launches it lands it,
+    and the round after finds nothing."""
+    net = NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Work", echo, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ])
+    rounds: list[int] = []
+    summary = await Runner.run(RunContext(net=net, mode=mode, inbox=RoundMarks(lambda: rounds.append(1))))
+    assert len(rounds) == 2 and (summary.quiesced, summary.waiting) == (True, None)
+    assert tokens(net, "In", "Out") == [[], [1]]
 
 
 @pytest.mark.asyncio
@@ -303,9 +339,26 @@ async def test_a_run_cancelled_as_input_arrives_leaves_the_command_in_the_inbox(
 
 
 @pytest.mark.asyncio
-async def test_input_wakes_a_run_that_ends_while_a_body_is_in_flight():
-    """A run that ends waits for its bodies, and input wakes it too: the input is taken,
-    and what it enables fires, while the body is still in flight."""
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_run_stopped_as_input_arrives_leaves_the_command_in_the_inbox(mode):
+    """The wait takes the command as the stop wakes it too; the run ends before a round
+    applies it, so it goes back to the inbox."""
+    net = idle_net()
+    ctx = RunContext(net=net, mode=mode, inbox=asyncio.Queue(), stop=asyncio.Event())
+    run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
+    await turns()
+    assert ctx.inbox is not None and ctx.stop is not None
+    ctx.inbox.put_nowait(Extend("In", [1]))
+    ctx.stop.set()
+    await asyncio.wait_for(run, 5)
+    assert ctx.inbox.qsize() == 1 and net.place("In").tokens == []
+
+
+@pytest.mark.asyncio
+async def test_input_wakes_a_run_that_ends_while_a_transition_function_is_in_flight():
+    """A run that ends waits for its transition functions, and input wakes it too: the
+    input is taken, and what it enables fires, while the transition function is still in
+    flight."""
     gate = asyncio.Event()
 
     async def held(x: int) -> int:
@@ -331,7 +384,7 @@ async def test_input_wakes_a_run_that_ends_while_a_body_is_in_flight():
 
 
 @pytest.mark.asyncio
-async def test_a_body_that_returns_wakes_a_run_that_waits():
+async def test_a_transition_function_that_returns_wakes_a_run_that_waits():
     gate = asyncio.Event()
 
     async def held(x: int) -> int:
@@ -370,9 +423,10 @@ async def test_a_stop_wakes_a_run_that_waits(mode):
 
 @pytest.mark.asyncio
 async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
-    """A body on a thread that will not return: the run waits, looking nowhere, until
-    the firing's limit passes, and the round that wakes it fails the firing (real
-    time: a limit of 0.5 s; the bound on the whole run is 10 s)."""
+    """A transition function on a thread that will not return: the run waits, looking
+    nowhere, until the firing's limit passes, and the round that wakes it fails the
+    firing first, before it looks at its input (real time: a limit of 0.5 s; the bound
+    on the whole run is 10 s)."""
     release = threading.Event()
 
     def stuck(x: int) -> int:
@@ -394,7 +448,7 @@ async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
         release.set()
     assert time.monotonic() - started >= 0.5
     assert isinstance(failed.value.__cause__, TimedOutError)
-    assert inbox.looks == 3, "the round that launched, the one that found nothing, and the one the limit woke"
+    assert inbox.looks == 2, "the round that launched and the one that found nothing; the one the limit woke ends first"
     assert net.place("In").tokens == [1] and net.place("Out").tokens == []
 
 
@@ -402,8 +456,8 @@ async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
 
 
 def ring() -> Net:
-    """Three places in a ring and two tokens going round it, every body inline, so the
-    net never rests and every round moves both."""
+    """Three places in a ring and two tokens going round it, every transition function
+    inline, so the net never rests and every round moves both."""
     return NetOperations.build([
         Place("P0", int, [1, 2]), Place("P1", int), Place("P2", int),
         Transition("T0", more, inline=True, inputs=[Arcs.take("n", "P0")], outputs=[Arcs.output("m", "P1")]),
@@ -500,21 +554,22 @@ async def test_a_whole_number_of_seconds_is_a_pace():
 
 @pytest.mark.asyncio
 async def test_the_land_phase_lands_in_the_order_launched():
-    """``A``, ``B`` and ``C`` launch in one step; once all three wait, their bodies are
-    woken in the order ``C``, ``B``, ``A``, in one turn of the loop, and return in that
-    order; the land phase that follows lands them ``A``, ``B``, ``C``. Rewritten from an
-    observer awaited once a round, which held the run while it released them."""
+    """``A``, ``B`` and ``C`` launch in one step; once all three wait, their transition
+    functions are woken in the order ``C``, ``B``, ``A``, in one turn of the loop, and
+    return in that order; the land phase that follows lands them ``A``, ``B``, ``C``.
+    Rewritten from an observer awaited once a round, which held the run while it
+    released them."""
     gates = {name: asyncio.Event() for name in "ABC"}
     waiting: list = []
     returned: list = []
 
     def gated(name: str):
-        async def body(x: int) -> int:
+        async def function(x: int) -> int:
             waiting.append(name)
             await gates[name].wait()
             returned.append(name)
             return x
-        return body
+        return function
 
     async def release() -> None:
         while len(waiting) < 3:
@@ -541,8 +596,8 @@ async def test_the_land_phase_lands_in_the_order_launched():
 @pytest.mark.asyncio
 async def test_an_inner_firing_lands_in_the_land_phase_after_the_firings_launched_before_it():
     """The outer ``Slow`` is in flight when the net inside, which takes turns with the
-    outer net, takes its turn: its body lets ``Slow``'s return, and the land phase lands
-    ``Slow``, launched first, before the inner firing."""
+    outer net, takes its turn: its transition function lets ``Slow``'s return, and the
+    land phase lands ``Slow``, launched first, before the inner firing."""
     gate = asyncio.Event()
     slow_returned: list = []
 
@@ -551,16 +606,16 @@ async def test_an_inner_firing_lands_in_the_land_phase_after_the_firings_launche
         slow_returned.append(x)
         return x
 
-    async def inner_body(x: int) -> int:
+    async def inner_function(x: int) -> int:
         gate.set()
         while not slow_returned:
             await asyncio.sleep(0)
-        await turns()  # Slow's firing ends after its body
+        await turns()  # Slow's firing ends after its transition function
         return x
 
     inner = NetOperations.build([
         Place("In", int, [5]), Place("Out", int),
-        Transition("Inner", inner_body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Inner", inner_function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], exposed=True)
     outer = NetOperations.build([
         Place("Jobs", int, [1]), Place("Done", int),

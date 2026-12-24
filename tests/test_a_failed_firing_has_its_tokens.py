@@ -1,15 +1,16 @@
 """A failed firing always has its tokens: whether it fails as it
-launches, in its body or as it lands, every token it took is back in its place
-with its id, where it was among the others by order of arrival, not at the front.
-Landing is all or nothing: every output is checked, its type, its nets and its
-keys, a key function that raises included, before any token lands."""
+launches, in its transition function or as it lands, every token it took is back
+in its place with its id, where it was among the others by order of arrival, not
+at the front. Landing is all or nothing: every output is checked, its type, its
+nets and its keys, a key function that raises included, before any token
+lands."""
 
 from unittest.mock import ANY
 import asyncio
 
 import pytest
 
-from petritype import Results, petri_net
+from petritype import KeyFailedError, Results, petri_net
 from petritype.core.events import ArcToken, Failed, Landed, Launched, LaunchedToken, Nested
 from petritype.core.filters import Filters
 from petritype.core.keys import Key
@@ -52,7 +53,7 @@ def refuse(n: int) -> int:
 
 def landed(event: object, transition: str, told: asyncio.Event) -> None:
     """An observer's part: set ``told`` once a firing of ``transition`` has landed,
-    which the program sees and a body of the net does not read."""
+    which the program sees and a transition function of the net does not read."""
     if isinstance(event, Landed) and event.transition == transition:
         told.set()
 
@@ -82,7 +83,7 @@ class TestWhereATokenGoesBack:
         two = before[1][1]
         assert net.drain_events() == [
             Launched(1, "Refuse", ANY, (LaunchedToken("n", "P", two, "take"),)),
-            Failed(1, "Refuse", "body", "RuntimeError: 2 refused", (ArcToken("n", "P", two),)),
+            Failed(1, "Refuse", "transition_function", "RuntimeError: 2 refused", (ArcToken("n", "P", two),)),
         ]
 
     def test_two_firings_that_fail_out_of_order_put_back_their_tokens_in_order_before_one_that_came_meanwhile(self):
@@ -186,28 +187,31 @@ def landing(failure: str) -> Net:
     def no_such_arc(n: int) -> Results:
         return Results(a=n, c=5)
 
+    def as_a_dict(result: list[int]) -> dict:
+        return {"A": result}
+
     a = Place("A", int)
-    body, b, distribution = pair, Place("B", int), None
+    function, b, placement = pair, Place("B", int), None
     if failure == "a wrong type":
-        body = split
+        function = split
     elif failure == "a key function that raises":
         b = Place("B", int, keys={"k": Key(broken_key, kind=int)})
     elif failure == "a key of another kind":
         b = Place("B", int, keys={"k": Key(another_kind, kind=int)})
     elif failure == "a token that carries no net":
-        body, b = carrier, Place("B", object, nested=True)
+        function, b = carrier, Place("B", object, nested=True)
     elif failure == "one value that fits two places":
-        body, a, b = one, Place("A", list), Place("B", list)
+        function, a, b = one, Place("A", list), Place("B", list)
     elif failure == "a name that is no arc":
-        body = no_such_arc
-    else:  # a distribution function that answers with a dict
-        body, distribution = one, lambda result: {"A": result}  # noqa: E731
+        function = no_such_arc
+    else:  # a placement function that answers with a dict
+        function, placement = one, as_a_dict
     return NetOperations.build([
         Place("P", int, [1, 2, 3]),
         a, b,
         Transition(
-            "Make", body, inputs=[Arcs.take("n", "P", filter=Filters.function(is_two))],
-            outputs=[Arcs.output("a", "A"), Arcs.output("b", "B")], output_distribution_function=distribution,
+            "Make", function, inputs=[Arcs.take("n", "P", filter=Filters.function(is_two))],
+            outputs=[Arcs.output("a", "A"), Arcs.output("b", "B")], placement_function=placement,
         ),
     ], record_events=True)
 
@@ -215,16 +219,19 @@ def landing(failure: str) -> Net:
 # Each way to fail as it lands: the error met, which becomes the cause, and what it says.
 LANDING = {
     "a wrong type": (TypeError, "Expected token to be of type"),
-    "a key function that raises": (ValueError, "key 'k' of a token in 'B' cannot be read: its function raised "
-                                               "ZeroDivisionError: no key for 5"),
-    "a key of another kind": (TypeError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
+    "a key function that raises": (KeyFailedError, "key 'k' of a token in 'B' cannot be read: its function raised "
+                                                   "ZeroDivisionError: no key for 5"),
+    "a key of another kind": (KeyFailedError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
     "a token that carries no net": (TypeError, "is nested but its token cannot hold nets"),
-    "one value that fits two places": (ValueError, "fits more than one of its output places, place 'A', place 'B'; "
-                                                   "a result given by type goes to exactly one. Name the arcs"),
+    "one value that fits two places": (ValueError, "fits more than one of its output arcs, output arc 'a' to place "
+                                                   "'A', output arc 'b' to place 'B'; a result given by type goes "
+                                                   "along exactly one. Name the arcs"),
     "a name that is no arc": (ValueError, "the result names 'c', which is not an output arc of its transition; its "
                                           "output arcs are 'a', 'b'"),
-    "a dict from a distribution function": (TypeError, "answered with dict; it answers by output arc name: return "
-                                                       "Results(arc=value, ...)"),
+    "a dict from a placement function": (TypeError, "the placement function of transition 'Make', 'as_a_dict', "
+                                                     "answered with dict; it answers a Placement, an ordered list of "
+                                                     "output arc names and tokens: return Placement([(\"arc\", "
+                                                     "token), ...])"),
 }
 
 
@@ -239,6 +246,14 @@ def failed_as_it_landed(raised: pytest.ExceptionInfo, failure: str) -> None:
     assert f"failed as it landed ({error.__name__}: " in str(failure_)
     if failure == "a key function that raises":
         assert isinstance(failure_.__cause__.__cause__, ZeroDivisionError)
+    if failure == "a key of another kind":
+        check = failure_.__cause__.__cause__
+        assert type(check) is TypeError and str(check) == (
+            "key 'k' of a token in 'B' is str; the key is declared a whole number (int)"
+        )
+    if failure in ("a key function that raises", "a key of another kind"):
+        key = failure_.__cause__
+        assert isinstance(key, KeyFailedError) and (key.key, key.place, key.token_id) == ("k", "B", None)
 
 
 @petri_net(name="landing", description="A firing that fails as it lands, in the way the load parameter names")
@@ -321,12 +336,12 @@ class TestAFailureAtLanding:
                         "Make": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
                                  "waiting_for_thread": False},
                     }
-                    assert lines[1]["params"]["capacity"] == {"threads": 4, "in_use": [[1, 1]]}
+                    assert lines[1]["params"]["threads"] == {"limit": 4, "in_use": [[1, 1]]}
                     assert lines[3]["params"]["transitions"] == {
                         "Make": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                                  "waiting_for_thread": False},
                     }
-                    assert lines[3]["params"]["capacity"] == {"threads": 4, "in_use": []}
+                    assert lines[3]["params"]["threads"] == {"limit": 4, "in_use": []}
                     failed = lines[2]["params"]
                     assert failed["firing"] == lines[0]["params"]["firing"] == 1 and failed["kind"] == "result"
                     assert failed["put_back"] == [{"arc": "n", "place": "P", "id": "2"}]
@@ -334,7 +349,7 @@ class TestAFailureAtLanding:
                     assert lines[-1] == {"id": "2", "result": {"firings": [{
                         "firing": 1, "transition": "Make", "status": "failed", "kind": "result",
                         "error": failed["error"],
-                    }], "marking_version": 2, "running": False}}
+                    }], "marking_stamp": 2, "running": False, "running_stamp": 0}}
                     state = (await owner.handle({"id": "2b", "method": "get_state", "params": {}})).lines[-1]
                     places = state["result"]["marking"]["places"]
                     assert [token["label"] for token in places["P"]["tokens"]] == ["1", "2", "3"]

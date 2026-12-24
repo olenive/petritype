@@ -182,7 +182,7 @@ async def test_a_transitions_consuming_arcs_name_their_tokens_in_the_order_the_t
     assert [(token["arc"], names[(token["place"], token["id"])], token["does"]) for token in launched["tokens"]] \
         == listed, launched
     if ending == "failed":
-        assert ended["kind"] == "body"
+        assert ended["kind"] == "transition_function"
         assert [(token["arc"], names[(token["place"], token["id"])], "take") for token in ended["put_back"]] == [
             token for token in listed if token[2] == "take"
         ], ended
@@ -372,7 +372,7 @@ async def test_the_concurrent_driver_names_a_firings_tokens_in_the_order_of_its_
             LaunchedToken("lady", "Floor", by_name["Eve"], "take"),
             LaunchedToken("gentleman", "Floor", by_name["Fred"], "take"),
         )),
-        Failed(1, "Dance", "body", "RuntimeError: Fred treads on Eve's toes", (
+        Failed(1, "Dance", "transition_function", "RuntimeError: Fred treads on Eve's toes", (
             ArcToken("lady", "Floor", by_name["Eve"]), ArcToken("gentleman", "Floor", by_name["Fred"]),
         )),
     ]

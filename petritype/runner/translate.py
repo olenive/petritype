@@ -12,19 +12,20 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 import re
 import types
 import typing
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Mapping, Optional, Union
+from datetime import datetime, timedelta
+from typing import Any, Callable, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel
 
 from petritype.core import serialisation as _serialisation
-from petritype.core.clock import EPOCH
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
+from petritype.core.async_functions import AsyncFunctions
+from petritype.core.binding_functions import BindingFunction, BindingFunctions
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
     Transition, _Refusals,
@@ -70,11 +71,6 @@ KINDS_WITH_INITIAL = frozenset({"toggle", "slider", "select"})
 KEY_KIND_WORDS: dict[type, wire.KeyKindWord] = {str: "string", int: "whole", bool: "boolean", float: "real"}
 
 
-# An instant as the wire writes it (§2), which a request may give back: in UTC, with or
-# without three digits of milliseconds.
-_INSTANT = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z")
-
-
 class WireTimes:
     """Instants and lengths as the wire writes and reads them (§2): an instant is ISO
     8601 in UTC with three digits of milliseconds and ``Z``; a length is a number of
@@ -85,54 +81,32 @@ class WireTimes:
     @staticmethod
     def iso(moment: datetime) -> str:
         """ISO 8601 in UTC with milliseconds and ``Z``; a naive time is taken as UTC."""
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return _serialisation.WrittenTimes.iso(moment)
 
     @staticmethod
     def instant(value: Any, key: str) -> datetime:
         """An instant a request gives, ISO 8601 in UTC with ``Z``, with or without three
         digits of milliseconds, no earlier than 1970-01-01T00:00:00Z, and nothing else;
         anything else is ``invalid_params``, naming ``key``."""
-        found = _INSTANT.fullmatch(value) if isinstance(value, str) else None
-        if found is None:
-            raise ProtocolError(
-                ErrorCode.INVALID_PARAMS,
-                f"{key} must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {value!r}",
-            )
-        year, month, day, hour, minute, second, millisecond = found.groups()
         try:
-            instant = datetime(
-                int(year), int(month), int(day), int(hour), int(minute), int(second),
-                int(millisecond or 0) * 1000, tzinfo=timezone.utc,
-            )
+            return _serialisation.WrittenTimes.instant(value)
         except ValueError as error:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no instant: {error}") from error
-        if instant < EPOCH:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no earlier than 1970-01-01T00:00:00Z, not {value!r}")
-        return instant
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} {error}") from error
 
     @staticmethod
     def length(value: Any, key: str) -> timedelta:
         """A length a request gives: a number of seconds, finite, 0 or more; anything
         else, a boolean and a text among them, is ``invalid_params``, naming ``key``."""
-        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-        if not fits:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is a length, a number of seconds, 0 or more, not {value!r}")
         try:
-            return timedelta(seconds=value)
-        except OverflowError as error:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is too long: {value!r} seconds") from error
+            return _serialisation.WrittenTimes.length(value)
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} {error}") from error
 
     @staticmethod
     def to_wire(value: Any) -> Any:
         """``value`` as the wire writes it: a length as its seconds, an instant as its
         text, anything else as it is."""
-        if isinstance(value, timedelta):
-            return value.total_seconds()
-        if isinstance(value, datetime):
-            return WireTimes.iso(value)
-        return value
+        return _serialisation.WrittenTimes.written(value)
 
     @staticmethod
     def decoder(annotation: Any) -> Optional[Callable[[Any, str], Any]]:
@@ -169,12 +143,18 @@ class Labels:
         """The uncut rendering: the pydantic JSON dump if it works, else ``repr``.
         A model that holds a NaN or an infinity gets ``repr`` too:
         the dump writes each as ``null``, which reads as a value
-        that is missing, and ``repr`` writes ``nan`` and ``inf``."""
+        that is missing, and ``repr`` writes ``nan`` and ``inf``. So does one with half a
+        character in the key of a dict, for which the dump writes others."""
         if isinstance(token, BaseModel):
             try:
                 text = token.model_dump_json()
-                # The dump can only have misstated a float where it wrote a null.
-                if "null" not in text or _serialisation._unwritable_float(token.model_dump(mode="json")) is None:
+                # The dump can only have misstated a float where it wrote a null, and half a
+                # character in the key of a dict where it wrote what it puts there.
+                if (
+                    "null" not in text or _serialisation._unwritable_float(token.model_dump(mode="json")) is None
+                ) and (
+                    _serialisation.REPLACED not in text or Characters.half_at(token, JsonForm.members) is None
+                ):
                     return text
             except Exception:
                 pass
@@ -281,10 +261,13 @@ class Tokens:
             return {}
 
     @staticmethod
-    def nets(token: Any, prefix: tuple[wire.PathStep, ...], place: str, token_id: int) -> list[wire.NestedNet]:
+    def nets(
+        token: Any, prefix: tuple[wire.PathStep, ...], place: str, token_id: int, stamp_of: Callable[[int], int],
+    ) -> list[wire.NestedNet]:
         """The ``nets`` of a nested token: one entry per inner net, its path the
         path of the net the token is in (``prefix``, empty for the loaded net)
-        and one step more. ``count`` is the tokens in the net's own places, its
+        and one step more. ``stamp_of`` gives the ``marking_stamp`` of the net with an
+        id, which the owner keeps. ``count`` is the tokens in the net's own places, its
         ports included; a subnet place holds none of its own."""
         entries = []
         for name, inner in NestedNets.of(token).items():
@@ -293,6 +276,7 @@ class Tokens:
                 nested_id=str(inner.net_id),
                 path=[*prefix, Paths.step(place, token_id, name)],
                 template=inner.template,
+                marking_stamp=stamp_of(inner.net_id),
                 count=NestedNets.token_count(inner),
             ))
         return entries
@@ -310,7 +294,7 @@ class Tokens:
     @staticmethod
     def json_value(token: Any) -> Any:
         """The token as plain JSON (for a serializable place). Raises if it has none."""
-        return JsonForm.encode(token)
+        return JsonForm.whole(token)
 
 
 class Paths:
@@ -382,6 +366,11 @@ class Paths:
         return [step.wire() for step in steps]
 
 
+# A net as the library's words name one that no template built (``EncapsulatedNets.label``), its quote
+# marks as they are or as a ``repr`` escapes them: ``net '#7'``, or ``'#7'`` where it is named again.
+_LIBRARY_ID = re.compile(r"(?P<net>\b(?:the )?net )?(?P<quote>\\*')#(?P<id>[0-9]+)(?P=quote)")
+
+
 class NetNames:
     """How the runner's text names a net (PROTOCOL.md §3), as a request addresses
     it and never by the library's ``#`` and net id. Each gives the net as first named
@@ -410,7 +399,7 @@ class NetNames:
         if net.template is not None:
             named = f"net {net.template!r} (not loaded)"
             return named, named
-        return "a net that is not loaded", "that net" if around else "the net"
+        return NetNames.unknown(net.net_id)[0], "that net" if around else "the net"
 
     @staticmethod
     def said(error: BaseException, name: Callable[[Net, bool], tuple[str, str]],
@@ -420,6 +409,36 @@ class NetNames:
         it is."""
         said = _Refusals.words(error, name, act)
         return str(error) if said is None else said
+
+    @staticmethod
+    def reason(error: Exception, name: Callable[[Net, bool], tuple[str, str]]) -> str:
+        """Why ``error``, one reason a write is refused for beside another, refuses, with
+        each net named by ``name`` (``_Refusals.reason``)."""
+        return _Refusals.reason(error, name)
+
+    @staticmethod
+    def unknown(_net_id: int) -> tuple[str, str]:
+        """A net known by its id alone, which is not loaded and which no template built."""
+        return "a net that is not loaded", "the net"
+
+    @staticmethod
+    def read_out(text: str, name: Callable[[int], tuple[str, str]]) -> str:
+        """``text``, words of the program's that may quote the library's with nothing that
+        links the two, with each net they name by the library's ``#`` and net id named by
+        ``name``, handed the id: ``net '#7'`` and ``the net '#7'``, and ``'#7'`` alone
+        where ``text`` names that net so too, as the library's words name it again. The
+        name's quote marks are spelt as those it stands for, a ``repr``'s escaped ones
+        too. Any other word is the program's own and stays, a ``'#7'`` nothing calls a net
+        and a net by its template, which does not say which net it is, among them."""
+        nets = {found["id"] for found in _LIBRARY_ID.finditer(text) if found["net"]}
+
+        def named(found: re.Match[str]) -> str:
+            if found["id"] not in nets:
+                return found[0]
+            first, again = name(int(found["id"]))
+            return (first if found["net"] else again).replace("'", found["quote"])
+
+        return _LIBRARY_ID.sub(named, text) if nets else text
 
 
 class StrictJson:
@@ -596,7 +615,7 @@ class Controls:
         """The control-map as ``topology.controls``, in declaration order: ``node``,
         ``action`` and ``config`` left out when absent or empty, and ``config.value``
         when the kind has no initial value (``KINDS_WITH_INITIAL``). ``ValueError`` for a
-        control named by the empty string, a ``node`` that is no place
+        control whose name is unfit (``Characters.unfit_name``), a ``node`` that is no place
         or transition of the net, a ``launch`` or ``cancel`` control whose ``node`` is no
         transition that waits for its launch, or a ``config`` that is not plain JSON, and pydantic's (a ``ValueError`` too) for a kind or an action outside
         the vocabulary."""
@@ -604,8 +623,9 @@ class Controls:
         waiting = {transition.name for transition in net.transitions if transition.waits_for_launch}
         controls_on_the_wire = []
         for name, spec in controls.items():
-            if name == "":
-                raise ValueError("a control is named by the empty string; a name holds at least one character")
+            why = Characters.unfit_name(name, "a control")
+            if why is not None:
+                raise ValueError(why)
             config = dict(spec.config or {})
             if spec.kind not in KINDS_WITH_INITIAL:
                 config.pop("value", None)
@@ -645,11 +665,11 @@ class Controls:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a {kind} control needs a value")
         if kind == "toggle":
             if not isinstance(value, bool):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a toggle's value is true or false, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a toggle's value is true or false, not {JsonWords.of(value)}")
             return value
         if kind == "slider":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a slider's value is a number, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a slider's value is a number, not {JsonWords.of(value)}")
             start, stop = config.get("start"), config.get("stop")
             if (start is not None and value < start) or (stop is not None and value > stop):
                 raise ProtocolError(
@@ -659,11 +679,14 @@ class Controls:
         if kind == "select":
             options = list(config.get("options") or ())
             if not isinstance(value, str) or value not in options:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{value!r} is not one of the options {options}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{JsonWords.of(value)} is not one of the options {JsonWords.of(options)}")
             return value
         if kind == "text":
             if not isinstance(value, str):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {JsonWords.of(value)}")
+            half = Characters.unfit_text(value, "a text's value")
+            if half is not None:
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, half)
             return value
         raise ProtocolError(ErrorCode.INTERNAL, f"the control has an unknown kind {kind!r}")
 
@@ -686,6 +709,15 @@ class Topologies:
                     raise ValueError(f"a place style names {name!r}, a subnet place, which holds no tokens to fill it")
                 places[name].style = wire.PlaceStyle(fill=getattr(style, "fill", None))
         topology.controls = controls or None
+
+    @staticmethod
+    def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
+        """How ``transition``'s transition function runs, as the topology says: ``"inline"``
+        on the engine's own thread, ``"async"`` as a task of the event loop
+        (``AsyncFunctions``), and ``"thread"`` on a thread of its own."""
+        if transition.inline:
+            return "inline"
+        return "async" if AsyncFunctions.is_async(transition.function) else "thread"
 
     @staticmethod
     def place(place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
@@ -742,6 +774,28 @@ class Topologies:
             if argument is None:
                 continue
             found[member] = {"parameter": argument.name} if isinstance(argument, Parameter) else WireTimes.to_wire(argument)
+        return found
+
+    @staticmethod
+    def binding_function(binding_function: Optional[BindingFunction]) -> Optional[dict[str, Any]]:
+        """A transition's ``binding_function`` as the topology carries it (§5.1), in a
+        filter's shape: ``function``, then a standard one's members as declared,
+        ``arcs`` for ``declaration_order`` and ``even_shares``, ``[]`` where it names
+        none, and ``arc`` and, where given, ``least`` and ``most`` for
+        ``as_much_as_fits``, a parameter as ``{"parameter": name}``; a designer's by
+        its name alone. ``None`` for none."""
+        if binding_function is None:
+            return None
+        found: dict[str, Any] = {"function": binding_function.function}
+        if binding_function.call is not None:
+            return found
+        if binding_function.arc is None:
+            found["arcs"] = list(binding_function.arcs)
+            return found
+        found["arc"] = binding_function.arc
+        for member, bound in (("least", binding_function.least), ("most", binding_function.most)):
+            if bound is not None:
+                found[member] = {"parameter": bound.name} if isinstance(bound, Parameter) else bound
         return found
 
     @staticmethod
@@ -813,13 +867,17 @@ class Topologies:
         it has one, and the places it reaches in the nets its place's tokens carry as
         ``reaches``, each with what it declares there (``numbers``), in the order
         declared, left out when it names none; an arc that takes carries
-        ``cancels_reserved``, ``true``, where it declares it, and nothing otherwise.
+        ``cancels_reserved``, ``true``, where it declares it, and ``chosen_by``,
+        ``"binding_function"``, where its transition's binding function decides it
+        (``BindingFunctions.arcs_of``), and nothing otherwise.
         The place of those tokens declares no ports: each token's net shows its own. An output arc carries how many tokens it
         carries and what it passes on (``numbers``). The net's
         own groups are ``groups``, in declared order, and each place, subnet place
         and transition in one carries its ``group``; a port in ``ports`` carries
-        none, its group being its subnet's (§5.1). A transition with a guard carries
-        it as ``guard`` (``GuardJson.write``), a designer's by its name alone, and every
+        none, its group being its subnet's (§5.1). A transition with a binding function
+        carries it as ``binding_function`` (``binding_function``), and one with a guard
+        carries it as ``guard`` (``GuardJson.write``), each a designer's by its name alone; one with a
+        placement function its name as ``placement_function``, ``{"function": name}``, and every
         transition its ``per_thread`` and its ``priority``, a number or its function's
         name; a timed transition its ``timing`` and one with a net-time deadline its
         ``net_time_deadline`` (``timing``); every transition its resolved ``tries`` and
@@ -841,6 +899,7 @@ class Topologies:
 
         # The order of PROTOCOL.md §5.1, transition by transition (``Arcs.in_order``).
         for transition in net.transitions:
+            decided = BindingFunctions.arcs_of(transition)
             for arc in Arcs.in_order(transition):
                 if isinstance(arc, OutputArc):
                     arcs.append(arc_on(arc, transition.name, "out", **Topologies.numbers(arc)))
@@ -850,6 +909,7 @@ class Topologies:
                     at_least=arc.at_least if arc.list_of == "all" else None,
                     filter=WireFilters.to_wire(arc.filter) if arc.filter is not None else None,
                     cancels_reserved=True if arc.cancels_reserved else None,
+                    chosen_by="binding_function" if arc.name in decided else None,
                 ))
         return wire.Topology(
             places=[
@@ -868,8 +928,11 @@ class Topologies:
             transitions=[
                 wire.TopologyTransition(
                     name=transition.name, detail=Details.of(transition.function), group=transition.group,
+                    binding_function=Topologies.binding_function(transition.binding_function),
                     guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
-                    inline=transition.inline, waits_for_launch=transition.waits_for_launch,
+                    placement_function={"function": transition.placement_function.function}
+                    if transition.placement_function is not None else None,
+                    runs=Topologies.runs(transition), waits_for_launch=transition.waits_for_launch,
                     real_time_limit=RealTimeLimits.of(net, transition),
                     auto_concurrency=transition.auto_concurrency, per_thread=transition.per_thread,
                     priority=transition.priority.function if isinstance(transition.priority, Priority)

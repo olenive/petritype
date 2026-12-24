@@ -17,8 +17,8 @@ have, so this code narrows the place before it reads its tokens.
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
-from typing import Literal, Optional, Any, Union, assert_type
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Literal, Optional, Union, assert_type
 
 from pydantic import BaseModel
 
@@ -28,10 +28,16 @@ from petritype import (
     AbandonedFunctions,
     ArcToken,
     Arcs,
-    BodyThreads,
+    BeingReadError,
+    BelowMinimumError,
+    BeyondReachError,
+    BindingFunction,
+    BindingFunctions,
+    Candidates,
     CarrierBusyError,
     Clock,
     ClockNotSimulatedError,
+    CommandRefused,
     Counts,
     DueFirstError,
     Enabling,
@@ -44,61 +50,99 @@ from petritype import (
     FiringInFlight,
     FiringOutcome,
     FiringReserved,
+    FunctionStillRunningError,
+    FreeTokenWaiting,
     Guard,
     Guards,
+    HeldByFiringError,
     Holder,
     InFlightSummary,
     InputArc,
     Key,
+    InFlightError,
     KeptAnswerError,
+    KeyFailedError,
+    LaterFailure,
+    LaunchWaiting,
+    Level,
     ManualTime,
     LaunchedToken,
     LongestFiring,
+    IncompleteSaveError,
+    MalformedSaveError,
     Mutated,
     OutputArc,
     Net,
     NetCheck,
+    NetInTwoPlacesError,
     NetHeldError,
+    NetJson,
     NetOperations,
+    NoSuchTokenError,
     NotDueError,
     NotEnabledError,
     NotReservedError,
     Observation,
     Observer,
     ExecutionMode,
-    Firable,
     OutrankedError,
     Outranker,
     PassOn,
+    Placement,
+    PlacementFunction,
+    Placements,
     Priorities,
     Selectors,
-    Standing,
+    ThreadLimits,
     Timing,
     Timings,
     Transition,
     Place,
+    PlaceFullError,
+    PlaceStyle,
+    ParamNotSerializableError,
+    ParamTypeMismatchError,
     PetritypeError,
     RealTime,
     Reach,
     ReadOnlyConstants,
     ReadOnlyParams,
     ReadOnlyTokens,
+    ReachWithoutMostError,
+    ReadOnlyError,
+    RemovalBeyondReachError,
+    RemovedAlreadyError,
     Results,
     RunContext,
     RunSummary,
     Runner,
     Shared,
+    SubnetHeldError,
+    SubnetNotSavedError,
     SubnetPlace,
-    ThreadCapacity,
+    SwitchWaiting,
+    Templates,
+    ThreadLimit,
+    ThreadUnavailableError,
+    ThreadWaiting,
     TokensBeingReadError,
+    TooFewTokensError,
     TooManyFiringsError,
     TransitionFailedError,
+    TransitionStatus,
+    TransitionStatuses,
+    TypeMismatchError,
     UndeclaredReachError,
     UnknownTransitionError,
     WaitingForThreadError,
+    ClockWaiting,
+    HeldWaiting,
+    Waiting,
+    WaitingHolder,
+    WaitingToken,
     petri_net,
 )
-from petritype.core.events import Event, Landed, Launched, PathStep, Reserved
+from petritype.core.events import Added, Event, Landed, Launched, PathStep, Reserved
 from petritype.core.filters import Filter, Filters, Parameter
 from petritype.core.keys import Match, Query
 from petritype.core.nested import NestedNets, Port
@@ -153,6 +197,7 @@ async def fire_until_rest(net: Net) -> int:
 
 async def run_the_quickstart() -> None:
     NetCheck.assert_acyclic(quickstart())
+    NetCheck.assert_no_source_transitions(quickstart())
     net = quickstart()
     fired = await fire_until_rest(net)
     assert fired == 3
@@ -169,7 +214,7 @@ async def run_the_quickstart() -> None:
     net = quickstart()
     firing: Optional[Firing] = await NetOperations.fire(net, "Double", threads=2)
     assert firing is not None
-    await NetOperations.until_returned(net)  # woken by the body's return, landing nothing
+    await NetOperations.until_returned(net)  # woken by the transition function's return, landing nothing
     step: list[Firing] = await NetOperations.step(net, threads=2)
     outcomes: list[Optional[FiringOutcome]] = await NetOperations.wait(net, [firing, *step])
     outcome = outcomes[0]
@@ -185,8 +230,9 @@ async def run_the_quickstart() -> None:
         print(flying.firing, flying.transition, flying.launched_at.isoformat(), [(t.arc, t.id, t.does) for t in tokens], values)
     holders: tuple[Holder, ...] = NetOperations.token_held_by(net, "Input", 1)
     held: tuple[Holder, ...] = NetOperations.net_held_by(net)
-    outranker: Optional[Outranker] = NetOperations.outranked_by(net, "Double")
-    failing: bool = NetOperations.priority_failed(net, "Double")
+    double: TransitionStatus = TransitionStatuses.of(net, "Double")
+    outranker: Optional[Outranker] = double.outranked_by
+    failing: bool = double.priority_failed or double.enabling_failed
     print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing)
     if outranker is not None:
         print(outranker.transition, outranker.priority, outranker.firing)
@@ -208,6 +254,15 @@ async def run_the_quickstart() -> None:
     )
     try:
         await NetOperations.fire(net, "Double")
+    except WaitingForThreadError as waiting:
+        in_flight: dict[int, int] = waiting.in_flight
+        print("waits for a thread:", waiting.limit, waiting.in_use, in_flight, waiting.refused)
+    except FunctionStillRunningError as still:
+        paths: tuple[Optional[tuple[PathStep, ...]], ...] = still.paths
+        print("still running:", still.firings, paths)
+    except ThreadUnavailableError as unavailable:
+        path: Optional[tuple[PathStep, ...]] = unavailable.path
+        print("no thread:", unavailable.transition, path)
     except refusals as refused:
         print("refused:", refused)
 
@@ -445,6 +500,61 @@ def every_guard() -> list[Guard]:
     ]
 
 
+def sweep(waste: list[str]) -> str:
+    return f"{len(waste)} swept"
+
+
+def fill_from_waste(waste: Candidates[str], receipts: Level, most_parcels: int) -> Optional[dict[str, list[str]]]:
+    """A binding function: it decides the arc of all it asks for as ``Candidates``,
+    handed the free tokens there, oldest first, with their place's level, and reads
+    the level of an output arc's place and a parameter. Every argument carries its
+    type hint."""
+    room = receipts.room if receipts.room is not None else most_parcels
+    chosen = list(waste)[:min(room, waste.level.available)]
+    return {"waste": chosen} if chosen else None
+
+
+def every_binding_function() -> list[object]:
+    """A binding function, named by its own name or by the name given, declared by
+    keyword on a transition; and what it is handed."""
+    made: BindingFunction = BindingFunctions.function(fill_from_waste)
+    level = Level(amount=1, out=0, coming=0, minimum=0, capacity=None, available=1, room=None)
+    handed: Candidates[str] = Candidates(["Box"], level)
+    assert_type(handed[0], str)
+    assert_type(handed.level, Level)
+    assert_type(made.asks, tuple[str, ...])
+    standard: list[BindingFunction] = [
+        BindingFunctions.as_much_as_fits("waste"),
+        BindingFunctions.as_much_as_fits("waste", least=1, most=Parameter("most_parcels")),
+        BindingFunctions.declaration_order(),
+        BindingFunctions.declaration_order("waste", "spill"),
+        BindingFunctions.even_shares("waste"),
+    ]
+    assert_type(standard[0].call, Optional[Callable[..., Any]])
+    # A standard one's members, as the wire lists them, and the arcs it decides.
+    assert_type(standard[1].arc, Optional[str])
+    assert_type(standard[1].least, Optional[Union[int, Parameter]])
+    assert_type(standard[1].most, Optional[Union[int, Parameter]])
+    assert_type(standard[3].arcs, tuple[str, ...])
+    sweeping = Transition(
+        "Sweep", sweep, binding_function=made,
+        inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+    )
+    assert_type(BindingFunctions.arcs_of(sweeping), tuple[str, ...])
+    return [
+        BindingFunctions.function(fill_from_waste, name="fill"),
+        handed,
+        sweeping,
+        *[
+            Transition(
+                "Sweep", sweep, binding_function=each,
+                inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+            )
+            for each in standard
+        ],
+    ]
+
+
 def keys_that_may_be_absent() -> list[Place]:
     return [
         Place("Orders", Order, keys={"letter": lettered, "courier": Key(courier_of, kind=str, optional=True)}),
@@ -461,6 +571,56 @@ async def query_the_depot() -> None:
     print(Query.matches(net, prefix="On"), len(Query.matches(net, Filters.present("name"), places=["Couriers"])))
     print(Query.distinct(net, "name"))
     print(tokens_of(net, "Reports"), net.drain_events()[:1], FiringCounts.by_transition(net))
+
+
+def every_reason_of_a_refused_write(net: Net) -> list[Exception]:
+    """Each reason a write is refused for, by its type, the first by its own ``except``."""
+    try:
+        NestedNets.replace(net, "Truck", 9, "bag")
+    except NoSuchTokenError as none:
+        missing: int = none.token
+        print(none.place, missing)
+        return [none, *none.also]
+    except (TypeMismatchError, ParamTypeMismatchError) as other:
+        found: type = other.found
+        print(other.expected, found)
+        return [other, *other.also]
+    except ParamNotSerializableError as unsaved:
+        whose: tuple[str, str, Optional[str]] = (unsaved.net, unsaved.parameter, unsaved.act)
+        print(whose, unsaved.why)
+    except BeingReadError as read:
+        reader: tuple[Optional[int], Optional[int], Optional[str]] = (read.token, read.firing, read.transition)
+        print(read.place, reader)
+    except InFlightError as busy:
+        waits: tuple[bool, bool] = (busy.reserved, busy.between_tries)
+        print(busy.place, busy.token, waits)
+    except TooFewTokensError as few:
+        lacking: int = few.count - few.holds
+        print(lacking)
+    except NetInTwoPlacesError as twice:
+        elsewhere: Optional[str] = twice.other_place
+        print(twice.net, elsewhere, twice.firing)
+    except ReachWithoutMostError as reach:
+        print(reach.transition, reach.arc, reach.reached, reach.capacity)
+    except BeyondReachError as over:
+        would_put: int = over.put + over.adding - over.most
+        print(over.net, over.place, over.transition, over.arc, would_put)
+    except RemovalBeyondReachError as over:
+        would_remove: int = over.removed + over.removing - over.most
+        print(over.net, over.place, over.transition, over.arc, would_remove)
+    except RemovedAlreadyError as again:
+        twice_removed: tuple[int, str] = (again.token, again.act)
+        print(again.place, twice_removed)
+    except PetritypeError as refused:
+        others: tuple[Exception, ...] = refused.also
+        return [refused, *others]
+    return []
+
+
+def a_key_that_failed(error: KeyFailedError) -> str:
+    """A key that cannot be worked out, by its fields: the key, its place and the token."""
+    token_id: Optional[int] = error.token_id
+    return f"{error.key} of {token_id} in {error.place}"
 
 
 # --- Nets as tokens, ports and subnet places -------------------------------------------------
@@ -552,15 +712,92 @@ async def run_the_world() -> None:
         print(error.net, error.place, error.act)
 
 
-def why_a_body_was_refused(failed: TransitionFailedError) -> str:
-    """Names the transition, the arc, the net and the place of a body's write its
-    arc's reach does not name."""
+@Templates.template("Unit")
+def unit_from_a_template() -> Net:
+    return build_unit()
+
+
+def save_and_restore() -> None:
+    """The marking alone, as JSON, and the whole net, rebuilt through its template; and
+    a copy, whose nets are new ones."""
+    unit = unit_from_a_template()
+    marking: dict[str, list] = unit.export_marking()
+    unit.import_marking({**marking, "Orders In": ["Advance"]})
+    saved: dict = NetJson.save(unit)
+    restored: Net = NetJson.restore(saved)
+    copy = NestedNets.duplicate(restored)
+    assert tokens_of(copy, "Orders In") == ["Advance"] and copy.net_id != restored.net_id
+    try:
+        NetJson.load_into(unit, saved)
+    except IncompleteSaveError as incomplete:
+        left_out: tuple[str, ...] = incomplete.missing[()]["params"]
+        print(left_out, incomplete.act)
+    except MalformedSaveError as malformed:
+        part: tuple[str, str] = (malformed.what, malformed.act)
+        print(part, malformed.also)
+    except SubnetNotSavedError as unsaved:
+        subnet: tuple[str, str] = (unsaved.place, unsaved.act)
+        print(subnet, unsaved.also)
+
+
+async def what_holds_a_net_and_a_places_limits() -> None:
+    """The errors that refuse a write, a setting or a firing, each read by its fields: a
+    net that a firing holds, a place's limits, and a change that a question asks for."""
+    net = NetOperations.build([
+        Place("Heroes", str, ["Ada"]),
+        SubnetPlace("Level 1", build_level()),
+        Transition("Enter", enter, waits_for_launch=True, inputs=[Arcs.take("hero", "Heroes")],
+                   outputs=[Arcs.output("lobby", Port("Level 1", "Lobby"))]),
+    ], exposed=True)
+    await NetOperations.fire(net, "Enter")
+    level = net.subnet("Level 1")
+    assert level is not None
+    try:
+        NestedNets.put(level, "Lobby", ["Ben"])
+    except SubnetHeldError as held:
+        place: str = held.place
+        waits: tuple[bool, bool] = (held.reserved, held.between_tries)
+        print(place, held.transition_name, waits)
+    except HeldByFiringError as held:
+        holder: str = held.holder
+        print(held.net, held.act, holder)
+    except NetHeldError as still:
+        print(still.act, still.transition, still.around)
+    truck = NetOperations.build([Place("Truck", str, ["crate", "box"], capacity=2, minimum=2, port=True)])
+    try:
+        NestedNets.put(truck, "Truck", ["bag"])
+    except PlaceFullError as full:
+        room: int = full.capacity - full.held
+        print(full.act, full.place, room, full.present, full.adding)
+    try:
+        NestedNets.take(truck, "Truck")
+    except BelowMinimumError as low:
+        short: int = low.minimum - low.left
+        print(low.act, low.place, short, low.present)
+    except ReadOnlyError as question:
+        print(question.asked, question.net, question.act)
+
+
+def why_a_transition_function_was_refused(failed: TransitionFailedError) -> str:
+    """Names the transition, the arc, the net and the place of a transition
+    function's write its arc's reach does not name."""
     cause = failed.__cause__
     if isinstance(cause, UndeclaredReachError):
         transition: str = cause.transition
         arc: str = cause.arc
         return f"{transition} {arc} {cause.net} {cause.place} {cause.act}"
     return str(failed)
+
+
+def what_failed_after(failed: TransitionFailedError) -> Optional[str]:
+    """Names the failure that followed the first in the same firing, if one did."""
+    later: Optional[LaterFailure] = failed.later
+    if later is None:
+        return None
+    assert_type(later.kind, Literal["transition_function", "placement_function", "result", "timed_out"])
+    error: BaseException = later.error
+    in_its_try: Optional[LaterFailure] = later.later
+    return f"{later.kind}: {type(error).__name__}: {error}{'' if in_its_try is None else '; then ...'}"
 
 
 # --- The runtime: Runner, RunContext and the inbox ------------------------------------------
@@ -619,6 +856,26 @@ def knobs_and_tokens(net: Net) -> None:
     NetOperations.switch_on(net, "Scale")
 
 
+def no_such_attribute(net: Net) -> None:
+    """Reading an attribute a net, a place or a transition does not have is flagged
+    before it runs: the library hides from type checkers how it reads its own private
+    attributes. Each line below must be flagged, or the comment that silences it is
+    reported unnecessary (``pyproject.toml``)."""
+    place = net.place("Output")
+    transition = net.transitions[0]
+    for read in (
+        lambda: net.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: net._no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: place.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: place._no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: transition.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+    ):
+        try:
+            print(read())
+        except AttributeError:
+            pass
+
+
 def after_nine(x: int, hour: int) -> bool:
     return hour >= 9
 
@@ -646,8 +903,17 @@ def kept_between_calls() -> None:
     print(checked, recheck, removed, told, error)
 
 
+def report(event: Event, path: tuple[PathStep, ...], net: Net) -> None:
+    if isinstance(event, CommandRefused):
+        refusal: Exception = event.refusal
+        others = refusal.also if isinstance(refusal, PetritypeError) else ()
+        print(event.command, refusal, others)
+
+
 def redraw(event: Event, path: tuple[PathStep, ...], net: Net) -> None:
     counts: Counts = FiringCounts.of_net(net)
+    if isinstance(event, Added):
+        print(event.place, event.token_id, event.firing)
     print(event, path, sorted(net.in_flight), net.last_landed, counts.reserved, counts.landed, counts.unended)
     if isinstance(event, Launched):
         when: datetime = event.launched_at
@@ -731,16 +997,46 @@ async def reserve_and_launch() -> None:
     print(stop.action, cancel, Cancel("Approve"))
 
 
+def approver() -> dict[str, ControlSpec]:
+    """Declared controls: a press adds a token, fires, switches or launches."""
+    return {
+        "order": ControlSpec.inject("Orders", len, "+ Order", kind="text", config={"placeholder": "item"}),
+        "check": ControlSpec.fire("Check", "Check"),
+        "on": ControlSpec.switch("Check", "Checking", value=True),
+        "approve": ControlSpec.launch("Approve", "Approve"),
+    }
+
+
+@petri_net(name="approvals", controls=approver(), place_styles={"Approved": PlaceStyle(fill="token")})
+def approvals() -> Net:
+    return NetOperations.build([
+        Place("Orders", int, port=True),
+        Transition("Check", enter_order, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Checked")],
+                   tries=3, wait_between_tries=Timings.after(timedelta(seconds=1)), switched_off_when_failed=True),
+        Place("Checked", int),
+        Transition("Approve", approve, inputs=[Arcs.take("order", "Checked")], outputs=[Arcs.output("out", "Approved")],
+                   waits_for_launch=True),
+        Place("Approved", int),
+    ])
+
+
+def enter_order(order: int) -> int:
+    return order
+
+
 # --- A net's clock ---------------------------------------------------------------------------------
 
 
 def stamp(order: int, firing: FiringInfo) -> int:
     launched: datetime = firing.launched_at
-    print(launched.isoformat())
+    left: float = firing.real_time_left
+    print(launched.isoformat(), left, firing.abandoned)
     return order
 
 
 async def keep_time() -> None:
+    by_hand: Clock = Clock.real(ManualTime(datetime(2026, 1, 5, 9, tzinfo=timezone.utc)))
+    print(by_hand.kind)
     source: RealTime = ManualTime(datetime(2026, 12, 12, 9, 0).astimezone())
     clock: Clock = Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone(), rate=0, source=source)
     net = NetOperations.build([
@@ -798,12 +1094,15 @@ async def wait_for_the_clock() -> None:
         Transition("Report", lambda beat: beat, inputs=[Arcs.read("beat", "Beat")], outputs=[],
                    timing=Timings.daily_at("08:00", "+01:00")),
     ], params={"opens": 9}, clock=Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone()))
-    since: Optional[datetime] = NetOperations.enabled_since(net, "Ping")
-    due: Optional[datetime] = NetOperations.due(net, "Ping")
+    pinging: TransitionStatus = TransitionStatuses.of(net, "Ping")
+    since: Optional[datetime] = pinging.enabled_since
+    due: Optional[datetime] = pinging.due
     next_due: Optional[datetime] = NetOperations.next_due(net)
-    failed: bool = NetOperations.timing_failed(net, "Open")
-    standing: Standing = Firable.of_net(net)["Ping"]
-    print(since, due, next_due, failed, standing.enabled_since, standing.due, standing.timing_failed)
+    failed: bool = TransitionStatuses.of(net, "Open").timing_failed
+    binding_failed: bool = TransitionStatuses.of(net, "Open").binding_failed
+    status: TransitionStatus = TransitionStatuses.of_net(net)["Ping"]
+    print(since, due, next_due, failed, binding_failed, status.enabled_since, status.due, status.timing_failed)
+    print(pinging.firable, pinging.outranked_by, pinging.held_back)
     try:
         await NetOperations.fire(net, "Ping")
     except NotDueError as refusal:
@@ -812,7 +1111,49 @@ async def wait_for_the_clock() -> None:
     fired = await NetOperations.fire(net)
     if fired is not None:
         print(fired.due_at)
-    print(summary.waiting, NetOperations.real_time(net).elapsed())
+    print(NetOperations.real_time(net).elapsed())
+    what_it_waits_for(NetOperations.waiting(net))
+    what_it_waits_for(summary.waiting)
+
+
+def what_it_waits_for(waiting: Optional[Waiting]) -> None:
+    """Each kind read by its fields, narrowed by ``kind``; the words are for people."""
+    if waiting is None:
+        return
+    words: str = waiting.words
+    path: tuple[PathStep, ...] = waiting.path
+    if waiting.kind == "launch":
+        assert_type(waiting, LaunchWaiting)
+        firing: int = waiting.firing
+        beside: Optional[ClockWaiting] = waiting.clock
+        print(firing, waiting.transition, None if beside is None else beside.at)
+    elif waiting.kind == "clock":
+        assert_type(waiting, ClockWaiting)
+        at: datetime = waiting.at
+        what: Literal["fire", "recheck", "try", "deadline"] = waiting.what
+        tried: Optional[int] = waiting.firing
+        print(at, what, waiting.transition, tried, waiting.switched_off)
+    elif waiting.kind == "switch":
+        assert_type(waiting, SwitchWaiting)
+        print(waiting.firing, waiting.transition)
+    elif waiting.kind == "free_token":
+        assert_type(waiting, FreeTokenWaiting)
+        token: WaitingToken = waiting.token
+        place: Union[str, Port] = token.place
+        use: Literal["take", "read", "handed", "at_place"] = waiting.use
+        holder: WaitingHolder = waiting.holder
+        down: Optional[tuple[PathStep, ...]] = holder.path
+        state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"] = holder.state
+        print(waiting.transition, place, token.id, use, holder.firing, holder.transition, down, state)
+    elif waiting.kind == "thread":
+        assert_type(waiting, ThreadWaiting)
+        due_try: Optional[int] = waiting.firing
+        print(waiting.transition, due_try, waiting.holder.firing, waiting.holder.transition)
+    else:
+        assert_type(waiting, HeldWaiting)
+        which: Optional[WaitingToken] = waiting.token  # ``None`` where the net asked itself is held
+        print("this net" if which is None else which.id, waiting.holder.state)
+    print(words, path)
 
 
 def ship(parcel: int, firing: FiringInfo) -> int:
@@ -849,10 +1190,16 @@ async def drive() -> RunSummary:
     NetOperations.observe(ctx.net, own, inside=False, stop_on_failure=True)
     failures: int = ctx.net.observer_failures
     print(failures)
-    capacity: Optional[ThreadCapacity] = ctx.capacity
-    if capacity is not None:
-        print(capacity.cap, capacity.bodies, BodyThreads.in_use(capacity), BodyThreads.waiting(ctx.net, capacity))
-    cap: int = RunContext(net=scaler()).threads + BodyThreads.available()
+    thread_limit: Optional[ThreadLimit] = ctx.thread_limit
+    if thread_limit is not None:
+        in_use = ThreadLimits.in_use(thread_limit)
+        print(thread_limit.limit, thread_limit.in_flight, in_use, ThreadLimits.waiting(ctx.net, thread_limit))
+    tree: ThreadLimit = ThreadLimits.of_net(ctx.net, limit=ThreadLimits.checked_limit(4))
+    print(tree.limit, tree.in_flight, tree.refused, ThreadLimits.fits(tree, ctx.net.transitions[0]))
+    nothing_launched: None = ThreadLimits.set(ctx.net, 4)  # states the limit as ``threads=4`` does
+    print(nothing_launched)
+    stated: Optional[int] = RunContext(net=scaler()).threads  # None: the thread limit in force in the tree
+    limit: int = (stated if stated is not None else 0) + ThreadLimits.available()
     inbox.put_nowait(Extend("Input", [4]))
     inbox.put_nowait(SwitchOff("Scale"))
     inbox.put_nowait(SwitchOn("Scale"))
@@ -862,19 +1209,22 @@ async def drive() -> RunSummary:
     last: int = ctx.net.place("Input").token_ids[-1]
     inbox.put_nowait(Replace("Input", last, 5))
     inbox.put_nowait(Remove("Input", last))
+    assert ctx.inbox is inbox and ctx.error_after_n_firings == 100
     applied: int = Runner.drain_inbox(ctx)
     summary = await Runner.run(ctx, stop_after_n_firings=1)
     if not summary.quiesced:
         summary = await Runner.run(ctx)
     scaled: Counts = FiringCounts.of_transition(ctx.net, "Scale")
-    standing: dict[str, Enabling] = EnablingDegrees.of_net(ctx.net)
-    degree: int = standing["Scale"].enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
-    waiting: bool = EnablingDegrees.of(ctx.net, ctx.net.transitions[0]).waiting_for_free_token
-    firable: dict[str, Standing] = Firable.of_net(ctx.net)
+    firable: dict[str, TransitionStatus] = TransitionStatuses.of_net(ctx.net)
+    enabling: Enabling = firable["Scale"].enabling
+    degree: int = enabling.enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
+    waiting: bool = TransitionStatuses.of(ctx.net, ctx.net.transitions[0].name).enabling.waiting_for_free_token
     outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
+    held_back = firable["Scale"].held_back
+    limited: Optional[str] = None if held_back is None else f"{held_back.limit} of {held_back.place} by {held_back.arc}"
     refusal: type[Exception] = OutrankedError
     print(applied, summary.counts.launched, summary.transition_counts, scaled.failed, ctx.n_launched)
-    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, refusal, cap)
+    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, limited, refusal, limit)
 
     sequential = RunContext(scaler(), ExecutionMode.SEQUENTIAL, stop=asyncio.Event())
     one: Optional[Firing] = await NetOperations.fire(sequential.net, wait=True)
@@ -956,7 +1306,7 @@ async def pass_on() -> None:
     print(tokens_of(net, "Sifted"))
 
 
-# --- What a body returns: by arc name, by type, through a distribution function ---------------
+# --- What a transition function returns: by arc name, by type, through a placement function ---
 
 
 def deliver(order: Order) -> Results:
@@ -967,8 +1317,8 @@ def label(order: Order) -> Order:
     return order
 
 
-def by_courier(order: Order) -> Results:
-    return Results(**{"by courier": order} if order.courier else {"unassigned": order})
+def by_courier(order: Order) -> Placement:
+    return Placement([("by courier" if order.courier else "unassigned", order)])
 
 
 async def give_results() -> None:
@@ -984,12 +1334,15 @@ async def give_results() -> None:
                             Arcs.output("receipts", "Receipts")]),
         Transition("Label", label, inputs=[Arcs.take("order", "Delivered")],
                    outputs=[Arcs.output("labelled", "Labelled")]),
-        Transition("Sort", label, output_distribution_function=by_courier,
+        Transition("Sort", label, placement_function=by_courier,
                    inputs=[Arcs.take("order", "Labelled")],
                    outputs=[Arcs.output("by courier", "By Courier", at_least=0, at_most=1),
                             Arcs.output("unassigned", "Unassigned", at_least=0, at_most=1)]),
     ])
     assert_type(Results(receipts="a").by_arc["receipts"], Any)
+    named = Placements.function(lambda order: by_courier(order), name="by_courier_again")
+    assert_type(Transition("Sort Again", label, placement_function=named).placement_function,
+                Optional[PlacementFunction])
     await Runner.run(RunContext(net))
     print(tokens_of(net, "By Courier"), tokens_of(net, "Unassigned"))
 
@@ -1031,11 +1384,15 @@ async def main() -> None:
     await run_the_quickstart()
     every_arc_by_keyword()
     every_guard()
+    every_binding_function()
     await query_the_depot()
     await run_the_world()
+    save_and_restore()
+    await what_holds_a_net_and_a_places_limits()
     await drive()
     rescaled()
     knobs_and_tokens(scaler())
+    no_such_attribute(scaler())
     kept_between_calls()
     await share()
     await pass_on()
@@ -1043,6 +1400,7 @@ async def main() -> None:
     await fail()
     await throw_a_batch()
     await reserve_and_launch()
+    approvals()
     await keep_time()
     await wait_for_the_clock()
     await land_by_a_deadline()

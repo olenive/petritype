@@ -9,10 +9,11 @@ JSON form and the drawing of a guard are ``tests/test_guards.py``."""
 from unittest.mock import ANY
 import asyncio
 from dataclasses import dataclass, replace
+from typing import Any
 
 import pytest
 
-from petritype import Counts, Guards, PassOn, Results, petri_net
+from petritype import Counts, Guards, PassOn, Results, TransitionStatuses, petri_net
 from petritype.core.events import ArcToken, Failed, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filters, Parameter
 from petritype.core.keys import Key
@@ -20,7 +21,6 @@ from petritype.core.net_components import (
     Arcs,
     NestedNets,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Place,
@@ -112,8 +112,7 @@ def taken(*tokens):
 
 
 def enabled(net, name) -> bool:
-    places, incoming, reads = NetOperations.maps(net)
-    return NetCheck.transition_is_enabled(net.transition_named(name), net, incoming, places, reads)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 # --- the take form, and tokens put back --------------------------------------------------------------
@@ -375,7 +374,7 @@ class TestAFailedFiring:
         assert ids(net, "Orders") == [zed_order, ben_order]
         assert net.drain_events() == [
             Launched(1, "Send", ANY, taken(("order", "Orders", ben_order), ("unit", "Units", ben))),
-            Failed(1, "Send", "body", "RuntimeError: Ben refuses", (
+            Failed(1, "Send", "transition_function", "RuntimeError: Ben refuses", (
                 ArcToken("order", "Orders", ben_order), ArcToken("unit", "Units", ben),
             )),
         ]
@@ -561,8 +560,8 @@ def refused(*nodes, match, **rest):
         build(*nodes, **rest)
 
 
-def sending(*inputs, guard=BY_ORDER, body=lambda **arcs: None):
-    return Transition("Send", body, guard=guard, inputs=list(inputs))
+def sending(*inputs, guard=BY_ORDER, function=lambda **arcs: None):
+    return Transition("Send", function, guard=guard, inputs=list(inputs))
 
 
 class TestTheBuildRefuses:
@@ -595,7 +594,7 @@ class TestTheBuildRefuses:
             pass
 
         refused(
-            sending(Arcs.take("unit", "Units"), arc, body=one if arc.list_of is None else every),
+            sending(Arcs.take("unit", "Units"), arc, function=one if arc.list_of is None else every),
             match=f"the guard of transition 'Send' pairs arc 'order' by key 'unit', {said}",
         )
 
@@ -648,24 +647,24 @@ class TestTheBuildRefuses:
             match="pairs arc 'unit' by key 'rank', which port 'Yard' of 'Depot' does not declare",
         )
 
-    def test_another_arc_on_the_place_of_either_arc_of_the_pair(self):
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.take("again", "Orders"), Arcs.take("unit", "Units")),
-            match="the guard of transition 'Send' pairs arc 'order' on 'Orders', which input arc 'again' takes or "
-                  "reads too; an arc same_key pairs is the one arc of its transition on its place, but for inhibitor "
-                  "arcs",
-        )
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), Arcs.take("other", "Units")),
-            match="the guard of transition 'Send' pairs arc 'unit' on 'Units', which input arc 'other' takes or reads "
-                  "too",
-        )
+    @pytest.mark.parametrize("second, shared", [
+        (Arcs.take("again", "Orders"), "Orders"), (Arcs.read("again", "Orders"), "Orders"),
+        (Arcs.take("again", "Units"), "Units"),
+    ])
+    def test_another_arc_may_share_the_place_of_either_arc_of_the_pair(self, second, shared):
+        """The other arc is given the oldest token the pair left there."""
+        def function(order: Order, unit: Unit, again: Any) -> str:
+            return f"{order.unit} {unit.name} {getattr(again, 'unit', None) or again.name}"
 
-    def test_an_arc_that_may_not_share_is_refused_before_the_pairing_is_asked(self):
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.read("again", "Orders"), Arcs.take("unit", "Units")),
-            match="transition 'Send' has input arc 'order' and read arc 'again' on 'Orders'",
+        net = build(
+            Transition(
+                "Send", function, guard=BY_ORDER, inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), second],
+                outputs=[Arcs.output("seen", "Seen")],
+            ),
+            units=[Unit("Ada"), Unit("Ben")], orders=[Order("Ben"), Order("Ada")], places=[Place("Seen", str)],
         )
+        assert fire(net) == 1
+        assert net.place_named("Seen").tokens == ["Ben Ben Ada"]
 
     def test_two_arcs_on_one_place_build_when_neither_is_paired(self):
         build(

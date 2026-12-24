@@ -1,7 +1,7 @@
-"""``Shared``: a value a token holds that a body is handed as itself, never copied,
-for data too large to copy at every firing, such as a data frame or a trained
-model, and for a value that cannot be copied, such as a lock or a client.
-``Copies`` judges it frozen, as an object and as a field's annotation."""
+"""``Shared``: a value a token holds that a transition function is handed as
+itself, never copied, for data too large to copy at every firing, such as a data
+frame or a trained model, and for a value that cannot be copied, such as a lock or
+a client. ``Copies`` judges it frozen, as an object and as a field's annotation."""
 
 from typing import Any, NoReturn, final, get_args
 
@@ -15,8 +15,8 @@ from petritype.core.type_names import TypeNames
 @final
 class Shared[T]:
     """One value, read as ``value``, that a token holds and that is never copied: a
-    body is handed it as itself, and a copy of a ``Shared``, shallow or deep, is the
-    ``Shared`` itself::
+    transition function is handed it as itself, and a copy of a ``Shared``, shallow
+    or deep, is the ``Shared`` itself::
 
         class Batch(BaseModel, frozen=True):
             name: str
@@ -28,10 +28,10 @@ class Shared[T]:
     The ``Shared`` itself cannot be changed: ``value`` is never rebound, it takes no
     other attribute, and it cannot be subclassed.
 
-    What it holds can be changed, and the library cannot stop a body doing so: that
-    a body leaves it unchanged is the designer's word, and changing it is bad
-    practice and at the designer's own risk. A failed firing puts the token back
-    with its shared value as the body left it.
+    What it holds can be changed, and the library cannot stop a transition function
+    doing so: that a function leaves it unchanged is the designer's word, and
+    changing it is bad practice and at the designer's own risk. A failed firing
+    puts the token back with its shared value as the function left it.
 
     Two are equal when they hold the very same object, and hash by it, so comparing
     two tokens never compares what they share. The ``repr`` names the class of what

@@ -20,18 +20,16 @@ from petritype.core.filters import Filters, Guards, Parameter
 from petritype.core.firings import Launching
 from petritype.core.net_components import (
     Arcs,
-    EnablingDegrees,
     Firable,
-    HeldTokens,
     Key,
     NestedNets,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Place,
     SubnetPlace,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import Port
 from petritype.core.priorities import Priorities
@@ -81,15 +79,13 @@ def counted(asked: Counter, name: str, answer: Callable[[Any], bool] = lambda x:
 def readings(net: Net) -> None:
     """Every public reading of a net once, and a choice: what a program, a run and the
     runner ask of it."""
-    Firable.of_net(net)
-    EnablingDegrees.of_net(net)
+    TransitionStatuses.of_net(net)
     Firable.offer(net)
-    HeldTokens.waiting(net)
+    NetOperations.waiting(net)
     NestedNets.can_fire(net)
     NestedNets.any_enabled(net)
-    maps = NetOperations.maps(net)
     for transition in net.transitions:
-        NetCheck.transition_is_enabled(transition, net, maps[1], maps[0], maps[2])
+        TransitionStatuses.of(net, transition.name)
     run(NetOperations.fire(net))
 
 
@@ -128,7 +124,7 @@ class TestWithinOneNet:
 
     def test_a_parameter_set_asks_only_the_transitions_that_name_it(self):
         """21c. A guard, a priority and a filter that name ``limit``; a guard that does
-        not; and a body that takes it, which reaches no answer."""
+        not; and a transition function that takes it, which reaches no answer."""
         asked: Counter = Counter()
 
         def under(x: int, limit: int) -> bool:
@@ -158,12 +154,12 @@ class TestWithinOneNet:
             Transition("Plain", keep, guard=Guards.function(plain), inputs=[Arcs.take("x", "C")]),
             Transition("Filtered", keep, guard=Guards.function(filtered),
                        inputs=[Arcs.take("x", "D", filter=Filters.at_most("value", Parameter("limit")))]),
-            Transition("Body", takes_it, guard=Guards.function(plain), inputs=[Arcs.take("x", "E")]),
+            Transition("Function", takes_it, guard=Guards.function(plain), inputs=[Arcs.take("x", "E")]),
         ], params={"limit": 5})
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         NetParams.set(net, "limit", 6)
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter({"Guarded": 1, "Ranked": 1, "Filtered": 1})
 
     def test_a_switch_asks_only_its_transition(self):
@@ -196,15 +192,15 @@ class TestWithinOneNet:
             Transition("Next", keep, guard=counted(asked, "Next"), inputs=[Arcs.take("x", "Mid")]),
             Transition("Other", keep, guard=counted(asked, "Other"), inputs=[Arcs.take("x", "Elsewhere")]),
         ])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         firing = run(NetOperations.fire(net, "Move"))
         assert asked == Counter(), "the launch uses the answer kept"
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter(), "Move is full, its one firing in flight: switched on, and not asked"
         gate.set()
         run(NetOperations.wait(net, [firing]))
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter({"Move": 1, "Next": 1}), "Move's own place and room, and Mid, where it landed"
 
     def test_a_token_read_by_a_firing_asks_the_transitions_on_its_place_at_launch_and_landing_alone(self):
@@ -221,18 +217,18 @@ class TestWithinOneNet:
             Transition("Look", look, inputs=[Arcs.read("x", "Shelf")], outputs=[Arcs.output("y", "Seen")]),
             Transition("Take", keep, guard=counted(asked, "Take", lambda x: True), inputs=[Arcs.take("x", "Shelf")]),
         ])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         firing = run(NetOperations.fire(net, "Look"))
-        assert EnablingDegrees.of(net, net.transition_named("Take")).waiting_for_free_token
+        assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token
         assert asked == Counter({"Take": 1}), "asked at the launch, the token now read"
         for _ in range(3):
-            Firable.of_net(net)
-            HeldTokens.waiting(net)
+            TransitionStatuses.of_net(net)
+            NetOperations.waiting(net)
         assert asked == Counter({"Take": 1}), "and not between"
         gate.set()
         run(NetOperations.wait(net, [firing]))
-        assert EnablingDegrees.of(net, net.transition_named("Take")).enabling_degree == 1
+        assert TransitionStatuses.of(net, "Take").enabling.enabling_degree == 1
         assert asked == Counter({"Take": 2}), "asked again at the landing, the token free"
 
     def test_a_guard_that_fails_is_asked_again_and_fails_again(self):
@@ -289,11 +285,11 @@ class TestNetsInside:
         level = self.inner(asked, "subnet")
         net = build([SubnetPlace("Level", level)], exposed=True)
         readings(net)
-        Firable.of_net(level)
+        TransitionStatuses.of_net(level)
         asked.clear()
         NestedNets.put(net, Port("Level", "Lobby"), [2])
         readings(net)
-        Firable.of_net(level)
+        TransitionStatuses.of_net(level)
         assert asked == Counter({"subnet.Lobby": 2})
 
     def test_a_change_deep_inside_a_carried_net_asks_the_transitions_on_its_tokens_place_in_each_net_around(self):
@@ -313,14 +309,14 @@ class TestNetsInside:
             Transition("top.Other", keep, guard=counted(asked, "top.Other"), inputs=[Arcs.take("x", "Other")]),
         ], exposed=True)
         for net in (top, middle, leaf):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
         asked.clear()
         NestedNets.put(leaf, "Arena", [5])
         for net in (top, middle, leaf):
-            Firable.of_net(net)
-        # Each worked out once: the search for a launch, and, on a place of nets, the
-        # search for whether it is enabled; the leaf's guard asked of its two tokens.
-        assert asked == Counter({"top.Shelf": 2, "middle.Box": 2, "leaf.Arena": 2})
+            TransitionStatuses.of_net(net)
+        # Each worked out once, its guard asked once of each token: on a place of nets the
+        # search that counts tokens in use reads what the search for a launch asked.
+        assert asked == Counter({"top.Shelf": 1, "middle.Box": 1, "leaf.Arena": 2})
 
     def test_a_choice_enters_only_the_nets_inside_that_changed(self, monkeypatch):
         """21f. Fifty nets in a place, each with a transition that never fires: after
@@ -360,7 +356,7 @@ class TestTheMark:
             Transition("Plain", keep, guard=counted(asked, "Plain"), inputs=[Arcs.take("x", "In")]),
         ])
         for times in (1, 2, 3):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
             assert asked == Counter({"Clock": times, "Plain": 1})
         run(NetOperations.fire(net))
         assert asked == Counter({"Clock": 4, "Plain": 1})
@@ -382,7 +378,7 @@ class TestTheMark:
                        outputs=[Arcs.output("y", "Out")],
                        reads_external_state=ExternalState(what="a counter", recheck_every=RECHECK)),
         ], clock=Clock.real(source))
-        assert NetOperations.recheck_in(net) is None, "asked not yet"
+        assert NetOperations.next_due(net) is None, "asked not yet"
         ctx = RunContext(net=net, stop=asyncio.Event())
 
         async def go():
@@ -396,14 +392,12 @@ class TestTheMark:
                 source.move_on(RECHECK)
             while not net.place_named("Out").tokens:
                 await asyncio.sleep(0)
-            while NetOperations.recheck_in(net) is None:
-                await asyncio.sleep(0)  # its next choice, after the landing, asks again
             ctx.stop.set()
             await asyncio.wait_for(task, timeout=5)
 
         run(asyncio.wait_for(go(), timeout=5))
         assert asked["Clock"] == 3 and net.place_named("Out").tokens == [1]
-        assert NetOperations.recheck_in(net) == RECHECK, "asked last at the reading it fired at"
+        assert NetOperations.next_due(net) == NINE + 3 * RECHECK, "asked last at the reading it fired at"
 
     def test_until_returned_wakes_when_a_recheck_is_due(self):
         """21g. With nothing in flight, ``until_returned`` ends at the recheck, and not
@@ -415,7 +409,7 @@ class TestTheMark:
                        inputs=[Arcs.take("x", "In")],
                        reads_external_state=ExternalState(recheck_every=RECHECK)),
         ], clock=Clock.real(source))
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
 
         async def go():
             waiting = asyncio.ensure_future(NetOperations.until_returned(net))
@@ -452,15 +446,15 @@ class TestTheMark:
             ])
             NetOperations.check_kept_answers(net)
             assert NetOperations.checks_kept_answers(net)
-            assert not Firable.of_net(net)["Door"].enabling.enabled
+            assert not TransitionStatuses.of_net(net)["Door"].enabling.enabled
             outside["open"] = True
             if marked:
-                assert Firable.of_net(net)["Door"].enabling.enabled
+                assert TransitionStatuses.of_net(net)["Door"].enabling.enabled
                 continue
             with pytest.raises(KeptAnswerError, match="net '#[0-9]+' kept an answer for transition 'Door'"):
-                Firable.of_net(net)
+                TransitionStatuses.of_net(net)
             NetOperations.check_kept_answers(net, on=False)
-            assert not Firable.of_net(net)["Door"].enabling.enabled, "unchecked, the kept answer stands"
+            assert not TransitionStatuses.of_net(net)["Door"].enabling.enabled, "unchecked, the kept answer stands"
 
     def test_the_check_covers_the_nets_inside_those_that_come_in_later_included(self):
         outside = {"open": False}
@@ -485,7 +479,8 @@ class TestWhatStartsWithNothingKept:
     def test_an_abandoned_functions_return_frees_its_tokens_when_the_net_notices_it(self):
         """21j. Its tokens stay in use until a call on the net tells its return; then
         the transitions on their places are asked again. Real time is moved past the
-        limit by hand once the body has begun: a body that has not begun never runs."""
+        limit by hand once the transition function has begun: a transition function
+        that has not begun never runs."""
         gate, begun = threading.Event(), threading.Event()
         source = ManualTime(NINE)
 
@@ -500,25 +495,26 @@ class TestWhatStartsWithNothingKept:
                        real_time_limit=0.03),
             Transition("Take", keep, inputs=[Arcs.take("x", "Shelf")], outputs=[Arcs.output("y", "Out")]),
         ], clock=Clock.real(source))
-        take = net.transition_named("Take")
 
         async def go():
             firing = await NetOperations.fire(net, "Read")
-            assert await asyncio.to_thread(begun.wait, 5), "the body began"
+            assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
             source.move_on(timedelta(seconds=1))
             while firing.outcome is None:  # until it is out of time: failed, its function abandoned
                 await asyncio.sleep(0.01)
                 await NetOperations.catch_up(net)
             assert not firing.outcome.landed
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "the token is still in use"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, "the token is still in use"
             gate.set()
             (record,) = net._abandoned
             record.returned.wait(5)
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "returned, and the net has not noticed"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, (
+                "returned, and the net has not noticed"
+            )
             await asyncio.sleep(0.01)  # the loop runs on, and tells the net nothing
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "no call yet: still in use"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, "no call yet: still in use"
             await NetOperations.catch_up(net)  # the next call on the net tells it
-            assert EnablingDegrees.of(net, take).enabling_degree == 1, "noticed: free"
+            assert TransitionStatuses.of(net, "Take").enabling.enabling_degree == 1, "noticed: free"
 
         run(go())
 
@@ -526,20 +522,20 @@ class TestWhatStartsWithNothingKept:
         """21k."""
         asked: Counter = Counter()
         net = wide(asked, 3)
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         for copied in (copy.deepcopy, copy.copy, lambda net: net.model_copy()):
             asked.clear()
             again = copied(net)
-            Firable.of_net(again)
+            TransitionStatuses.of_net(again)
             assert asked == Counter({"T0": 1, "T1": 1, "T2": 1})
             asked.clear()
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
             assert asked == Counter(), "the original keeps its own"
         net = build([Place("In", int, [1]), Transition("T", keep, guard=Guards.function(pickled_guard),
                                                         inputs=[Arcs.take("x", "In")])])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         PICKLED.clear()
-        Firable.of_net(pickle.loads(pickle.dumps(net)))
+        TransitionStatuses.of_net(pickle.loads(pickle.dumps(net)))
         assert PICKLED == Counter({"asked": 1})
 
     def test_a_save_loaded_and_a_restore_start_with_everything_marked(self):
@@ -558,14 +554,14 @@ class TestWhatStartsWithNothingKept:
         Templates.register("Test Kept", factory)
         try:
             net = factory()
-            assert not Firable.of_net(net)["Pass"].enabling.enabled
+            assert not TransitionStatuses.of_net(net)["Pass"].enabling.enabled
             saved = NetJson.save(net)
             saved["marking"]["In"] = [2]
             NetJson.load_into(net, saved)
-            assert Firable.of_net(net)["Pass"].enabling.enabled, "the loaded marking is asked"
+            assert TransitionStatuses.of_net(net)["Pass"].enabling.enabled, "the loaded marking is asked"
             asked.clear()
             restored = NetJson.restore(saved)
-            assert Firable.of_net(restored)["Pass"].enabling.enabled and asked["Pass"] == 1
+            assert TransitionStatuses.of_net(restored)["Pass"].enabling.enabled and asked["Pass"] == 1
         finally:
             Templates.forget("Test Kept")
 
@@ -604,8 +600,9 @@ class TestTheRunnerDrawingAndTopology:
             queue = list(out.launches)
             while queue and not any(line.get("method") == "landed" for line in lines):
                 wake = asyncio.ensure_future(queue.pop(0).coroutine)
-                # With Clock in flight the wake is at its body's return, which comes once the
-                # body's thread has had a turn, however many turns the event loop has had.
+                # With Clock in flight the wake is at its transition function's return, which
+                # comes once the transition function's thread has had a turn, however many
+                # turns the event loop has had.
                 if not any(line.get("method") == "launched" for line in lines):
                     for _turn in range(20):
                         await asyncio.sleep(0)
@@ -633,8 +630,8 @@ class TestTheRunnerDrawingAndTopology:
         assert [row for row, _what in rows] == ["Clock", "[due]", "reads external state: the clock, rechecked every 1s",
                                                 "(keep)"]
         assert rows[2][1] == (
-            "its guard, a filter or its priority reads what the net does not hold, so the net asks again rather "
-            "than keeping the answer"
+            "its guard, a filter, its priority or its binding function reads what the net does not hold, so the "
+            "net asks again rather than keeping the answer"
         )
         words = [
             ExternalState().words(), ExternalState(what="the clock").words(),

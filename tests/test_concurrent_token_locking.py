@@ -7,24 +7,26 @@ token."""
 
 import asyncio
 from dataclasses import dataclass
+from typing import Awaitable, Callable, Union
 
 import pytest
 
-from petritype import CarrierBusyError, ExternalState, Results, TokensBeingReadError
+from petritype import (
+    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, Results, TokensBeingReadError, TransitionStatuses,
+)
 from petritype.core.net_components import (
     Key,
     Arcs,
     Counts,
     FiringCounts,
-    HeldByBodyError,
-    HeldTokens,
+    HeldByFiringError,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Transition,
     Place,
     NestedNets,
+    NotEnabledError,
     TransitionFailedError,
 )
 from petritype.core.filters import Filters, Guards
@@ -490,12 +492,12 @@ async def test_concurrent_mode_honours_priority_tie_break_and_custom_selector():
 
 
 @pytest.mark.asyncio
-async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
-    """Two concurrent bodies of read arcs hold the same encapsulated inner net.
-    Bad tries NestedNets.put on a private place, which a body that only read the
-    token carrying the net may not write, and catches the
-    HeldByBodyError; Good does nothing illegal. Bad's firing must fail with
-    HeldByBodyError, while Good's firing completes cleanly without being tainted."""
+async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_transition_function():
+    """Two concurrent transition functions of read arcs hold the same encapsulated
+    inner net. Bad tries NestedNets.put on a private place, which a transition
+    function that only read the token carrying the net may not write, and catches the
+    HeldByFiringError; Good does nothing illegal. Bad's firing must fail with
+    HeldByFiringError, while Good's firing completes cleanly without being tainted."""
     both_started = asyncio.Event()
     good_done = asyncio.Event()
     started = 0
@@ -507,7 +509,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         ]
     )
 
-    async def good_body(net: Net, _g: int) -> str:
+    async def good_function(net: Net, _g: int) -> str:
         nonlocal started
         started += 1
         if started == 2:
@@ -518,7 +520,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         good_done.set()
         return "good_ok"
 
-    async def bad_body(net: Net, _g: int) -> str:
+    async def bad_function(net: Net, _g: int) -> str:
         nonlocal started
         started += 1
         if started == 2:
@@ -526,7 +528,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         await asyncio.wait_for(both_started.wait(), timeout=1.0)
         try:
             NestedNets.put(net, "Private", [999])
-        except HeldByBodyError:
+        except HeldByFiringError:
             pass
         # Wait until Good has finished and settled before Bad settles, so Good runs
         # its settle() AFTER Bad triggered EncapsulatedNets.note!
@@ -542,12 +544,12 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
             Place("GoodOut", str),
             Place("BadOut", str),
             Transition(
-                "Good", good_body,
+                "Good", good_function,
                 inputs=[Arcs.read("net", "Nets"), Arcs.take("_g", "G1")],
                 outputs=[Arcs.output("goodout", "GoodOut")],
             ),
             Transition(
-                "Bad", bad_body,
+                "Bad", bad_function,
                 inputs=[Arcs.read("net", "Nets"), Arcs.take("_g", "G2")],
                 outputs=[Arcs.output("badout", "BadOut")],
             ),
@@ -560,12 +562,12 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
     assert outer.place_named("GoodOut").tokens == ["good_ok"]
     assert outer.place_named("BadOut").tokens == []
     assert exc_info.value.transition_name == "Bad"
-    assert isinstance(exc_info.value.__cause__, HeldByBodyError)
-    assert not inner._held_by_body
+    assert isinstance(exc_info.value.__cause__, HeldByFiringError)
+    assert not inner._held_by_firing
 
 
 @pytest.mark.asyncio
-async def test_cancellation_awaits_async_body_cleanup_before_returning():
+async def test_cancellation_awaits_async_transition_function_cleanup_before_returning():
     started = asyncio.Event()
     cleaned_up = False
 
@@ -1030,9 +1032,7 @@ def watch_sweeps(monkeypatch) -> list[list[str]]:
 
 
 def is_enabled(net: Net, name: str) -> bool:
-    places, incoming, read = NetOperations.maps(net)
-    transition = next(t for t in net.transitions if t.name == name)
-    return NetCheck.transition_is_enabled(transition, net, incoming, places, read)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 @pytest.mark.asyncio
@@ -1118,7 +1118,7 @@ def green_and_waiting(light: str, cars: list[str]) -> bool:
     return light == "green" and bool(cars)
 
 
-def traffic_light(go_body) -> Net:
+def traffic_light(go_function) -> Net:
     """``Go`` reads the light and takes every car waiting while it is green; ``Change``
     takes the light and puts the next colour."""
     colours = ["red", "green", "amber"]
@@ -1127,7 +1127,7 @@ def traffic_light(go_body) -> Net:
         Place("Waiting", str, ["Car 1", "Car 2"]),
         Place("Passed", str),
         Transition(
-            "Go", go_body, guard=Guards.function(green_and_waiting),
+            "Go", go_function, guard=Guards.function(green_and_waiting),
             inputs=[Arcs.take("cars", "Waiting", list_of="all"), Arcs.read("light", "Light")],
             outputs=[Arcs.output("passed", "Passed", count=Arcs.as_many_as("cars"))],
         ),
@@ -1192,12 +1192,12 @@ async def test_a_take_with_a_count_takes_the_oldest_free_tokens_and_a_reset_arc_
         return box.value
 
     def keeper(name: str, then=None):
-        def body(boxes: list[Box]) -> int:
+        def function(boxes: list[Box]) -> int:
             handed[name] = [box.value for box in boxes]
             if then is not None:
                 then.set()
             return len(boxes)
-        return body
+        return function
 
     keys = {"kind": Key(lambda b: b.kind, kind=str)}
     pair_net = NetOperations.build([
@@ -1302,8 +1302,8 @@ async def test_a_survey_is_not_handed_a_token_out_with_a_taker_and_its_list_stan
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [ExecutionMode.CONCURRENT, ExecutionMode.SEQUENTIAL])
 async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode):
-    """Refused with the error a net a body holds is refused with, naming the firing, until
-    it lands; a token added beside it is no removal."""
+    """Refused with the error a net a transition function holds is refused with, naming
+    the firing, until it lands; a token added beside it is no removal."""
     from petritype.runtime import Extend, SetTokens
 
     started, release = asyncio.Event(), asyncio.Event()
@@ -1318,10 +1318,10 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
     ctx = RunContext(net=net, mode=mode, inbox=asyncio.Queue(), strict=True)
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
     await asyncio.wait_for(started.wait(), timeout=1.0)
-    with pytest.raises(HeldByBodyError) as take:
+    with pytest.raises(HeldByFiringError) as take:
         NestedNets.take(net, "P")
     ctx.inbox.put_nowait(SetTokens("P", []))
-    with pytest.raises(HeldByBodyError) as replace:
+    with pytest.raises(HeldByFiringError) as replace:
         Runner.drain_inbox(ctx)
     for refusal in (take.value, replace.value):
         assert refusal.holder == "other" and "transition 'Look' reads a token there, until it lands" in str(refusal)
@@ -1334,8 +1334,8 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
 
 
 def letter_post(file=lambda letter: letter) -> Net:
-    """A post whose ``File``, with the body ``file``, takes a letter from its port
-    ``Inbox``, which holds one, into ``Ledger``."""
+    """A post whose ``File``, with the function ``file``, takes a letter from its
+    port ``Inbox``, which holds one, into ``Ledger``."""
     return NetOperations.build([
         Place("Inbox", str, tokens=["x"], port=True), Place("Ledger", str),
         Transition("File", file, inputs=[Arcs.take("letter", "Inbox")],
@@ -1378,7 +1378,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
         put, take, lambda: fire_and_land(inner, times=1),
         lambda: Runner.run(RunContext(net=inner), stop_after_n_firings=1),
     ):
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             await act()
         assert f"transition 'Look' of net '#{outer.net_id}' {verb} the token that carries the net" in str(
             refused.value)
@@ -1393,9 +1393,9 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
 
 def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyncio.Event, asyncio.Event]:
     """The net around ``post_count`` posts in a passive place, the first of which the
-    program will step, its body waiting for ``release`` once ``filing`` is set. ``Look``
-    reads a post once, before anything else; ``Grab`` takes one; ``seen`` is what
-    ``Look`` was handed."""
+    program will step, its transition function waiting for ``release`` once ``filing``
+    is set. ``Look`` reads a post once, before anything else; ``Grab`` takes one;
+    ``seen`` is what ``Look`` was handed."""
     filing, release = asyncio.Event(), asyncio.Event()
 
     async def file(letter: str) -> str:
@@ -1425,12 +1425,12 @@ def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyn
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [ExecutionMode.CONCURRENT, ExecutionMode.SEQUENTIAL])
 async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_and_the_run_waits_for_it(mode):
-    """The program fires the first post's ``File``, and its body waits; meanwhile ``Look``
-    reads a post and ``Grab`` takes one, and both pass over the busy post, in either
-    driver. ``Grab`` is then enabled on the busy post alone, still in its place, every
-    token it fits in use. The run does not end there: it waits for ``File``, which it
-    lands, and then ``Grab`` takes the post and the run quiesces (since 2026-12-14; it
-    ended without having quiesced, saying why)."""
+    """The program fires the first post's ``File``, and its transition function waits;
+    meanwhile ``Look`` reads a post and ``Grab`` takes one, and both pass over the busy
+    post, in either driver. ``Grab`` is then enabled on the busy post alone, still in its
+    place, every token it fits in use. The run does not end there: it waits for ``File``,
+    which it lands, and then ``Grab`` takes the post and the run quiesces (since
+    2026-12-14; it ended without having quiesced, saying why)."""
     outer, busy, seen, filing, release = posts_and_a_busy_one()
     free = outer.place_named("Posts").tokens[1]
     filed = await NetOperations.fire(busy, "File")
@@ -1443,10 +1443,12 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
     assert not run.done(), "the run waits for File"
     assert seen == [free] and outer.place_named("Grabbed").tokens == [free]
     assert outer.place_named("Posts").tokens == [busy] and is_enabled(outer, "Grab")
-    assert HeldTokens.waiting(outer) == (
-        f"transition 'Grab' of net '#{outer.net_id}' is enabled, but every token it fits is in use: a firing of "
-        f"transition 'File' is in flight in net '#{busy.net_id}', which a token it would take at place 'Posts' "
-        f"carries, until it lands"
+    found = NetOperations.waiting(outer)
+    assert isinstance(found, FreeTokenWaiting) and found.words == (
+        f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
+        f"'#{busy.net_id}', which a token it would take at place 'Posts' carries, until it lands, and every arc "
+        f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net no "
+        f"firing of the net around it has. Fire it again once that firing has landed"
     )
     release.set()
     summary = await asyncio.wait_for(run, timeout=1.0)
@@ -1519,6 +1521,255 @@ async def test_fire_of_a_transition_that_fits_only_a_busy_carrier_is_refused_nam
     assert outer.place_named("Grabbed").tokens == [busy]
 
 
+def two_to_do(workers: list[Net]) -> list[Net]:
+    return [worker for worker in workers if len(worker.place_named("Todo").tokens) == 2]
+
+
+def sweep(yard: list[Net]) -> int:
+    return len(yard)
+
+
+@pytest.mark.parametrize("busy", [[0], [0, 1]], ids=["one it would not take", "and one it would take"])
+def test_a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take(busy):
+    """Workers with 1, 3 and 2 jobs in a passive yard, a firing of ``Work`` reserved,
+    taking a job, in the first, and in the second where it is ``busy`` too.
+    ``Sweep``'s reset arc has a filter over all that returns the workers with two jobs
+    to do: its filter is handed no carrier in use, so it cannot say it would not take
+    the first, and ``Sweep`` waits for it, refused for the firing in its net, a token
+    its filter would be handed, saying why it waits: what its filter is handed. Where
+    the second, then with two to do, is busy too, the refusal names it first, a token
+    it would take, and why it passes over it. Once the reservations are cancelled,
+    ``Sweep`` takes the third alone."""
+    workers = [
+        NetOperations.build([
+            Place("Todo", int, list(range(jobs)), port=True), Place("Done", int),
+            Transition("Work", lambda n: n, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("m", "Done")],
+                       waits_for_launch=True),
+        ]) for jobs in (1, 3, 2)
+    ]
+    net = NetOperations.build([
+        Place("Yard", Net, workers, nested=True, stepping="passive"), Place("Swept", int),
+        Transition("Sweep", sweep, inputs=[Arcs.take("yard", "Yard", list_of="all", filter=Filters.over_all(two_to_do))],
+                   outputs=[Arcs.output("n", "Swept")]),
+    ], exposed=True)
+    for index in busy:
+        assert asyncio.run(NetOperations.fire(workers[index], "Work")).reserved
+    with pytest.raises(CarrierBusyError) as refused:
+        asyncio.run(NetOperations.fire(net, "Sweep"))
+    named, what = (workers[0], "its filter would be handed") if busy == [0] else (workers[1], "it would take")
+    why = (
+        "its filter is handed every token the other arcs leave, none in use, so it waits while one is. Fire it "
+        "again once that firing has landed or has been cancelled."
+    ) if busy == [0] else (
+        "an arc that takes passes over a token whose net, at any depth, has a firing reserved, unless every token "
+        "the arc takes is passed on, so that the firing lands in the tree it began in, or the arc declares that it "
+        "cancels what is reserved. Fire it again once that firing has landed or has been cancelled."
+    )
+    assert (refused.value.transition, refused.value.holder) == ("Sweep", "Work")
+    assert str(refused.value) == (
+        f"firing 'Sweep' by name is refused: transition 'Sweep' waits for a free token: a firing of transition "
+        f"'Work' is reserved in net '#{named.net_id}', which a token {what} at place 'Yard' carries, until it lands "
+        f"or is cancelled, and {why}"
+    )
+    for index in busy:
+        asyncio.run(NetOperations.cancel(workers[index], "Work"))
+    asyncio.run(NetOperations.fire(net, "Sweep", wait=True))
+    assert net.place_named("Swept").tokens == [1] and net.place_named("Yard").tokens == workers[:2]
+
+
+def a_busy_post_and_others(
+    count: int, *more: Union[Place, Transition],
+) -> tuple[Net, Net, Callable[[], Awaitable[Firing]], asyncio.Event]:
+    """The net around ``count`` posts in a passive place, with ``Look``, which reads a
+    post, its transition function waiting for ``release``, and ``more`` places and
+    transitions; and a call that fires the first post's ``File``, its transition
+    function waiting for ``release`` too, once it has begun."""
+    filing, release = asyncio.Event(), asyncio.Event()
+
+    async def file(letter: str) -> str:
+        filing.set()
+        await release.wait()
+        return letter
+
+    async def look(post: Net, _g: int) -> int:
+        await release.wait()
+        return 1
+
+    posts = [letter_post(file), *(letter_post() for _ in range(count - 1))]
+    outer = NetOperations.build([
+        Place("Posts", Net, posts, nested=True, stepping="passive"), Place("G", int, tokens=[1]), Place("Out", int),
+        Transition("Look", look, inputs=[Arcs.read("post", "Posts"), Arcs.take("_g", "G")],
+                   outputs=[Arcs.output("out", "Out")]),
+        *more,
+    ], exposed=True)
+
+    async def filed() -> Firing:
+        firing = await NetOperations.fire(posts[0], "File")
+        assert firing is not None
+        await asyncio.wait_for(filing.wait(), timeout=1.0)
+        return firing
+
+    return outer, posts[0], filed, release
+
+
+def pair(posts: list[Net]) -> int:
+    return len(posts)
+
+
+@pytest.mark.asyncio
+async def test_a_take_of_two_is_refused_for_the_first_of_its_tokens_in_use_a_busy_carrier_before_one_being_read():
+    """``Pair`` takes two posts: the first has ``File`` in flight, and ``Look``, which
+    passes over it, reads the second. A fire of ``Pair`` by name is refused for the
+    first token in use as the search meets them, arcs in declaration order and each
+    arc's tokens oldest first: the busy carrier, ``CarrierBusyError``, not the post
+    being read (before 2026-12-19, ``TokensBeingReadError`` naming ``Look``)."""
+    outer, busy, filed, release = a_busy_post_and_others(
+        2, Transition("Pair", pair, inputs=[Arcs.take("posts", "Posts", list_of=2)], outputs=[Arcs.output("n", "Out")]),
+    )
+    filing = await filed()
+    reading = await NetOperations.fire(outer, "Look")
+    assert reading is not None and not reading.reserved
+    with pytest.raises(CarrierBusyError) as refused:
+        await NetOperations.fire(outer, "Pair")
+    assert (refused.value.transition, refused.value.holder) == ("Pair", "File")
+    assert str(refused.value) == (
+        f"firing 'Pair' by name is refused: transition 'Pair' waits for a free token: a firing of transition 'File' "
+        f"is in flight in net '#{busy.net_id}', which a token it would take at place 'Posts' carries, until it "
+        f"lands, and every arc passes over a token whose net, at any depth, has a firing in flight, so that the "
+        f"firing lands in a net no firing of the net around it has. Fire it again once that firing has landed."
+    )
+    release.set()
+    await NetOperations.wait(busy, [filing])
+    await NetOperations.wait(outer, [reading])
+
+
+def stamp(post: Net, ticket: int) -> int:
+    return ticket
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_names_the_first_token_in_use_by_its_arcs_in_declaration_order_a_read_arc_first():
+    """``Stamp`` reads the post, which has ``File`` in flight, and then takes the
+    ticket ``Check`` reads. A fire of ``Stamp`` by name is refused for the post, its
+    first arc's, though it is a read arc and the other takes (before 2026-12-19, the
+    ticket, every arc that takes looked at first)."""
+
+    async def check(ticket: int) -> int:
+        await release.wait()
+        return ticket
+
+    outer, busy, filed, release = a_busy_post_and_others(
+        1, Place("Tickets", int, tokens=[5]), Place("Stamped", int),
+        Transition("Check", check, inputs=[Arcs.read("ticket", "Tickets")], outputs=[Arcs.output("n", "Out")]),
+        Transition("Stamp", stamp, inputs=[Arcs.read("post", "Posts"), Arcs.take("ticket", "Tickets")],
+                   outputs=[Arcs.output("n", "Stamped")]),
+    )
+    filing = await filed()
+    checking = await NetOperations.fire(outer, "Check")
+    assert checking is not None and not checking.reserved
+    with pytest.raises(CarrierBusyError) as refused:
+        await NetOperations.fire(outer, "Stamp")
+    assert (refused.value.transition, refused.value.holder) == ("Stamp", "File")
+    assert (
+        f"a firing of transition 'File' is in flight in net '#{busy.net_id}', which a token it would read at "
+        f"place 'Posts' carries, until it lands"
+    ) in str(refused.value)
+    release.set()
+    await NetOperations.wait(busy, [filing])
+    await NetOperations.wait(outer, [checking])
+
+
+def all_but_the_oldest_of_three(posts: list[Net]) -> list[Net]:
+    return posts[1:] if len(posts) == 3 else []
+
+
+def count_them(posts: list[Net]) -> int:
+    return len(posts)
+
+
+@pytest.mark.asyncio
+async def test_a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_refused_naming_it():
+    """``Count`` surveys three posts, at least one, with a filter over all that, handed
+    three, returns all but the oldest, and else none. With the first post busy,
+    ``Count`` is enabled on the other two, which are free; but a launch is handed
+    those two alone, and its filter returns none. A fire by name is refused for the
+    busy post, a token at its place, though no token it would read is in use, and a
+    run ending there says so (before 2026-12-19, ``TokensBeingReadError`` with a
+    sentence that ended in "and ")."""
+    survey = Arcs.read("posts", "Posts", list_of="all", at_least=1, filter=Filters.over_all(all_but_the_oldest_of_three))
+    outer, busy, filed, release = a_busy_post_and_others(
+        3, Transition("Count", count_them, inputs=[survey], outputs=[Arcs.output("n", "Out")]),
+    )
+    filing = await filed()
+    with pytest.raises(CarrierBusyError) as refused:
+        await NetOperations.fire(outer, "Count")
+    who = (
+        f"a firing of transition 'File' is in flight in net '#{busy.net_id}', which a token at place 'Posts' "
+        f"carries, until it lands"
+    )
+    assert (refused.value.transition, refused.value.holder) == ("Count", "File")
+    assert str(refused.value) == (
+        f"firing 'Count' by name is refused: transition 'Count' waits for a free token: {who}, and every arc "
+        f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net "
+        f"no firing of the net around it has. Fire it again once that firing has landed."
+    )
+    assert NetOperations.waiting(outer) is None, "Look can launch"
+    NetOperations.switch_off(outer, "Look")
+    found = NetOperations.waiting(outer)
+    assert isinstance(found, FreeTokenWaiting) and found.words == (
+        f"transition 'Count' waits for a free token: {who}, and every arc passes over a token whose net, at any "
+        f"depth, has a firing in flight, so that the firing lands in a net no firing of the net around it has. Fire "
+        f"it again once that firing has landed"
+    )
+    release.set()
+    await NetOperations.wait(busy, [filing])
+
+
+@pytest.mark.asyncio
+async def test_a_fire_whose_guard_would_answer_otherwise_if_asked_again_is_not_enabled():
+    """``Grab``'s guard reads external state: it refuses the post, and would accept it
+    if asked again. It is asked once, so a fire by name is refused as not enabled, no
+    binding (before 2026-12-19, ``TokensBeingReadError`` with a sentence that ended in
+    "and ")."""
+    answers = [False]
+
+    def door(post: Net) -> bool:
+        return answers.pop(0) if answers else True
+
+    outer = NetOperations.build([
+        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
+                   outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
+    ], exposed=True)
+    with pytest.raises(NotEnabledError) as refused:
+        await NetOperations.fire(outer, "Grab")
+    assert str(refused.value) == "firing 'Grab' by name is refused: transition 'Grab' is not enabled: no binding"
+    assert answers == [] and outer.place_named("Out").tokens == []
+
+
+def test_a_net_whose_guard_would_answer_otherwise_if_asked_again_waits_for_nothing():
+    """``Grab``'s guard reads external state: it refuses the post, and would accept it
+    if asked again. It is asked once in the reading, so ``Grab`` is not enabled there
+    and the net waits for nothing (before 2026-12-21 it was asked a second time and
+    the net said ``no_binding``)."""
+    answers = [False]
+
+    def door(post: Net) -> bool:
+        return answers.pop(0) if answers else True
+
+    outer = NetOperations.build([
+        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
+                   outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
+    ], exposed=True)
+    assert NetOperations.waiting(outer) is None and answers == []
+    assert NetOperations.waiting(outer) is None, "asked again in the next reading, it can launch"
+
+
+def one(post: Net) -> int:
+    return 1
+
+
 def one_post(posts: list[Net]) -> bool:
     return len(posts) == 1
 
@@ -1531,8 +1782,10 @@ def counted_posts() -> tuple[Net, Net, asyncio.Event, asyncio.Event]:
     """``posts_and_a_busy_one`` with ``Count``, which surveys the posts, its guard
     passing only when it is handed exactly one."""
     outer, busy, _seen, filing, release = posts_and_a_busy_one()
+    posts = NestedNets.take(outer, "Posts", len(outer.place("Posts").tokens))  # a token is in one place
     outer = NetOperations.build([
-        *(place.model_copy() for place in outer.places),  # a place belongs to one net
+        *(place.model_copy(update={"tokens": posts}) if place.name == "Posts" else place.model_copy()
+          for place in outer.places),  # a place belongs to one net
         Transition("Count", count_posts, guard=Guards.function(one_post),
                    inputs=[Arcs.read("posts", "Posts", list_of="all"), Arcs.take("_g", "G")],
                    outputs=[Arcs.output("out", "Out")]),

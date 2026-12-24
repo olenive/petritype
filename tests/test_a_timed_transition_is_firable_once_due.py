@@ -16,9 +16,9 @@ import datetime
 import pytest
 
 from petritype import (
-    Arcs, Clock, ControlSpec, Fire, Firable, Launched, ManualTime, Net, NetOperations, NotDueError,
-    NotEnabledError, OutrankedError, Place, Reserved, RunContext, Runner, Selectors, Timings,
-    TooManyFiringsError, Transition, apply_control,
+    Arcs, Clock, ControlSpec, Fire, Launched, ManualTime, Net, NetOperations, NotDueError, NotEnabledError,
+    OutrankedError, Place, Reserved, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
+    TransitionStatuses, apply_control,
 )
 from petritype.core.net_components import NestedNets
 
@@ -45,7 +45,7 @@ def looping(name: str, place: str, timing=None, **transition) -> list:
 
 
 def firable(net: Net) -> dict[str, bool]:
-    return {name: standing.firable for name, standing in Firable.of_net(net).items()}
+    return {name: status.firable for name, status in TransitionStatuses.of_net(net).items()}
 
 
 # --- C1: firable once due ----------------------------------------------------------------------
@@ -53,7 +53,7 @@ def firable(net: Net) -> dict[str, bool]:
 
 def test_a_timed_transition_is_firable_from_its_due_instant_and_not_before():
     net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
-    assert Firable.of_net(net)["Ping"].enabling.enabled and not firable(net)["Ping"]
+    assert TransitionStatuses.of_net(net)["Ping"].enabling.enabled and not firable(net)["Ping"]
     NetOperations.advance(net, by=4 * SECOND)
     assert not firable(net)["Ping"]
     NetOperations.advance(net, by=SECOND)
@@ -69,10 +69,10 @@ def test_a_timed_transition_not_yet_due_holds_no_lower_priority_back_and_does_on
         *looping("Routine", "R"),
     ], clock=Clock.simulated(NINE))
     assert firable(net) == {"Urgent": False, "Routine": True}
-    assert Firable.of_net(net)["Routine"].outranked_by is None
+    assert TransitionStatuses.of_net(net)["Routine"].outranked_by is None
     NetOperations.advance(net, by=5 * SECOND)
     assert firable(net) == {"Urgent": True, "Routine": False}
-    assert Firable.of_net(net)["Routine"].outranked_by.transition == "Urgent"
+    assert TransitionStatuses.of_net(net)["Routine"].outranked_by.transition == "Urgent"
 
 
 def test_being_outranked_does_not_stop_the_delay_of_a_timed_transition():
@@ -84,7 +84,7 @@ def test_being_outranked_does_not_stop_the_delay_of_a_timed_transition():
     ], clock=Clock.simulated(NINE))
     NetOperations.advance(net, by=5 * SECOND)
     assert firable(net) == {"Timed": False, "Busy": True}
-    assert NetOperations.due(net, "Timed") == at(5), "its start and due instant stand while it is outranked"
+    assert TransitionStatuses.of(net, "Timed").due == at(5), "its start and due instant stand while it is outranked"
     fired = asyncio.run(NetOperations.fire(net))
     assert fired is not None and fired.transition == "Busy"
     fired = asyncio.run(NetOperations.fire(net))
@@ -103,8 +103,23 @@ def test_a_firing_by_name_before_the_due_instant_is_refused_naming_the_net_the_t
     assert (error.net, error.transition, error.due, error.act) == (
         f"#{net.net_id}", "Ping", at(5), "firing 'Ping' by name",
     )
-    assert "2026-12-12T09:00:05.000Z" in str(error) and "not yet due" in str(error)
-    assert NetOperations.now(net) == NINE and NetOperations.due(net, "Ping") == at(5), "nothing changed"
+    assert str(error) == (
+        f"firing 'Ping' by name is refused: transition 'Ping' of net '#{net.net_id}' is not due until "
+        f"2026-12-12T09:00:05.000Z, and the clock reads 2026-12-12T09:00:00.000Z"
+    )
+    assert NetOperations.now(net) == NINE and TransitionStatuses.of(net, "Ping").due == at(5), "nothing changed"
+
+
+def test_not_due_says_the_clock_s_reading_as_it_refused():
+    """The clock read two seconds past nine as it refused: the words say so, the
+    reading the refusal was judged by."""
+    net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
+    NetOperations.advance(net, by=2 * SECOND)
+    with pytest.raises(NotDueError) as refused:
+        asyncio.run(NetOperations.fire(net, "Ping"))
+    assert str(refused.value).endswith(
+        "is not due until 2026-12-12T09:00:05.000Z, and the clock reads 2026-12-12T09:00:02.000Z"
+    )
 
 
 def test_not_due_tells_the_net_the_transition_and_the_due_instant_as_due_first_does_and_nothing_else():
@@ -152,10 +167,10 @@ def test_a_fire_control_of_a_transition_not_yet_due_is_refused_and_the_run_goes_
     net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
     ctx = RunContext(net, inbox=asyncio.Queue(), strict=True)
     apply_control(ctx, ControlSpec.fire("Ping", "Ping now"), None)
-    with pytest.raises(ValueError, match="not yet due"):
+    with pytest.raises(ValueError, match="is not due until"):
         Runner.drain_inbox(ctx)
     ctx.inbox.put_nowait(Fire("Ping"))
-    with pytest.raises(ValueError, match="not yet due"):
+    with pytest.raises(ValueError, match="is not due until"):
         Runner.drain_inbox(ctx)
 
 
@@ -298,7 +313,7 @@ def test_the_fuse_passes_over_a_transition_waiting_out_its_delay():
 def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_instants():
     told: list = []
 
-    def body(x: int, firing) -> int:
+    def function(x: int, firing) -> int:
         told.append(firing.due_at)
         return x
 
@@ -306,7 +321,7 @@ def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_
         Place("P", int, [1, 2]), Place("Q", int, [1]), Place("Out", int),
         Transition("Hold", same, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "Out")],
                    timing=Timings.after(3 * SECOND), waits_for_launch=True),
-        Transition("Run", body, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")],
+        Transition("Run", function, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")],
                    timing=Timings.after(3 * SECOND)),
     ], clock=Clock.simulated(NINE), record_events=True)
     NetOperations.advance(net)
@@ -324,7 +339,7 @@ def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_
         await NetOperations.wait(net, [handles[1], launched])
 
     asyncio.run(go())
-    assert told == [at(3)], "the body reads it from its firing"
+    assert told == [at(3)], "the transition function reads it from its firing"
     events = [event for event in net.drain_events() if isinstance(event, (Reserved, Launched))]
     assert [(type(event).__name__, event.transition, event.due_at) for event in events] == [
         ("Reserved", "Hold", at(3)), ("Launched", "Run", at(3)), ("Launched", "Hold", at(3)),
@@ -362,7 +377,7 @@ def test_late_on_a_clock_that_moves_it_fires_once_telling_both_instants_and_wait
     source.move_on(95 * SECOND)  # nine due instants pass with nobody looking
     fired = asyncio.run(NetOperations.step(net))
     assert [(firing.due_at, NetOperations.now(net)) for firing in fired] == [(at(10), at(95))], "once, not nine times"
-    assert NetOperations.due(net, "Ping") == at(100), "the grid point after the instant it was chosen"
+    assert TransitionStatuses.of(net, "Ping").due == at(100), "the grid point after the instant it was chosen"
     assert asyncio.run(NetOperations.step(net)) == [], "nothing is made up"
 
 

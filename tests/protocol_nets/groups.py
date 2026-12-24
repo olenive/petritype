@@ -7,7 +7,7 @@ Its names, places, transitions, groups, template and seed match its Rust twin's 
 runners replay ``tests/protocol/11_groups.json``. Letters are sorted in the
 group ``Sorting`` and packed in the group ``Packing`` into the port ``Tray`` of
 the subnet place ``Box``, which seals them in its own group ``Sealing``. Every
-body passes its letter on (``PassOn``), and none fails.
+transition function passes its letter on (``PassOn``), and none fails.
 
 The box's net is stamped with the template name ``Box`` by
 ``build(template=...)`` and not registered by that name: nothing in the protocol

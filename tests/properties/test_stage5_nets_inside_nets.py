@@ -28,10 +28,9 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, ru
 from petritype import (
     Arcs,
     Clock,
-    EnablingDegrees,
     EncapsulatedNetError,
     FiringCounts,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetJson,
     NetOperations,
@@ -49,6 +48,7 @@ from petritype import (
     SubnetPlace,
     Timings,
     Transition,
+    TransitionStatuses,
     UndeclaredReachError,
 )
 
@@ -171,7 +171,7 @@ def test_encapsulation_shields_inner_nets_at_depth_from_outside_writes_and_loads
     extra_buses=st.lists(st.integers(min_value=10, max_value=19), min_size=1, max_size=2),
     capacity=st.one_of(st.none(), st.integers(min_value=3, max_value=6)),
     minimum=st.integers(min_value=0, max_value=1),
-    outcome_mode=st.sampled_from(("ok", "body_fail", "bad_outer_output", "undeclared_reach", "retry_then_ok")),
+    outcome_mode=st.sampled_from(("ok", "function_fail", "bad_outer_output", "undeclared_reach", "retry_then_ok")),
 )
 def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
     inner_exposed: bool,
@@ -209,10 +209,11 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
             try:
                 NestedNets.put(g, "Other", [999])
             except UndeclaredReachError:
-                # Even if the body catches UndeclaredReachError, the firing MUST fail (nets-inside-nets.md 15)!
+                # Even if the transition function catches UndeclaredReachError, the firing MUST fail
+                # (nets-inside-nets.md 15)!
                 pass
             return Results(g=PassOn(g), audit=bus)
-        if outcome_mode == "body_fail":
+        if outcome_mode == "function_fail":
             raise RuntimeError("fail after reach write")
         if outcome_mode == "bad_outer_output":
             # Wrong count along audit (requires 1) -> fails at landing!
@@ -251,7 +252,7 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
 
     orig_bus_ids = depot.place("Buses").token_ids
     has_room = capacity is None or len(bays_init) + 1 <= capacity
-    en = EnablingDegrees.of(depot, depot.transition_named("Park"))  # type: ignore[arg-type]
+    en = TransitionStatuses.of(depot, "Park").enabling
     assert en.enabled == has_room
     if not has_room:
         # Carrier lacks room in Bays for the reach put -> passed over!
@@ -277,7 +278,7 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
         assert list(garage.place("Bays").tokens) == [*bays_init, extra_buses[0]]
         assert list(depot.place("Audit").tokens) == [extra_buses[0]]
     else:
-        # body_fail, bad_outer_output, or undeclared_reach (even when caught!) ->
+        # function_fail, bad_outer_output, or undeclared_reach (even when caught!) ->
         # firing fails and leaves carried net AND outer places unchanged!
         assert firing.outcome is not None and not firing.outcome.landed
         assert _marking_and_ids(garage) == orig_garage_state
@@ -395,7 +396,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
         before = _marking_and_ids(self.sub)
         try:
             asyncio.run(NetOperations.fire(self.sub, tname, wait=True))
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return
@@ -415,7 +416,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
                 asyncio.run(NetOperations.cancel(self.sub, tname))
             else:
                 asyncio.run(NetOperations.launch(self.sub, tname, wait=True))
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return
@@ -433,7 +434,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
                 NestedNets.put(self.sub, "PortP", [5])
             else:
                 NestedNets.take(self.sub, "PortP", 1)
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return
@@ -513,7 +514,7 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
         exposed=True,
     )
 
-    def outer_body(c: Net) -> Any:
+    def outer_function(c: Net) -> Any:
         if outer_fails:
             raise RuntimeError("outer fails")
         return PassOn(c) if pass_on_carrier else None
@@ -527,7 +528,7 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
     transitions: list[Transition] = [
         Transition(
             "Claim",
-            outer_body,
+            outer_function,
             inputs=[Arcs.take("c", "Carriers", cancels_reserved=True)],
             outputs=outputs,
             inline=True,
@@ -553,10 +554,10 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
 
     if not pass_on_carrier:
         # Without cancels_reserved (when consuming carrier), busy carrier waits for free token (enabling.md 8)
-        en_no = EnablingDegrees.of(outer, outer.transition_named("TakeNoCancel"))  # type: ignore[arg-type]
+        en_no = TransitionStatuses.of(outer, "TakeNoCancel").enabling
         assert en_no.enabled and en_no.enabling_degree == 0 and en_no.waiting_for_free_token
 
-    en_claim = EnablingDegrees.of(outer, outer.transition_named("Claim"))  # type: ignore[arg-type]
+    en_claim = TransitionStatuses.of(outer, "Claim").enabling
     assert en_claim.enabled and en_claim.enabling_degree == 1
 
     firing = asyncio.run(NetOperations.fire(outer, "Claim", wait=True))
@@ -635,31 +636,31 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
     )
 
     assert NetOperations.now(carried) == start_a
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Advance tree_a partially (< delay) and move carried WITHIN tree_a -> keeps its wait!
     NetOperations.advance(tree_a, by=datetime.timedelta(milliseconds=advance_a_ms))
     moved = asyncio.run(NetOperations.fire(tree_a, "MoveWithin", wait=True))
     assert moved is not None and moved.outcome is not None and moved.outcome.landed
     assert NetOperations.now(carried) == start_a + datetime.timedelta(milliseconds=advance_a_ms)
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Take carried out of tree_a -> standalone tree with copy of clock A, keeping its wait!
     (taken_out,) = NestedNets.take(tree_a, "B", 1)
     assert taken_out is carried
     assert NetOperations.now(carried) == start_a + datetime.timedelta(milliseconds=advance_a_ms)
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Advance tree_b and put carried into tree_b -> switches to tree_b's clock AND restarts its wait!
     NetOperations.advance(tree_b, by=datetime.timedelta(milliseconds=advance_b_ms))
     now_b = NetOperations.now(tree_b)
     NestedNets.put(tree_b, "Drop", [carried])
     assert NetOperations.now(carried) == now_b
-    assert NetOperations.enabled_since(carried, "Tick") == now_b
-    assert NetOperations.due(carried, "Tick") == now_b + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (now_b, now_b + delay)
 
 
 # --- 6. Stepping rules (nets-inside-nets.md 22-23) ---------------------------------------------

@@ -8,7 +8,8 @@ or by a control), a save, a duplicate, a load, and every setting (a parameter, a
 stepping rule, a clock act), and the same requests over the protocol runner's wire. So a
 firing out of time stays in flight, its tokens taken, until such a call; a refused write
 changes nothing; and a load stays refused while it is in flight. No test here sleeps: real
-time is a source moved by hand, the clock stands still, and bodies wait on gates."""
+time is a source moved by hand, the clock stands still, and transition functions wait on
+gates."""
 
 import asyncio
 import copy
@@ -20,13 +21,14 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ControlSpec, DueFirstError, ExecutionMode, Failed, Firing, FunctionReturned,
-    FunctionStillRunningError, HeldByBodyError, ManualTime, NestedNets, Net, NetJson, NetOperations, Place,
+    FunctionStillRunningError, HeldByFiringError, ManualTime, NestedNets, Net, NetJson, NetOperations, Place,
     PlaceFullError, RunContext, Runner, Timings, Transition, TransitionFailedError, apply_control, petri_net,
 )
 from petritype.core.net_components import NetParams
 from petritype.runner.owner import Outgoing, Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import Extend, Remove, Replace, SetParam, SetTokens, SwitchOff, SwitchOn
+from firing_helpers import refusals_told
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=UTC)
@@ -37,15 +39,15 @@ KIND = {"real-time limit": "timed_out", "deadline": "deadline_passed"}
 
 
 class Gate:
-    """A body on a thread that says it has begun, then waits until the test opens the gate."""
+    """A transition function on a thread that says it has begun, then waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.begun = threading.Semaphore(0)
         self.open = threading.Event()
 
     def cook(self) -> Callable[[int], int]:
-        """``Cook``'s body: a function, not a bound method, so that a duplicate of its net
-        copies no lock."""
+        """``Cook``'s function: a function, not a bound method, so that a duplicate of its
+        net copies no lock."""
         gate = self
 
         def cook(order: int) -> int:
@@ -56,7 +58,7 @@ class Gate:
         return cook
 
     async def begun_once(self) -> None:
-        assert await asyncio.to_thread(self.begun.acquire, True, 5), "the body never began"
+        assert await asyncio.to_thread(self.begun.acquire, True, 5), "the transition function never began"
 
 
 def keep(table: int) -> int:
@@ -97,8 +99,9 @@ def past_the_limit(net: Net, source: ManualTime, limit: str) -> None:
 
 
 async def out_of_time(net: Net, gate: Gate, source: ManualTime, limit: str) -> Firing:
-    """``Cook`` launched on order 1, its body begun, and taken past its limit; nothing
-    has looked, so it is in flight. What the net recorded so far is drained."""
+    """``Cook`` launched on order 1, its transition function begun, and taken past its
+    limit; nothing has looked, so it is in flight. What the net recorded so far is
+    drained."""
     cook = await NetOperations.fire(net, "Cook")
     assert cook is not None
     await gate.begun_once()
@@ -163,7 +166,7 @@ async def waited(net: Net, cook: Firing) -> None:
 async def cancelled(net: Net, cook: Firing) -> None:
     # The cancel lands and fails first: Cook fails as out of time, and nothing is left
     # to cancel.
-    assert await NetOperations.cancel_in_flight(net) == []
+    assert await NetOperations.cancel_in_flight(net) == [cook], "ended as the cancel looked"
 
 
 NEXT: dict[str, Callable[[Net, Firing], Awaitable[None]]] = {"a step": stepped, "a wait": waited, "a cancel": cancelled}
@@ -174,7 +177,7 @@ NEXT: dict[str, Callable[[Net, Firing], Awaitable[None]]] = {"a step": stepped, 
 def test_the_kitchen_cook_stays_in_flight_through_a_put_a_refused_put_and_a_refused_load_until_the_next_call(
     call, limit,
 ):
-    """``Cook`` is launched on order 1 and not waited for, and runs past its limit; the
+    """``Cook`` is launched on order 1 and not waited for, and runs out of its limit; the
     program puts order 2 in. Cook stays in flight and ``Orders`` holds [2]; a put the
     capacity refuses changes nothing; a load straight after is refused, a firing being in
     flight; the next step, wait or cancel fails Cook, and order 1 is back."""
@@ -189,7 +192,7 @@ def test_the_kitchen_cook_stays_in_flight_through_a_put_a_refused_put_and_a_refu
             with pytest.raises(PlaceFullError):
                 NestedNets.put(net, "Orders", [3])
             assert in_flight(net, cook) and orders(net) == [2]
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 NetJson.import_marking(net, {"Orders": [5]})
             assert refused.value.holder == "in_flight"
             assert in_flight(net, cook) and orders(net) == [2]
@@ -273,10 +276,11 @@ def test_a_refused_write_changes_nothing_and_the_firing_out_of_time_stays_in_fli
     async def go() -> None:
         try:
             cook = await out_of_time(net, gate, source, limit)
-            with pytest.raises(refusal):
+            with pytest.raises(refusal) as refused:
                 make(net)
             assert in_flight(net, cook) and orders(net) == [2]
-            assert net.drain_events() == [], "nothing changed"
+            by_command = any(word[0].isupper() for word in write.split())
+            assert refusals_told(net) == ([refused.value] if by_command else []), "nothing changed"
             await NetOperations.catch_up(net)
             assert failed_as(cook, limit) and orders(net) == [1, 2]
         finally:
@@ -290,7 +294,9 @@ def test_a_refused_write_changes_nothing_and_the_firing_out_of_time_stays_in_fli
 
 WHOLE: dict[str, Callable[[Net], Any]] = {
     "a load of a marking": lambda net: NetJson.import_marking(net, {"Orders": [5]}),
-    "a load of a saved form": lambda net: NetJson.load_into(net, {"marking": {"Orders": [5]}, "params": {"heat": 3}}),
+    "a load of a saved form": lambda net: NetJson.load_into(
+        net, {"marking": {"Orders": [5]}, "params": {"heat": 3}, "switched_on": {"Cook": True}},
+    ),
     "a new clock": lambda net: NetOperations.set_clock(net, Clock.simulated(NINE + MINUTE)),
 }
 
@@ -306,13 +312,13 @@ def test_a_load_is_refused_while_a_firing_out_of_time_is_in_flight_and_goes_ahea
     async def go() -> None:
         try:
             cook = await out_of_time(net, gate, source, limit)
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 WHOLE[act](net)
             assert refused.value.holder == "in_flight"
             assert "a firing of its transition 'Cook' is in flight" in str(refused.value)
             assert in_flight(net, cook) and orders(net) == [2] and net.params["heat"] == 1
             assert net.drain_events() == [], "nothing changed"
-            assert await NetOperations.cancel_in_flight(net) == []
+            assert await NetOperations.cancel_in_flight(net) == [cook], "ended as the cancel looked"
             assert failed_as(cook, limit), "it failed as out of time as the cancel looked, so nothing was cancelled"
             WHOLE[act](net)
         finally:
@@ -413,7 +419,7 @@ def test_a_save_and_a_duplicate_notice_nothing_and_hold_the_order_where_it_was(l
 
 
 @pytest.mark.parametrize("limit", LIMITS)
-def test_a_body_that_returned_in_time_is_landed_by_no_write_or_setting_even_once_its_limit_has_passed(limit):
+def test_a_transition_function_that_returned_in_time_is_landed_by_no_write_or_setting_even_once_its_limit_has_passed(limit):
     gate, source = Gate(), ManualTime(NINE)
     net = kitchen(gate, source, limit)
 
@@ -459,7 +465,7 @@ def test_an_abandoned_function_that_returned_is_told_by_no_write_load_or_setting
         NetParams.set(net, "heat", 2)
         switched(net)
         NetJson.save(net)
-        with pytest.raises(HeldByBodyError, match="was handed a token there, until it returns"):
+        with pytest.raises(HeldByFiringError, match="was handed a token there, until it returns"):
             NestedNets.take(net, "Orders")
         assert orders(net) == [1, 2, 3]
         NetJson.import_marking(net, {"Orders": [5]})
@@ -558,9 +564,10 @@ def failed_lines(out: Outgoing) -> list[dict]:
 
 
 async def out_of_time_on_the_wire(wire: Wire, gate: Gate, source: ManualTime, limit: str) -> Outgoing:
-    """``Cook`` fired over the wire, its body begun, and taken past its limit: real time
-    moved on, or the clock advanced to its deadline by an ``advance``, which notices
-    nothing. Hands back what the ``fire`` answered, its wake not followed."""
+    """``Cook`` fired over the wire, its transition function begun, and taken past its
+    limit: real time moved on, or the clock advanced to its deadline by an ``advance``,
+    which notices nothing. Hands back what the ``fire`` answered, its wake not
+    followed."""
     await wire.loaded()
     fired = await wire.send("fire", {"transition": "Cook"})
     assert methods(fired) == ["launched", "enabled", "result"]

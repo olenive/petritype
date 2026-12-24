@@ -18,8 +18,9 @@ import pytest
 from pydantic import PrivateAttr
 
 from petritype import (
-    Arcs, Clock, ClockNotSimulatedError, FiringCounts, FiringInfo, HeldByBodyError, ManualTime, Net, NetJson,
+    Arcs, Clock, ClockNotSimulatedError, FiringCounts, FiringInfo, HeldByFiringError, ManualTime, Net, NetJson,
     NetOperations, NotCarriedError, Place, ReadOnlyError, RealTime, SubnetPlace, Templates, Transition,
+    TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets
 
@@ -211,6 +212,33 @@ def test_a_simulated_reading_is_its_start_plus_its_advances_plus_its_rate_times_
     assert NetOperations.now(net) == NINE + MINUTE + 37 * SECOND, "at 1 at the speed of real time"
 
 
+@pytest.mark.parametrize("rates, milliseconds, read", [
+    ((0.2, 0.4, 0.4), (1, 1, 1), 1), ((0.2, 0.9, 0.9), (7, 6, 8), 14), ((0.3,), (10,), 3), ((1,), (1001,), 1001), ((1 / 3,), (3,), 1),
+    ((1 / 60,), (60,), 1), ((0.999,), (1,), 0), ((0.333333333333,), (3,), 0),
+], ids=str)
+def test_a_reading_is_what_the_rates_add_up_to_taken_down_once(rates, milliseconds, read):
+    """Summed in floats of milliseconds since 1970, each change of the rate lost up to a
+    quarter of a microsecond."""
+    source, millisecond = ManualTime(NINE), datetime.timedelta(milliseconds=1)
+    net = bare(Clock.simulated(NINE, source=source))
+    for rate, length in zip(rates, milliseconds):
+        NetOperations.set_clock_rate(net, rate)
+        source.move_on(length * millisecond)
+    for each in (net, copy.deepcopy(net), pickle.loads(pickle.dumps(net))):
+        assert NetOperations.now(each) == NINE + read * millisecond
+        assert NetOperations.clock_rate(each) == rates[-1]
+
+
+def test_a_part_of_a_millisecond_an_advance_leaves_is_kept_exactly():
+    net = bare(Clock.simulated(NINE))
+    microsecond = datetime.timedelta(microseconds=1)
+    for _ in range(999):
+        assert NetOperations.advance(net, by=microsecond) == NINE
+    assert NetOperations.advance(net, by=microsecond) == NINE + 1000 * microsecond
+    assert NetOperations.advance(net, to=NINE + 2001 * microsecond) == NINE + 2000 * microsecond
+    assert NetOperations.advance(net, by=999 * microsecond) == NINE + 3000 * microsecond
+
+
 # --- B5: advance ----------------------------------------------------------------------------
 
 
@@ -249,7 +277,7 @@ def test_advance_by_nothing_or_to_the_reading_is_allowed_when_a_due_instant_is_e
     now = NetOperations.advance(net)
     assert now == NINE + datetime.timedelta(milliseconds=500)
     NestedNets.set_param(net, "delay", datetime.timedelta(0))
-    assert NetOperations.due(net, "T") == NINE
+    assert TransitionStatuses.of(net, "T").due == NINE
     assert NetOperations.advance(net, by=datetime.timedelta(0)) == now
     assert NetOperations.advance(net, to=now) == now
 
@@ -481,10 +509,10 @@ def test_a_pickled_net_keeps_the_kind_reading_and_rate_of_its_clock():
     assert NetOperations.now(net) == NINE + MINUTE
 
 
-# --- B9: a body moves no clock ------------------------------------------------------------------
+# --- B9: a transition function moves no clock ---------------------------------------------------
 
 
-def test_a_body_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
+def test_a_transition_function_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
     met: list[BaseException] = []
     seen: list[datetime.datetime] = []
 
@@ -511,7 +539,7 @@ def test_a_body_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
     assert seen == [NINE] and NetOperations.now(net) == NINE
 
 
-def test_a_body_moves_the_clock_of_a_net_of_another_tree():
+def test_a_transition_function_moves_the_clock_of_a_net_of_another_tree():
     other = bare(Clock.simulated(NINE))
     done = threading.Event()
 
@@ -529,7 +557,7 @@ def test_a_body_moves_the_clock_of_a_net_of_another_tree():
     assert NetOperations.now(other) == NINE + MINUTE
 
 
-def test_a_body_gives_no_clock_to_a_net_of_its_tree_and_reads_no_rate_or_source_of_it():
+def test_a_transition_function_gives_no_clock_to_a_net_of_its_tree_and_reads_no_rate_or_source_of_it():
     met: list[BaseException] = []
 
     def tick(x: int) -> int:
@@ -616,8 +644,8 @@ def test_a_new_clock_is_refused_while_a_firing_anywhere_in_the_tree_is_reserved_
             Transition("Work", held, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
         ], clock=Clock.simulated(NINE))
 
-    def refusal(act) -> HeldByBodyError:
-        with pytest.raises(HeldByBodyError) as refused:
+    def refusal(act) -> HeldByFiringError:
+        with pytest.raises(HeldByFiringError) as refused:
             act()
         assert refused.value.holder == "in_flight"
         return refused.value

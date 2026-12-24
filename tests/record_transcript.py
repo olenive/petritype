@@ -31,20 +31,21 @@ nested id is a capture named after its holder and its name there
 §12.7). A port place's tokens carry their subnet's ids, so a token the net around
 the subnet names by ``port`` beside ``place`` is named in the subnet, where its id
 was minted (``level_1_ada``): the same token has the same capture in both views. A
-firing's id (``firing``) is kept as it is: both runtimes count alike. A path is
-kept as the list of steps it is, its place and net names as they stand and each
-step's token id the capture of that token, or
+firing's id (``firing``), ``running_stamp`` and ``last_applied`` are kept as they
+are: both runtimes count alike. A path is kept as the list of steps it is, its place
+and net names as they stand and each step's token id the capture of that token, or
 ``"<id>"`` where the token has not been named yet (a path is no place to name
 one: the token is named where its label is seen). A token that an ``inject``'s
 answer is the first line to name, one the connection's filter hid, is named after
-the token the ``inject`` sent. Every ``marking_version`` and
-``outer_marking_version``, and every version in ``subnet_marking_versions``, is
-``"<version>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
+the token the ``inject`` sent. Every ``marking_stamp`` and
+``outer_marking_stamp``, and every stamp in ``subnet_marking_stamps``, is
+``"<stamp>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
 ``runtime_version``, every ``error`` that is text (a failure's, in ``failed``
-and in a log entry) and every ``error_type`` (``execution_stopped``'s),
-``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time ``"<time>"``, a clock's
-``now`` among them, unless the clock stands still (a simulated clock at rate 0, as
-``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
+and in a log entry), every ``error_type`` (``execution_stopped``'s) and the
+``words`` of what a net waits for, ``"<label>"``; every ``duration_ms``
+``"<ms>"``; every time ``"<time>"``, a clock's ``now`` and the ``at`` of a net that
+waits for the clock among them, unless the clock stands still (a simulated clock at
+rate 0, as ``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
 instants are written as they are; every
 ``detail`` ``"<any>"``. A topology's ``arcs`` stand in the runner's order, which
 both runtimes give (§5.1). ``topology.controls`` is kept as it stands, labels
@@ -87,8 +88,10 @@ from tests.test_protocol_transcripts import (  # noqa: E402
     ANY, NET_MODULES, NO_CLOCK, Process, _capture_name, answered, clock_after, stands_still, substitute,
 )
 
-LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "error_type", "runtime", "runtime_version"})
-TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since", "enabled_since", "due", "next_due"})
+LABEL_KEYS = frozenset({
+    "label", "type_name", "message", "error", "error_type", "runtime", "runtime_version", "words",
+})
+TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since", "enabled_since", "due", "next_due", "at"})
 HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 SETTLE_SECONDS = 0.2
 
@@ -351,10 +354,10 @@ class Masker:
             return self.path(item, old)
         if key in LABEL_KEYS and isinstance(item, str):
             return "<label>"
-        if key in ("marking_version", "outer_marking_version"):
-            return "<version>"
-        if key == "subnet_marking_versions" and isinstance(item, dict):
-            return {name: "<version>" for name in item}
+        if key in ("marking_stamp", "outer_marking_stamp"):
+            return "<stamp>"
+        if key == "subnet_marking_stamps" and isinstance(item, dict):
+            return {name: "<stamp>" for name in item}
         if key == "duration_ms":
             return "<ms>"
         if (key in TIME_KEYS or key.endswith("_at") or key == "now") and isinstance(item, str):
@@ -371,8 +374,9 @@ class Masker:
         return self.walk(item, net, place, old)
 
     def nets_entry(self, entry, holder: str | None, net: str = "", place: str | None = None, old=None):
-        """``{name, nested_id, path, template?, count}``: the nested id is named after
-        the token holding the net and the net's name there. Anything else under a
+        """``{name, nested_id, path, template?, marking_stamp, count}``: the nested id is
+        named after the token holding the net and the net's name there, and the stamp
+        masked. Anything else under a
         ``nets`` key (``describe``'s list of nets, whose ``params`` carry a
         ``type_name``) is walked as any other value."""
         if not isinstance(entry, dict) or not isinstance(entry.get("nested_id"), str):
@@ -383,6 +387,8 @@ class Masker:
         if isinstance(entry.get("path"), list):
             self.seen_at(entry["nested_id"], entry["path"])
             masked["path"] = self.path(entry["path"], _get(old, "path"))
+        if "marking_stamp" in entry:
+            masked["marking_stamp"] = "<stamp>"
         return masked
 
     def place_entry(self, entry, net: str, name: str, old=None):
@@ -487,9 +493,7 @@ def record(scenario: dict, settle: float = SETTLE_SECONDS) -> dict:
         if rest:
             raise SystemExit(f"lines after the last request: {rest}")
     finally:
-        if process.process.poll() is None:
-            process.process.kill()
-            process.process.wait()
+        process.end()
     return {"net": net, "params": scenario.get("params", {}), "exchanges": exchanges}
 
 

@@ -24,12 +24,13 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import Arcs, Filters, NestedNets, NetJson, NetOperations, Parameter, Place, SubnetPlace, Templates
-from petritype import Transition, petri_net
+from petritype import ParamTypeMismatchError, Transition, petri_net
 from petritype.core.events import ParamChanged
 from petritype.core.net_components import Net, NetParams
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ControlSpec, RunContext, Runner, SetParam, apply_control
+from firing_helpers import refusals_told
 
 NINE = datetime.datetime(2026, 12, 13, 9, 0, tzinfo=datetime.timezone.utc)
 
@@ -72,7 +73,9 @@ def test_a_set_of_another_kind_is_refused_naming_the_parameter_and_both_kinds(bu
         net = net_with(built)
         with pytest.raises(TypeError) as refused:
             set_it(net, "p", given)
-        assert str(refused.value).startswith(f"parameter 'p' is {has}, and was given {was}"), str(refused.value)
+        assert str(refused.value).startswith(
+            f"setting parameter 'p' is refused: parameter 'p' is {has}, and was given {was}"
+        ), str(refused.value)
         assert net.params["p"] == built and type(net.params["p"]) is type(built), "nothing changed"
         assert net.drain_events() == [], "nothing told"
 
@@ -95,9 +98,9 @@ def test_a_whole_number_serves_for_a_number_with_a_fraction_and_is_kept_as_one()
     assert net.params["p"] == 4.5
 
 
-def test_a_parameter_built_as_none_takes_any_value():
+def test_a_parameter_built_as_none_takes_any_value_plain_json_holds():
     net = net_with(None)
-    for value in ("Ada", 3, True, 2.5, None, [1], Point(x=1)):
+    for value in ("Ada", 3, True, 2.5, None, [1], {"x": 1}):
         NetParams.set(net, "p", value)
         assert net.params["p"] == value and type(net.params["p"]) is type(value)
 
@@ -107,7 +110,7 @@ class Parcel(BaseModel):
 
 
 def test_the_build_refuses_a_parameter_built_as_none_that_a_filter_compares_a_key_with():
-    with pytest.raises(ValueError, match="with parameter 'home', which is None"):
+    with pytest.raises(ValueError, match="with parameter 'home', which is null"):
         NetOperations.build([
             Place("Dock", Parcel, keys=("zone",)), Place("Out", Parcel),
             Transition("Move", lambda parcel: parcel, inputs=[
@@ -127,12 +130,12 @@ def drained(net: Net, command, *, strict: bool) -> None:
 
 def test_the_runtime_refuses_a_set_net_param_of_another_kind(caplog):
     net = net_with(3)
-    with pytest.raises(ValueError, match="invalid command: parameter 'p' is a whole number, and was given a string"):
+    with pytest.raises(ValueError, match="setting parameter 'p' is refused: parameter 'p' is a whole number, and was given a string"):
         drained(net, SetParam("p", "three"), strict=True)
     with caplog.at_level(logging.WARNING):
         drained(net, SetParam("p", "three"), strict=False)
     assert "parameter 'p' is a whole number, and was given a string" in caplog.text
-    assert net.params["p"] == 3 and net.drain_events() == []
+    assert net.params["p"] == 3 and [type(each) for each in refusals_told(net)] == [ParamTypeMismatchError] * 2
     drained(net, SetParam("p", 4), strict=True)
     assert net.params["p"] == 4 and net.drain_events() == [ParamChanged("p")]
 
@@ -148,9 +151,9 @@ def test_a_control_that_sets_a_parameter_to_another_kind_is_refused():
     spec = ControlSpec("", "text", "Say", lambda text: SetParam("p", text))
     ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
     apply_control(ctx, spec, "three")
-    with pytest.raises(ValueError, match="parameter 'p' is a whole number, and was given a string"):
+    with pytest.raises(ValueError, match="parameter 'p' is a whole number, and was given a string") as refused:
         Runner.drain_inbox(ctx)
-    assert net.params["p"] == 3 and net.drain_events() == []
+    assert net.params["p"] == 3 and refusals_told(net) == [refused.value]
 
 
 # --- the wire ---------------------------------------------------------------------------
@@ -264,7 +267,7 @@ def test_the_wire_lets_a_parameter_built_as_none_take_any_value():
 def test_a_press_whose_control_sets_a_parameter_to_another_kind_is_invalid_params_as_set_param_is():
     owner, [answer] = asyncio.run(wire(("press", {"control": "say", "value": "three"})))
     assert answer["error"] == {"code": "invalid_params", "message": (
-        "a press of 'say' is refused: invalid command: parameter 'count' is a whole number, and was given a string: "
+        "a press of 'say' is refused: parameter 'count' is a whole number, and was given a string: "
         "a parameter keeps the kind it was declared or built with"
     )}
     assert owner._loaded.outer.net.params["count"] == 3
@@ -293,10 +296,10 @@ def templates():
 
 
 @pytest.mark.parametrize("change, message", [
-    (lambda saved: saved["params"].update(count="three"), "parameter 'count' is a whole number, and was given a string"),
-    (lambda saved: saved["params"].update(rate=None), "parameter 'rate' is a number with a fraction, and was given None"),
+    (lambda saved: saved["params"].update(count="three"), "a load is refused: parameter 'count' is a whole number, and was given a string"),
+    (lambda saved: saved["params"].update(rate=None), "a load is refused: parameter 'rate' is a number with a fraction, and was given None"),
     (lambda saved: saved["marking"]["Level"][0]["params"].update(speed=True),
-     "in subnet place 'Level': parameter 'speed' is a whole number, and was given true or false"),
+     "a load of subnet place 'Level' is refused: parameter 'speed' is a whole number, and was given true or false"),
 ])
 def test_a_load_and_a_restore_that_list_a_parameter_of_another_kind_are_refused(templates, change, message):
     register_kinds(templates)
@@ -316,6 +319,7 @@ def test_a_load_and_a_restore_that_list_a_parameter_of_another_kind_are_refused(
 def test_a_load_takes_a_whole_number_for_a_number_with_a_fraction_as_one_and_any_value_where_built_as_none(templates):
     register_kinds(templates)
     saved = NetJson.save(Templates.build("Kinds Outer"))
+    saved["built_with"] = dict(saved["params"])
     saved["params"].update(rate=3, mode="fast")
     restored = NetJson.restore(saved)
     assert restored.params["rate"] == 3.0 and type(restored.params["rate"]) is float
@@ -379,6 +383,7 @@ def set_by_control(net: Net, name: str, value) -> None:
 
 def set_by_load(net: Net, name: str, value) -> None:
     saved = NetJson.save(net)
+    saved.setdefault("built_with", dict(saved["params"]))
     saved["params"][name] = value
     NetJson.load_into(net, saved)
 

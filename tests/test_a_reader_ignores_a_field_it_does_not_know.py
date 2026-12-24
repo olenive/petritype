@@ -20,7 +20,7 @@ def with_extra(message: dict) -> dict:
 
 def launch_result() -> dict:
     return {"firings": [{"firing": 1, "transition": "Sort", "status": "landed", "produced": []}],
-            "marking_version": 4, "running": False}
+            "marking_stamp": 4, "running": False, "running_stamp": 0}
 
 
 # Each message a Python reader reads, by kind: a state, a notification and an answer.
@@ -59,7 +59,7 @@ def test_a_field_it_does_not_know_deep_inside_a_state_is_read_as_absent():
 def test_a_message_that_lacks_a_field_always_sent_is_still_refused(kind):
     model, make = MESSAGES[kind]
     message = with_extra(make())
-    message.pop("marking_version" if "marking_version" in message else next(iter(make())))
+    message.pop("marking_stamp" if "marking_stamp" in message else next(iter(make())))
     with pytest.raises(ValueError, match="always sends"):
         model.model_validate(message)
 

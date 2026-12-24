@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from pydantic import TypeAdapter
 
+from petritype.core.characters import Characters
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
 from petritype.runner.translate import NetNames, StrictJson, TypeNames, WireTimes
@@ -78,8 +79,12 @@ class NetEntries:
         config = getattr(factory, "_petri_net_config", None) or {}
         description = config.get("description") or NetEntries.first_doc_line(factory)
         params, accepts_any = NetEntries.params_of(factory)
+        name = name or config.get("name") or factory.__name__
+        why = Characters.unfit_text(description, f"the description of net {name!r}")
+        if why is not None:
+            raise ValueError(why)
         return NetEntry(
-            name=name or config.get("name") or factory.__name__,
+            name=name,
             factory=factory,
             description=description or None,
             mode=config.get("mode"),
@@ -283,7 +288,7 @@ class Registry:
         except Exception as error:
             raise ProtocolError(
                 ErrorCode.LOAD_FAILED,
-                f"importing {module}: {type(error).__name__}: {NetNames.said(error, NetNames.not_loaded)}",
+                f"importing {module}: {type(error).__name__}: {NetNames.read_out(NetNames.said(error, NetNames.not_loaded), NetNames.unknown)}",
             ) from error
         factory = getattr(imported, function, None)
         if not callable(factory):

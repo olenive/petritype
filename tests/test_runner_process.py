@@ -8,6 +8,8 @@ on the child's ``PYTHONPATH``, and the repository root goes there too, for a
 conformance net of ``tests/protocol_nets``.
 """
 
+import asyncio
+import gc
 import io
 import itertools
 import json
@@ -18,10 +20,12 @@ import subprocess
 import sys
 import threading
 import tracemalloc
+import warnings
 from pathlib import Path
 
 import pytest
 
+from petritype import Arcs, Net, NetOperations, Place, Transition, petri_net
 from petritype.runner import protocol as wire
 from petritype.runner.owner import Beat, Owner
 from petritype.runner.process import (
@@ -31,6 +35,7 @@ from petritype.runner.process import (
     DEFAULT_MAX_LINE_BYTES,
     Frames,
     Gauges,
+    Process,
     ProtocolStream,
     Reading,
     TooLong,
@@ -178,7 +183,7 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     fire = runner.request("fire", {"wait": True})
     assert kinds(fire)[-1] == "result"
     # The firing at both its moments, each followed by the enabled it changed:
-    # Greet with degree 0 while it is in flight, 1 once it lands, and the capacity
+    # Greet with degree 0 while it is in flight, 1 once it lands, and the threads
     # in use. Nothing else comes between them but heartbeats.
     pieces = [line for line in fire[:-1] if line.get("method") != "heartbeat"]
     assert kinds(pieces) == ["launched", "enabled", "landed", "enabled"]
@@ -189,17 +194,17 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
         {"Greet": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                    "waiting_for_thread": False}},
     )
-    assert (pieces[1]["params"]["capacity"], pieces[3]["params"]["capacity"]) == (
-        {"threads": 4, "in_use": [[1, 1]]}, {"threads": 4, "in_use": []},
+    assert (pieces[1]["params"]["threads"], pieces[3]["params"]["threads"]) == (
+        {"limit": 4, "in_use": [[1, 1]]}, {"limit": 4, "in_use": []},
     )
     assert launched["transition"] == landed["transition"] == "Greet"
     assert launched["firing"] == landed["firing"] == 1
     assert launched["tokens"] == [{"arc": "x", "place": "In", "id": "1", "does": "take"}]
-    assert landed["marking_version"] == launched["marking_version"] + 1
+    assert landed["marking_stamp"] == launched["marking_stamp"] + 1
     [firing] = fire[-1]["result"]["firings"]
     assert (firing["transition"], firing["firing"], firing["status"]) == ("Greet", 1, "landed")
     assert firing["produced"] == landed["produced"]
-    assert fire[-1]["result"]["marking_version"] == landed["marking_version"]
+    assert fire[-1]["result"]["marking_stamp"] == landed["marking_stamp"]
 
     state = runner.request("get_state")
     assert kinds(state) == ["result"]
@@ -209,14 +214,14 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     # A net is loaded, so heartbeats come; nothing is running between requests.
     beat = runner.until(lambda line: line.get("method") == "heartbeat")[-1]
     assert beat["params"] == {
-        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": state[0]["result"]["marking_version"], "running": False,
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_stamp": state[0]["result"]["marking_stamp"], "running": False, "running_stamp": 0,
     }
 
     shutdown = runner.request("shutdown")
     assert shutdown[-1] == {"id": str(runner.next_id), "result": {"status": "ok"}}
     runner.process.stdin.close()
     assert runner.finish() == 0
-    assert "hello from a body" in runner.stderr.decode()
+    assert "hello from a transition function" in runner.stderr.decode()
     for raw in runner.raw:
         assert raw.endswith(b"\n")
         json.loads(raw)
@@ -230,12 +235,12 @@ def test_a_net_with_subnet_places_is_served_by_the_process(spawn):
     enter = runner.request("fire", {"wait": True})
     landed = next(line for line in enter if line.get("method") == "landed")["params"]
     assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Level 1", "Lobby")
-    assert set(landed["subnet_marking_versions"]) == {"Level 1"}
+    assert set(landed["subnet_marking_stamps"]) == {"Level 1"}
     walk_in = runner.request("fire")  # the turn falls inside: answered once that firing has landed
     assert walk_in[-1]["result"]["firings"][0]["path"] == [{"place": "Level 1"}]
     assert walk_in[-1]["result"]["firings"][0]["status"] == "landed"
     launched = next(line for line in walk_in if line.get("method") == "nested")["params"]
-    assert launched["event"]["method"] == "launched" and "outer_marking_version" in launched["event"]["params"]
+    assert launched["event"]["method"] == "launched" and "outer_marking_stamp" in launched["event"]["params"]
     state = runner.request("get_state")[-1]["result"]
     level = state["marking"]["places"]["Level 1"]
     assert level["subnet"]["path"] == [{"place": "Level 1"}] and level["subnet"]["count"] == 1
@@ -322,7 +327,7 @@ def test_no_heartbeat_before_a_net_is_loaded(spawn):
 def test_heartbeats_name_the_firing_and_shutdown_abandons_it(spawn):
     runner = spawn("--module", "runner_slow_nets")
     runner.request("load", {"net": "sleeper"})
-    step_id = runner.send("fire", {"wait": True})  # the body sleeps for a minute
+    step_id = runner.send("fire", {"wait": True})  # the transition function sleeps for a minute
     beat = runner.until(
         lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]
@@ -335,16 +340,16 @@ def test_heartbeats_name_the_firing_and_shutdown_abandons_it(spawn):
     assert "path" not in beat["params"]["longest"] and "nested_id" not in beat["params"]["longest"], (
         "a firing of the loaded net"
     )
-    assert runner.finish() == 0  # well inside the body's minute
+    assert runner.finish() == 0  # well inside the transition function's minute
 
 
-def test_a_heartbeat_names_the_inner_net_a_body_runs_in(spawn):
+def test_a_heartbeat_names_the_inner_net_a_transition_function_runs_in(spawn):
     runner = spawn("--module", "runner_slow_nets")
     runner.request("load", {"net": "deep-sleeper"})
     [ship] = runner.request("get_state")[-1]["result"]["marking"]["places"]["Quay"]["tokens"]
     hold_path = [{"place": "Quay", "token": ship["id"], "net": ""}, {"place": "Hold"}]
     hold_id = runner.request("get_state", {"path": hold_path})[-1]["result"]["nested_id"]
-    runner.send("fire")  # the turn falls to the hold, whose body sleeps for a minute
+    runner.send("fire")  # the turn falls to the hold, whose function sleeps for a minute
     beat = runner.until(
         lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]
@@ -398,6 +403,54 @@ def test_a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving(sp
     assert runner.finish() == 0
 
 
+@pytest.mark.parametrize("line", [
+    b'{"id": "9", "method": "inject", "params": {"place": "In", "token": ' + b"[" * 1_000_000 + b"]" * 1_000_000 + b"}}",
+    b"[" * 1_000_000,
+    b'{"id": ' * 500_000,
+], ids=["a request", "a list left open", "objects left open"])
+def test_a_line_nested_too_deep_to_read_gets_invalid_params_and_the_runner_keeps_serving(spawn, line):
+    """The error Python raises for it ended the thread that reads, and the runner answered
+    nothing more, its heartbeats going on."""
+    runner = spawn("--module=runner_process_nets", heartbeat_ms=60_000)  # none to be taken for a sign of an answer
+    runner.request("load", {"net": "greeter"})
+    runner.send_raw(line + b"\n")
+    [answer] = runner.answer("")
+    assert answer["error"] == {"code": "invalid_params", "message": "a request line is nested too deep to be read"}
+    assert kinds(runner.request("step", {"wait": True}))[-1] == "result"
+    runner.process.stdin.close()
+    assert runner.finish() == 0
+
+
+def test_a_request_nested_as_deep_as_can_be_read_is_answered(spawn):
+    """How deep that is depends on the Python: one it cannot read is told as above."""
+    runner = spawn("--module=runner_process_nets", heartbeat_ms=60_000)
+    runner.request("load", {"net": "greeter"})
+    for depth in (100, 1_000, 10_000, 100_000):
+        token = b"[" * depth + b"]" * depth
+        runner.send_raw(b'{"id": "9", "method": "inject", "params": {"place": "In", "token": ' + token + b"}}\n")
+        [answer] = [line for line in runner.until(lambda line: line.get("id") in ("", "9")) if "id" in line]
+        assert (answer["id"], answer["error"]["code"]) in (("9", "invalid_token"), ("", "invalid_params")), answer
+    assert kinds(runner.request("describe")) == ["result"]
+
+
+@pytest.mark.parametrize("line", [
+    rb'{"id": "\ud800", "method": "describe"}', rb'{"id": "\udc00", "method": "describe"}', rb'{"id": "a\ud83d"}',
+    rb'{"id": "\ude00\ud83d", "method": "nothing"}',
+], ids=["a first half", "a second half", "no method", "the halves the wrong way round"])
+def test_an_id_that_holds_half_a_character_gets_invalid_params_and_the_runner_keeps_serving(spawn, line):
+    """No line in UTF-8 can carry it, so no answer can echo it: writing one ended the
+    process."""
+    runner = spawn()
+    runner.send_raw(line + b"\n")
+    answer = runner.next_line()
+    assert answer["id"] == "" and answer["error"]["code"] == "invalid_params"
+    assert "half a character" in answer["error"]["message"]
+    runner.send_raw(rb'{"id": "\ud83d\ude00", "method": "describe"}' + b"\n")
+    assert runner.next_line()["id"] == "\U0001F600", "both halves are one character"
+    runner.process.stdin.close()
+    assert runner.finish() == 0
+
+
 def test_prints_at_import_go_to_stderr(spawn):
     runner = spawn("--module", "runner_noisy_import")
     assert [net["name"] for net in runner.request("describe")[0]["result"]["nets"]] == ["greeter", "noisy"]
@@ -436,7 +489,7 @@ def test_describe_flag_prints_one_line_and_exits(spawn):
     lines = done.stdout.splitlines()
     assert len(lines) == 1
     describe = json.loads(lines[0])
-    assert describe["protocol_version"] == 3
+    assert describe["protocol_version"] == 4
     assert describe["runtime"] == "python"
     assert [net["name"] for net in describe["nets"]] == ["greeter", "noisy"]
     assert b"print at import" in done.stderr
@@ -592,22 +645,22 @@ def test_heartbeats_follow_the_gauges_written_with_the_last_batch():
     assert sink.getvalue() == b""  # nothing loaded: no heartbeat
     started = "2026-10-03T09:15:02.413Z"
     greet = wire.Longest(firing=1, transition="Greet", launched_at=started)
-    stream.write([], Gauges(loaded=True, marking_version=4, running=True, beat=Beat(2, 1, greet, reserved=3)))
+    stream.write([], Gauges(loaded=True, marking_stamp=4, running=True, running_stamp=1, beat=Beat(2, 1, greet, reserved=3)))
     stream.heartbeat()
-    stream.write([], Gauges(loaded=True, marking_version=5, running=False))
+    stream.write([], Gauges(loaded=True, marking_stamp=5, running=False, running_stamp=0))
     stream.heartbeat()
     path = [wire.PathStep(place="Quay", token="1", net=""), wire.PathStep(place="Hold")]
     settle = wire.Longest(firing=4, transition="Settle", launched_at=started, path=path, nested_id="3")
-    stream.write([], Gauges(loaded=True, marking_version=5, running=True, beat=Beat(1, 0, settle)))
+    stream.write([], Gauges(loaded=True, marking_stamp=5, running=True, running_stamp=1, beat=Beat(1, 0, settle)))
     stream.heartbeat()
     first, second, third = (json.loads(raw) for raw in sink.getvalue().splitlines())
     assert first == {"method": "heartbeat", "params": {
         "reserved": 3, "between_tries": 0, "in_flight": 2, "abandoned": 1, "longest": {"firing": 1, "transition": "Greet", "launched_at": started},
-        "marking_version": 4, "running": True,
+        "marking_stamp": 4, "running": True, "running_stamp": 1,
     }}
     assert list(first["params"])[:2] == ["reserved", "in_flight"], "reserved directly before in_flight"
     assert second == {"method": "heartbeat", "params": {
-        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": 5, "running": False,
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_stamp": 5, "running": False, "running_stamp": 0,
     }}, "nothing in flight: no longest"
     # A firing in an inner net: its path and nested id, as a ``fire`` result names them.
     assert third == {"method": "heartbeat", "params": {
@@ -615,7 +668,7 @@ def test_heartbeats_follow_the_gauges_written_with_the_last_batch():
             "firing": 4, "transition": "Settle", "launched_at": started,
             "path": [{"place": "Quay", "token": "1", "net": ""}, {"place": "Hold"}], "nested_id": "3",
         },
-        "marking_version": 5, "running": True,
+        "marking_stamp": 5, "running": True, "running_stamp": 1,
     }}
 
 
@@ -653,6 +706,66 @@ def test_a_notification_that_is_not_json_is_left_out_and_the_rest_is_written(cap
     # The stream is not broken by it: the next batch is written as any is.
     assert stream.write([{"id": "4", "result": {}}])
     assert json.loads(sink.getvalue().splitlines()[-1]) == {"id": "4", "result": {}}
+
+
+def test_an_answer_nested_too_deep_to_write_becomes_an_internal_error_and_the_rest_is_written(capsys):
+    deep: list = []
+    for _ in range(1_000_000):
+        deep = [deep]
+    raw = Recording()
+    assert ProtocolStream(raw).write([
+        {"id": "1", "result": deep}, {"method": "added", "params": {"label": deep}}, {"id": "2", "result": {}},
+    ])
+    first, second = [json.loads(line) for line in raw.getvalue().splitlines()]
+    assert first["id"] == "1" and first["error"]["code"] == "internal"
+    assert second == {"id": "2", "result": {}}
+    assert "request '1' is not JSON" in capsys.readouterr().err
+    while deep:  # let go of a level at a time
+        deep = deep[0]
+
+
+class GoneAt(io.BytesIO):
+    """A stream whose reader has gone by the write that holds ``mark``."""
+
+    def __init__(self, mark: bytes) -> None:
+        super().__init__()
+        self.mark = mark
+
+    def write(self, data) -> int:
+        if self.mark in bytes(data):
+            raise BrokenPipeError
+        return super().write(data)
+
+
+def test_a_runner_whose_host_has_gone_leaves_no_wait_never_awaited():
+    """What the call that could not be written handed out, the wake at a function's return,
+    is closed: it was left to warn that it was never awaited."""
+    async def forever(x: int) -> int:
+        await asyncio.Event().wait()
+        return x
+
+    @petri_net(name="long")
+    def make() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1]), Place("Out", int),
+            Transition("Wait", forever, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        ])
+
+    reading, writing = os.pipe()
+    try:
+        os.write(writing, b'{"id": "1", "method": "load", "params": {"net": "long"}}\n{"id": "2", "method": "step"}\n')
+        stream = ProtocolStream(GoneAt(b'"launched"'))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            asyncio.run(Process.serve(Registry.from_factories([make]), stream, reading, 60.0))
+            gc.collect()
+    finally:
+        os.close(writing)  # the end of file lets the reader go
+        for thread in threading.enumerate():
+            if thread.name == "petritype-runner-reader":
+                thread.join(TIMEOUT)
+        os.close(reading)
+    assert stream.broken and [str(each.message) for each in caught] == []
 
 
 def test_frames_encode_one_object_per_line():

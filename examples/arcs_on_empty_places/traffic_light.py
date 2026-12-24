@@ -23,7 +23,7 @@ changes the light and one that holds it:
   launch (``waits_for_launch``): a firing chosen for it is reserved, not launched, and holds
   the light it reads, so ``Change``, which takes the light, waits for a free token and the
   light stays as it is. The officer lets it go with a ``launch`` that carries the reason
-  (``release``): ``Hold``'s body runs only then, reads the reason as its firing's
+  (``release``): ``Hold``'s function runs only then, reads the reason as its firing's
   ``launch_value``, notes the hold in ``Holds``, ``"held at red for the parade"``, and hands
   back the firing's note, ``"held for the parade"``, told with its landing; and the light is
   free to change.
@@ -36,8 +36,8 @@ place: without that, ``Go`` would fire at every green step taking nothing and ``
 would never fire (the light would stick on green); declared the other way round, ``Change``
 would always win at green and the cars would never go. The guard hands the step to
 ``Change`` when the queue is empty, so this example never fires the reset arc on an empty
-queue (the shop's survey, ``shop.py``, shows the zero case). The read arc hands the body
-the colour and shows the dependency in the picture; ``Light`` is never empty, so
+queue (the shop's survey, ``shop.py``, shows the zero case). The read arc hands the
+transition function the colour and shows the dependency in the picture; ``Light`` is never empty, so
 it is the guard that holds the cars at amber and red.
 
 ``Go``'s only consuming arc is a reset arc, which may take nothing, and ``Hold`` only reads, so
@@ -71,14 +71,14 @@ schedule or by hand, and the light held and let go::
 from __future__ import annotations
 
 import asyncio
+import json
 
-from petritype import FiringInfo, Guards, PassOn, petri_net
+from petritype import FiringInfo, Guards, PassOn, TransitionStatuses, petri_net
 from petritype.runtime import ControlSpec, PlaceStyle
 from petritype.core.net_components import (
     Arcs,
     Net,
     NestedNets,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -130,7 +130,7 @@ def green_and_waiting(light: Colour, cars: list[str]) -> bool:
     return light == "green" and bool(cars)
 
 
-# --- bodies ---------------------------------------------------------------------------------
+# --- transition functions -------------------------------------------------------------------
 
 
 def go(cars: list[str], light: Colour) -> list[PassOn[str]]:
@@ -144,6 +144,13 @@ def change(light: Colour) -> Colour:
     return next_colour(light)
 
 
+def written(value: bool | int | float | str) -> str:
+    """A launch's value as the wire writes it: a text as it is, ``true``, and ``3`` for ``3.0``."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(int(value) if isinstance(value, float) and value.is_integer() else value)
+
+
 def hold(light: Colour, firing: FiringInfo) -> str:
     """The officer lets the light go: the hold noted, with the reason its launch handed it
     (``launch_value``), ``"held at red for the parade"``, or ``"held at red"`` for none. A
@@ -151,8 +158,8 @@ def hold(light: Colour, firing: FiringInfo) -> str:
     reason = firing.launch_value
     if reason is None:
         return f"held at {light}"
-    firing.note(f"held for the {reason}")
-    return f"held at {light} for the {reason}"
+    firing.note(f"held for the {written(reason)}")
+    return f"held at {light} for the {written(reason)}"
 
 
 # --- the net ---------------------------------------------------------------------------------
@@ -238,11 +245,7 @@ def put(net: Net, tokens: dict[str, list[str]]) -> None:
 
 def enabled(net: Net) -> list[str]:
     """The transitions that could fire now, in declaration order."""
-    place_nodes, incoming, read = NetOperations.maps(net)
-    return [
-        transition.name for transition in net.transitions
-        if NetCheck.transition_is_enabled(transition, net, incoming, place_nodes, read)
-    ]
+    return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
 
 def step(net: Net) -> int:

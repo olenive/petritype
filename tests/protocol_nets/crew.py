@@ -17,7 +17,7 @@ search goes on to a later worker for that job or, failing one, to a later job.
 Seeded so that neither transition is enabled at load, although each arc alone
 has a token it accepts. The transcript ``tests/protocol/24_the_search_for_a_binding.json``
 injects at ``Staff``, the net's one port, the workers that give each a binding.
-The Rust twin copies the names, keys, seeds and bodies below exactly.
+The Rust twin copies the names, keys, seeds and transition functions below exactly.
 """
 
 from pydantic import BaseModel

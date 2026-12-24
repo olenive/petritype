@@ -4,7 +4,8 @@ observers and the record, its ``Firing`` carrying that outcome; a function still
 running is abandoned, and the net launches nothing until it returns. As every call
 that lands, it first lands what has returned, well or failed.
 
-Thread bodies wait on gates the test opens, so no assertion depends on timing."""
+Transition functions on threads wait on gates the test opens, so no assertion depends on
+timing."""
 
 import asyncio
 import threading
@@ -12,9 +13,10 @@ import threading
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Counts, Failed, FiringCounts, FunctionStillRunningError, Landed, Launched, Nested, Net,
+    AbandonedFunctions, Arcs, Counts, Failed, FiringCounts, FunctionReturned, FunctionStillRunningError, Landed, Launched, Nested, Net,
     NetOperations, PathStep, Place, SubnetPlace, Transition, TransitionFailedError,
 )
+from petritype.core.firings import Flights
 
 pytestmark = pytest.mark.asyncio
 
@@ -22,15 +24,15 @@ construct = NetOperations.build
 
 
 class Gate:
-    """A body on a thread that says it has entered and returns once ``open`` is set,
-    raising when ``fails``."""
+    """A transition function on a thread that says it has entered and returns once
+    ``open`` is set, raising when ``fails``."""
 
     def __init__(self, fails: bool = False) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
         self.fails = fails
 
-    def body(self, x: int) -> int:
+    def function(self, x: int) -> int:
         self.entered.set()
         if not self.open.wait(5):
             raise TimeoutError("the test never opened the gate")
@@ -39,15 +41,15 @@ class Gate:
         return x * 10
 
     async def is_entered(self) -> None:
-        assert await asyncio.to_thread(self.entered.wait, 5), "the body never started"
+        assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never started"
 
 
 def two_lanes(first: Gate, second: Gate, **settings) -> Net:
     """``First`` takes from ``A``, ``Second`` from ``B``, each through its gate."""
     return construct([
         Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-        Transition("First", first.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
-        Transition("Second", second.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+        Transition("First", first.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Second", second.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
     ], **settings)
 
 
@@ -58,11 +60,11 @@ def kinds(net: Net) -> list[tuple[str, str]]:
     ]
 
 
-async def test_a_body_still_running_fails_as_cancelled_its_tokens_back_and_its_function_abandoned():
+async def test_a_firing_still_running_fails_as_cancelled_its_tokens_back_and_its_function_abandoned():
     gate = Gate()
     net = construct([
         Place("In", int, [1, 2]), Place("Out", int),
-        Transition("Work", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], record_events=True)
     told: list = []
     NetOperations.observe(net, lambda event, path, at: told.append(type(event).__name__))
@@ -86,7 +88,7 @@ async def test_a_body_still_running_fails_as_cancelled_its_tokens_back_and_its_f
     assert again is not None and again.outcome is not None and again.outcome.landed
 
 
-async def test_a_body_that_has_returned_lands_and_only_the_rest_is_cancelled():
+async def test_a_transition_function_that_has_returned_lands_and_the_rest_is_cancelled_both_handed_back():
     done, running = Gate(), Gate()
     net = two_lanes(done, running, record_events=True)
     first = await NetOperations.fire(net, "First")
@@ -96,7 +98,7 @@ async def test_a_body_that_has_returned_lands_and_only_the_rest_is_cancelled():
     done.open.set()
     await asyncio.wait_for(NetOperations.until_returned(net), 5)
     assert first.outcome is None, "returned, not landed"
-    assert await NetOperations.cancel_in_flight(net) == [second]
+    assert await NetOperations.cancel_in_flight(net) == [first, second], "what it landed first, then what it cancelled"
     assert first.outcome is not None and first.outcome.landed
     assert second.outcome is not None and second.outcome.kind == "cancelled"
     assert net.place("Out").tokens == [10] and net.place("B").tokens == [2]
@@ -106,7 +108,7 @@ async def test_a_body_that_has_returned_lands_and_only_the_rest_is_cancelled():
     running.open.set()
 
 
-async def test_a_body_that_has_failed_is_told_as_it_failed_and_only_the_rest_is_cancelled():
+async def test_a_transition_function_that_has_failed_is_told_as_it_failed_and_the_rest_is_cancelled():
     failing, running = Gate(fails=True), Gate()
     net = two_lanes(failing, running)
     first = await NetOperations.fire(net, "First")
@@ -115,8 +117,8 @@ async def test_a_body_that_has_failed_is_told_as_it_failed_and_only_the_rest_is_
     await running.is_entered()
     failing.open.set()
     await asyncio.wait_for(NetOperations.until_returned(net), 5)
-    assert await NetOperations.cancel_in_flight(net) == [second]
-    assert first.outcome is not None and first.outcome.kind == "body"
+    assert await NetOperations.cancel_in_flight(net) == [first, second]
+    assert first.outcome is not None and first.outcome.kind == "transition_function"
     assert isinstance(first.outcome.error, TransitionFailedError) and isinstance(first.outcome.error.__cause__, ValueError)
     assert second.outcome is not None and second.outcome.kind == "cancelled"
     assert net.place("A").tokens == [1] and net.place("B").tokens == [2]
@@ -127,11 +129,11 @@ async def test_the_firings_of_the_nets_inside_are_cancelled_after_the_nets_own()
     outer_gate, inner_gate = Gate(), Gate()
     inner = construct([
         Place("Crates", int, [1]), Place("Stacked", int),
-        Transition("Stack", inner_gate.body, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
+        Transition("Stack", inner_gate.function, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
     ])
     outer = construct([
         SubnetPlace("Hold", inner), Place("Dock", int, [5]), Place("Gone", int),
-        Transition("Ship", outer_gate.body, inputs=[Arcs.take("x", "Dock")], outputs=[Arcs.output("y", "Gone")]),
+        Transition("Ship", outer_gate.function, inputs=[Arcs.take("x", "Dock")], outputs=[Arcs.output("y", "Gone")]),
     ], record_events=True)
     stacking = await NetOperations.fire(inner, "Stack")
     shipping = await NetOperations.fire(outer, "Ship")
@@ -154,11 +156,11 @@ async def test_what_has_returned_in_a_net_inside_lands_first_too():
     outer_gate, inner_gate = Gate(), Gate()
     inner = construct([
         Place("Crates", int, [1]), Place("Stacked", int),
-        Transition("Stack", inner_gate.body, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
+        Transition("Stack", inner_gate.function, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
     ])
     outer = construct([
         SubnetPlace("Hold", inner), Place("Dock", int, [5]), Place("Gone", int),
-        Transition("Ship", outer_gate.body, inputs=[Arcs.take("x", "Dock")], outputs=[Arcs.output("y", "Gone")]),
+        Transition("Ship", outer_gate.function, inputs=[Arcs.take("x", "Dock")], outputs=[Arcs.output("y", "Gone")]),
     ])
     stacking = await NetOperations.fire(inner, "Stack")
     shipping = await NetOperations.fire(outer, "Ship")
@@ -166,13 +168,48 @@ async def test_what_has_returned_in_a_net_inside_lands_first_too():
     await outer_gate.is_entered()
     inner_gate.open.set()
     await asyncio.wait_for(NetOperations.until_returned(outer), 5)
-    assert await NetOperations.cancel_in_flight(outer) == [shipping]
+    assert await NetOperations.cancel_in_flight(outer) == [stacking, shipping], "landed inside, then cancelled"
     assert stacking.outcome is not None and stacking.outcome.landed
     assert inner.place("Stacked").tokens == [10]
     outer_gate.open.set()
 
 
-async def test_an_async_body_is_cancelled_and_leaves_no_function_running():
+async def test_what_the_cancel_landed_comes_net_by_net_before_everything_it_cancelled():
+    """In both nets one firing whose function has returned, one that has raised and one
+    still running: the first two of each net, from the outermost down, then the last of
+    each, told apart by their outcomes."""
+    running = Gate()
+    names = ["Good", "Bad", "Busy"]
+    good, bad = Gate(), Gate(fails=True)
+
+    def lanes() -> list:
+        gates = dict(zip(names, (good, bad, running)))
+        return [
+            *(Place(f"In {name}", int, [1]) for name in names), Place("Out", int),
+            *(Transition(name, gate.function, inputs=[Arcs.take("x", f"In {name}")], outputs=[Arcs.output("y", "Out")])
+              for name, gate in gates.items()),
+        ]
+
+    inner = construct(lanes())
+    outer = construct([SubnetPlace("Hold", inner), *lanes()])
+    fired = {(where, name): await NetOperations.fire(net, name) for where, net in (("in", inner), ("out", outer))
+             for name in names}
+    good.open.set()
+    bad.open.set()
+    for name in names[:2]:
+        for where in ("in", "out"):
+            await asyncio.wait_for(Flights.function_ended(fired[where, name]._flight), 5)  # returned, not landed
+    ended = await NetOperations.cancel_in_flight(outer)
+    assert ended == [fired[key] for key in (
+        ("out", "Good"), ("out", "Bad"), ("in", "Good"), ("in", "Bad"), ("out", "Busy"), ("in", "Busy"),
+    )]
+    assert [firing.outcome.kind for firing in ended] == [
+        None, "transition_function", None, "transition_function", "cancelled", "cancelled",
+    ]
+    running.open.set()
+
+
+async def test_an_async_transition_function_is_cancelled_and_leaves_no_function_running():
     async def slow(x: int) -> int:
         await asyncio.sleep(60)
         return x
@@ -188,7 +225,7 @@ async def test_an_async_body_is_cancelled_and_leaves_no_function_running():
     assert net.place("In").tokens == [1] and AbandonedFunctions.of(net) == ()
 
 
-async def test_an_async_body_that_raises_as_it_is_cancelled_fails_as_cancelled():
+async def test_an_async_transition_function_that_raises_as_it_is_cancelled_fails_as_cancelled():
     async def stubborn(x: int) -> int:
         try:
             await asyncio.sleep(60)
@@ -211,6 +248,41 @@ async def test_with_nothing_in_flight_it_does_nothing():
     net = construct([Place("In", int, [1])], record_events=True)
     assert await NetOperations.cancel_in_flight(net) == []
     assert net.drain_events() == []
+
+
+def desk(gate: Gate, template: str, *places: SubnetPlace) -> Net:
+    """A net ``template`` with one lane, ``Work``, through ``gate``, that keeps its events."""
+    return construct([
+        Place("In", int, [1, 2]), Place("Out", int), *places,
+        Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ], template=template, exposed=True)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("where, asked", [("the net", "the net"), ("inside", "the net"), ("the net", "inside")])
+async def test_with_nothing_under_way_it_still_tells_the_return_of_an_abandoned_function(fails, where, asked):
+    """The function is abandoned and returns before the cancel, which hands back nothing and
+    launches nothing, and tells the return in whichever net of the tree it is, as every call
+    that lands does (``rules/firing.md`` 2, 19)."""
+    gate = Gate(fails)
+    inside = desk(gate if where == "inside" else Gate(), "Inside")
+    net = desk(gate if where == "the net" else Gate(), "The net", SubnetPlace("Desk", inside))
+    nets = {"the net": net, "inside": inside}
+    told: list = []
+    NetOperations.observe(net, lambda event, path, at: told.append((at, event)))
+    await NetOperations.fire(nets[where], "Work")
+    await gate.is_entered()
+    await NetOperations.cancel_in_flight(nets[where])
+    [record] = AbandonedFunctions.of(nets[where])
+    gate.open.set()
+    await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+    told.clear()
+    assert await NetOperations.cancel_in_flight(nets[asked]) == []
+    [(at, event)] = told
+    assert at is nets[where] and isinstance(event, FunctionReturned)
+    assert (event.firing, event.transition, event.error) == (record.firing, "Work", "ValueError: no" if fails else None)
+    assert AbandonedFunctions.of(nets[where]) == ()
+    assert await NetOperations.cancel_in_flight(nets[asked]) == [] and len(told) == 1, "told once"
 
 
 async def test_an_observer_that_raises_is_raised_once_every_firing_has_ended():

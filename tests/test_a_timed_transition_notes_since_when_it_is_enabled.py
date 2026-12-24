@@ -17,8 +17,8 @@ import pickle
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, Firable, Guards, ManualTime, Net, NetJson, NetOperations, PassOn, Place,
-    RunContext, Runner, SetTokens, Templates, Timings, Transition,
+    Arcs, Clock, ExecutionMode, Failed, Guards, ManualTime, Net, NetJson, NetOperations, PassOn, Place, RunContext,
+    Runner, SetTokens, Templates, Timings, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets, NetParams
 
@@ -46,11 +46,11 @@ def waiting(tokens=(), *, clock=None, **transition) -> Net:
 
 
 def since(net: Net, name: str = "Wait"):
-    return NetOperations.enabled_since(net, name)
+    return TransitionStatuses.of(net, name).enabled_since
 
 
 def due(net: Net, name: str = "Wait"):
-    return NetOperations.due(net, name)
+    return TransitionStatuses.of(net, name).due
 
 
 def at(seconds: float) -> datetime.datetime:
@@ -103,7 +103,7 @@ def test_a_firing_that_lands_enables_it_at_the_reading_of_its_landing():
     assert (since(net), due(net)) == (at(7), at(10))
 
 
-def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enabled_and_raises_only_when_asked():
+def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enabled_and_raises_only_at_a_fire():
     def fits(x: int, mode: str) -> bool:
         if mode == "broken":
             raise RuntimeError("the guard broke")
@@ -116,9 +116,9 @@ def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enab
     ], clock=Clock.simulated(NINE), params={"mode": "fine"})
     NetOperations.advance(net, by=3 * SECOND)
     NetParams.set(net, "mode", "broken")  # noted at once: the noting raises nothing
-    assert (since(net), due(net)) == (None, None), "noted not enabled: its start cleared"
-    with pytest.raises(RuntimeError, match="the guard broke"):
-        Firable.of_net(net)
+    assert NetOperations.next_due(net) is None, "noted not enabled: its start cleared, nothing due"
+    assert TransitionStatuses.of(net, "Wait").enabling_failed, "told, not raised"
+    assert TransitionStatuses.of_net(net)["Wait"].enabling_failed
     with pytest.raises(RuntimeError, match="the guard broke"):
         asyncio.run(NetOperations.fire(net))
     NetOperations.advance(net, by=2 * SECOND)
@@ -314,7 +314,7 @@ def test_a_reader_of_a_place_whose_only_token_a_firing_took_is_not_enabled_in_it
     async def go() -> None:
         firing = await NetOperations.fire(net, "Turn")
         assert net.place_named("P").tokens == [], "the token left at the launch"
-        assert not Firable.of_net(net)["Look"].enabling.enabled
+        assert not TransitionStatuses.of_net(net)["Look"].enabling.enabled
         assert (since(net, "Look"), due(net, "Look")) == (None, None), "not enabled while it flies"
         NetOperations.advance(net, by=5 * SECOND)
         gate.set()
@@ -395,7 +395,7 @@ def test_the_due_instant_is_worked_out_when_the_start_or_a_parameter_it_asks_for
     NestedNets.put(net, "In", [2])
     NetParams.set(net, "other", 1)
     for _ in range(3):
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
     assert asked == [NINE], "kept: neither its start nor a parameter it asks for changed"
     NetOperations.advance(net, by=5 * SECOND)
     NetParams.set(net, "wait", 8)
@@ -412,9 +412,9 @@ def test_an_untimed_transition_has_no_start_and_no_due_instant_and_its_standing_
         Transition("Wait", same, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], timing=EVERY_TEN),
     ], clock=Clock.simulated(NINE))
     assert (since(net, "Plain"), due(net, "Plain")) == (None, None)
-    standing = Firable.of_net(net)
-    assert (standing["Wait"].enabled_since, standing["Wait"].due, standing["Wait"].timing_failed) == (NINE, at(10), False)
-    assert (standing["Plain"].enabled_since, standing["Plain"].due) == (None, None)
+    statuses = TransitionStatuses.of_net(net)
+    assert (statuses["Wait"].enabled_since, statuses["Wait"].due, statuses["Wait"].timing_failed) == (NINE, at(10), False)
+    assert (statuses["Plain"].enabled_since, statuses["Plain"].due) == (None, None)
 
 
 # --- B5: what it costs --------------------------------------------------------------------------
@@ -445,7 +445,7 @@ def test_a_timed_net_works_out_again_only_its_timed_transitions_an_event_reached
     def counted(name: str):
         def guard(x: int) -> bool:
             asked[name] += 1
-            return True
+            return x > 1
         guard.__name__ = f"look_{name}"
         return Guards.function(guard)
 
@@ -461,7 +461,7 @@ def test_a_timed_net_works_out_again_only_its_timed_transitions_an_event_reached
     assert asked["A"] > before["A"], "the event reached A: noted at once"
     assert asked["B"] == before["B"], "nor did it reach B"
     worked = dict(asked)
-    Firable.of_net(net)
+    TransitionStatuses.of_net(net)
     assert asked == worked, "the reading takes the answers the noting kept"
 
 

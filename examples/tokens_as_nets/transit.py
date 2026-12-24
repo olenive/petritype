@@ -6,11 +6,11 @@ Airport, and round again) or in transit; each vehicle holds an inner net, its
 cabin, whose structure depends on the kind of vehicle (a bus seats and stands
 its passengers, a ferry has two decks, a shuttle only seats). The outer net
 never shares a place with a cabin: it reaches inside only through the vehicle
-tokens its bodies hold, and only at the cabin's ports, the places a cabin marks
+tokens its firings hold, and only at the cabin's ports, the places a cabin marks
 ``port=True``: putting passengers in at the door and taking them out, opening
 the doors, and posting an announcement.
-Each arc of the city that takes a vehicle names the ports its body reaches
-(``reaches``), and a body is held to them, so the drawing of the city shows
+Each arc of the city that takes a vehicle names the ports its transition function
+reaches (``reaches``), and the function is held to them, so the drawing of the city shows
 every way it reaches into a cabin, and what it puts and removes there: ``Board``
 moves the passenger it takes in at the door (``passes on``), and ``Alight`` removes
 the one passenger at the door and ``Arrive`` every closed door, putting none there.
@@ -32,8 +32,8 @@ closed is under way. A cabin's own transitions say so with arcs: a read arc on
 on ``Announcements`` for alighting. The city's guards are handed the vehicle and
 read its cabin (board while boarding, alight while alighting, depart once every
 door is closed), the cabin closes the doors (``Close Doors``, one door a firing,
-once everyone at the door has settled) and ``Arrive`` opens them in its own body
-as it puts up the announcement. So plain
+once everyone at the door has settled) and ``Arrive`` opens them in its own
+function as it puts up the announcement. So plain
 stepping, the city first and a cabin only when the city has nothing to fire,
 carries every passenger to ``Arrived`` with nothing switched off and no transition
 picked by name. A passenger who alights goes to ``Arrived``, never back onto a
@@ -53,11 +53,12 @@ under the path of the vehicle they happened in::
 from __future__ import annotations
 
 import asyncio
+from enum import StrEnum
 from typing import Literal, Optional, Union
 
 from pydantic import BaseModel
 
-from petritype import Guards, PassOn, Results, petri_net
+from petritype import Guards, PassOn, Placement, Results, petri_net
 from petritype.core.events import InnerFiring, Landed, Nested, PathStep
 from petritype.core.net_components import (
     Arcs,
@@ -70,9 +71,18 @@ from petritype.core.net_components import (
 from petritype.core.nested import NestedNets
 from petritype.core.serialisation import Templates
 
-# The stops, in the order of the loop every vehicle follows.
-LOCATIONS = ("Depot", "Central", "Harbour", "Airport")
-NEXT_STOP = {stop: LOCATIONS[(index + 1) % len(LOCATIONS)] for index, stop in enumerate(LOCATIONS)}
+
+class Location(StrEnum):
+    """The stops, in the order of the loop every vehicle follows."""
+
+    DEPOT = "Depot"
+    CENTRAL = "Central"
+    HARBOUR = "Harbour"
+    AIRPORT = "Airport"
+
+
+LOCATIONS = tuple(stop.value for stop in Location)
+NEXT_STOP = {stop: Location(LOCATIONS[(index + 1) % len(LOCATIONS)]) for index, stop in enumerate(LOCATIONS)}
 Kind = Literal["Bus", "Tram", "Ferry", "Shuttle"]
 
 # The doors of each template, by name, in the order they are seeded and closed.
@@ -89,7 +99,7 @@ class Vehicle(BaseModel):
 
     name: str
     kind: Kind
-    destination: Optional[str] = None
+    destination: Optional[Location] = None
     cabin: Net
 
     def __petritype_nets__(self) -> dict[str, Net]:
@@ -154,8 +164,8 @@ def under_way(cabin: Net) -> bool:
 def _doors_places(doors: tuple[str, ...]) -> list:
     """The three places every template has besides where passengers go:
     announcements, and the two places of the doors, every door seeded open. All
-    three are ports: ``Arrive``, a body of the city, opens the doors and puts up
-    the announcement."""
+    three are ports: ``Arrive``, a transition of the city, opens the doors and puts
+    up the announcement."""
     return [
         Place("Announcements", str, port=True),
         Place("Doors Open", str, list(doors), port=True),
@@ -312,7 +322,7 @@ def build_pod(seats: int = 4) -> Net:
 TEMPLATES = {name: Templates.get(name) for name in ("Cabin", "Deck", "Pod")}
 
 
-# --- the outer net: bodies reach inside the vehicle they hold ------------------------------
+# --- the outer net: functions reach inside the vehicle their firing holds ------------------
 
 
 def aboard(vehicle: Vehicle) -> int:
@@ -334,15 +344,15 @@ def alight(vehicle: Vehicle) -> Results:
 
 
 def departure_from(stop: str):
-    """The body of ``Depart <stop>``. ``destination`` is the net parameter of that
-    name, handed to the body because it declares a parameter so named and nothing
+    """The transition function of ``Depart <stop>``. ``destination`` is the net parameter of that
+    name, handed to the function because it declares a parameter so named and nothing
     else supplies it: when it names a place every departure goes there, and when it
     is ``None`` the vehicle goes on to the next stop of the loop. The vehicle that
     departs is a new token, the one taken with its destination set, which carries
     the cabin on. It leaves the cabin as it is: every door is closed already, which
     is what lets it depart."""
 
-    def depart(vehicle: Vehicle, destination: Optional[str]) -> Vehicle:
+    def depart(vehicle: Vehicle, destination: Optional[Location]) -> Vehicle:
         return vehicle.model_copy(update={"destination": destination if destination is not None else NEXT_STOP[stop]})
     depart.__name__ = f"depart_{stop.lower()}"
     return depart
@@ -351,23 +361,24 @@ def departure_from(stop: str):
 def arrive(vehicle: Vehicle) -> Vehicle:
     """The vehicle stops, opens its doors (every door, in order, from ``Doors
     Closed`` to ``Doors Open``) and announces where it is, which sets its
-    passengers alighting. The doors open here, in the outer body, and not in an
-    inner transition: they are all closed until then, so ``Depart`` would fire
-    again before the cabin had its turn. What the body writes into the cabin lands
-    as the firing lands."""
+    passengers alighting. The doors open here, in the outer net's transition
+    function, and not in an inner transition: they are all closed until then, so
+    ``Depart`` would fire again before the cabin had its turn. What the function
+    writes into the cabin lands as the firing lands."""
     cabin = vehicle.cabin
     NestedNets.put(cabin, "Doors Open", NestedNets.take(cabin, "Doors Closed", _count(cabin, "Doors Closed")))
     NestedNets.put(cabin, "Announcements", [f"Arrived at {vehicle.destination}"])
     return vehicle
 
 
-def route_arrival(vehicle: Vehicle) -> Results:
-    """Output distribution for ``Arrive``: along the output arc to the place the
+def route_arrival(vehicle: Vehicle) -> Placement:
+    """The placement function of ``Arrive``: along the output arc to the place the
     destination names, a new token that has forgotten it and carries the cabin on."""
-    return Results(**{vehicle.destination.lower(): vehicle.model_copy(update={"destination": None})})
+    return Placement([(vehicle.destination.lower(), vehicle.model_copy(update={"destination": None}))])
 
 
-# The city's guards: each is handed the vehicle its arc would hand the body, and reads its cabin.
+# The city's guards: each is handed the vehicle its arc would hand the transition function, and
+# reads its cabin.
 
 
 def can_board(vehicle: Vehicle) -> bool:
@@ -428,7 +439,7 @@ def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, l
         ]
     nodes += [
         Transition(
-            "Arrive", arrive, output_distribution_function=route_arrival,
+            "Arrive", arrive, placement_function=route_arrival,
             inputs=[Arcs.take(
                 "vehicle", "In Transit",
                 reaches=(Arcs.reach("Doors Closed", removes_at_most="any"), "Doors Open", "Announcements"),
@@ -444,7 +455,7 @@ WAITING = {"Depot": ["Ada", "Bram", "Cato"], "Central": ["Dara", "Eve"], "Harbou
 PASSENGERS = tuple(passenger for queue in WAITING.values() for passenger in queue)
 
 
-def build_city(record_events: bool = True, destination: Optional[str] = None) -> Net:
+def build_city(record_events: bool = True, destination: Optional[Location] = None) -> Net:
     """The seed: a bus with two seats at the depot and a ferry at the harbour, both
     boarding and empty; seven passengers waiting on three platforms; no
     destination override unless one is given, so every vehicle follows the loop."""
@@ -462,11 +473,11 @@ def build_city(record_events: bool = True, destination: Optional[str] = None) ->
 
 
 @petri_net(name="transit", description="Vehicles board, carry and alight passengers")
-def transit(destination: str | None = None) -> Net:
+def transit(destination: Location | None = None) -> Net:
     """The city as the runner loads it. ``destination`` is the net parameter of
     that name, the override of the loop, and its annotation is its declared type:
     the runner decodes ``set_param`` by it (PROTOCOL.md §6.4), so the override
-    takes a place name or ``null``, in either order, and refuses a number."""
+    takes one of the four stops or ``null``, in either order, and refuses anything else."""
     return build_city(destination=destination)
 
 

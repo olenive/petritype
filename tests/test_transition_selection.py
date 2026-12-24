@@ -281,10 +281,10 @@ def _two_way_tie_net(tie_break=None, first_priority=0, last_priority=0, selector
 def _three_stage_pipeline(log, tie_break=None):
     """Source -(Stage1)-> A -(Stage2)-> B -(Stage3)-> Sink, seeded with three tokens."""
     def stage(name):
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             log.append(name)
             return x
-        return body
+        return function
 
     kwargs = {} if tie_break is None else {'tie_break': tie_break}
     return NetOperations.build([

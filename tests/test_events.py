@@ -13,7 +13,7 @@ import dataclasses
 
 import pytest
 
-from petritype import Counts, FiringCounts, Results
+from petritype import Counts, FiringCounts, Placement, Placements, Results
 from petritype.core.events import (
     Added, ArcToken, Failed, Landed, Launched, LaunchedToken, ParamChanged, Removed, Switched,
 )
@@ -27,7 +27,7 @@ from petritype.core.net_components import (
 from petritype.runtime import (
     ExecutionMode, Extend, RunContext, Runner, SetParam, SetTokens, SwitchOff, SwitchOn,
 )
-from firing_helpers import fire_and_land
+from firing_helpers import fire_and_land, refusals_told
 
 
 def increment(x: int) -> int:
@@ -95,7 +95,8 @@ class TestRecording:
         ]
         assert net.drain_events() == []
 
-    # Dumping a net warns about its callables (bodies, selectors); not what this checks.
+    # Dumping a net warns about its callables (transition functions, selectors); not what
+    # this checks.
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_events_are_not_dumped_with_the_model(self):
         net = _chain()
@@ -133,7 +134,7 @@ class TestFailed:
             _fire(net)
         assert net.drain_events() == [
             Launched(firing=1, transition="Explode", launched_at=ANY, tokens=(LaunchedToken("x", "In", 1, "take"),)),
-            Failed(firing=1, transition="Explode", kind="body", error="ValueError: boom",
+            Failed(firing=1, transition="Explode", kind="transition_function", error="ValueError: boom",
                    put_back=(ArcToken("x", "In", 1),)),
         ]
         assert net.place_named("In").token_ids == (1, 2)
@@ -145,7 +146,8 @@ class TestFailed:
         net = NetOperations.build([
             Place("In", int, [1]),
             Transition(
-                "Wrong", wrong, output_distribution_function=lambda r: Results(out=r),
+                "Wrong", wrong,
+                placement_function=Placements.function(lambda r: Placement([("out", r)]), name="to_out"),
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out")],
             ),
@@ -204,7 +206,7 @@ class TestCommandEvents:
 
     def test_param_changed_names_the_net_parameter_and_a_constant_stays_as_built(self):
         """A transition's constants are fixed when the net is built: no command sets
-        one, and a body reads the built value beside a
+        one, and a transition function reads the built value beside a
         net parameter the program set."""
         net = NetOperations.build([
             Place("In", int, [2], port=True),
@@ -218,10 +220,13 @@ class TestCommandEvents:
         assert net.place_named("Out").tokens == [16], "2 times the built constant 3, plus the offset 10"
         assert net.transitions[0].kwargs == {"factor": 3}
 
-    def test_rejected_commands_record_nothing(self):
+    def test_rejected_commands_record_their_refusals_alone(self):
         net = _chain()
         _drain_commands(net, SwitchOff("Nope"), SetParam("Nope", 1), Extend("Nope", [1]))
-        assert net.drain_events() == []
+        assert [str(refusal) for refusal in refusals_told(net)] == [
+            "invalid command: unknown transition 'Nope'", "invalid command: the net declares no parameter 'Nope'",
+            "invalid command: unknown place 'Nope'",
+        ]
 
     def test_extend_and_set_tokens(self):
         net = _chain(tokens=(1,))
@@ -291,7 +296,7 @@ class TestConcurrent:
         asyncio.run(drive())
         _check_firing_events_match_the_marking(net, net.drain_events())
 
-    def test_duration_measures_the_body(self):
+    def test_duration_measures_the_transition_function(self):
         async def slow(x: int) -> int:
             await asyncio.sleep(0.02)
             return x
@@ -312,7 +317,7 @@ class TestConcurrent:
             asyncio.run(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         assert net.drain_events() == [
             Launched(1, "Explode", ANY, (LaunchedToken("x", "In", 1, "take"),)),
-            Failed(1, "Explode", "body", "ValueError: boom", (ArcToken("x", "In", 1),)),
+            Failed(1, "Explode", "transition_function", "ValueError: boom", (ArcToken("x", "In", 1),)),
         ]
         assert net.place_named("In").token_ids == (1, 2)
 

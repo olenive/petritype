@@ -60,6 +60,7 @@ from typing import Any, Callable, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import EPOCH, LAST_WORDS, ClockStates, _LAST_MS, _instant
 from petritype.core.filters import TIMINGS, Parameter, _listed, _named, unfit_name
 
@@ -82,8 +83,9 @@ WAITS_ONLY = frozenset({"doubling"})
 _ARGUMENTS = ("length", "anchor", "time", "utc_offset")
 
 _MICROSECONDS_A_DAY = 86_400_000_000
-_TIME_OF_DAY = re.compile(r"(\d\d):(\d\d)(?::(\d\d))?")
-_UTC_OFFSET = re.compile(r"([+-])(\d\d):(\d\d)")
+# The digits 0 to 9 alone: ``\d`` takes those of every script.
+_TIME_OF_DAY = re.compile(r"([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?")
+_UTC_OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})")
 
 Length = Union[datetime.timedelta, Parameter]
 Instant = Union[datetime.datetime, Parameter]
@@ -136,7 +138,7 @@ def _checked_time(value: Any, what: str) -> int:
     found = _TIME_OF_DAY.fullmatch(value)
     hours, minutes, seconds = (int(part) if part is not None else 0 for part in found.groups()) if found else (99, 0, 0)
     if not found or hours > 23 or minutes > 59 or seconds > 59:
-        raise ValueError(f"{what} is the text HH:MM or HH:MM:SS, a time of day from 00:00 to 23:59:59, not {value!r}")
+        raise ValueError(f"{what} is the text HH:MM or HH:MM:SS, a time of day from 00:00 to 23:59:59, not {JsonWords.of(value)}")
     return ((hours * 60 + minutes) * 60 + seconds) * 1_000_000
 
 
@@ -148,7 +150,7 @@ def _checked_offset(value: Any, what: str) -> int:
     found = _UTC_OFFSET.fullmatch(value)
     if not found or int(found.group(2)) > 23 or int(found.group(3)) > 59:
         raise ValueError(
-            f"{what} is the text +HH:MM or -HH:MM, an offset from UTC of less than a day, not {value!r}; a time "
+            f"{what} is the text +HH:MM or -HH:MM, an offset from UTC of less than a day, not {JsonWords.of(value)}; a time "
             f"zone's name is no offset"
         )
     sign = -1 if found.group(1) == "-" else 1
@@ -216,10 +218,12 @@ class Timing(BaseModel):
     _asks: tuple[str, ...] = PrivateAttr(default=())
 
     def model_post_init(self, context: Any) -> None:
-        if self.call is not None or not self.function:
-            why = unfit_name(self.function, "timing", timing=True)
-            if why is not None:
-                raise ValueError(why)
+        why = (
+            Characters.unfit_name(self.function, "a timing's function") if self.call is None
+            else unfit_name(self.function, "timing", timing=True)
+        )
+        if why is not None:
+            raise ValueError(why)
         given = {name for name in _ARGUMENTS if getattr(self, name) is not None}
         if self.takes_try_number and self.call is None:
             raise ValueError(f"only a designer's wait between tries takes the number of the try, not {self.function!r}")
@@ -276,7 +280,7 @@ class Timing(BaseModel):
         """The timing as a wait between tries, as the drawing writes it: ``at once``
         for after nothing, ``waits 30s``, ``waits 1s doubling``, ``waits until every
         5min``, ``waits until daily at 08:00 +01:00``, and ``waits`` and a designer's
-        by its function's name."""
+        by its function's name; a net parameter in angle brackets, ``waits <pause>``."""
         if self.function == "after":
             if isinstance(self.length, datetime.timedelta) and self.length == datetime.timedelta(0):
                 return "at once"
@@ -290,10 +294,11 @@ class Timing(BaseModel):
     def words(self) -> str:
         """The timing as the drawing writes it: ``after 30s``, ``every 5min``,
         ``every 5min from 2026-12-12T09:00:07.000Z``, ``daily at 08:00 +01:00``, a
-        parameter by its name, and a designer's timing by its function's name."""
+        net parameter in angle brackets, ``after <grace>``, and a designer's timing by
+        its function's name."""
         def said(argument: Any) -> str:
             if isinstance(argument, Parameter):
-                return argument.name
+                return f"<{argument.name}>"
             if isinstance(argument, datetime.timedelta):
                 return Timings.length_words(argument)
             if isinstance(argument, datetime.datetime):
@@ -322,7 +327,7 @@ class Timings:
 
     A bad argument is refused where the timing is declared, with ``TypeError`` or
     ``ValueError``; a parameter's value is checked when it is read, and a value
-    that is no such argument fails the timing (``NetOperations.timing_failed``).
+    that is no such argument fails the timing (``TransitionStatus.timing_failed``).
     ``Timings.length_words`` writes a length as a drawing does: ``5min``."""
 
     @staticmethod

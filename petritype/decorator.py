@@ -14,6 +14,8 @@ which can be discovered by scanning tools at build/deploy time.
 from functools import wraps
 from typing import Any, Callable, Literal, Optional, TypeVar
 
+from petritype.core.characters import Characters
+
 ExecutionMode = Literal["manual", "24/7", "batch", "cron"]
 
 F = TypeVar("F", bound=Callable)
@@ -52,9 +54,9 @@ def petri_net(
         Decorator that attaches `_petri_net_config` to the function.
 
     Raises:
-        ValueError: If mode="cron" but no schedule provided; for an empty ``name``, or a
-            control-map given as a dict with a control named by the empty string (a
-            callable's map is checked when the runner loads the net).
+        ValueError: If mode="cron" but no schedule provided; for a ``name``, or a
+            control's in a control-map given as a dict, that is empty or holds half a
+            character (a callable's map is checked when the runner loads the net).
 
     Example:
         @petri_net(
@@ -74,10 +76,16 @@ def petri_net(
     if schedule and mode != "cron":
         raise ValueError("schedule parameter is only valid for mode='cron'")
 
-    if name == "":
-        raise ValueError("a net is named by the empty string; a name holds at least one character")
-    if isinstance(controls, dict) and "" in controls:
-        raise ValueError(f"a control of net {name!r} is named by the empty string; a name holds at least one character")
+    named = [(name, "a net")]
+    if isinstance(controls, dict):
+        named.extend((control, f"a control of net {name!r}") for control in controls)
+    for given, what in named:
+        why = Characters.unfit_name(given, what)
+        if why is not None:
+            raise ValueError(why)
+    why = Characters.unfit_text(description, f"the description of net {name!r}")
+    if why is not None:
+        raise ValueError(why)
 
     def decorator(fn: F) -> F:
         config = {

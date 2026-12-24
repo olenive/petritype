@@ -11,12 +11,13 @@ from rustworkx import NodeIndices, PyDiGraph
 from petritype.core.data_structures import (
     FunctionFullName, FunctionWithAnnotations, NodeIndex, TypeName, TypeRelationship, TypeVariableWithAnnotations
 )
+from petritype.core.characters import Characters, HalfCharacterError
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
-    PlaceLimits, Reach, Transition, Place, NestedNets, SubnetPlace,
+    PlaceLimits, Reach, Retries, Transition, Place, NestedNets, SubnetPlace,
 )
-from petritype.core.filters import Filter, Guard
+from petritype.core.filters import Filter, Guard, Parameter
 from petritype.core.timings import Timing
 from petritype.core.priorities import Priority
 from petritype.core.keys import Filtering, Keys
@@ -48,6 +49,17 @@ class NodeLabel:
         if len(token_info) > maximum_length:
             token_info = token_info[:maximum_length] + "..."
         return token_info
+
+    @staticmethod
+    def whole(said: str, token: str, place: str) -> str:
+        """``said``, the text a drawing writes for ``token`` of ``place``; ``ValueError`` where
+        it holds half a character, which Graphviz cannot be given: no landing judges a
+        token's text, so a transition function may have made one."""
+        try:
+            Characters.ensure_whole(said, "its text")
+        except HalfCharacterError as error:
+            raise ValueError(f"{token} place {place!r} cannot be drawn: {error}") from error.__cause__
+        return said
 
     @staticmethod
     def default_place(
@@ -92,8 +104,8 @@ class NodeLabel:
             token_summariser = NodeLabel.default_token_summariser
         holders = held or {}
 
-        def line(token: Any, firings: Sequence[int]) -> str:
-            said = token_summariser(token)
+        def line(token: Any, firings: Sequence[int], named: str) -> str:
+            said = NodeLabel.whole(token_summariser(token), named, node.name)
             if not firings:
                 return said
             if len(firings) == 1:
@@ -102,26 +114,27 @@ class NodeLabel:
             return f"{said} (held by firings {', '.join(str(each) for each in first)} and {last})"
 
         ids = list(node.token_ids)
-        pairs: list[tuple[Any, Sequence[int]]] = []
+        pairs: list[tuple[Any, Sequence[int], str]] = []
         kept: list[Optional[Mapping[str, Any]]] = []
         for at, token in enumerate(node.tokens):
-            pairs.append((token, holders.get(ids[at], ()) if at < len(ids) else ()))
+            known = at < len(ids)
+            pairs.append((token, holders.get(ids[at], ()) if known else (), f"token {ids[at]} of" if known else "a token of"))
             kept.append(Keys.kept_at(node, at, token) if filter is not None else None)
         for token, firing, keys in held_taken:
-            pairs.append((token, (firing,)))
+            pairs.append((token, (firing,), f"the token firing {firing} took from"))
             kept.append(keys)
         type_name = TypeNames.of(node.type)
         limits = "".join(f"\n{each}" for each in NodeLabel.limit_lines(node))
         if filter is None:
             label = f"{node.name}\n({type_name}){limits}"
-            value_strings = [line(token, firing) for token, firing in pairs]
+            value_strings = [line(*each) for each in pairs]
         else:
             shown = [
-                (token, firing) for (token, firing), keys in zip(pairs, kept)
-                if Filtering.keeps(filter, node, token, params or {}, keys)
+                each for each, keys in zip(pairs, kept)
+                if Filtering.keeps(filter, node, each[0], params or {}, keys)
             ]
             label = f"{node.name}\n({type_name}) {len(shown)} / {len(pairs)}{limits}"
-            value_strings = [line(token, firing) for token, firing in shown]
+            value_strings = [line(*each) for each in shown]
             hidden = len(pairs) - len(shown)
             if hidden:
                 value_strings.append(f"({hidden} hidden by filter)")
@@ -162,21 +175,28 @@ class NodeLabel:
         ``after 30s``, ``daily at 08:00 +01:00`` or a designer's timing by its name;
         its net-time deadline, ``lands by after 5min``, ``lands by daily at 17:00
         +00:00`` or ``lands by`` and a designer's function's name;
+        its binding function, ``binding heaviest_two`` for a designer's named
+        ``heaviest_two``, ``binding declaration order``, ``binding even shares`` or
+        ``binding parcels as much as fits, at least 1, up to <load>``, each bound
+        where given;
         its guard (``guard_label``) as one bracketed line,
-        as coloured Petri nets draw a guard; its mark when it reads external state,
+        as coloured Petri nets draw a guard; ``placement interleave`` for a placement
+        function named ``interleave``; its mark when it reads external state,
         ``reads external state: the clock, rechecked every 1s`` (``ExternalState``);
         ``waits for launch`` when it waits for its launch (``Transition.waits_for_launch``);
         its tries where above 1 with its wait between them (``Timing.wait_words``),
         ``tries 3, waits 1s doubling``, and ``switched off when failed`` where a failure
         switches it off, each as ``failing``, its net's resolution (``Retries``),
         gives them, else as it declares them;
-        and its body's name in round brackets: ``Load\n×2\n10 per thread\npriority
-        5\n[parcel.zone = van.zone and fits]\n(load)``."""
+        and its transition function's name in round brackets: ``Load\n×2\n10 per thread\npriority
+        5\n[parcel.zone = van.zone and fits]\n(load)``. A row writes a net parameter in
+        angle brackets: ``after <grace>``, ``tries 3, waits <pause>``. A drawing of a net
+        adds one row more, the parameters the function is handed (``_name_params``)."""
         rows = [(node.name, "the transition's name")]
         if node.auto_concurrency > 1:
             rows.append((
                 f"×{node.auto_concurrency}",
-                f"auto-concurrency, up to {node.auto_concurrency} firings in flight at once",
+                f"auto-concurrency, up to {node.auto_concurrency} firings reserved, in flight or between tries at once",
             ))
         if node.batch:
             least, most = node.batch_at_least or 1, node.batch_at_most
@@ -188,8 +208,8 @@ class NodeLabel:
         if node.per_thread != 1:
             rows.append((
                 f"{node.per_thread} per thread",
-                f"{node.per_thread} of its bodies are counted for each thread of the run's capacity, each running "
-                f"on a thread of its own",
+                f"{node.per_thread} calls of its transition function count as one thread against the thread "
+                f"limit, each running on a thread of its own",
             ))
         priority = node.priority
         if isinstance(priority, Priority) or priority != 0:
@@ -207,20 +227,38 @@ class NodeLabel:
                 "its net-time deadline: each firing must have landed by the instant this answers for its launch, on "
                 "the net's clock, or it fails",
             ))
+        binding_function = node.binding_function
+        if binding_function is not None:
+            words = binding_function.function.replace("_", " ") if binding_function.call is None else (
+                binding_function.function
+            )
+            if binding_function.arc is not None:
+                words = f"{binding_function.arc} {words}"
+                for said, bound in (("at least", binding_function.least), ("up to", binding_function.most)):
+                    if bound is not None:
+                        words += f", {said} {f'<{bound.name}>' if isinstance(bound, Parameter) else bound}"
+            rows.append((
+                f"binding {words}", "binding function, which says what a firing takes from each arc marked chosen",
+            ))
         if node.guard is not None:
             rows.append((
                 f"[{NodeLabel.guard_label(node.guard)}]", "guard, which must pass for the transition to be enabled",
             ))
+        if node.placement_function is not None:
+            rows.append((
+                f"placement {node.placement_function.function}",
+                "placement function, which says along which output arc each token goes and in what order they land",
+            ))
         if node.reads_external_state is not None:
             rows.append((
                 node.reads_external_state.words(),
-                "its guard, a filter or its priority reads what the net does not hold, so the net asks again "
-                "rather than keeping the answer",
+                "its guard, a filter, its priority or its binding function reads what the net does not hold, so "
+                "the net asks again rather than keeping the answer",
             ))
         if node.waits_for_launch:
             rows.append((
                 "waits for launch",
-                "a firing chosen is reserved, its tokens taken, and its body runs once it is launched",
+                "a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched",
             ))
         if failing is None:
             failing = (
@@ -231,7 +269,7 @@ class NodeLabel:
         if tries > 1:
             rows.append((
                 f"tries {tries}, {wait.wait_words()}",
-                f"a firing whose function fails or runs past its real-time limit is tried again, up to {tries} "
+                f"a firing whose function fails, or whose real-time limit is reached, is tried again, up to {tries} "
                 f"tries, keeping its tokens, after its wait",
             ))
         if switched_off:
@@ -249,6 +287,18 @@ class NodeLabel:
         return NodeLabel.quoted_text(
             "\n".join(f"{row}: {what}" for row, what in NodeLabel.transition_rows(node, failing)),
         )
+
+    @staticmethod
+    def _name_params(attrs: dict, names: Sequence[str]) -> dict:
+        """The last row of a transition's box and its line in the tooltip, added to
+        ``attrs``: the net parameters its transition function is handed, ``names``, as
+        ``<lower, upper>``, in the function's order; nothing where it is handed none.
+        Which they are the net says, not the transition alone."""
+        if names:
+            row = f"<{', '.join(names)}>"
+            attrs["label"] += NodeLabel.escape_quoted(f"\n{row}")
+            attrs["tooltip"] += NodeLabel.quoted_text(f"\n{row}: parameters the transition function reads")
+        return attrs
 
     @staticmethod
     def guard_label(guard: Guard) -> str:
@@ -342,7 +392,7 @@ class NodeLabel:
     @staticmethod
     def net_caption(net: Net) -> Optional[str]:
         """``net``'s caption line (``caption``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        EncapsulatedNets.ensure_may_read(net, "drawing it")
         selector = net.transition_selector
         return NodeLabel.caption(net.tie_break, selector.function if selector is not None else None)
 
@@ -459,8 +509,8 @@ class NodeLabel:
         tail for an input arc, a non-consuming one included, its head for an
         output arc; nothing for an arc on a place of the net's own. A reach
         entry's arrow ends at the cell of its place (``reach_cell``, ``reached`` as
-        ``reached_places`` gives it): its head for what the body puts, its tail
-        for what it removes."""
+        ``reached_places`` gives it): its head for what the transition function
+        puts, its tail for what it removes."""
         if isinstance(arc, RustworkxReachArcData):
             cell = NodeLabel.reach_cell(arc.place, arc.entry.place, reached or {}, cells)
             if cell is None:
@@ -475,8 +525,9 @@ class NodeLabel:
 
 class ArcMarks:
     """How an input arc that takes, reads or inhibits is drawn, as the viewer draws
-    it: no words on the arc but ``cancels reserved``, and one number at most, each
-    part of it saying one thing.
+    it: no words on the arc but ``cancels reserved`` and, where it shares its place
+    (below), its name, which the viewer does not write, and one number at most,
+    each part of it saying one thing.
 
     - The head, at the transition, says what the arc does: an arrowhead for an
       arc that takes or reads, a small hollow circle (``odot``) for an inhibitor
@@ -489,16 +540,22 @@ class ArcMarks:
       transparent segments (``dash_dot``), each a fraction of the arc's length.
     - The tail, at the place, says how many: nothing for one token, handed as
       itself; the number wherever the arc declares ``list_of``, a 1 included, so
-      that a number says the body is handed a list, and an inhibitor arc's count
-      above 1 (``taillabel``); a small square for all (``arrowtail``), hollow for a
-      least of 0 and filled for a least of 1 or more. A higher least is written
-      beside the filled square, since Graphviz cannot write inside an arrow's
-      shape. A bare number is exact and a number at a square a least. An arc that
-      cancels what is reserved in the nets its tokens carry writes
+      that a number says the transition function is handed a list, and an inhibitor
+      arc's count above 1 (``taillabel``); a small square for all (``arrowtail``),
+      hollow for a least of 0 and filled for a least of 1 or more. A higher least
+      is written beside the filled square, since Graphviz cannot write inside an
+      arrow's shape. A bare number is exact and a number at a square a least. An
+      arc that cancels what is reserved in the nets its tokens carry writes
       ``cancels reserved`` there too, on a line of its own above the number, as an
-      output arc writes ``passes on``.
+      output arc writes ``passes on``; and an arc whose tokens its transition's
+      binding function chooses writes ``chosen``, on a line of its own above the
+      number and below ``cancels reserved``.
 
-    What the filter is, is the arc's ``tooltip``.
+    What the filter is, and that the binding function chooses the arc's tokens,
+    each a line, is the arc's ``tooltip``. An arc that takes or reads and
+    shares its place with another arc of its transition that takes or reads has
+    its name written at it (``name_of``), as has an output arc that shares its
+    place with another output arc of its transition.
 
     An output arc is a plain black line whose head, at the place, says what it
     declares (``of_output``): nothing for one new token; how many otherwise
@@ -508,15 +565,17 @@ class ArcMarks:
 
     An arc's reach is drawn as arrows between its transition and a cell for each
     place reached on the place that holds the nets (``of_reach``,
-    ``NodeLabel.reached_places``): one into the cell for what the body puts there,
-    and one out of it for what the body removes, each a plain black line that
-    writes its number at the cell as an arc of the same numbers would."""
+    ``NodeLabel.reached_places``): one into the cell for what the transition
+    function puts there, and one out of it for what it removes, each a plain black
+    line that writes its number at the cell as an arc of the same numbers
+    would."""
 
     @staticmethod
-    def of(arc: InputArc, fired: bool = False) -> dict[str, str]:
+    def of(arc: InputArc, fired: bool = False, chosen: bool = False) -> dict[str, str]:
         """The Graphviz attributes of ``arc``, recoloured magenta when its
         transition fired last (``fired``), as every arc that takes or reads is;
-        an arc that takes is then drawn thicker."""
+        an arc that takes is then drawn thicker. ``chosen`` where its transition's
+        binding function chooses its tokens (``BindingFunctions.arcs_of``)."""
         stays = arc.does != "take"
         colour = "magenta" if fired else ("dimgray" if stays else "black")
         attrs: dict[str, str] = {}
@@ -541,12 +600,17 @@ class ArcMarks:
             attrs["taillabel"] = str(arc.list_of)
         elif arc.does == "inhibit" and arc.count != 1:
             attrs["taillabel"] = str(arc.count)
-        if arc.cancels_reserved:
+        above = [words for words, marked in (("cancels reserved", arc.cancels_reserved), ("chosen", chosen)) if marked]
+        if above:
             number = attrs.get("taillabel")
-            words = "cancels reserved" if number is None else f"cancels reserved\n{number}"
+            words = "\n".join([*above, *([] if number is None else [number])])
             attrs["taillabel"] = f'"{NodeLabel.quoted_text(words)}"'
-        if arc.filter is not None:
-            attrs["tooltip"] = NodeLabel.quoted_text(NodeLabel.filter_label(arc.filter))
+        tooltip = [
+            *([] if arc.filter is None else [NodeLabel.filter_label(arc.filter)]),
+            *(["chosen: the transition's binding function chooses the tokens it takes"] if chosen else []),
+        ]
+        if tooltip:
+            attrs["tooltip"] = NodeLabel.quoted_text("\n".join(tooltip))
         return attrs
 
     @staticmethod
@@ -593,8 +657,8 @@ class ArcMarks:
         """The Graphviz attributes of a reach entry's arrow, a plain line, black, or
         magenta and thicker when its transition fired last (``fired``), whose
         direction shows the movement. It writes its number at the cell, as an arc
-        of the same numbers would and with no sign: what the body puts, at the
-        head of the arrow into the cell, as an output arc writes it
+        of the same numbers would and with no sign: what the transition function
+        puts, at the head of the arrow into the cell, as an output arc writes it
         (``output_label``), ``passes on bus`` included, and ``0..any`` for a put of
         any number; what it removes, at the tail of the arrow out of the cell
         (``Arcs.removal_words``). Exactly one writes nothing."""
@@ -610,14 +674,23 @@ class ArcMarks:
         return attrs
 
     @staticmethod
+    def name_of(edge: Union[RustworkxInputArcData, RustworkxOutputArcData]) -> dict[str, str]:
+        """The arc's name as its ``label``, written at it, where it shares its place
+        with another arc of its transition as ``shares_its_place`` says; nothing
+        otherwise. The text is escaped and left without quotes: rustworkx's
+        ``to_dot`` quotes a ``label`` itself, and no other attribute."""
+        return {"label": NodeLabel.quoted_text(edge.arc.name)} if edge.shares_its_place else {}
+
+    @staticmethod
     def of_edge(edge: Any) -> dict[str, str]:
         """``of`` for an edge of a net's rustworkx graph that is an input arc, in its
         resting colours, ``of_output`` for an output arc and ``of_reach`` for a
-        reach entry's arrow."""
+        reach entry's arrow, each arc with its name where it shares its place
+        (``name_of``)."""
         if isinstance(edge, RustworkxInputArcData):
-            return ArcMarks.of(edge.arc)
+            return {**ArcMarks.of(edge.arc, chosen=edge.chosen), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxOutputArcData):
-            return ArcMarks.of_output(edge.arc, edge.passes_on_arc)
+            return {**ArcMarks.of_output(edge.arc, edge.passes_on_arc), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxReachArcData):
             return ArcMarks.of_reach(edge)
         return {}
@@ -794,10 +867,10 @@ class RustworkxToGraphviz:
         named (``NodeLabel.reached_places``, ``NodeLabel.with_cells``), as a subnet place
         shows its ports; a port of a subnet place so reached holds those cells under its
         name. Each entry of the reach is an arrow between the transition and its cell, into
-        the cell for what the body puts and out of it for what it removes
+        the cell for what the transition function puts and out of it for what it removes
         (``ArcMarks.of_reach``), recoloured magenta with the arc that takes the tokens.
         """
-        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        EncapsulatedNets.ensure_may_read(net, "drawing it")
 
         # The places by the keys the arcs name them by, a port by its pair.
         magenta_outlined_places: set[PlaceKey] = set()
@@ -868,17 +941,19 @@ class RustworkxToGraphviz:
                     attrs['penwidth'] = '2'
                 return attrs
             elif isinstance(node, Transition):
+                failing = Retries._resolved(net, node)
                 attrs = {
-                    "label": NodeLabel.default_transition(node),
-                    "tooltip": NodeLabel.transition_tooltip(node),
+                    "label": NodeLabel.default_transition(node, failing),
+                    "tooltip": NodeLabel.transition_tooltip(node, failing),
                     'fillcolor': 'lightgreen',
                     'style': 'filled',
                     'shape': 'box',
                     'color': 'black',  # default outline color
                     'penwidth': '1'
                 }
+                NodeLabel._name_params(attrs, NetOperations._params_named(net, node))
                 if node.name in net.in_flight:
-                    # Body is executing right now (concurrent mode) — show it "working".
+                    # A firing of it is in flight (concurrent mode): drawn as working.
                     attrs['fillcolor'] = 'gold'
                     attrs['color'] = 'darkorange'
                     attrs['penwidth'] = '2'
@@ -912,13 +987,14 @@ class RustworkxToGraphviz:
             if declared is not None:
                 # An inhibitor arc touches nothing, so it is never recoloured.
                 fired = declared.does != "inhibit" and should_be_magenta(arc)
-                return {**ArcMarks.of(declared, fired), **port}
+                return {**ArcMarks.of(declared, fired, arc.chosen), **ArcMarks.name_of(arc), **port}
 
             if should_be_magenta(arc):
                 attrs = {'color': 'magenta', 'penwidth': '2'}
             else:
                 attrs = {'color': 'black', 'penwidth': '1'}
             attrs.update(ArcMarks.of_output(arc.arc, arc.passes_on_arc))
+            attrs.update(ArcMarks.name_of(arc))
             attrs.update(port)
             return attrs
 

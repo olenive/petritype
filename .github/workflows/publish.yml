@@ -61,8 +61,8 @@ jobs:
           uv version --frozen "${BASE}.dev${GITHUB_RUN_NUMBER}"
           echo "rehearsing as $(uv version --short)"
 
-      # The long description is frozen into the release, but its raw URLs point
-      # at /main/. Moving images/ later would retroactively break every
+      # The long description is frozen into the release, but its links and raw
+      # URLs point at /main/. Moving images/ later would retroactively break every
       # published page, so pin them to this tag before building. Only for tag
       # pushes -- dispatch rehearsals keep /main/ and never reach PyPI.
       - name: Pin README raw URLs to the release tag
@@ -72,6 +72,7 @@ jobs:
           before="$(grep -c 'raw.githubusercontent.com/olenive/petritype/main/' README.md || true)"
           sed -i "s|raw.githubusercontent.com/olenive/petritype/main/|raw.githubusercontent.com/olenive/petritype/${GITHUB_REF_NAME}/|g" README.md
           sed -i "s|github.com/olenive/petritype/tree/main/|github.com/olenive/petritype/tree/${GITHUB_REF_NAME}/|g" README.md
+          sed -i "s|github.com/olenive/petritype/blob/main/|github.com/olenive/petritype/blob/${GITHUB_REF_NAME}/|g" README.md
           after="$(grep -c "raw.githubusercontent.com/olenive/petritype/${GITHUB_REF_NAME}/" README.md || true)"
           echo "pinned $before raw URL(s) to ${GITHUB_REF_NAME}; now $after"
           if [ "$before" != "$after" ]; then

@@ -25,25 +25,25 @@ from petritype.core.events import Nested, Resynced
 
 
 class Gate:
-    """Bodies on threads that wait until the test opens the gate; each entry is
-    counted, so the test knows how many are in flight. The body is a plain function,
-    which a copy of a net shares."""
+    """Transition functions on threads that wait until the test opens the gate; each
+    entry is counted, so the test knows how many are in flight. The transition
+    function is a plain function, which a copy of a net shares."""
 
     def __init__(self) -> None:
         self.entered = threading.Semaphore(0)
         self.open = threading.Event()
         entered, opened = self.entered, self.open
 
-        def body(n: int) -> int:
+        def function(n: int) -> int:
             entered.release()
             assert opened.wait(5), "the test never opened the gate"
             return n * 2
 
-        self.body = body
+        self.function = function
 
     def entries(self, count: int) -> None:
         for _ in range(count):
-            assert self.entered.acquire(timeout=5), "a body never started"
+            assert self.entered.acquire(timeout=5), "a transition function never started"
 
 
 def double(n: int) -> int:
@@ -101,15 +101,15 @@ def reading(net: Net) -> dict:
     }
 
 
-def register_world(templates, body) -> None:
-    """``World``: a reservation, a body on ``Inbox``, a subnet ``Level`` whose port the
-    body ``Leave`` takes from, and carried crates, in ``World`` and in ``Level``. Each
-    factory puts a token after building, as a factory may: a restore's numbering
-    starts after it."""
+def register_world(templates, function) -> None:
+    """``World``: a reservation, a transition function on ``Inbox``, a subnet ``Level``
+    whose port the transition function ``Leave`` takes from, and carried crates, in
+    ``World`` and in ``Level``. Each factory puts a token after building, as a factory
+    may: a restore's numbering starts after it."""
     def crate() -> Net:
         return NetOperations.build([
             Place("Todo", int, [1, 2]), Place("Done", int),
-            Transition("Work", body, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("out", "Done")]),
+            Transition("Work", function, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("out", "Done")]),
         ], template="Copied Crate", record_events=True)
 
     def level() -> Net:
@@ -125,9 +125,9 @@ def register_world(templates, body) -> None:
                        waits_for_launch=True, inline=True),
             Transition("File", same, inputs=[Arcs.take("order", "Approved")], outputs=[Arcs.output("out", "Filed")]),
             Place("Inbox", int, [1, 2, 3, 4]), Place("Out", int),
-            Transition("Double", body, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("out", "Out")]),
+            Transition("Double", function, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("out", "Out")]),
             SubnetPlace("Level", Templates.build("Copied Level")), Place("Gone", int),
-            Transition("Leave", body, inputs=[Arcs.take("n", Port("Level", "Lobby"), filter=Filters.function(is_two))],
+            Transition("Leave", function, inputs=[Arcs.take("n", Port("Level", "Lobby"), filter=Filters.function(is_two))],
                        outputs=[Arcs.output("out", "Gone")]),
             Place("Crates", Net, [Templates.build("Copied Crate")], nested=True, stepping="passive"),
         ], template="Copied World", exposed=True)
@@ -161,7 +161,7 @@ async def land(*nets: Net) -> None:
 
 def test_a_copy_equals_a_restore_of_a_save_in_marking_ids_counts_and_switches(templates):
     gate = Gate()
-    register_world(templates, gate.body)
+    register_world(templates, gate.function)
     world = Templates.build("Copied World")
     [crate] = world.place("Crates").tokens
     [boxed] = world.subnet("Level").place("Boxes").tokens
@@ -201,8 +201,9 @@ def test_a_copy_equals_a_restore_of_a_save_in_marking_ids_counts_and_switches(te
 
 @pytest.mark.parametrize("reserved", [False, True], ids=["nothing reserved", "a reservation left"])
 def test_a_pickle_round_trip_equals_a_restore_of_a_save(templates, reserved):
-    """The bodies are module functions, which a pickle can name. With a reservation
-    left, the pickle is of the net's copy; with none, of the net itself."""
+    """The transition functions are module functions, which a pickle can name. With
+    a reservation left, the pickle is of the net's copy; with none, of the net
+    itself."""
     register_world(templates, double)
     world = Templates.build("Copied World")
     [boxed] = world.subnet("Level").place("Boxes").tokens

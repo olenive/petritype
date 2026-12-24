@@ -10,7 +10,7 @@ from petritype.runner import protocol as wire
 
 
 def transition() -> dict:
-    return {"name": "Sort", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+    return {"name": "Sort", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
             "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False}
 
 
@@ -36,8 +36,8 @@ def entry() -> dict:
     return {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": False}
 
 
-def capacity() -> dict:
-    return {"threads": 4, "in_use": [[1, 2], [10, 3]]}
+def thread_limit() -> dict:
+    return {"limit": 4, "in_use": [[1, 2], [10, 3]]}
 
 
 def firing() -> dict:
@@ -45,7 +45,7 @@ def firing() -> dict:
 
 
 def launch_result() -> dict:
-    return {"firings": [firing()], "marking_version": 4, "running": False}
+    return {"firings": [firing()], "marking_stamp": 4, "running": False, "running_stamp": 0}
 
 
 def progress() -> dict:
@@ -57,22 +57,22 @@ def clock() -> dict:
 
 
 def clock_changed() -> dict:
-    return {"now": "2026-12-12T09:00:00.000Z", "rate": 60, "marking_version": 4, "running": False}
+    return {"now": "2026-12-12T09:00:00.000Z", "rate": 60, "marking_stamp": 4, "running": False, "running_stamp": 0}
 
 
 def state() -> dict:
-    return {"protocol_version": 3, "runtime": "rust", "net": "parcels", "generation": 1, "marking_version": 4,
-            "running": False, "clock": clock(), "topology": topology(), "transitions": {"Sort": transition_state()},
-            "marking": {"places": {}}, "progress": progress(), "abandoned": [], "capacity": capacity()}
+    return {"protocol_version": 4, "runtime": "rust", "net": "parcels", "generation": 1, "marking_stamp": 4,
+            "running": False, "running_stamp": 0, "clock": clock(), "topology": topology(), "transitions": {"Sort": transition_state()},
+            "marking": {"places": {}}, "progress": progress(), "abandoned": [], "threads": thread_limit()}
 
 
 def describe() -> dict:
-    return {"protocol_version": 3, "runtime": "rust", "runtime_version": "0.4.0",
+    return {"protocol_version": 4, "runtime": "rust", "runtime_version": "0.4.0",
             "nets": [{"name": "parcels", "params": []}]}
 
 
 def enabled() -> dict:
-    return {"marking_version": 4, "running": False, "transitions": {"Sort": entry()}}
+    return {"marking_stamp": 4, "running": False, "running_stamp": 0, "transitions": {"Sort": entry()}}
 
 
 def abandoned() -> dict:
@@ -81,14 +81,14 @@ def abandoned() -> dict:
 
 def launched() -> dict:
     return {"firing": 1, "transition": "Sort", "launched_at": "2026-12-08T10:00:00.000Z",
-            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_version": 4,
-            "running": False}
+            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_stamp": 4,
+            "running": False, "running_stamp": 0}
 
 
 def reserved() -> dict:
     return {"firing": 1, "transition": "Sort", "reserved_at": "2026-12-08T10:00:00.000Z",
-            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_version": 4,
-            "running": False}
+            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_stamp": 4,
+            "running": False, "running_stamp": 0}
 
 
 def in_flight() -> dict:
@@ -108,7 +108,7 @@ def held_by() -> dict:
 
 
 def held() -> dict:
-    return {"held_by": [held_by()], "places": [{"place": "In", "coming": 1}], "marking_version": 4, "running": False}
+    return {"held_by": [held_by()], "places": [{"place": "In", "coming": 1}], "marking_stamp": 4, "running": False, "running_stamp": 0}
 
 
 def outranked_by() -> dict:
@@ -116,17 +116,25 @@ def outranked_by() -> dict:
 
 
 def heartbeat() -> dict:
-    return {"marking_version": 4, "running": True, "reserved": 0, "in_flight": 0, "between_tries": 0, "abandoned": 0}
+    return {"marking_stamp": 4, "running": True, "running_stamp": 1, "reserved": 0, "in_flight": 0, "between_tries": 0, "abandoned": 0}
+
+
+def thread_unavailable() -> dict:
+    return {"error_type": "ThreadUnavailableError", "message": "no thread could be had", "firing": 7,
+            "transition": "Sort", "marking_stamp": 4, "running": False, "running_stamp": 2}
 
 
 def longest() -> dict:
     return {"firing": 7, "transition": "Sort", "launched_at": "2026-12-08T10:00:00.000Z"}
 
 
+# What an answer about a net's marking carries beside its own fields.
+ANSWERED = {"marking_stamp": 4, "running": False, "running_stamp": 2}
+
 # Each message a reader reads, and the fields the protocol always sends in it.
 ALWAYS_SENT = {
     "a topology's transition": (
-        wire.TopologyTransition, transition, ["name", "inline", "waits_for_launch", "real_time_limit",
+        wire.TopologyTransition, transition, ["name", "runs", "waits_for_launch", "real_time_limit",
                                               "auto_concurrency", "per_thread", "priority", "tries",
                                               "switched_off_when_failed"],
     ),
@@ -139,34 +147,67 @@ ALWAYS_SENT = {
     ),
     "an enabled entry": (wire.EnablingEntry, entry, ["enabling_degree", "waiting_for_free_token", "firable",
                                                      "waiting_for_thread"]),
-    "a capacity": (wire.Capacity, capacity, ["threads", "in_use"]),
+    "a thread limit": (wire.ThreadLimit, thread_limit, ["limit", "in_use"]),
     "a firing in an answer": (wire.FiringEntry, firing, ["firing", "transition"]),
-    "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_version", "running"]),
-    "an enabled message": (wire.Enabled, enabled, ["marking_version", "running", "transitions"]),
+    "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_stamp", "running", "running_stamp"]),
+    "a press's answer": (
+        wire.PressResult, lambda: {"status": "pressed", **ANSWERED}, ["status", "marking_stamp", "running", "running_stamp"],
+    ),
+    "a page of a place": (
+        wire.PlaceTokens,
+        lambda: {"place": "In", "count": 0, "offset": 0, "limit": 200, "tokens": [], "has_more": False, **ANSWERED},
+        ["place", "marking_stamp", "running", "running_stamp", "count", "offset", "limit", "tokens", "has_more"],
+    ),
+    "a token's value": (
+        wire.TokenValue,
+        lambda: {"id": "1", "place": "In", "type_name": "int", "kind": "json", "value": 7, **ANSWERED},
+        ["id", "place", "type_name", "kind", "marking_stamp", "running", "running_stamp"],
+    ),
+    "a query's answer": (
+        wire.QueryResult, lambda: {"count": 0, "matches": [], **ANSWERED},
+        ["marking_stamp", "running", "running_stamp", "count", "matches"],
+    ),
+    "a distinct's answer": (
+        wire.DistinctResult, lambda: {"key": "zone", "values": [], **ANSWERED},
+        ["marking_stamp", "running", "running_stamp", "key", "values"],
+    ),
+    "a net a token carries": (
+        wire.NestedNet, lambda: {"name": "cabin", "nested_id": "3", "path": [], "marking_stamp": 4, "count": 0},
+        ["name", "nested_id", "path", "marking_stamp", "count"],
+    ),
+    "a subnet place's subnet": (
+        wire.SubnetEntry, lambda: {"nested_id": "5", "path": [{"place": "Cellar"}], "marking_stamp": 4, "count": 0},
+        ["nested_id", "path", "marking_stamp", "count"],
+    ),
+    "an enabled message": (wire.Enabled, enabled, ["marking_stamp", "running", "running_stamp", "transitions"]),
     "a progress": (wire.Progress, progress, ["counts", "last_landed", "last_progress_at"]),
     "a state": (
-        wire.State, state, ["protocol_version", "runtime", "net", "generation", "marking_version", "running",
-                            "clock", "topology", "transitions", "marking", "progress", "abandoned", "capacity"],
+        wire.State, state, ["protocol_version", "runtime", "net", "generation", "marking_stamp", "running", "running_stamp",
+                            "clock", "topology", "transitions", "marking", "progress", "abandoned", "threads"],
     ),
     "a state's clock": (wire.ClockReading, clock, ["kind", "now"]),
-    "a clock message": (wire.ClockChanged, clock_changed, ["now", "rate", "marking_version", "running"]),
+    "a clock message": (wire.ClockChanged, clock_changed, ["now", "rate", "marking_stamp", "running", "running_stamp"]),
     "a describe": (wire.Describe, describe, ["protocol_version", "runtime", "runtime_version", "nets"]),
     "an abandoned function": (wire.AbandonedFiring, abandoned, ["firing", "transition", "kind", "launched_at"]),
     "a firing in flight": (wire.FiringInFlight, in_flight, ["firing", "launched_at", "tokens"]),
     "a firing reserved": (wire.FiringReserved, firing_reserved, ["firing", "reserved_at", "tokens"]),
     "a reserved message": (
-        wire.Reserved, reserved, ["firing", "transition", "reserved_at", "tokens", "marking_version", "running"],
+        wire.Reserved, reserved, ["firing", "transition", "reserved_at", "tokens", "marking_stamp", "running", "running_stamp"],
     ),
     "a launched message": (
-        wire.Launched, launched, ["firing", "transition", "launched_at", "marking_version", "running"],
+        wire.Launched, launched, ["firing", "transition", "launched_at", "marking_stamp", "running", "running_stamp"],
     ),
     "a token a firing holds": (wire.FiringToken, firing_token, ["arc", "place", "does", "id", "label"]),
     "a firing that holds a token or a net": (wire.HeldBy, held_by, ["firing", "transition"]),
-    "a held message": (wire.Held, held, ["held_by", "marking_version", "running"]),
+    "a held message": (wire.Held, held, ["held_by", "marking_stamp", "running", "running_stamp"]),
     "a place of a held message": (wire.HeldPlace, lambda: {"place": "In", "coming": 1}, ["place", "coming"]),
     "what outranks": (wire.OutrankedBy, outranked_by, ["transition", "priority"]),
     "a heartbeat": (
-        wire.Heartbeat, heartbeat, ["marking_version", "running", "reserved", "in_flight", "between_tries", "abandoned"],
+        wire.Heartbeat, heartbeat, ["marking_stamp", "running", "running_stamp", "reserved", "in_flight", "between_tries", "abandoned"],
+    ),
+    "a due try that got no thread": (
+        wire.ThreadUnavailable, thread_unavailable, ["error_type", "message", "firing", "transition",
+                                                     "marking_stamp", "running", "running_stamp"],
     ),
     "the firing a heartbeat names": (wire.Longest, longest, ["firing", "transition", "launched_at"]),
 }
@@ -189,15 +230,15 @@ def test_a_message_without_a_field_always_sent_is_refused_naming_it(what, field)
     model, make, _fields = ALWAYS_SENT[what]
     with pytest.raises(ValidationError) as refused:
         model.model_validate(lacking(make(), field))
-    assert f"{model.__name__} lacks '{field}', which version 3 of the protocol always sends" in str(refused.value)
+    assert f"{model.__name__} lacks '{field}', which version 4 of the protocol always sends" in str(refused.value)
 
 
 def test_each_field_missing_is_named():
-    with pytest.raises(ValidationError, match="TopologyTransition lacks 'inline', 'priority', which version 3"):
-        wire.TopologyTransition.model_validate(lacking(lacking(transition(), "inline"), "priority"))
+    with pytest.raises(ValidationError, match="TopologyTransition lacks 'runs', 'priority', which version 4"):
+        wire.TopologyTransition.model_validate(lacking(lacking(transition(), "runs"), "priority"))
 
 
-@pytest.mark.parametrize("field", ["priority", "per_thread", "inline"])
+@pytest.mark.parametrize("field", ["priority", "per_thread", "runs"])
 def test_a_topology_whose_transition_lacks_one_is_refused_where_it_lies(field):
     message = topology()
     message["transitions"] = [lacking(transition(), field)]
@@ -247,17 +288,22 @@ OPTIONAL = [
     (wire.FiringInFlight, lambda: {**in_flight(), "try_number": 2}, "try_number"),
     (wire.HeldBy, lambda: {**held_by(), "between_tries": True}, "between_tries"),
     (wire.Heartbeat, lambda: {**heartbeat(), "longest": longest()}, "longest"),
+    (wire.ThreadUnavailable, lambda: {**thread_unavailable(), "path": [{"place": "Hold"}], "nested_id": "3"}, "path"),
+    (wire.ThreadUnavailable, lambda: {**thread_unavailable(), "path": [{"place": "Hold"}], "nested_id": "3"},
+     "nested_id"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "path"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "nested_id"),
-    (wire.Enabled, enabled, "capacity"),
+    (wire.Enabled, enabled, "threads"),
     (wire.ClockReading, lambda: {"kind": "real", "now": "2026-12-12T09:00:00.000Z"}, "rate"),
-    (wire.FiringEntry, lambda: {**firing(), "status": "failed", "kind": "body", "error": "boom"}, "status"),
+    (wire.FiringEntry, lambda: {**firing(), "status": "failed", "kind": "transition_function", "error": "boom"}, "status"),
     (wire.FiringEntry, lambda: {**firing(), "status": "landed", "produced": []}, "produced"),
     (wire.FiringEntry, lambda: {**firing(), "path": [], "nested_id": "3"}, "nested_id"),
     (wire.AbandonedFiring, lambda: {**abandoned(), "generation": 1}, "generation"),
     (wire.TransitionState, lambda: {**transition_state(), "outranked_by": outranked_by()}, "outranked_by"),
+    (wire.TransitionState, lambda: {**transition_state(), "enabling_failed": True}, "enabling_failed"),
     (wire.TransitionState, lambda: {**transition_state(), "priority_failed": True}, "priority_failed"),
     (wire.EnablingEntry, lambda: {**entry(), "outranked_by": outranked_by()}, "outranked_by"),
+    (wire.EnablingEntry, lambda: {**entry(), "enabling_failed": True}, "enabling_failed"),
     (wire.EnablingEntry, lambda: {**entry(), "priority_failed": True}, "priority_failed"),
     (wire.OutrankedBy, lambda: {**outranked_by(), "firing": 7}, "firing"),
     (wire.Token, lambda: {"id": "4", "label": "4", "held_by": [held_by(), {**held_by(), "nested_id": "3"}]},
@@ -266,19 +312,21 @@ OPTIONAL = [
     (wire.HeldBy, lambda: {**held_by(), "nested_id": "3"}, "nested_id"),
     (wire.State, lambda: {**state(), "held_by": [held_by()]}, "held_by"),
     (wire.Failed, lambda: {"firing": 1, "transition": "Sort", "kind": "timed_out", "error": "late", "put_back": [],
-                           "abandoned": True, "marking_version": 4, "running": False}, "abandoned"),
-    (wire.Added, lambda: {"place": "Hold", "id": "2", "label": "8", "firing": 1, "marking_version": 4,
-                          "running": False}, "firing"),
-    (wire.Removed, lambda: {"place": "Hold", "id": "1", "firing": 1, "marking_version": 4, "running": False},
+                           "abandoned": True, "marking_stamp": 4, "running": False, "running_stamp": 0}, "abandoned"),
+    (wire.Added, lambda: {"place": "Hold", "id": "2", "label": "8", "firing": 1, "marking_stamp": 4,
+                          "running": False, "running_stamp": 0}, "firing"),
+    (wire.Removed, lambda: {"place": "Hold", "id": "1", "firing": 1, "marking_stamp": 4, "running": False, "running_stamp": 0},
      "firing"),
-    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "generation": 1, "marking_version": 4,
-                                     "running": False}, "generation"),
-    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "subnet_marking_versions": {"Cellar": 3},
-                                     "marking_version": 4, "running": False}, "subnet_marking_versions"),
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "generation": 1, "marking_stamp": 4,
+                                     "running": False, "running_stamp": 0}, "generation"),
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "subnet_marking_stamps": {"Cellar": 3},
+                                     "marking_stamp": 4, "running": False, "running_stamp": 0}, "subnet_marking_stamps"),
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "error": "ValueError: cracked",
+                                     "marking_stamp": 4, "running": False, "running_stamp": 0}, "error"),
     (wire.Held, held, "places"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_version": 4}, "firings"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_version": 4},
-     "reserved"),
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_stamp": 4, "running": False, "running_stamp": 0}, "firings"),
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_stamp": 4,
+                                "running": False, "running_stamp": 0}, "reserved"),
     (wire.LaunchResult, lambda: {**launch_result(), "reserved": [firing()]}, "reserved"),
     (wire.Launched, launched, "tokens"),
     (wire.Launched, lambda: {**launched(), "launch_value": 3}, "launch_value"),
@@ -307,6 +355,19 @@ def test_what_else_is_wrong_is_said_beside_a_field_missing():
     with pytest.raises(ValidationError) as refused:
         wire.EnablingEntry.model_validate({"enabling_degree": "many", "firable": True})
     said = str(refused.value)
-    assert ("EnablingEntry lacks 'waiting_for_free_token', 'waiting_for_thread', which version 3 of the protocol "
+    assert ("EnablingEntry lacks 'waiting_for_free_token', 'waiting_for_thread', which version 4 of the protocol "
             "always sends") in said
     assert "; and enabling_degree: Input should be a valid integer" in said
+
+
+def test_a_transition_of_version_3_with_inline_and_no_runs_is_refused_naming_runs():
+    version_3 = {**lacking(transition(), "runs"), "inline": False}
+    with pytest.raises(ValidationError, match="TopologyTransition lacks 'runs', which version 4 of the protocol"):
+        wire.TopologyTransition.model_validate(version_3)
+
+
+@pytest.mark.parametrize("runs", ["thread", "inline", "async"])
+def test_runs_is_one_of_three_words(runs):
+    assert wire.TopologyTransition.model_validate({**transition(), "runs": runs}).runs == runs
+    with pytest.raises(ValidationError, match="runs"):
+        wire.TopologyTransition.model_validate({**transition(), "runs": runs.upper()})

@@ -32,6 +32,7 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, TooManyFiringsError, _tally
 from firing_helpers import fire_and_land, land_in_flight
+from saved_form_helpers import saved_form
 
 
 def increment(x: int) -> int:
@@ -137,9 +138,9 @@ class TestEachTransitionHasThreeCounts:
         assert FiringCounts.of_net(net) == Counts(reserved=3, launched=3, landed=2, failed=1)
         assert FiringCounts.of_net(net).unended == 0
 
-    def test_unended_is_reserved_less_landed_and_failed_while_a_body_runs(self):
-        """The program reads the counts while the body is held open: a body reads no
-        net of its tree."""
+    def test_unended_is_reserved_less_landed_and_failed_while_a_transition_function_runs(self):
+        """The program reads the counts while the transition function is held open:
+        a transition function reads no net of its tree."""
         release = asyncio.Event()
 
         async def look(x: int) -> int:
@@ -270,9 +271,9 @@ class TestCopiesSavesAndResets:
         net = _make_increment_net([1, 2])
         asyncio.run(_run_dry(net))
         assert FiringCounts.of_net(net) == Counts(reserved=2, launched=2, landed=2)
-        NetJson.load_into(net, {"marking": {"Input": [5]}, "params": {}, "switched_on": {}})
+        NetJson.load_into(net, saved_form(net, {"Input": [5]}))
         assert FiringCounts.of_net(net) == Counts()
-        NetJson.load_into(net, {"marking": {}, "counts": {"Inc": {"landed": 4, "failed": 1}}})
+        NetJson.load_into(net, saved_form(net, {}, counts={"Inc": {"landed": 4, "failed": 1}}))
         assert FiringCounts.of_transition(net, "Inc") == Counts(reserved=5, launched=5, landed=4, failed=1)
 
     @pytest.mark.parametrize("counts, error", [
@@ -287,7 +288,7 @@ class TestCopiesSavesAndResets:
         net = _make_increment_net([1])
         asyncio.run(_run_dry(net))
         with pytest.raises(error):
-            NetJson.load_into(net, {"marking": {"Input": [9]}, "counts": counts})
+            NetJson.load_into(net, saved_form(net, {"Input": [9]}, counts=counts))
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, landed=1)
         assert net.place_named("Input").tokens == []
 
@@ -343,15 +344,15 @@ class TestARunsSummary:
         summary = raised.value.summary
         assert summary is not None and summary.counts == Counts(reserved=3, launched=3, landed=3)
 
-    @pytest.mark.parametrize("body", ["fails", "would not end"])
-    def test_a_firing_in_flight_as_the_fuse_ends_a_concurrent_run_and_failing_counts_as_failed(self, body):
+    @pytest.mark.parametrize("function", ["fails", "would not end"])
+    def test_a_firing_in_flight_as_the_fuse_ends_a_concurrent_run_and_failing_counts_as_failed(self, function):
         async def slow(x: int) -> int:
             await asyncio.sleep(60)
             return x
 
         net = NetOperations.build([
             Place("In", int, [1, 2]),
-            Transition("First", refuse if body == "fails" else slow,
+            Transition("First", refuse if function == "fails" else slow,
                        inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("output", "Out")]),
             Transition("Second", increment, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("output", "Out")]),
             Place("Out", int),

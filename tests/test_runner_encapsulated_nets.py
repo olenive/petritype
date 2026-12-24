@@ -21,7 +21,7 @@ from typing import Optional
 
 import pytest
 
-from petritype import ExternalState, Guard, Guards, PassOn, Results, Selector, Selectors, petri_net
+from petritype import ExternalState, Guard, Guards, PassOn, Placement, Placements, Selector, Selectors, petri_net
 from petritype.core.net_components import (
     Key,
     Arcs,
@@ -199,7 +199,7 @@ def late_guard() -> Net:
 
 
 def forge(post: Net) -> None:
-    """A body that writes the private ledger of the post it holds."""
+    """A transition function that writes the private ledger of the post it holds."""
     NestedNets.put(post, "Ledger", ["Forgery"])
 
 
@@ -209,7 +209,7 @@ def forge_and_pass_on(post: Net) -> PassOn[Net]:
     return PassOn(post)
 
 
-@petri_net(name="forger", description="A body that writes the ledger of a post it takes and passes on")
+@petri_net(name="forger", description="A transition function that writes the ledger of a post it takes and passes on")
 def forger() -> Net:
     return construct([
         Place("Posts", Net, [bare_post()], nested=True),
@@ -218,7 +218,7 @@ def forger() -> Net:
     ])
 
 
-@petri_net(name="taker", description="A body that writes the ledger of a post it takes, which its failure loses")
+@petri_net(name="taker", description="A transition function that writes the ledger of a post it takes, which its failure loses")
 def taker() -> Net:
     return construct([
         Place("Posts", Net, [bare_post()], nested=True),
@@ -227,12 +227,12 @@ def taker() -> Net:
 
 
 def tune(post: Net) -> PassOn[Net]:
-    """A body that sets a parameter of the post it holds and passes the post on."""
+    """A transition function that sets a parameter of the post it holds and passes the post on."""
     NestedNets.set_param(post, "speed", 2)
     return PassOn(post)
 
 
-@petri_net(name="tuner", description="A body that sets a parameter of a post it holds")
+@petri_net(name="tuner", description="A transition function that sets a parameter of a post it holds")
 def tuner() -> Net:
     post = construct([Place("Inbox", str, port=True)], params={"speed": 1}, template="Tuned Post")
     return construct([
@@ -243,13 +243,15 @@ def tuner() -> Net:
     ])
 
 
-@petri_net(name="distributor", description="A post whose output distribution function writes its ledger")
-def distributor() -> Net:
+@petri_net(name="placing-post", description="A post whose placement function writes its ledger")
+def placing_post() -> Net:
     net = construct([
         Place("Inbox", str, ["Letter"], port=True),
         Place("Ledger", str),
         Transition(
-            "File", lambda letter: letter, output_distribution_function=lambda letter: meddle(net) or Results(ledger=[letter]),
+            "File", lambda letter: letter, placement_function=Placements.function(
+                lambda letter: meddle(net) or Placement([("ledger", letter)]), name="file_letter",
+            ),
             inputs=[Arcs.take("letter", "Inbox")],
             outputs=[Arcs.output("ledger", "Ledger")],
         ),
@@ -257,7 +259,7 @@ def distributor() -> Net:
     return net
 
 
-@petri_net(name="scribbler", description="A post inside the net whose own body writes another post")
+@petri_net(name="scribbler", description="A post inside the net whose own transition function writes another post")
 def scribbler() -> Net:
     """The runner's ``fire`` fires the post's ``Scribble``, which writes the ledger
     of another post."""
@@ -277,7 +279,7 @@ def scribbler() -> Net:
     ])
 
 
-@petri_net(name="peeker", description="A post inside the net whose own body reads another post")
+@petri_net(name="peeker", description="A post inside the net whose own transition function reads another post")
 def peeker() -> Net:
     """The runner's ``fire`` fires the post's ``Peek``, which reads the marking of
     another post."""
@@ -298,12 +300,12 @@ def peeker() -> Net:
 
 
 async def drive(order: str, post: Net) -> PassOn[Net]:
-    """Fire the post it took, which a body may not do, and pass the post on."""
+    """Fire the post it took, which a transition function may not do, and pass the post on."""
     await fire_and_land(post, times=1)
     return PassOn(post)
 
 
-@petri_net(name="driver", description="A body that fires a post it took, which is refused")
+@petri_net(name="driver", description="A transition function that fires a post it took, which is refused")
 def driver() -> Net:
     return construct([
         Place("Posts", Net, [filing()], nested=True, stepping="passive"),
@@ -422,6 +424,17 @@ def refused(answer: dict, code: str = "encapsulated_net") -> str:
 ENCAPSULATED = f"the net is encapsulated, so from outside it only its ports may be written. To make it land, {REMEDY}."
 
 
+def shut_ledger(net: str) -> str:
+    """Every reason a transition function's put at ``Ledger``, no port and not in its arc's
+    reach, is refused for."""
+    return (
+        f"a put at place 'Ledger' of {net} is refused: {ENCAPSULATED.removesuffix('.')}; also, input arc 'post' of "
+        f"transition 'Forge', which hands the transition function {net}, does not name place 'Ledger' in its reaches, and "
+        f"a transition function changes only the places its arc reaches. Name it in the arc's reaches, "
+        f"reaches=('Ledger',), beside any it names already."
+    )
+
+
 def inside(net: str) -> str:
     """Why a net inside the encapsulated net ``net``, as the wire names it, takes no inject."""
     return (
@@ -431,19 +444,19 @@ def inside(net: str) -> str:
 
 
 IN_ITS_TREE = (
-    "a body changes no net of the tree its own net is in, nor of the tree of a body whose call launched its firing, "
-    "but a net a token its firing took carries, where what it writes lands with the firing. So a net changes only "
-    "inside the program's own calls, the order of events does not depend on timing, and the drawing shows every way "
-    "a transition reaches a net. Hand the result on through an output arc, or through a port of a net the firing "
-    "takes."
+    "a transition function changes no net of the tree its own net is in, nor of the tree of a transition function whose "
+    "call launched its firing, but a net a token its firing took carries, where what it writes lands with the firing. "
+    "So a net changes only inside the program's own calls, the order of events does not depend on timing, and the "
+    "drawing shows every way a transition reaches a net. Hand the result on through an output arc, or through a port of "
+    "a net the firing takes."
 )
 
 
 CARRIED = (
-    "a body reads only the nets of its tree that its firing carries, a net a token it took or read carries and "
-    "the nets inside it: it is handed its tokens through its arcs, its parameters by name and its firing by "
-    "`firing`. So the drawing shows every way a transition reaches a net, and what a body sees does not depend "
-    "on timing. Hand the body what it needs through an arc that takes or reads a token, a parameter of its "
+    "a transition function reads only the nets of its tree that its firing carries, a net a token it took or read "
+    "carries and the nets inside it: it is handed its tokens through its arcs, its parameters by name and its firing by "
+    "`firing`. So the drawing shows every way a transition reaches a net, and what a transition function sees does not "
+    "depend on timing. Hand the function what it needs through an arc that takes or reads a token, a parameter of its "
     "net, or its `firing`."
 )
 
@@ -460,17 +473,17 @@ def asked_of_a_control(label: str) -> str:
 def asked(what: str) -> str:
     return (
         f"{what} asked for it, and a guard, a priority, a timing, a key function and a selector change no net. The "
-        f"library calls them to decide what fires and when, and what it decides must still hold when it acts. Make "
-        f"the change in a transition's body, or from the program between firings."
+        "library calls them to decide what fires and when, and what it decides must still hold when it acts. Make the "
+        "change in a transition function, or from the program between firings."
     )
 
 
-def asked_of_a_distribution(transition: str) -> str:
-    """Why an output distribution function, by its transition's name, changes no net."""
+def asked_of_a_placement(transition: str) -> str:
+    """Why a placement function, by its transition's name, changes no net."""
     return (
-        f"the output distribution function of transition {transition!r} asked for it, and an output distribution "
-        f"function is handed what the body returned and nothing else: it reads no net and changes none. Read or "
-        f"change a net in the body, through what it is handed, and return what the routing needs."
+        f"the placement function of transition {transition!r} asked for it, and a placement function is handed what the "
+        "transition function returned and nothing else: it reads no net and changes none. Read or change a net in the "
+        "transition function, through what it is handed, and return what the routing needs."
     )
 
 
@@ -607,7 +620,11 @@ class TestHowAnErrorAnswerNamesANet:
             "place": "Ledger", "nested_id": await nested_id(connection, subnet), "token": "L",
         }))
         named = f"net 'Runner Post' (nested_id {await nested_id(connection, subnet)})"
-        assert message == f"an inject at place 'Ledger' of {named} is refused: {ENCAPSULATED}", "a subnet, by nested_id"
+        around = f"net 'Runner Office' (nested_id {await nested_id(connection, office)})"
+        assert message == (
+            f"an inject at place 'Ledger' of {named} is refused: {ENCAPSULATED.removesuffix('.')}; also, "
+            f"{inside(around).replace('the net is', f'{named} is', 1)}"
+        ), "a subnet, by nested_id, whose net around is encapsulated too"
 
     async def test_the_encapsulated_net_around_by_each_of_the_three(self):
         encapsulated = await loaded(branch, "branch")
@@ -717,17 +734,17 @@ class TestHowTheTextOfAFailureNamesANet:
     question built) is named by its template, ``(not loaded)``, or as a net that is
     not loaded (PROTOCOL.md §3)."""
 
-    async def test_a_body_that_writes_a_net_it_holds(self):
+    async def test_a_transition_function_that_writes_a_net_it_holds(self):
         connection, said = await failing(forger, "forger", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
-        text = f"a put at place 'Ledger' of the net with nested_id {await nested_id(connection, post)} is refused: {ENCAPSULATED}"
+        text = shut_ledger(f"the net with nested_id {await nested_id(connection, post)}")
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("answer", f"EncapsulatedNetError: {text}"),
             ("log", f"EncapsulatedNetError: {text}"),
         ]
         connection, said = await failing(forger, "forger", "start")
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
-        text = f"a put at place 'Ledger' of the net with nested_id {await nested_id(connection, post)} is refused: {ENCAPSULATED}"
+        text = shut_ledger(f"the net with nested_id {await nested_id(connection, post)}")
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("execution_stopped", text), ("log", f"EncapsulatedNetError: {text}"),
         ]
@@ -740,28 +757,29 @@ class TestHowTheTextOfAFailureNamesANet:
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         named = f"the net with nested_id {await nested_id(connection, post)}"
         said = texts(await connection.send_all("start")) + texts([await connection.send("get_log")])
-        text = f"a put at place 'Ledger' of {named} is refused: {ENCAPSULATED}"
+        text = shut_ledger(named)
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("execution_stopped", text), ("log", f"EncapsulatedNetError: {text}"),
         ]
 
-    async def test_a_body_that_sets_a_parameter_of_a_net_it_holds(self):
+    async def test_a_transition_function_that_sets_a_parameter_of_a_net_it_holds(self):
         connection, said = await failing(tuner, "tuner", "start")
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
             f"setting parameter 'speed' on net 'Tuned Post' (nested_id {await nested_id(connection, post)}) is "
-            "refused: a body of the net around it holds the net, and its parameters, switches, tie-break, stepping "
+            "refused: a transition function of the net around it holds the net, and its parameters, switches, tie-break, stepping "
             "rules, selector and firing by name stay with the program and the runner. Make the change from the "
             "program or the runner, between firings, or give the net a transition of its own that makes it."
         )
         assert said == [
-            ("failed", f"HeldByBodyError: {text}"), ("execution_stopped", text), ("log", f"HeldByBodyError: {text}"),
+            ("failed", f"HeldByFiringError: {text}"), ("execution_stopped", text),
+            ("log", f"HeldByFiringError: {text}"),
         ]
 
-    async def test_an_output_distribution_function_and_a_selector_that_write(self):
-        _connection, said = await failing(distributor, "distributor", "start")
-        why = asked_of_a_distribution("File")
-        text = f"a put at place 'Ledger' on net 'distributor' is refused: {why}"
+    async def test_a_placement_function_and_a_selector_that_write(self):
+        _connection, said = await failing(placing_post, "placing-post", "start")
+        why = asked_of_a_placement("File")
+        text = f"a put at place 'Ledger' on net 'placing-post' is refused: {why}"
         assert said == [
             ("failed", f"ReadOnlyError: {text}"), ("execution_stopped", text), ("log", f"ReadOnlyError: {text}"),
         ]
@@ -772,43 +790,43 @@ class TestHowTheTextOfAFailureNamesANet:
     async def test_an_inner_firing_the_runner_launched(self):
         """The runner's ``fire`` launches the inner firing: the ``failed`` the engine
         lifts from the inner net carries the refusal to the runner, and the answer,
-        written at the landing, carries it too. The body wrote a net of its own tree,
-        which names the body's transition."""
+        written at the landing, carries it too. The transition function wrote a net
+        of its own tree, which names the function's transition."""
         connection, said = await failing(scribbler, "scribbler", "fire")
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "ReadOnlyError: a put at place 'Ledger' on the net with nested_id "
-            f"{await nested_id(connection, other)} is refused: the body of transition 'Scribble' asked for it, and "
+            f"{await nested_id(connection, other)} is refused: the transition function of transition 'Scribble' asked for it, and "
             f"{IN_ITS_TREE}"
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
 
-    async def test_an_inner_firing_whose_body_reads_a_net_of_its_tree(self):
-        """A body's reading of a net of its tree is named as a change is: the net as
-        the wire names it."""
+    async def test_an_inner_firing_whose_transition_function_reads_a_net_of_its_tree(self):
+        """A transition function's reading of a net of its tree is named as a change
+        is: the net as the wire names it."""
         connection, said = await failing(peeker, "peeker", "fire")
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "NotCarriedError: reading the marking of the net with nested_id "
-            f"{await nested_id(connection, other)} is refused: the body of transition 'Peek' asked for it, and "
+            f"{await nested_id(connection, other)} is refused: the transition function of transition 'Peek' asked for it, and "
             f"{CARRIED}"
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
 
-    async def test_a_body_that_fires_a_net_it_took(self):
-        """A body fires no net it took: its firing fails, and the ``failed`` names
-        the net as an error answer does."""
+    async def test_a_transition_function_that_fires_a_net_it_took(self):
+        """A transition function fires no net it took: its firing fails, and the
+        ``failed`` names the net as an error answer does."""
         connection, said = await failing(driver, "driver", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
-            f"a firing on the net with nested_id {await nested_id(connection, post)} is refused: a body of the net "
-            "around it holds the net, and a net a token carries fires on its own turn, never inside a firing of the "
-            "net around it, so that a failed firing leaves nothing behind in it. Let the net fire on its turn, and "
-            "take what a body needs from one of its ports once it is at rest."
+            f"a firing on the net with nested_id {await nested_id(connection, post)} is refused: a transition "
+            "function of the net around it holds the net, and a net a token carries fires on its own turn, never "
+            "inside a firing of the net around it, so that a failed firing leaves nothing behind in it. Let the net "
+            "fire on its turn, and take what a transition function needs from one of its ports once it is at rest."
         )
         assert said == [
-            ("failed", f"HeldByBodyError: {text}"), ("answer", f"HeldByBodyError: {text}"),
-            ("log", f"HeldByBodyError: {text}"),
+            ("failed", f"HeldByFiringError: {text}"), ("answer", f"HeldByFiringError: {text}"),
+            ("log", f"HeldByFiringError: {text}"),
         ]
 
     async def test_a_factory_that_writes_a_net_it_built_at_a_load_and_a_reset(self):
@@ -856,7 +874,7 @@ class TestHowTheTextOfAFailureNamesANet:
             (forger, "forger", "fire", {"wait": True}), (forger, "forger", "start", None),
             (tuner, "tuner", "start", None),
             (taker, "taker", "start", None),
-            (distributor, "distributor", "start", None), (meddling_selector, "meddling-selector", "start", None),
+            (placing_post, "placing-post", "start", None), (meddling_selector, "meddling-selector", "start", None),
             (meddling_selector, "meddling-selector", "fire", None), (driver, "driver", "fire", {"wait": True}),
             (driver, "driver", "start", None), (scribbler, "scribbler", "fire", None),
             (scribbler, "scribbler", "start", None),

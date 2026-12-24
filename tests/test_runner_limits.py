@@ -32,10 +32,10 @@ def _chain_net(n_transitions: int, tokens: list[int]):
     """P0 -T1-> P1 -T2-> ... -Tn-> Pn, each transition passing its token through."""
 
     def passthrough():
-        async def body(x: int) -> int:
+        async def function(x: int) -> int:
             return x
 
-        return body
+        return function
 
     components = [Place('P0', int, list(tokens))]
     for i in range(1, n_transitions + 1):

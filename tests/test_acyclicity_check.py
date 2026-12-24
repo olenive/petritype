@@ -21,10 +21,10 @@ from petritype.core.net_components import (
 
 
 def _passthrough():
-    async def body(x: int) -> int:
+    async def function(x: int) -> int:
         return x
 
-    return body
+    return function
 
 
 def _chain_components(n_transitions: int):
@@ -84,14 +84,14 @@ class TestAssertAcyclic:
     def test_read_back_reference_passes(self):
         # T1's read of the downstream place moves no tokens, so the "cycle"
         # through it cannot feed itself.
-        async def body(x: int, seen: int) -> int:
+        async def function(x: int, seen: int) -> int:
             return x
 
         net = NetOperations.build([
             Place('P0', int, [1]),
             Place('P1', int),
             Transition(
-                'T1', body,
+                'T1', function,
                 inputs=[Arcs.take('x', 'P0'), Arcs.read('seen', 'P1')],
                 outputs=[Arcs.output("p1", 'P1')],
             ),

@@ -28,11 +28,11 @@ def every(xs: list[int]) -> int:
     return len(xs)
 
 
-def net(*inputs: InputArc, body=one, outputs=(), **settings):
+def net(*inputs: InputArc, function=one, outputs=(), **settings):
     return NetOperations.build([
         Place("In", int, [1, 2]),
         Place("Out", int),
-        Transition("T", body, inputs=inputs, outputs=outputs),
+        Transition("T", function, inputs=inputs, outputs=outputs),
     ], **settings)
 
 
@@ -72,8 +72,8 @@ class TestTheConstructors:
         inputs = [Arcs.take("b", "In"), Arcs.take("a", "In")]
         transition = Transition("T", lambda a, b: a, inputs=inputs, outputs=[Arcs.output("out", "Out")])
         assert transition.inputs == tuple(inputs) and isinstance(transition.outputs, tuple)
-        with pytest.raises(TypeError, match="at most 7 positional"):
-            Transition("T", one, None, None, None, None, None, inputs)  # type: ignore[misc]
+        with pytest.raises(TypeError, match="at most 6 positional"):
+            Transition("T", one, None, None, None, None, inputs)  # type: ignore[misc]
 
 
 class TestWhatOneArcMayDeclare:
@@ -156,12 +156,12 @@ class TestTheBuildRefuses:
         assert built.place("Out").tokens == [1]
 
     def test_an_input_named_as_a_net_parameter(self):
-        def body(x: int, rate: int) -> int:
+        def function(x: int, rate: int) -> int:
             return x * rate
 
         with pytest.raises(ValueError, match="input arc 'rate' of transition 'T' is named as the net parameter"):
-            net(Arcs.take("x", "In"), Arcs.take("rate", "In"), body=body, params={"rate": 2})
-        built = net(Arcs.take("x", "In"), body=body, params={"rate": 2}, outputs=[Arcs.output("out", "Out")])
+            net(Arcs.take("x", "In"), Arcs.take("rate", "In"), function=function, params={"rate": 2})
+        built = net(Arcs.take("x", "In"), function=function, params={"rate": 2}, outputs=[Arcs.output("out", "Out")])
         asyncio.run(fire_and_land(built))
         assert built.place("Out").tokens == [2], "a parameter no arc is named after is handed over as before"
 
@@ -171,9 +171,10 @@ class TestListOfIsDeclared:
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
     def test_one_token_annotated_as_a_list_is_refused(self, make):
         with pytest.raises(TypeError, match="annotated list\\[int\\], a list of the place's tokens, but the arc "
-                                            "declares no list_of, so it hands the body one token. Declare list_of=n "
-                                            "for a list of n tokens or list_of=\"all\" for every token"):
-            net(make("xs", "In"), body=every)
+                                            "declares no list_of, so it hands the transition function one token. "
+                                            "Declare list_of=n for a list of n tokens or list_of=\"all\" for every "
+                                            "token"):
+            net(make("xs", "In"), function=every)
 
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
     @pytest.mark.parametrize("list_of, handed", [
@@ -181,21 +182,21 @@ class TestListOfIsDeclared:
         (2, "a list of 2 tokens of the place"),
     ])
     def test_a_list_annotated_as_one_token_is_refused(self, make, list_of, handed):
-        def body(xs: int) -> int:
+        def function(xs: int) -> int:
             return xs
 
-        with pytest.raises(TypeError, match=f"must be annotated list\\[int\\], since the arc is declared to hand "
-                                            f"the body {handed}; it has int"):
-            net(make("xs", "In", list_of=list_of), body=body)
+        with pytest.raises(TypeError, match="must be annotated list\\[int\\], since the arc is declared to hand the "
+                                            f"transition function {handed}; it has int"):
+            net(make("xs", "In", list_of=list_of), function=function)
 
     @pytest.mark.parametrize("list_of", ["all", 1])
     def test_a_list_unannotated_is_refused(self, list_of):
         with pytest.raises(TypeError, match="it has no annotation"):
             net(Arcs.take("xs", "In", list_of=list_of, **({"at_least": 1} if list_of == "all" else {})),
-                body=lambda xs: 0)
+                function=lambda xs: 0)
 
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
-    def test_a_list_of_one_hands_the_body_a_list(self, make):
+    def test_a_list_of_one_hands_the_transition_function_a_list(self, make):
         """A declared 1 hands a list of the one token, the oldest; the arc that
         declares none hands the token itself."""
         seen = []
@@ -208,9 +209,9 @@ class TestListOfIsDeclared:
             seen.append(x)
             return 0
 
-        asyncio.run(fire_and_land(net(make("xs", "In", list_of=1), body=look_at_a_list,
+        asyncio.run(fire_and_land(net(make("xs", "In", list_of=1), function=look_at_a_list,
                                       outputs=[Arcs.output("out", "Out")])))
-        asyncio.run(fire_and_land(net(make("x", "In"), body=look_at_one, outputs=[Arcs.output("out", "Out")])))
+        asyncio.run(fire_and_land(net(make("x", "In"), function=look_at_one, outputs=[Arcs.output("out", "Out")])))
         assert seen == [[1], 1]
 
     def test_list_of_and_not_the_annotation_says_how_many(self):
@@ -223,19 +224,19 @@ class TestListOfIsDeclared:
             seen.append(x)
             return 0
 
-        asyncio.run(fire_and_land(net(Arcs.take("x", "In"), body=look, outputs=[Arcs.output("out", "Out")])))
-        built = net(Arcs.take("xs", "In", list_of="all", at_least=1), body=every, outputs=[Arcs.output("out", "Out")])
+        asyncio.run(fire_and_land(net(Arcs.take("x", "In"), function=look, outputs=[Arcs.output("out", "Out")])))
+        built = net(Arcs.take("xs", "In", list_of="all", at_least=1), function=every, outputs=[Arcs.output("out", "Out")])
         asyncio.run(fire_and_land(built))
         assert seen == [1] and built.place("Out").tokens == [2]
 
     def test_a_place_of_lists_hands_one_list_for_an_arc_that_declares_no_list_of(self):
-        def body(row: list[int]) -> int:
+        def function(row: list[int]) -> int:
             return sum(row)
 
         built = NetOperations.build([
             Place("Rows", list[int], [[1, 2], [3]]),
             Place("Sums", int),
-            Transition("Sum", body, inputs=[Arcs.take("row", "Rows")], outputs=[Arcs.output("sum", "Sums")]),
+            Transition("Sum", function, inputs=[Arcs.take("row", "Rows")], outputs=[Arcs.output("sum", "Sums")]),
         ])
         asyncio.run(fire_and_land(built))
         assert built.place("Sums").tokens == [3]
@@ -243,14 +244,14 @@ class TestListOfIsDeclared:
     def test_a_place_of_lists_hands_a_list_of_one_list_for_a_list_of_one(self):
         seen = []
 
-        def body(rows: list[list[int]]) -> int:
+        def function(rows: list[list[int]]) -> int:
             seen.append(rows)
             return len(rows)
 
         built = NetOperations.build([
             Place("Rows", list[int], [[1, 2], [3]]),
             Place("Sums", int),
-            Transition("Sum", body, inputs=[Arcs.take("rows", "Rows", list_of=1)], outputs=[Arcs.output("sum", "Sums")]),
+            Transition("Sum", function, inputs=[Arcs.take("rows", "Rows", list_of=1)], outputs=[Arcs.output("sum", "Sums")]),
         ])
         asyncio.run(fire_and_land(built))
         assert seen == [[[1, 2]]] and built.place("Sums").tokens == [1]
@@ -269,16 +270,16 @@ class TestListOfIsDeclared:
         def whole(row: list[int]) -> int:
             return 0
 
-        def rows(arc: InputArc, body) -> Net:
+        def rows(arc: InputArc, function) -> Net:
             return NetOperations.build([
                 Place("Rows", list[int], [[5, 6]]),
                 Place("Sums", int),
-                Transition("Sum", body, inputs=[arc], outputs=[Arcs.output("sum", "Sums")]),
+                Transition("Sum", function, inputs=[arc], outputs=[Arcs.output("sum", "Sums")]),
             ])
 
-        with pytest.raises(TypeError, match="input arc 'row' from place 'Rows' to transition 'Sum': argument 'row' "
-                                            "must be annotated list\\[int\\], the place's type, since the arc "
-                                            "hands the body one token; it has int"):
+        with pytest.raises(TypeError, match="input arc 'row' from place 'Rows' to transition 'Sum': argument 'row' must "
+                                            "be annotated list\\[int\\], the place's type, since the arc hands the "
+                                            "transition function one token; it has int"):
             rows(make("row", "Rows"), element)
         rows(make("row", "Rows"), anything)
         rows(make("row", "Rows"), whole)
@@ -288,8 +289,8 @@ class TestListOfIsDeclared:
         def flat(rows: list[int]) -> int:
             return 0
 
-        with pytest.raises(TypeError, match="must be annotated list\\[list\\[int\\]\\], since the arc is "
-                                            "declared to hand the body a list of 1 token"):
+        with pytest.raises(TypeError, match="must be annotated list\\[list\\[int\\]\\], since the arc is declared to "
+                                            "hand the transition function a list of 1 token"):
             NetOperations.build([
                 Place("Rows", list[int], [[5, 6]]),
                 Place("Sums", int),
@@ -298,19 +299,20 @@ class TestListOfIsDeclared:
 
     @staticmethod
     def handed(place_type: Any, annotation: Any, arc: InputArc) -> list:
-        """What a body annotated ``annotation`` for ``arc`` from ``Rows``, a place of
-        ``place_type`` holding ``[5, 6]`` and ``[7]``, is handed as it fires once."""
+        """What a transition function annotated ``annotation`` for ``arc`` from
+        ``Rows``, a place of ``place_type`` holding ``[5, 6]`` and ``[7]``, is handed
+        as it fires once."""
         seen = []
 
-        def body(rows) -> int:
+        def function(rows) -> int:
             seen.append(rows)
             return 0
 
-        body.__annotations__ = {"rows": annotation, "return": int}
+        function.__annotations__ = {"rows": annotation, "return": int}
         built = NetOperations.build([
             Place("Rows", place_type, [[5, 6], [7]]),
             Place("Sums", int),
-            Transition("Sum", body, inputs=[arc], outputs=[Arcs.output("sum", "Sums")]),
+            Transition("Sum", function, inputs=[arc], outputs=[Arcs.output("sum", "Sums")]),
         ])
         asyncio.run(fire_and_land(built))
         return seen
@@ -349,8 +351,9 @@ class TestListOfIsDeclared:
 
 
 class TestAnAnnotatedPlace:
-    """A body's annotations are read with ``Annotated`` stripped, so an argument
-    agrees with a place of ``Annotated[T, ...]`` by ``T``, the type it wraps."""
+    """A transition function's annotations are read with ``Annotated`` stripped,
+    so an argument agrees with a place of ``Annotated[T, ...]`` by ``T``, the
+    type it wraps."""
 
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
     @pytest.mark.parametrize("list_of, annotation, handed", [
@@ -361,42 +364,46 @@ class TestAnAnnotatedPlace:
     def test_an_argument_agrees_by_the_type_it_wraps(self, make, list_of, annotation, handed):
         seen = []
 
-        def body(x) -> int:
+        def function(x) -> int:
             seen.append(x)
             return 0
 
-        body.__annotations__ = {"x": annotation, "return": int}
+        function.__annotations__ = {"x": annotation, "return": int}
         built = NetOperations.build([
             Place("In", Annotated[int, "count"], [1, 2]), Place("Out", int),
-            Transition("T", body, inputs=[make("x", "In", list_of=list_of)], outputs=[Arcs.output("out", "Out")]),
+            Transition("T", function, inputs=[make("x", "In", list_of=list_of)], outputs=[Arcs.output("out", "Out")]),
         ])
         asyncio.run(fire_and_land(built))
         assert seen == [handed]
 
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
     def test_an_argument_of_another_type_is_refused(self, make):
-        def body(x: str) -> int:
+        def function(x: str) -> int:
             return 0
 
         with pytest.raises(TypeError, match="argument 'x' must be annotated typing.Annotated\\[int, 'count'\\], the "
-                                            "place's type, since the arc hands the body one token; it has str"):
+                                            "place's type, since the arc hands the transition function one token; it "
+                                            "has str"):
             NetOperations.build([
                 Place("In", Annotated[int, "count"], [1]), Place("Out", int),
-                Transition("T", body, inputs=[make("x", "In")], outputs=[Arcs.output("out", "Out")]),
+                Transition("T", function, inputs=[make("x", "In")], outputs=[Arcs.output("out", "Out")]),
             ])
 
 
 class TestTheEngineReadsWhatAnArcDeclares:
 
-    def test_an_arc_that_leaves_its_token_shares_no_place_with_one_that_takes(self):
-        """The engine binds the arcs that take before those that leave their tokens;
-        since the two never share a place, which token each is handed does not
-        depend on that order, whichever is declared first."""
-        def body(view: int, x: int) -> int:
-            return x
+    @pytest.mark.parametrize("read_first", [True, False])
+    def test_an_arc_that_leaves_its_token_shares_a_place_with_one_that_takes(self, read_first):
+        """Each has a token of its own, chosen in declaration order: the read token
+        stays where it was."""
+        def function(view: int, x: int) -> int:
+            return x * 10 + view
 
-        with pytest.raises(ValueError, match="transition 'T' has read arc 'view' and input arc 'x' on 'In'"):
-            net(Arcs.read("view", "In"), Arcs.take("x", "In"), body=body, outputs=[Arcs.output("out", "Out")])
+        view, take = Arcs.read("view", "In"), Arcs.take("x", "In")
+        built = net(*((view, take) if read_first else (take, view)), function=function, outputs=[Arcs.output("out", "Out")])
+        asyncio.run(fire_and_land(built, times=1))
+        assert built.place_named("Out").tokens == ([21] if read_first else [12])
+        assert built.place_named("In").tokens == ([1] if read_first else [2])
 
     @pytest.mark.parametrize("arc, needs", [
         (Arcs.take("x", "In"), True), (Arcs.take("x", "In", list_of="all", at_least=1), True),
@@ -408,11 +415,11 @@ class TestTheEngineReadsWhatAnArcDeclares:
         assert NetCheck.requires_presence(arc) is needs
 
     def test_a_reset_arc_with_no_least_moves_nothing_for_sure(self):
-        built = net(Arcs.take("xs", "In", list_of="all"), body=every, outputs=[Arcs.output("in", "In")])
+        built = net(Arcs.take("xs", "In", list_of="all"), function=every, outputs=[Arcs.output("in", "In")])
         NetCheck.assert_acyclic(built)
         with pytest.raises(ValueError, match="Source transitions .*: T"):
             NetCheck.assert_no_source_transitions(built)
-        looped = net(Arcs.take("xs", "In", list_of="all", at_least=1), body=every, outputs=[Arcs.output("in", "In")])
+        looped = net(Arcs.take("xs", "In", list_of="all", at_least=1), function=every, outputs=[Arcs.output("in", "In")])
         with pytest.raises(ValueError, match="cycle"):
             NetCheck.assert_acyclic(looped)
 
@@ -435,11 +442,11 @@ def no_box() -> int:
 
 def listed(arc: InputArc) -> dict:
     """``arc``, the one input of ``T``, as the topology lists it."""
-    body = no_box if arc.does == "inhibit" else boxes if NetCheck.hands_a_list(arc) else a_box
+    function = no_box if arc.does == "inhibit" else boxes if NetCheck.hands_a_list(arc) else a_box
     built = NetOperations.build([
         Place("In", Box, [Box(n=1)], keys=("n",)),
         Place("Out", int),
-        Transition("T", body, inputs=[arc], outputs=[Arcs.output("out", "Out")]),
+        Transition("T", function, inputs=[arc], outputs=[Arcs.output("out", "Out")]),
     ])
     [entry] = [entry for entry in Topologies.of(built).wire()["arcs"] if entry["direction"] == "in"]
     return entry
@@ -485,10 +492,10 @@ class TestTheWire:
     @pytest.mark.parametrize("entry, why", [
         ({"does": "take", "count": 1}, "input arc 'x' takes and has count 1; an arc that takes or reads carries "
                                        "list_of where it declares one, and an inhibitor arc alone a count"),
-        ({"does": "read", "count": "all", "at_least": 0}, "input arc 'x' reads and has count 'all'"),
+        ({"does": "read", "count": "all", "at_least": 0}, "input arc 'x' reads and has count \"all\""),
         ({"does": "inhibit", "list_of": 1}, "input arc 'x' inhibits and has list_of 1; an inhibitor arc carries a "
                                             "count"),
-        ({"does": "inhibit", "count": "all"}, "input arc 'x' inhibits and has count 'all'; an inhibitor arc's count "
+        ({"does": "inhibit", "count": "all"}, "input arc 'x' inhibits and has count \"all\"; an inhibitor arc's count "
                                               "is a number"),
         ({"direction": "out", "list_of": 1, "count": 1}, "output arc 'x' has list_of 1; an output arc carries a "
                                                          "count or a range"),

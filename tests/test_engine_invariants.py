@@ -8,12 +8,12 @@ Each test guards against one of these bugs, holding the engine to the intended b
    list is read-only to a program.
 2. The landing discarded the CompareTypes booleans, so a mistyped token
    landed. (Through a firing this was masked: type-based routing rejects
-   whole-value mistypes and the output-distribution path validates at the
-   routing step, so the tests target the landing directly.)
+   whole-value mistypes and a placement's tokens are checked as its pairs
+   are judged, so the tests target the landing directly.)
 3. The return-arc construction check read the place type via
    get_type_hints(place).get('type') (always None) instead of place.type,
    so mismatched return arcs constructed cleanly.
-4. Tokens consumed at launch were silently lost when the transition body
+4. Tokens consumed at launch were silently lost when the transition function
    raised in flight; now the failure raises TransitionFailedError carrying
    the consumed tokens, which are back in their places.
 5. execute_net(stop_after_n_firings=None) crashed on `>=` against None instead
