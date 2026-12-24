@@ -18,7 +18,7 @@ from petritype import (
     SwitchWaiting, Timings, Transition, WaitingHolder, petri_net,
 )
 from tests.test_a_run_launches_nothing_while_a_firing_holds_its_net import (
-    BY_ITS_TOKEN, HOLDS, MINUTE, MODES, NINE, City, fired, jobs, running,
+    BY_ITS_TOKEN, HOLDS, MINUTE, MODES, NINE, City, fired, jobs, looks, running,
 )
 from tests.test_a_wait_that_failed_at_a_parameter_ends_its_firing_whatever_call_comes_next import close
 from tests.test_runner_owner import result
@@ -137,7 +137,7 @@ def test_the_firing_that_holds_it_goes_before_whatever_else_waits_there(beside: 
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("beside", [each for each in BESIDE if "transition" not in each])
+@pytest.mark.parametrize("beside", [each for each in BESIDE if "transition" not in each and "reserved" not in each])
 def test_with_nothing_enabled_there_what_waits_there_answers(beside: str):
     """The firing that holds the net keeps nothing enabled from launching: what is due says
     who holds the net, and the rest is what it was."""
@@ -153,6 +153,73 @@ def test_with_nothing_enabled_there_what_waits_there_answers(beside: str):
             assert beside != "a try due" or waiting.holder.transition == "Move"
         finally:
             city.gate.set()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("below", [False, True], ids=["in the net asked", "in a net inside it"])
+@pytest.mark.parametrize("holds", HOLDS)
+def test_a_firing_reserved_there_cannot_launch_either_so_the_holder_answers(holds: str, below: bool):
+    """Nothing is enabled there, and ``Ring``'s firing still waits for its launch. Once its
+    cancel is asked it never launches, and holds nothing back."""
+    async def go() -> None:
+        city = City(holds, *ring(waits_for_launch=True), deep=below)
+        asked = city.depot
+        ringing = await fired(city.ran, "Ring")
+        waiting = NetOperations.waiting(asked)
+        assert isinstance(waiting, LaunchWaiting) and waiting.firing == ringing.id, "while nothing holds it"
+        try:
+            move = await fired(city.net, "Move")
+            waiting = NetOperations.waiting(asked)
+            assert isinstance(waiting, HeldWaiting) and (waiting.token, waiting.path) == (None, ())
+            assert waiting.words == (
+                f"the net has a firing reserved and is held by firing {move.id} of transition 'Move' of "
+                f"{named(city.net)}, until it lands"
+            )
+            assert waiting.holder == WaitingHolder(
+                firing=move.id, transition="Move", path=None, state="reads" if holds == "reads its token" else "in_flight",
+            )
+        finally:
+            city.gate.set()
+        await NetOperations.wait(city.net, [move])
+        assert isinstance(NetOperations.waiting(asked), LaunchWaiting)
+
+    asyncio.run(go())
+
+
+def test_one_whose_cancel_was_asked_is_no_reason_to_name_the_holder():
+    async def go() -> None:
+        city = City("takes its token", *ring(waits_for_launch=True))
+        await fired(city.ran, "Ring")
+        try:
+            await fired(city.net, "Move")
+            assert isinstance(NetOperations.waiting(city.ran), HeldWaiting)
+            await NetOperations.cancel_in_flight(city.net)  # ``Move``'s function, abandoned, keeps the net
+            [ringing] = NetOperations.firings_reserved(city.ran)
+            assert ringing.cancel_asked and NetOperations.waiting(city.ran) is None
+        finally:
+            city.gate.set()
+
+    asyncio.run(go())
+
+
+@MODES
+def test_a_run_that_ends_at_its_instant_names_the_holder_of_a_net_with_a_firing_reserved_alone(mode: ExecutionMode):
+    async def go() -> None:
+        city = City("reads its token", *ring(waits_for_launch=True), rate=1)
+        await fired(city.ran, "Ring")
+        run = running(city.ran, mode, NINE + MINUTE)
+        await looks()
+        assert not run.done(), "it sleeps until its instant"
+        try:
+            move = await fired(city.net, "Move")
+            city.source.move_on(MINUTE)
+            summary = await asyncio.wait_for(run, 5)
+            assert summary.waiting == NetOperations.waiting(city.ran) and isinstance(summary.waiting, HeldWaiting)
+            assert not summary.quiesced and summary.waiting.holder.firing == move.id
+        finally:
+            city.gate.set()
+        await NetOperations.wait(city.net, [move])
 
     asyncio.run(go())
 
@@ -220,14 +287,15 @@ def test_a_run_on_it_that_ends_at_its_instant_names_the_firing(holds: str, mode:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("further", [False, True], ids=["it carries", "it carries a net around"])
+@pytest.mark.parametrize("enabled", [True, False], ids=["something enabled", "a firing reserved alone"])
 @pytest.mark.parametrize("deep", [False, True], ids=["by the loaded net", "by a net inside"])
-async def test_the_state_of_a_net_inside_names_the_firing_and_no_token(deep: bool, further: bool):
+async def test_the_state_of_a_net_inside_names_the_firing_and_no_token(deep: bool, further: bool, enabled: bool):
     gate, nets = threading.Event(), {}
 
     @petri_net(name="city")
     def factory() -> Net:
         nets["ran"] = NetOperations.build(
-            [*takes("Work", "Jobs"), *ring(waits_for_launch=True)], exposed=True,
+            [*(takes("Work", "Jobs") if enabled else ()), *ring(waits_for_launch=True)], exposed=True,
         )
         carried = NetOperations.build([SubnetPlace("Yard", nets["ran"])], exposed=True) if further else nets["ran"]
         nets["holds"] = NetOperations.build([
@@ -254,7 +322,7 @@ async def test_the_state_of_a_net_inside_names_the_firing_and_no_token(deep: boo
     }
     assert "Ring" in state["transitions"] and state["transitions"]["Ring"]["reserved"], "a firing reserved there is still listed"
     assert state["waiting"]["words"] == (
-        f"the net has something enabled and is held by firing 1 of transition 'Move' of "
-        f"{f'the net with nested_id {holds}' if deep else "net 'city'"}, until it lands"
+        f"the net has {'something enabled' if enabled else 'a firing reserved'} and is held by firing 1 of transition "
+        f"'Move' of {f'the net with nested_id {holds}' if deep else "net 'city'"}, until it lands"
     )
     close(h)

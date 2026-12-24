@@ -230,7 +230,7 @@ Each of the library's own exceptions inherits from `PetritypeError`, which a cal
 
 `TransitionStatuses.of(net, name)` says where one transition stands, and `of_net(net)` where each does: its `enabling` (enabled or not, its enabling degree, whether it waits for a free token), whether it is `firable`, the place's limit that alone holds it back (`held_back`), what outranks it (`outranked_by`), when it is `due`, and which of its functions failed (`enabling_failed` for a guard or a filter, `binding_failed`, `priority_failed`, `timing_failed`).
 
-`NetOperations.waiting(net)` says what a whole net waits for, and `RunSummary.waiting` what a run that ended with something left waits for: `held` where a firing holds the net asked itself and something in it is enabled, else the first of these that holds, in the order of `rules/time.md` 20, its names and instants as fields and `words` for people; or `None`.
+`NetOperations.waiting(net)` says what a whole net waits for, and `RunSummary.waiting` what a run that ended with something left waits for: `held` where a firing holds the net asked itself and something in it is enabled or reserved, else the first of these that holds, in the order of `rules/time.md` 20, its names and instants as fields and `words` for people; or `None`.
 
 | `kind`, class | The net waits for | What a program can do | Rule in `rules/` |
 | --- | --- | --- | --- |

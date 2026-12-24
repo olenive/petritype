@@ -164,7 +164,8 @@ class FreeTokenWaiting(BaseModel):
 
 
 class HeldWaiting(BaseModel):
-    """A net has something enabled, at any depth, and is held still by a firing, so that
+    """A net has something enabled, at any depth, or, asked itself, a firing reserved whose
+    cancel was not asked, and is held still by a firing, so that
     nothing launches there until that firing lands or fails, or its abandoned function
     returns (``kind`` ``"held"``). Either the net asked itself, and it is then the first
     kind: ``token`` ``None``, ``path`` empty, and ``holder``, the first listed of the
@@ -195,9 +196,9 @@ _WHAT = {"due": "fire", "recheck": "recheck", "try": "try", "deadline": "deadlin
 
 class Waits:
     """Functions that work out what a net waits for (``Waiting``): ``held``, naming the
-    firing that holds the net asked itself, where one does and something in it is enabled
-    (``held_itself``), since nothing launches there until that firing lets go, a firing
-    reserved included; else the first of these that holds:
+    firing that holds the net asked itself, where one does and something in it is enabled,
+    or a firing reserved there waits for its launch (``held_itself``), since nothing
+    launches there until that firing lets go; else the first of these that holds:
 
     1. ``launch``: a firing reserved whose cancel was not asked, here or in a net
        inside, the first in the order the tree is walked, waits for its launch;
@@ -280,7 +281,7 @@ class Waits:
         name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
     ) -> Optional[Waiting]:
         """The first kind that holds (``Waits``), in a reading begun already; ``stuck``,
-        which a holder of ``net`` itself goes before where something there is enabled, is as
+        which a holder of ``net`` itself goes before where it answers (``held_itself``), is as
         for ``at_rest``, and else what waits, due, in a net a firing holds
         (``due_and_held``); ``around`` is as for ``thread``, and has the net of the firing
         that holds ``net``, where the answer names one, appended (``clock``, ``held_itself``)."""
@@ -292,9 +293,9 @@ class Waits:
         if stuck is None and (inside or tree.timed or tree.between or tree.in_flight or tree.reserved):
             stuck = Waits.due_and_held(net)
         clock = Waits.clock(net, tree.in_flight, stuck, name, around)
-        launch = Waits.launch(net, clock)
-        if launch is not None:
-            return launch
+        reserved = Waits.reserved(net)
+        if reserved is not None:
+            return Waits.launch(net, reserved, clock)
         thread = Waits.thread(net, name, around) if stuck is None and inside else None
         if thread is not None:
             return thread
@@ -485,23 +486,28 @@ class Waits:
         return None
 
     @staticmethod
-    def launch(net: Net, clock: Optional[ClockWaiting]) -> Optional[LaunchWaiting]:
+    def launch(net: Net, first: "_Flight", clock: Optional[ClockWaiting]) -> LaunchWaiting:
+        """The firing reserved ``first``, in ``net`` or a net inside it (``reserved``), waits
+        for its launch, ``clock`` beside it."""
+        path = Waits.path(net, first.net)
+        firing, transition = first.handle.id, first.transition.name
+        return LaunchWaiting(
+            words=f"firing {firing} of transition {transition!r} waits for a launch{Containment.where(path)}",
+            firing=firing, transition=transition, path=path, clock=clock,
+        )
+
+    @staticmethod
+    def reserved(net: Net) -> Optional["_Flight"]:
         """The first firing reserved in ``net``, or else in a net inside it, one whose
         token a firing took among them (``KeptAnswers.with_firings``), in the order
         the tree is walked, each net's in the order reserved, a firing between tries
-        not among them, nor one whose cancel was asked, which never launches; ``clock``
-        beside it."""
+        not among them, nor one whose cancel was asked, which never launches; ``None``
+        where there is none."""
         from petritype.core.firings import Flights
         for each in KeptAnswers.with_firings(net):
             first = next((flight for flight in Flights.reserved(each) if not flight.cancel_asked), None)
-            if first is None:
-                continue
-            path = Waits.path(net, each)
-            firing, transition = first.handle.id, first.transition.name
-            return LaunchWaiting(
-                words=f"firing {firing} of transition {transition!r} waits for a launch{Containment.where(path)}",
-                firing=firing, transition=transition, path=path, clock=clock,
-            )
+            if first is not None:
+                return first
         return None
 
     @staticmethod
@@ -697,12 +703,16 @@ class Waits:
         net: Net, name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
     ) -> Optional[HeldWaiting]:
         """The firing around ``net`` that holds it (``holder``), its net named by ``name``
-        and appended to ``around``, where something there is enabled (``enabled``); ``None``
-        where none holds it (``held_kinds``)."""
-        if not Waits.held_kinds(net) or not Waits.enabled(net):
+        and appended to ``around``, where something there is enabled (``enabled``) or a firing
+        reserved waits for its launch (``reserved``); ``None`` where none holds it
+        (``held_kinds``)."""
+        if not Waits.held_kinds(net):
+            return None
+        has = "something enabled" if Waits.enabled(net) else "a firing reserved" if Waits.reserved(net) is not None else None
+        if has is None:
             return None
         holder, who = Waits.holder(net, net, name, around)
-        return HeldWaiting(words=f"the net has something enabled and is held by {who}", holder=holder)
+        return HeldWaiting(words=f"the net has {has} and is held by {who}", holder=holder)
 
     @staticmethod
     def held(net: Net, path: tuple[PathStep, ...]) -> Optional[HeldWaiting]:

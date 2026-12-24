@@ -219,17 +219,21 @@ def desk_nodes() -> list[Any]:
 
 @pytest.mark.parametrize("where", WHERE)
 def test_a_firing_reserved_in_a_net_a_firing_in_flight_holds_waits_for_its_launch(where: str):
-    """``Move`` in flight holds the net ``Approve`` is reserved in: the net around, and
-    the subnet, say that it waits for that launch, by where the token was taken from."""
+    """``Move`` in flight holds the net ``Approve`` is reserved in: the nets around say that
+    they wait for that launch, by where the token was taken from. That net itself, and the
+    subnet whose port ``Move`` took the token from, are held, and name ``Move``, since nothing
+    launches there."""
     steps = [*(["Block", "Yard"] if "inside" in where else []), *(["Desk"] if "port" in where else []), "Bay"]
 
     async def go() -> None:
         yard = Yard(where, NetOperations.build(desk_nodes(), exposed=True))
         await NetOperations.fire(yard.till, "Approve")
         await yard.take("in flight")
-        ways = [(yard.net, steps), (yard.holder, [step for step in steps if step not in ("Block", "Yard")]), (yard.till, [])]
-        if yard.desk is not None:
-            ways.append((yard.desk, ["Bay"]))
+        ways = [(yard.net, steps), (yard.holder, [step for step in steps if step not in ("Block", "Yard")])]
+        for held in (yard.till, *(() if yard.desk is None else (yard.desk,))):
+            named: Any = NetOperations.waiting(held)
+            assert (named.kind, named.holder.transition, named.path) == ("held", "Move", ())
+            assert named.words.startswith("the net has a firing reserved and is held by ")
         for asked, way in ways:
             waiting: Any = NetOperations.waiting(asked)
             assert (waiting.kind, waiting.transition) == ("launch", "Approve")

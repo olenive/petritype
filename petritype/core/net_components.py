@@ -21572,7 +21572,7 @@ class NetOperations:
         where the next step of the net around would let it go, or a try due in any net
         of its tree no firing holds still, a passive place's included; or where none of
         the kinds holds: nothing enabled, reserved or due, or only firings in flight.
-        Where a firing holds ``net`` itself and something in it is enabled, that firing
+        Where a firing holds ``net`` itself and something in it is enabled or reserved, that firing
         (``HeldWaiting``), since nothing launches there meanwhile; else the first of the
         kinds that holds, in this order: a firing reserved whose
         cancel was not asked waits for its launch; in a net inside another, all that would launch waits for a thread
