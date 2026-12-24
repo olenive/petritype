@@ -318,6 +318,16 @@ async def test_advance_on_a_clock_that_stands_still_is_refused_due_first_naming_
     assert result(await h.send("advance")) == {"now": at(21), **AT_REST}, "asked again at every look"
 
 
+async def test_advance_passes_the_recheck_of_a_transition_switched_off():
+    h = await loaded(looker([]), clock=STILL, net="looker")
+    await h.send("switch_off", {"transition": "Look"}, land=False)
+    lines = await h.send("advance", {"by": 60})
+    assert result(lines) == {"now": at(60), **AT_REST}
+    assert lines[0]["params"].get("next_due") is None, "one switched off is not asked again"
+    await h.send("switch_on", {"transition": "Look"}, land=False)
+    assert code(await h.send("advance", {"by": 60})) == "due_first", "asked as it is switched on, due ten seconds on"
+
+
 async def test_advance_on_a_clock_that_moves_passes_what_is_due():
     h = await loaded(looker([]), clock={"kind": "simulated", "start": AT_NINE, "rate": 1}, real_time=ManualTime(NINE),
                      net="looker")

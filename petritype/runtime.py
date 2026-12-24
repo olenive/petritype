@@ -428,7 +428,7 @@ class RunContext:
     _n_reserved: int = field(default=0, init=False, repr=False)
     _n_landed: int = field(default=0, init=False, repr=False)
     _n_failed: int = field(default=0, init=False, repr=False)
-    # When the run last woke for an answer the net keeps for a time (``_wait_for_a_change``),
+    # The recheck the run last woke for (``KeptAnswers.earliest``, ``_wait_for_a_change``),
     # an instant on the net's clock in milliseconds: one up to it, not worked out again
     # since, wakes it no more.
     _rechecked_at: Optional[int] = field(default=None, init=False, repr=False)
@@ -2198,9 +2198,8 @@ async def _wait_for_a_change(
     the net's clock reads the due instant of a timed transition, or of a try, the
     nets of passive places' included, that the last round found not yet due
     (``TimedTransitions.earliest``), or ``at``; for a run that
-    ``ctx.stop`` ends, the stop is set, or an answer the net keeps for a time stops
-    holding, a transition that reads external state rechecked after a time
-    (``NetOperations.recheck_in``), when the net's clock reads its instant; or one of
+    ``ctx.stop`` ends, the stop is set, or a transition that reads external state is due
+    to be asked again (``KeptAnswers.earliest``), when the net's clock reads its instant; or one of
     ``returns``, the abandoned functions the run waits for, returns, under whatever loop
     it was abandoned (``AbandonedFunctions._until_one_returns``). While a firing holds the
     run's net (``_net_held``) also as the function of one that does returns, which the

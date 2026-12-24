@@ -378,7 +378,7 @@ class TestTheMark:
                        outputs=[Arcs.output("y", "Out")],
                        reads_external_state=ExternalState(what="a counter", recheck_every=RECHECK)),
         ], clock=Clock.real(source))
-        assert NetOperations.recheck_in(net) is None, "asked not yet"
+        assert NetOperations.next_due(net) is None, "asked not yet"
         ctx = RunContext(net=net, stop=asyncio.Event())
 
         async def go():
@@ -392,14 +392,12 @@ class TestTheMark:
                 source.move_on(RECHECK)
             while not net.place_named("Out").tokens:
                 await asyncio.sleep(0)
-            while NetOperations.recheck_in(net) is None:
-                await asyncio.sleep(0)  # its next choice, after the landing, asks again
             ctx.stop.set()
             await asyncio.wait_for(task, timeout=5)
 
         run(asyncio.wait_for(go(), timeout=5))
         assert asked["Clock"] == 3 and net.place_named("Out").tokens == [1]
-        assert NetOperations.recheck_in(net) == RECHECK, "asked last at the reading it fired at"
+        assert NetOperations.next_due(net) == NINE + 3 * RECHECK, "asked last at the reading it fired at"
 
     def test_until_returned_wakes_when_a_recheck_is_due(self):
         """21g. With nothing in flight, ``until_returned`` ends at the recheck, and not

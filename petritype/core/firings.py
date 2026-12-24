@@ -2319,9 +2319,8 @@ class Flights:
         nothing, until a firing in flight in ``net``'s tree (``tree``) has something to
         land (``_to_land``), at once if one has, or a function abandoned there has
         returned and is not yet told (``AbandonedFunctions.notice``), at once if one
-        has, woken as it returns when it ran under the running loop; or an answer the
-        net keeps for a time stops holding, a transition that reads external state
-        rechecked after a time (``NetOperations.recheck_in``). The wait is kept on the
+        has, woken as it returns when it ran under the running loop; or a transition that
+        reads external state is due to be asked again (``KeptAnswers.earliest``). The wait is kept on the
         net (``Net._wakes``), so that a transition function started in the tree while it
         waits has it look again (``_look_again``). No polling: a transition function's
         return wakes it (``_Running``), the earliest real-time limit on its source
@@ -2346,7 +2345,7 @@ class Flights:
                     until = KeptAnswers.earliest(net) if recheck else None
                     clock = net._clock
                     if until is not None and ClockStates.reading(clock) >= until:
-                        return  # an answer kept for a time stopped holding: a call asks again
+                        return  # a recheck is due: a call asks again
                     for each in Flights.tree(net, abandoned=True):
                         for flight in list(each._live.values()):
                             if not flight.started:

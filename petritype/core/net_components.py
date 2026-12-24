@@ -4096,8 +4096,8 @@ class ExternalState(BaseModel):
     choice and every reading instead. Both parts are optional:
 
     - ``what``: a short text saying what is read, drawn on the transition.
-    - ``recheck_every``: a positive ``timedelta``, how long its answer holds,
-      counted on the net's clock from the reading as it is asked for: a run that
+    - ``recheck_every``: a positive ``timedelta``, how long after it is asked it is
+      asked again, whatever changes in the net meanwhile, counted on the net's clock from the reading as it is asked for: a run that
       waits, with nothing else to wake it, wakes when it has passed and asks again,
       for state nobody signals; one past the last instant a net's clock keeps never
       comes. Without it the program wakes the run when the outside thing changes.
@@ -5120,6 +5120,10 @@ class Net(BaseModel):
     # keeps; and whether a net inside it keeps events for the nets around. And what its
     # designer's filters answered in the piece of work under way (``_Asks.once``).
     _kept: dict = PrivateAttr(default_factory=dict)
+    # Per transition that reads external state and is asked again after a time, the
+    # instant it is next asked at, on the net's clock in whole milliseconds since the
+    # Unix epoch: set as it is asked, and kept, whatever changes, until it is asked again.
+    _rechecks: dict[str, int] = PrivateAttr(default_factory=dict)
     _index: Optional[Any] = PrivateAttr(default=None)
     _tree: Optional[Any] = PrivateAttr(default=None)
     _quiet: Optional[bool] = PrivateAttr(default=None)
@@ -5334,6 +5338,7 @@ class Net(BaseModel):
                 **private, "_frozen": {}, "_reading": [], "_abandoned": [], "_elsewhere": [], "_holding": {},
                 "_observers": [],
                 "_live": {}, "_wakes": [], "_runs": [], "_thread_refused": False, "_lifting": [], "_kept": {},
+                "_rechecks": {},
                 "_index": None,
                 "_limits": None,
                 "_tree": None, "_quiet": None, "_epoch": 0, "_check": False, "_lifting_below": False,
@@ -10708,9 +10713,8 @@ class _Answer:
     (``KeptAnswers``): its oldest binding (``EnablingDegrees.oldest``), the one a launch
     would take or, where it waits for a free token, the one that makes it enabled;
     whether a firing can launch with it; the priority of that binding; its enabling
-    degree once asked; the instant it holds until, if any, on the net's clock in whole
-    milliseconds since the Unix epoch (``ClockStates.reading``); and, for a
-    transition that reads external state, the choice or reading it was worked out in.
+    degree once asked; and, for a transition that reads external state, the choice or
+    reading it was worked out in, for which alone it holds.
     ``failure`` is what its priority function raised, and ``raised`` what a guard, a
     filter or its binding function did in its search for a binding, each with
     ``failed_in``, the choice or reading it was raised in: a failure is no answer, so
@@ -10737,7 +10741,6 @@ class _Answer:
     launchable: bool
     priority: Optional[float]
     degree: Optional[int] = None
-    until: Optional[int] = None
     epoch: Optional[int] = None
     failure: Optional[BaseException] = None
     notes: dict = field(default_factory=dict, compare=False, repr=False)
@@ -10851,7 +10854,8 @@ class KeptAnswers:
     only on its token. A binding function is asked once for what it is handed in a
     working out (``Bindings._answer``), and its answer is kept with its transition's. A
     transition so marked is asked again at every choice and every reading, its answer
-    kept within one alone. What a function raises is no answer: it is raised again
+    kept within one alone; when it is next due to be asked, where it says how often, is
+    kept apart from the answer, until it is asked (``_recheck``). What a function raises is no answer: it is raised again
     without asking within the choice or reading it was raised in, and at the next one
     the call that failed alone is asked again, whatever stage it failed in, the
     answers the other calls gave standing (``_Answer.failed_in``, ``_Answer.later``).
@@ -11164,6 +11168,7 @@ class KeptAnswers:
         Its count of changes goes on from the original's, so that the keys kept for a
         token that carries it stay current in the copy (``_KeptKeys``)."""
         net._kept = {}
+        net._rechecks = {}
         net._index = None
         net._tree = None
         net._quiet = None
@@ -11202,7 +11207,10 @@ class KeptAnswers:
         (``_priority_again``), what that finds compared with a fresh working out where
         the net checks what it keeps (``_Answer.failed_in``). What a guard or a filter
         raised as a later stage was worked out is not raised here, the answer being
-        given without that stage: ``counted`` and ``why`` tell it to their callers."""
+        given without that stage: ``counted`` and ``why`` tell it to their callers.
+
+        Asking a transition that reads external state ends the recheck that was due and
+        sets the next (``_recheck_at``); one that fails sets none, having no answer."""
         kept = net._kept.get(transition.name)
         again = False
         if kept is not None and KeptAnswers._holds(net, kept):
@@ -11223,15 +11231,22 @@ class KeptAnswers:
             assert private is not None
             notes = {"asked": private["_asked"]}
         before = net._gen
+        external = transition.reads_external_state
+        recheck = None if external is None else KeptAnswers._recheck_at(net, transition, external)
         try:
             found = KeptAnswers._work_out(net, transition, maps, held, notes)
         except Exception as error:
+            net._rechecks.pop(transition.name, None)
             if net._gen == before:
                 net._kept[transition.name] = _Answer(
                     None, False, None, epoch=None if transition.reads_external_state is None else net._epoch,
                     notes=notes, raised=error, failed_in=net._epoch,
                 )
             raise
+        if recheck is not None:
+            net._rechecks[transition.name] = recheck
+        elif external is not None:
+            net._rechecks.pop(transition.name, None)
         if net._gen == before:
             net._kept[transition.name] = found
         if again and net._check and found.failure is None:
@@ -11265,11 +11280,36 @@ class KeptAnswers:
     @staticmethod
     def _holds(net: Net, kept: _Answer) -> bool:
         """Whether a kept answer still holds: one of a transition that reads external
-        state within the choice or reading it was worked out in, any other until its
-        time, if it has one."""
-        if kept.epoch is not None:
-            return kept.epoch == net._epoch
-        return kept.until is None or ClockStates.reading(net._clock) < kept.until
+        state within the choice or reading it was worked out in, any other until a
+        change drops it."""
+        return kept.epoch is None or kept.epoch == net._epoch
+
+    @staticmethod
+    def _recheck_at(net: Net, transition: Transition, external: ExternalState) -> Optional[int]:
+        """The instant ``transition``, about to be asked, is to be asked again at: the
+        clock's reading now, before its guard, filter or priority runs, plus its
+        ``recheck_every``; ``None`` where it states none, where that falls after the last
+        instant a net's clock keeps, and where the transition is asked nothing, switched
+        off or with no room for another firing."""
+        seconds = external.seconds
+        if seconds is None or not KeptAnswers._may_launch_more(net, transition):
+            return None
+        at = ClockStates.reading(net._clock) + ClockStates.ceil_ms(seconds)
+        return at if at <= _LAST_MS else None
+
+    @staticmethod
+    def _may_launch_more(net: Net, transition: Transition) -> bool:
+        """Whether ``transition`` is switched on, with room for another firing under its
+        auto-concurrency: what a transition asked anything has."""
+        return transition.name not in net.switched_off and EnablingDegrees.room(net, transition) > 0
+
+    @staticmethod
+    def _recheck(net: Net, transition: Transition) -> Optional[int]:
+        """The instant ``transition`` is due to be asked again at, ``None`` where it is
+        not: set as it was last asked, whatever has changed since, and standing for
+        nothing while the transition cannot launch another firing."""
+        at = net._rechecks.get(transition.name)
+        return at if at is not None and KeptAnswers._may_launch_more(net, transition) else None
 
     @staticmethod
     def _work_out(
@@ -11280,17 +11320,10 @@ class KeptAnswers:
         notes: Optional[dict] = None,
     ) -> _Answer:
         """The answer of ``transition`` worked out from the net as it stands, afresh, or
-        reading in ``notes`` what the calls of an earlier working out answered. One of
-        a transition that reads external state with ``recheck_every`` holds until
-        the clock's reading as it is asked for, taken before its guard, filter or
-        priority runs, plus the interval; never due where that falls after the last
-        instant a net's clock keeps."""
+        reading in ``notes`` what the calls of an earlier working out answered."""
         maps = maps if maps is not None else NetOperations.maps(net)
         if held is None:
             held = HeldTokens.by_place(net, maps[0])
-        external = transition.reads_external_state
-        seconds = None if external is None else external.seconds
-        asked_at = None if seconds is None else ClockStates.reading(net._clock)
         notes = {} if notes is None else notes
         binding, launchable = EnablingDegrees._oldest(net, transition, maps, held, notes)
         priority: Optional[float] = None
@@ -11301,17 +11334,8 @@ class KeptAnswers:
             except Exception as error:
                 failure = error
         failed_in = None if failure is None else net._epoch
-        if external is None:
-            return _Answer(binding, launchable, priority, failure=failure, notes=notes, failed_in=failed_in)
-        until = None
-        if seconds is not None and asked_at is not None:
-            until = asked_at + ClockStates.ceil_ms(seconds)
-            if until > _LAST_MS:
-                until = None
-        return _Answer(
-            binding, launchable, priority, until=until, epoch=net._epoch, failure=failure, notes=notes,
-            failed_in=failed_in,
-        )
+        epoch = None if transition.reads_external_state is None else net._epoch
+        return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes, failed_in=failed_in)
 
     @staticmethod
     def all(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, _Answer]:
@@ -11740,9 +11764,9 @@ class KeptAnswers:
     @staticmethod
     def earliest(net: Net, after: Optional[int] = None) -> Optional[int]:
         """The earliest instant, on the clock of ``net``'s tree in whole milliseconds
-        since the Unix epoch, until which an answer kept in ``net`` or a net its deep
-        step enters now holds (``rechecks``), later than ``after`` when given; ``None``
-        when there is none."""
+        since the Unix epoch, at which a transition of ``net`` or of a net its deep step
+        enters now is due to be asked again (``rechecks``), later than ``after`` when
+        given; ``None`` when there is none."""
         found = KeptAnswers.recheck_first(net, after)
         return None if found is None else found.at
 
@@ -11751,11 +11775,11 @@ class KeptAnswers:
         """The recheck of ``earliest``, ``"recheck"`` (``_Next``): of the transitions
         asked again at that instant, one in the net a deep step comes to first
         (``NestedNets.in_step_order``), the first declared there."""
-        found = [(until, where, name) for until, where, name in KeptAnswers.rechecks(net) if after is None or until > after]
+        found = [(due, where, name) for due, where, name in KeptAnswers.rechecks(net) if after is None or due > after]
         if not found:
             return None
-        at = min(until for until, _where, _name in found)
-        tied = [(where, name) for until, where, name in found if until == at]
+        at = min(due for due, _where, _name in found)
+        tied = [(where, name) for due, where, name in found if due == at]
         where, name = tied[0]
         if any(other is not where for other, _name in tied):
             order = {
@@ -11767,28 +11791,53 @@ class KeptAnswers:
 
     @staticmethod
     def rechecks(net: Net) -> list[tuple[int, Net, str]]:
-        """Every answer kept for a time in ``net`` or a net its deep step enters now
-        (``NestedNets.members``), a transition that reads external state rechecked
-        after a time: the instant it holds until, on the clock of ``net``'s tree in
-        whole milliseconds since the Unix epoch, its net and its transition, in the
-        order the tree is walked (``depth_first``), each net's in declaration order.
-        A net its step passes over, held by a firing or in a passive
-        place, is left out: no choice of ``net`` asks it again, so its time wakes no
-        one, and a wait at a transition function's return does not end over and over
-        for it."""
-        found: list[tuple[int, Net, str]] = []
-        entered = KeptAnswers.depth_first(
+        """Every recheck due in ``net`` or a net its deep step enters now
+        (``entered_external``): the instant a transition that reads external state is
+        asked again at (``_recheck``), on the clock of ``net``'s tree in whole
+        milliseconds since the Unix epoch, its net and its transition, in the order the
+        tree is walked (``depth_first``), each net's in declaration order."""
+        return [
+            (at, current, transition.name)
+            for current in KeptAnswers.entered_external(net) if current._rechecks
+            for transition in current.transitions
+            for at in [KeptAnswers._recheck(current, transition)] if at is not None
+        ]
+
+    @staticmethod
+    def entered_external(net: Net) -> list[Net]:
+        """``net`` and the nets its deep step enters now (``NestedNets.members``), at any
+        depth, that have a transition that reads external state in or below them, in the
+        order the tree is walked (``depth_first``). A net its step passes over, held by a
+        firing or in a passive place, is left out: no choice of ``net`` asks it again, so
+        a recheck there wakes no one, and a wait at a transition function's return does
+        not end over and over for it."""
+        return KeptAnswers.depth_first(
             net,
             lambda current: (member.net for member in NestedNets.members(current)) if NestedNets.any_nested(current) else (),
             lambda inner: KeptAnswers.tree(inner).external,
         )
-        for current in entered:
+
+    @staticmethod
+    def ask_rechecked(net: Net) -> None:
+        """Ask each transition rechecked after a time again, in ``net`` and in each net
+        its deep step enters now (``entered_external``), in one reading. One whose guard,
+        filter or binding function raises has no answer and so no recheck: the next
+        choice meets the error."""
+        for current in KeptAnswers.entered_external(net):
             timed = KeptAnswers.index(current).timed
-            for name in (transition.name for transition in current.transitions if transition.name in timed):
-                kept = current._kept.get(name)
-                if kept is not None and kept.until is not None:
-                    found.append((kept.until, current, name))
-        return found
+            if not timed:
+                continue
+            KeptAnswers.begin(current)
+            TimedTransitions.settled(current, timed)
+            maps = NetOperations.maps(current)
+            for transition in current.transitions:
+                if transition.name in timed:
+                    try:
+                        KeptAnswers.answer(current, transition, maps)
+                    except KeptAnswerError:
+                        raise
+                    except Exception:
+                        continue
 
     @staticmethod
     def due(
@@ -11798,8 +11847,8 @@ class KeptAnswers:
         """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
         and its refusal and ``NetOperations.next_due`` (``_Next``): the earliest due
         instant of a timed transition noted enabled (``TimedTransitions``), which has
-        not been chosen for it, the earliest instant until which an answer is kept for
-        a time, and the earliest net-time deadline of a firing in flight
+        not been chosen for it, the earliest instant a transition that reads external
+        state is due to be asked again (``_recheck``), and the earliest net-time deadline of a firing in flight
         (``NetTimeDeadlines``), which has not ended, in ``net`` or any net inside it, at
         any depth, and the next try of a firing between tries, unless its transition is
         switched off, and its deadline (``Retries``), neither for a firing whose cancel was
@@ -11824,8 +11873,7 @@ class KeptAnswers:
             wanted = None if kinds is None else kinds(current)
             if wanted is not None and not wanted:
                 continue
-            index = KeptAnswers.index(current)
-            timed, timings = index.timed, index.timings
+            timings = KeptAnswers.index(current).timings
             if wanted is not None and "due" not in wanted:
                 timings = frozenset()
             if timings:
@@ -11834,10 +11882,10 @@ class KeptAnswers:
                 state = current._timed.get(transition.name) if transition.name in timings else None
                 if state is not None and state.due is not None and (found is None or state.due < found.at):
                     found = _Next(state.due, current, transition.name, "due")
-            for transition in current.transitions:
-                kept = current._kept.get(transition.name) if rechecks and transition.name in timed else None
-                if kept is not None and kept.until is not None and (found is None or kept.until < found.at):
-                    found = _Next(kept.until, current, transition.name, "recheck")
+            for transition in current.transitions if rechecks and current._rechecks else ():
+                at = KeptAnswers._recheck(current, transition)
+                if at is not None and (found is None or at < found.at):
+                    found = _Next(at, current, transition.name, "recheck")
             for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):
                 firing_ids = flight.firing_ids
                 between = firing_ids.next_try_ms is not None
@@ -12313,8 +12361,8 @@ class NetClocks:
     ``NetOperations.set_clock``, and every net inside it, a subnet or
     a net a token carries, at any depth, shares it: a net that enters a tree goes by
     the tree's clock from then on, whatever clock it was built with (``_give``, at
-    every note that a net rests in a place, ``Containment``), and the answers it kept
-    for a time are forgotten, since an instant of another clock means nothing on this
+    every note that a net rests in a place, ``Containment``), and its rechecks
+    are forgotten with their answers, since an instant of another clock means nothing on this
     one. A net that leaves a tree, and a copy or a duplicate of a net, goes by a clock
     of its own that starts as a copy of the one it had: the same kind, reading, rate
     and source. A net that left is given its copy before the tree's clock next moves
@@ -12339,10 +12387,9 @@ class NetClocks:
 
     @staticmethod
     def _give(net: Net, state: ClockState, copied: bool = False) -> None:
-        """``net`` and every net inside it go by ``state`` from now on, and forget the
-        answers they kept until an instant of the clock they went by. Unless ``state``
-        is a copy of the clock they went by (``copied``), every start of a timed
-        transition starts over (``TimedTransitions.start_over``). A run asleep in one of them
+        """``net`` and every net inside it go by ``state`` from now on. Unless ``state``
+        is a copy of the clock they went by (``copied``), on which an instant means what it
+        did, they forget their rechecks, and every start of a timed transition starts over (``TimedTransitions.start_over``). A run asleep in one of them
         looks again: what it sleeps to was on the clock they went by."""
         with TimedTransitions.event():
             stack = [net]
@@ -12358,10 +12405,10 @@ class NetClocks:
                 owner = None if state.owner is None else state.owner()
                 if owner is not current:
                     state.members[current.net_id] = current
-                for name, kept in list(current._kept.items()):
-                    if kept.until is not None:
-                        del current._kept[name]
                 if not copied:
+                    for name in current._rechecks:
+                        current._kept.pop(name, None)
+                    current._rechecks = {}
                     TimedTransitions.start_over(current)
                 stack.extend(NetClocks._one_level_in(current))
 
@@ -22053,21 +22100,25 @@ class NetOperations:
 
     @staticmethod
     def recheck_in(net: Net) -> Optional[datetime.timedelta]:
-        """How long, on the net's clock (``now``), until the earliest answer kept in
-        ``net``, or a net inside it that its step enters now, stops holding, a
-        transition marked ``reads_external_state`` with ``recheck_every``, ``None``
-        when none does: when a program that drives the net itself, and waits with
-        nothing else to wake it, looks again (``ExternalState``). Zero once the time
-        has passed. On a real clock it is real time; on a simulated clock, the real
-        time it takes is this divided by the clock's rate, and a clock that stands
+        """How long, on the net's clock (``now``), until a transition marked
+        ``reads_external_state`` with ``recheck_every`` is next asked again, in ``net``
+        or a net inside it that its step enters now; ``None`` where none is to be. When a
+        program that drives the net itself, and waits with nothing else to wake it, looks
+        again (``ExternalState``). A reading, which asks each such transition first, once
+        (``KeptAnswers.ask_rechecked``), so that one never asked has its time too;
+        ``next_due`` tells the instant and asks none. A transition switched off, or with
+        no room for another firing, is not asked again, and one whose guard or filter
+        raises has no time. On a real clock it is real time; on a simulated clock, the
+        real time it takes is this divided by the clock's rate, and a clock that stands
         still comes to it only by ``advance``. A net held by a firing, or in a passive
-        place, is not looked at (``KeptAnswers.earliest``). Beside it,
-        ``RealTimeLimits`` gives the earliest real-time limit of a firing in flight."""
+        place, is not looked at. Beside it, ``RealTimeLimits`` gives the earliest
+        real-time limit of a firing in flight."""
         EncapsulatedNets.ensure_may_read(net, "reading when it looks again")
-        until = KeptAnswers.earliest(net)
-        if until is None:
+        KeptAnswers.ask_rechecked(net)
+        at = KeptAnswers.earliest(net)
+        if at is None:
             return None
-        return datetime.timedelta(milliseconds=max(0, until - ClockStates.reading(net._clock)))
+        return datetime.timedelta(milliseconds=max(0, at - ClockStates.reading(net._clock)))
 
     @staticmethod
     def firings_in_flight(net: Net) -> tuple[FiringInFlight, ...]:
@@ -22323,8 +22374,9 @@ class NetOperations:
         """The earliest instant anything is due in ``net`` and every net inside it, at
         any depth, on the clock of its tree, or ``None``: the due instant of a timed
         transition that is enabled and has not been chosen to fire for it
-        (``TransitionStatus.due``), the instant a transition that reads external state is asked again
-        (``recheck_in``), the net-time deadline of a firing in flight or between
+        (``TransitionStatus.due``), the instant a transition that reads external state is
+        asked again, from its asking until it is next asked, whatever changes meanwhile,
+        but not while it is switched off or has no room for another firing, the net-time deadline of a firing in flight or between
         tries, and the next try of a firing between tries whose transition is
         switched on, neither for a firing whose cancel was asked (``KeptAnswers.due``). Every net inside counts, a passive place's
         and one a firing holds still among them, so it may come before what a run
@@ -22463,7 +22515,8 @@ class NetOperations:
         transition (``Transition.timing``), which has happened once it has been chosen
         to fire or has stopped being enabled, whatever holds it up; the recheck of a
         transition that reads external state (``ExternalState.recheck_every``), which
-        has happened once the transition has been asked again; a firing's net-time
+        has happened once the transition has been asked again, a change of the net not
+        ending it; a firing's net-time
         deadline, until it ends; and a firing's next try while its transition is
         switched on, until it launches; the last two not once its cancel is asked. On a clock that moves, never refused for what
         is due: what it passes is late."""
@@ -22527,8 +22580,8 @@ class NetOperations:
         """Give ``net``, an outermost net, a new clock made from ``clock``, a setting
         (``Clock``), as ``build`` does: the net and every net inside it go by it from
         now on, and every wait in the tree starts over, since an instant of another
-        clock means nothing on this one. The answers kept until an instant are
-        forgotten, and a run waiting on the clock looks again. The new clock reads the
+        clock means nothing on this one. No recheck
+        is due until its transition is next asked, and a run waiting on the clock looks again. The new clock reads the
         source ``clock`` names, or else the source of the clock it replaces. A net
         restored from a save goes by the real clock (``NetJson.restore``) and is given
         another this way.
@@ -23851,8 +23904,8 @@ class NetOperations:
         the earliest real-time limit among those firings passes on the source of the
         net's clock, at once if either is so already; or until a function the engine
         abandoned there, under the running event loop, has returned; or until the net's
-        clock reads the instant an answer kept for a time stops holding
-        (``recheck_in``), which a clock that stands still reaches only by ``advance``. A
+        clock reads the instant a transition that reads external state is asked again
+        (``ExternalState``), which a clock that stands still reaches only by ``advance``. A
         firing launched while it waits counts too, so with nothing in flight it waits
         for the first one launched later. No poll: the return wakes it. The program
         then lands with ``catch_up``, ``wait``, ``fire`` or ``step`` on any net of its

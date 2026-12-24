@@ -638,7 +638,8 @@ def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_
     async def go():
         TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a microsecond
         source.move_on(datetime.timedelta(seconds=1))
-        assert NetOperations.recheck_in(inner) == datetime.timedelta(0), "its time has passed"
+        due = NetOperations.next_due(inner)
+        assert due is not None and due <= NetOperations.now(inner), "its time has passed"
         await NetOperations.fire(net, "Inspect", threads=4)
         assert NetOperations.net_held_by(inner)
         wait = asyncio.ensure_future(NetOperations.until_returned(net))
