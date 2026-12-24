@@ -38,8 +38,8 @@ pytestmark = pytest.mark.counts_calls
 # The most calls in the library's code a firing and a run of the echo net may make,
 # by how its function runs.
 BUDGETS = {
-    "inline": {"firing": 487, "run": 427},
-    "async": {"firing": 570, "run": 427},
+    "inline": {"firing": 477, "run": 418},
+    "async": {"firing": 561, "run": 418},
 }
 FEW, MANY = 1, 101
 LIBRARY = os.path.dirname(os.path.abspath(petritype.__file__)) + os.sep

@@ -106,6 +106,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
+from fractions import Fraction
 from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
@@ -446,7 +447,7 @@ class RunContext:
     # While a run given an instant goes through this context, that instant, in exact
     # milliseconds on the net's clock; and whether the clock came to it while a firing
     # held the run, so that it launches nothing more (``_past_until``, ``_held_past``).
-    _until: Optional[float] = field(default=None, init=False, repr=False)
+    _until: Optional[Fraction] = field(default=None, init=False, repr=False)
     _over: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1276,7 +1277,7 @@ def _in_a_run(ctx: RunContext) -> bool:
     return ctx._failures is not None
 
 
-def _watching(ctx: RunContext, until: Optional[float]) -> _RunWatch:
+def _watching(ctx: RunContext, until: Optional[Fraction]) -> _RunWatch:
     """A run starts, going until ``until`` where given: from now until ``_unwatching`` it
     is told of its tree, every count that moves (``_counted``) and every firing that
     fails (``_told``)."""
@@ -1891,7 +1892,7 @@ def _summarise(
     return RunSummary(quiesced=quiesced, counts=counts, transition_counts=moved, waiting=waiting)
 
 
-def _checked_until(net: Net, until: Any) -> Optional[float]:
+def _checked_until(net: Net, until: Any) -> Optional[Fraction]:
     """``until`` as a run takes it, an aware datetime, as exact milliseconds on the
     net's clock, or ``None``. ``TypeError`` for anything else, ``ValueError`` for a
     naive datetime, for an instant before the clock's reading and for one after the
@@ -1915,7 +1916,7 @@ def _checked_until(net: Net, until: Any) -> Optional[float]:
 
 
 async def _at_rest(
-    ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[float], begun: list[Net],
+    ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[Fraction], begun: list[Net],
     read: bool = False,
 ) -> Optional[tuple[bool, Optional[Waiting]]]:
     """A run that ends, whose round changed nothing with nothing in flight in the net
@@ -2025,7 +2026,7 @@ def _ends_with_its_round(ctx: RunContext, held: list[Command]) -> bool:
     return not KeptAnswers.tree(net).external and not Waits.would_launch(net)
 
 
-def _until_reached(net: Net, until: Optional[float]) -> bool:
+def _until_reached(net: Net, until: Optional[Fraction]) -> bool:
     """Whether a run given ``until`` on a clock that moves has come to it: the clock
     reads ``until`` or later. Asked as each round begins: the round that begins so is
     the run's last, and goes as a round at any wake does, landing, launching the tries
@@ -2038,7 +2039,7 @@ def _until_reached(net: Net, until: Optional[float]) -> bool:
     return not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
 
-def _until_wake(net: Net, until: Optional[float]) -> Optional[int]:
+def _until_wake(net: Net, until: Optional[Fraction]) -> Optional[int]:
     """The instant a run that waits for a transition function wakes at though none
     returns: ``until``, on a clock that moves, when it takes its last round
     (``_until_reached``) and then waits for no abandoned function's return
@@ -2078,7 +2079,7 @@ async def _at_until(
 
 
 async def _at_its_limit(
-    ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[float],
+    ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[Fraction],
 ) -> tuple[bool, Optional[Waiting]]:
     """How a sequential run ends once its limit on launches is spent
     (``_launches_left``): it chooses nothing and takes no input, and carries on the
@@ -2598,7 +2599,7 @@ class Runner:
     @staticmethod
     async def _sequential_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
-        until: Optional[float] = None,
+        until: Optional[Fraction] = None,
     ) -> tuple[bool, Optional[Waiting]]:
         """A run that fires one transition at a time, by rounds. A round first ends
         the run on a failure told in its tree (``_ends_on_a_failure``), as it does
@@ -2752,7 +2753,7 @@ class Runner:
     @staticmethod
     async def _concurrent_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
-        until: Optional[float] = None,
+        until: Optional[Fraction] = None,
     ) -> tuple[bool, Optional[Waiting]]:
         """A concurrent run, by rounds. One round, in this order: end the run on a
         failure told in its tree (``_ends_on_a_failure``), as it does again after the

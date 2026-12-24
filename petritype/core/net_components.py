@@ -22459,14 +22459,14 @@ class NetOperations:
             exact = ClockStates.exact(state)
         if instant is not None:
             target = ClockStates.exact_ms(instant)
-            if ClockStates.floor(target) < reading:
+            if math.floor(target) < reading:
                 raise ValueError(
                     f"{act} to {ClockStates.words(instant)} is refused: the clock reads "
                     f"{ClockStates.words(ClockStates.instant(reading))}, and a clock never goes back"
                 )
             past = ClockStates.after_the_last(instant)
         elif length is not None:
-            target = exact + length / datetime.timedelta(milliseconds=1)
+            target = exact + ClockStates.length_ms(length)
             past = target > _LAST_MS
         else:
             target, past = None, False
@@ -22484,7 +22484,7 @@ class NetOperations:
         if target is None:
             if due is None:
                 raise ValueError(f"{act} to the next time anything is due is refused: nothing is due")
-            target = float(due.at)
+            target = Fraction(due.at)
         NetClocks._settle(net, state)
         return ClockStates.instant(ClockStates.advance(state, target))
 
