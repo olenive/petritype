@@ -66,6 +66,7 @@ from typing import Any, Callable, Optional, get_origin
 
 from pydantic import BaseModel, TypeAdapter
 
+from petritype.core.characters import Characters
 from petritype.core.clock import EPOCH
 from petritype.core.events import Resynced
 from petritype.core.net_components import (
@@ -362,9 +363,9 @@ class JsonForm:
     @staticmethod
     def param_problem(kind: type, nothing: bool, value: Any) -> Optional[tuple[str, Optional[Exception]]]:
         """Why ``value`` cannot be a parameter's of ``kind`` (and ``nothing``, whether
-        ``None`` serves): it is written into no save (``param``), or is not read back as
-        itself (``_as_param``), in words that do not tell the value, with the error met, if
-        any. ``None`` where a save keeps it."""
+        ``None`` serves): it is written into no save (``param``), holds half a character
+        (``Characters``), or is not read back as itself (``_as_param``), in words that do
+        not tell the value, with the error met, if any. ``None`` where a save keeps it."""
         named = f"a value of type {type(value).__name__}"
         if isinstance(value, Net) or (isinstance(value, BaseModel) and Containment.carried(value)):
             return f"{named} holds a net, which a token or a subnet place carries", None
@@ -372,6 +373,9 @@ class JsonForm:
             written = JsonForm.param(value)
         except Exception as error:
             return f"{named} has no saved form: {type(error).__name__}: {error}", error
+        half = Characters.half_in_json(written)
+        if half is not None:
+            return f"{named} holds half a character" + (f" at {half}" if half else ""), None
         if type(value) is int and kind is float:
             value = float(value)  # a whole number serves for a number with a fraction, and is read as one
         lost = JsonForm._lost(value, JsonForm._as_param(kind, nothing, written))
@@ -477,6 +481,9 @@ class Templates:
         name) and return a factory that stamps the name on what it builds."""
         if not isinstance(name, str) or not name:
             raise ValueError("a template needs a non-empty name")
+        unfit = Characters.unfit_name(name, "a template")
+        if unfit is not None:
+            raise ValueError(unfit)
 
         def stamped(*args, **kwargs) -> Net:
             net = factory(*args, **kwargs)

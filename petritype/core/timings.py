@@ -60,6 +60,7 @@ from typing import Any, Callable, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from petritype.core.characters import Characters
 from petritype.core.clock import EPOCH, LAST_WORDS, ClockStates, _LAST_MS, _instant
 from petritype.core.filters import TIMINGS, Parameter, _listed, _named, unfit_name
 
@@ -217,10 +218,12 @@ class Timing(BaseModel):
     _asks: tuple[str, ...] = PrivateAttr(default=())
 
     def model_post_init(self, context: Any) -> None:
-        if self.call is not None or not self.function:
-            why = unfit_name(self.function, "timing", timing=True)
-            if why is not None:
-                raise ValueError(why)
+        why = (
+            Characters.unfit_name(self.function, "a timing's function") if self.call is None
+            else unfit_name(self.function, "timing", timing=True)
+        )
+        if why is not None:
+            raise ValueError(why)
         given = {name for name in _ARGUMENTS if getattr(self, name) is not None}
         if self.takes_try_number and self.call is None:
             raise ValueError(f"only a designer's wait between tries takes the number of the try, not {self.function!r}")

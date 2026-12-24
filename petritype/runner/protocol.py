@@ -33,6 +33,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_serializer, model_validator,
 )
 
+from petritype.core.characters import Characters
 from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.timings import TAKES
 
@@ -216,9 +217,7 @@ class Requests:
         request_id = raw.get("id")
         if not isinstance(request_id, str):
             return Malformed("", 'a request needs a string "id"')
-        try:
-            request_id.encode()
-        except UnicodeEncodeError:  # a surrogate on its own, from an escape: no line can carry it back
+        if Characters.holds_half_a_character(request_id):  # from an escape: no line can carry it back
             return Malformed("", 'the "id" of a request holds half a character')
         method = raw.get("method")
         if not isinstance(method, str):

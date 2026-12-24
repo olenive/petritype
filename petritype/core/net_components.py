@@ -37,6 +37,7 @@ import weakref
 
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions, Candidates, Level
+from petritype.core.characters import Characters
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
@@ -263,10 +264,11 @@ _CARRIED_WHY = (
 )
 
 def _ensure_named(name: Any, what: str) -> None:
-    """Refuse with ``ValueError`` an empty name: ``what`` is the
-    thing named, for the message. A name may hold any character, and at least one."""
-    if name == "":
-        raise ValueError(f"{what} is named by the empty string; a name holds at least one character")
+    """Refuse with ``ValueError`` a name that is empty or holds half a character
+    (``Characters.unfit_name``): ``what`` is the thing named, for the message."""
+    why = Characters.unfit_name(name, what)
+    if why is not None:
+        raise ValueError(why)
 
 
 def _frozen_words(transition: Any, attribute: str, act: str) -> str:
@@ -4406,8 +4408,8 @@ class Transition(PositionalArgsBaseModel):
 
     @model_validator(mode="after")
     def check_names(self) -> "Transition":
-        """No name of the transition is empty: its own, its group's and each of its
-        keywords'. No name is given to two of its input arcs, or
+        """No name of the transition is unfit (``_ensure_named``): its own, its group's
+        and each of its keywords'. No name is given to two of its input arcs, or
         to two of its output arcs: a transition function's argument, and
         its result, is one."""
         _ensure_named(self.name, "a transition")
@@ -5843,9 +5845,9 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_names(self) -> "Net":
-        """No name the net declares is empty: a parameter's or its
-        template's. Its places, transitions, arcs, groups, keys and keywords refuse an
-        empty name as they are built, and a port is a place of its own net."""
+        """No name the net declares is unfit (``_ensure_named``): a parameter's or its
+        template's. Its places, transitions, arcs, groups, keys and keywords refuse one
+        as they are built, and a port is a place of its own net."""
         for name in self.params:
             _ensure_named(name, "a parameter of the net")
         _ensure_named(self.template, "the net's template")
@@ -6028,7 +6030,7 @@ class SubnetPlace(PositionalArgsBaseModel):
 
     @model_validator(mode="after")
     def check_names(self) -> "SubnetPlace":
-        """No name of the subnet place is empty: its own and its group's.
+        """No name of the subnet place is unfit (``_ensure_named``): its own and its group's.
         Its ports are places of its subnet, named there."""
         _ensure_named(self.name, "a subnet place")
         _ensure_named(self.group, f"the group of subnet place {self.name!r}")

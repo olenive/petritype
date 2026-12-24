@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optio
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 from petritype.core.async_functions import AsyncFunctions
+from petritype.core.characters import Characters
 
 
 __all__ = ["ArcKey", "Filter", "FilterJson", "Filters", "Guard", "GuardJson", "Guards", "KeyValue", "Parameter"]
@@ -87,8 +88,9 @@ def _is_value(value: Any) -> bool:
 def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
     """Why a filter of ``function`` with the members ``given`` (by name, those
     that are not ``None``) does not fit its function, or ``None`` when it does."""
-    if not function:
-        return "a filter's function is named by the empty string"
+    unfit = Characters.unfit_name(function, "a filter's function")
+    if unfit is not None:
+        return unfit
     if function not in STANDARD:
         if "call" not in given:
             return f"{function!r} is no standard filter, and a designer's filter is given its function"
@@ -222,12 +224,13 @@ def _made(function: str, **given: Any) -> Filter:
 
 def unfit_name(function: str, what: str, timing: bool = False, binding: bool = False) -> Optional[str]:
     """Why ``function`` cannot name a designer's ``what`` (``"priority"``), or
-    ``None``: the empty name; a standard filter's or guard's, for a ``timing``, a
+    ``None``: one no name may be (``Characters.unfit_name``); a standard filter's or guard's, for a ``timing``, a
     standard timing's, and for a ``binding`` function, a standard binding
     function's, since the wire names a standard function by its name alone. Asked
     however the object is built; its maker asks first (``_named``)."""
-    if not function:
-        return f"a {what}'s function is named by the empty string; a name holds at least one character"
+    unfit = Characters.unfit_name(function, f"a {what}'s function")
+    if unfit is not None:
+        return unfit
     if function in STANDARD | GUARDS:
         return f"{function!r} is a standard filter's or guard's name; a designer's {what} is named otherwise"
     if timing and function in TIMINGS:
@@ -483,8 +486,9 @@ def _asked(call: Callable[..., Any], function: str, what: str = "guard") -> tupl
 def unfit_guard(function: str, given: dict[str, Any]) -> Optional[str]:
     """Why a guard of ``function`` with the members ``given`` (by name, those that
     are not ``None``) does not fit its function, or ``None`` when it does."""
-    if not function:
-        return "a guard's function is named by the empty string"
+    unfit = Characters.unfit_name(function, "a guard's function")
+    if unfit is not None:
+        return unfit
     if function == "same_key":
         if set(given) != {"arcs"}:
             return "guard 'same_key' is its two arcs, each an arc's name and a key's, and nothing else"

@@ -122,7 +122,7 @@ def net_with(value: Any) -> Net:
 
 SAVED = {
     "nothing": None, "true": True, "a whole number": 3, "a large whole number": 10**30, "a fraction": 2.5,
-    "a string": "Ada", "a string subclass": Name("Ada"), "a string enumeration": Colour.RED,
+    "a string": "Ada", "a string of whole characters": "\u0416 caf\u00e9 \U0001f600", "a string subclass": Name("Ada"), "a string enumeration": Colour.RED,
     "a number enumeration": Size.SMALL, "a list": [1, "a", None, {"k": 2.5}], "a tuple": (1, "a"),
     "a named tuple": Pair(1, 2), "a dict": {"b": [1], "a": None}, "an ordered dict": OrderedDict(a=1),
     "a counter": Counter("aab"), "a length": 1.5 * SECOND, "a length of microseconds": 9 * SECOND / 1_000_000,
@@ -143,6 +143,8 @@ LOST = {
     "an instant before 1970": NINE.replace(year=1960),
     "a model of a secret": Keyed(key=SecretStr("hunter2")), "a model of a tuple": Loose(held=(1, 2)),
     "a model of a net": Cab(cabin=small()), "a net": small(),
+    "half a character": "\ud800", "half a character in a list": ["a\ud83d"], "a dict by half a character": {"\udc00": 1},
+    "a model of half a character": Address(host="\ud800"),
     "a function": lambda: None, "a class": int, "a client": Client(), "an open file": io.StringIO("x"),
 }
 
@@ -182,6 +184,19 @@ def test_a_parameter_of_any_kind_takes_only_what_plain_json_holds(value):
     """Nothing says which type to read such a parameter back as."""
     with pytest.raises(ParamNotSerializableError, match="is written as JSON and reads back as a value of type"):
         NetParams.set(net_with(None), "p", value)
+
+
+@pytest.mark.parametrize("value, why", [
+    ("\ud800", "a value of type str holds half a character"),
+    (Name("\ud800"), "a value of type Name holds half a character"),
+    ({"a": ["b", "\ud800"]}, "a value of type dict holds half a character at ['a'][1]"),
+    ({"a": {"\ud800": 1}}, r"a value of type dict holds half a character at ['a']['\ud800']"),
+    (Address(host="\ud800"), "a value of type Address holds half a character at ['host']"),
+])
+def test_why_says_where_a_value_holds_half_a_character(value, why):
+    with pytest.raises(ParamNotSerializableError) as refused:
+        net_with(value)
+    assert refused.value.why == why
 
 
 def test_why_names_where_a_value_is_lost_and_keeps_the_error_met():

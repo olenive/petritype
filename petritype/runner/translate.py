@@ -25,6 +25,7 @@ from petritype.core import serialisation as _serialisation
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions
+from petritype.core.characters import Characters
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
     Transition, _Refusals,
@@ -608,7 +609,7 @@ class Controls:
         """The control-map as ``topology.controls``, in declaration order: ``node``,
         ``action`` and ``config`` left out when absent or empty, and ``config.value``
         when the kind has no initial value (``KINDS_WITH_INITIAL``). ``ValueError`` for a
-        control named by the empty string, a ``node`` that is no place
+        control whose name is unfit (``Characters.unfit_name``), a ``node`` that is no place
         or transition of the net, a ``launch`` or ``cancel`` control whose ``node`` is no
         transition that waits for its launch, or a ``config`` that is not plain JSON, and pydantic's (a ``ValueError`` too) for a kind or an action outside
         the vocabulary."""
@@ -616,8 +617,9 @@ class Controls:
         waiting = {transition.name for transition in net.transitions if transition.waits_for_launch}
         controls_on_the_wire = []
         for name, spec in controls.items():
-            if name == "":
-                raise ValueError("a control is named by the empty string; a name holds at least one character")
+            why = Characters.unfit_name(name, "a control")
+            if why is not None:
+                raise ValueError(why)
             config = dict(spec.config or {})
             if spec.kind not in KINDS_WITH_INITIAL:
                 config.pop("value", None)
