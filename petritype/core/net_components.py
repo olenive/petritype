@@ -11986,8 +11986,9 @@ class KeptAnswers:
         still, and one a token taken by a firing reserved or in flight carries. In
         the order the tree is walked (``depth_first`` over
         ``_inside``); within a net, the due instants of timed transitions in the order
-        declared, then the rechecks in the order declared, then the deadlines and the tries by
-        firing id. With ``in_flight`` off, no deadline of a firing in flight: what is
+        declared, then the rechecks in the order declared, then the deadlines and then the
+        tries, each by firing id, as a call that lands fails what is out of time before it
+        launches a try. With ``in_flight`` off, no deadline of a firing in flight: what is
         due that no firing has launched for; with ``rechecks`` off, no recheck, which
         launches nothing itself; with ``kinds``, handed each net, only what is of a kind
         it answers (``_Next.kind``)."""
@@ -12012,13 +12013,14 @@ class KeptAnswers:
                 at = KeptAnswers._recheck(current, transition)
                 if at is not None:
                     yield _Next(at, current, transition.name, "recheck")
-            for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):
-                firing_ids = flight.firing_ids
-                between = firing_ids.next_try_ms is not None
-                at = NetTimeDeadlines.due_at(flight) if wanted is None or "deadline" in wanted else None
+            flights = sorted(current._live.items(), key=lambda item: item[0])
+            for firing, flight in flights if wanted is None or "deadline" in wanted else ():
+                between = flight.firing_ids.next_try_ms is not None
+                at = NetTimeDeadlines.due_at(flight)
                 if at is not None and (between or in_flight and not flight.reserved):
                     yield _Next(at, current, flight.transition.name, "deadline", firing)
-                at = Retries.due_at(current, flight) if wanted is None or "try" in wanted else None
+            for firing, flight in flights if wanted is None or "try" in wanted else ():
+                at = Retries.due_at(current, flight)
                 if at is not None:
                     yield _Next(at, current, flight.transition.name, "try", firing)
 

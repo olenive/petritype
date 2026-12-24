@@ -162,8 +162,9 @@ replaces or removes tokens, sets a parameter or moves a switch. One refused
 for several reasons at once tells them all (since 2026-12-24): `code` is the
 first's, `data` is `{"also": [{code, message}, ...]}`, the others, and
 `message` says each after its own words. `data` is absent where there is one
-reason. An `advance` that would pass several things due tells them so too (§6.3). A write's reasons come in this order, from what never changes to what soon
-does:
+reason. An `advance` that would pass several things due tells them so too
+(§6.3). A write's reasons come in this order, from what never changes to what
+soon does:
 
 1. what the request names does not exist, or is of the wrong shape, a place
    whose tokens have no JSON form included: told alone;
@@ -1214,7 +1215,7 @@ request when it arrives.
   millisecond counted, and to the reading itself always. It tells everything it
   would pass, as `data` tells a refused write's reasons (§3, since 2026-12-24),
   the earliest first; of one instant, a net before those inside it, and in a net
-  its timed transitions, its rechecks, then its firings by id. `advance {}` with
+  its timed transitions, its rechecks, its deadlines, then its tries. `advance {}` with
   nothing due is `invalid_params`. What is due, in any net of the tree: a timed
   transition's due instant, until it is chosen or stops being enabled; a
   firing's net-time deadline, until the firing ends; a firing's next try,
