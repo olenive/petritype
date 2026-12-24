@@ -365,6 +365,44 @@ def test_a_token_whose_net_has_firings_tells_each_leaving_and_entering():
         )
 
 
+class Van:
+    """A token of no place here, which carries a net and counts how often it is asked for it."""
+
+    def __init__(self, load: Net) -> None:
+        self.load, self.asked = load, 0
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        self.asked += 1
+        return {"load": self.load}
+
+
+@pytest.mark.parametrize("write", [
+    lambda net, _old, van: NestedNets.put(net, "Shops", [van]),
+    lambda net, _old, van: drain(net, Extend("Shops", [van])),
+    lambda net, _old, van: drain(net, SetTokens("Shops", [van])),
+    lambda net, old, van: NestedNets.replace(net, "Shops", old, van),
+    lambda net, old, van: drain(net, Replace("Shops", old, van)),
+], ids=["put", "Extend", "SetTokens", "replace", "Replace"])
+def test_a_token_of_another_type_is_told_for_its_type_alone_whatever_it_carries(write: Callable[[Net, int, Van], Any]):
+    """Its net has two firings and rests in a place: neither is told, and the token is not
+    asked for it."""
+    van = Van(shop())
+    parked = street(van.load)
+    fire(van.load, "Weigh")
+    fire(van.load, "Weigh")
+    net = street(shop(), exposed=True)
+    [old] = net.place("Shops").token_ids
+    assert kinds(lambda: write(net, old, van)) == [TypeMismatchError]
+    assert van.asked == 0 and parked.place("Shops").tokens == [van.load]
+
+
+def test_beside_a_token_of_another_type_the_nets_of_the_others_are_told():
+    van, busy = Van(busy_shop()), busy_shop()
+    found = reasons(lambda: NestedNets.put(street(exposed=True), "Shops", [van, busy]))
+    assert [type(each) for each in found] == [TypeMismatchError, InFlightError, InFlightError]
+    assert van.asked == 0
+
+
 def test_a_net_in_another_place_and_one_whose_reach_has_no_most():
     garage = NetOperations.build([Place("Bay", int, port=True, capacity=2)], template="Garage")
     elsewhere = NetOperations.build([Place("Garages", Net, [garage], nested=True, stepping="passive")], template="Depot")

@@ -34,6 +34,7 @@ pytestmark = pytest.mark.property
 Reason = tuple[Any, ...]
 BAD_KEY = -1
 WRONG_TYPE = "wrong"
+OF_ANOTHER_TYPE = ("wrong", "van")  # what is told for its type alone, whatever it carries
 NO_TOKEN = 10**6
 
 
@@ -48,6 +49,16 @@ class Tag:
         if number == BAD_KEY:
             raise ValueError("no tag")
         return number
+
+
+class Van:
+    """A token of no place here, which carries a net: one that rests elsewhere and has a firing."""
+
+    def __init__(self, load: Net) -> None:
+        self.load = load
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"load": self.load}
 
 
 def reserved(net: Net, transition: str) -> int:
@@ -68,7 +79,7 @@ def cargo(firings: int = 0) -> Net:
 def scenes(draw: Any) -> dict[str, Any]:
     nested = draw(st.booleans())
     held = draw(st.lists(st.integers(0, 2 if nested else 0), max_size=3))
-    kinds = ["fits", "fits", "wrong"] + (["busy", "elsewhere"] if nested else ["bad_key"])
+    kinds = ["fits", "fits", "wrong"] + (["busy", "elsewhere", "van"] if nested else ["bad_key"])
     limits = draw(st.sampled_from([True, True, False]))
     return {
         "nested": nested,
@@ -82,7 +93,7 @@ def scenes(draw: Any) -> dict[str, Any]:
         "around_exposed": draw(st.booleans()),
         "holders": draw(st.integers(0, 2)),  # how many firings of the net around hold it
         "write": draw(st.sampled_from(["put", "extend", "set", "take", "remove", "Remove", "replace", "Replace"])),
-        "given": draw(st.lists(st.sampled_from(kinds), max_size=3)),
+        "given": draw(st.lists(st.sampled_from(kinds), min_size=draw(st.sampled_from([1, 1, 0])), max_size=3)),
         "of": draw(st.integers(0, 3)),  # the token a removal or a replacement names, or how many a take asks for
         "order": draw(st.randoms(use_true_random=False)),
     }
@@ -158,11 +169,11 @@ class Scene:
         if not self.nested:
             return 100
         net = cargo(1)
-        if kind == "busy":
-            reserved(net, "Work")
-        if kind == "elsewhere":
+        if kind in ("elsewhere", "van"):
             NestedNets.put(self.elsewhere, "Shed", [net])
-        return net
+        if kind in ("busy", "van"):
+            reserved(net, "Work")
+        return Van(net) if kind == "van" else net
 
     # --- the write ---
 
@@ -199,7 +210,7 @@ class Scene:
 
     def reckoned(self) -> list[Reason]:
         """Every reason, by the rule's order, from what the scene says alone."""
-        found: list[Reason] = [(TypeMismatchError,) for kind in self.given if kind == "wrong"]
+        found: list[Reason] = [(TypeMismatchError,) for kind in self.given if kind in OF_ANOTHER_TYPE]
         found += [(KeyFailedError,) for kind in self.given if kind == "bad_key"]
         found += [(NetInTwoPlacesError,) for kind in self.given if kind == "elsewhere"]
         found += [(EncapsulatedNetError, "itself")] if not self.exposed and not self.port else []
@@ -242,7 +253,7 @@ class Scene:
         kind, *which = reason
         now = len(self.busy)
         if kind is TypeMismatchError:
-            self.given[self.given.index("wrong")] = "fits"
+            self.given[next(at for at, given in enumerate(self.given) if given in OF_ANOTHER_TYPE)] = "fits"
         elif kind is KeyFailedError:
             self.given[self.given.index("bad_key")] = "fits"
         elif kind is NetInTwoPlacesError:

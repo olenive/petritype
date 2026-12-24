@@ -320,6 +320,13 @@ def test_a_net_given_twice_is_refused_and_a_net_inside_is_told_with_all_its_own_
     assert "a token of 'In' does not decode" in str(refusal) and "place 'Slots' has a capacity of 3" in str(refusal)
 
 
+def test_a_token_that_is_not_the_place_s_is_told_for_that_alone_whatever_it_carries():
+    """Its net has a place that an arc reaches with no most, which a crate is refused for."""
+    tight = {"template": "Tight Bin", "marking": {}}
+    assert kinds(refused(lambda: yard().import_marking({"Crates": [{"name": "a", "bin": tight}]}))) == ["ReachWithoutMostError"]
+    assert kinds(refused(lambda: yard().import_marking({"Crates": [{"name": 5, "bin": tight}]}))) == ["TypeMismatchError"]
+
+
 # --- the net's definition, the places and the firings ------------------------------------------------------
 
 

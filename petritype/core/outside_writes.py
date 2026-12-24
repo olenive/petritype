@@ -69,10 +69,10 @@ class OutsideWrites:
     it gives rests in a place are judged on the whole of its writes, as its firing lands
     (``CarriedWrites.planned``, ``ensure_nets_land_once``).
 
-    A reason leaves out only what it makes meaningless: a token of another type has no
-    keys and carries no nets; a token the place does not hold has no reader, and its
-    removal breaks no minimum. Each designer's function an accepted write asks is asked
-    once, refused or not."""
+    A reason leaves out only what it makes meaningless: a token of another type is told
+    for its type alone, and is asked for no key and none of the nets it carries; a token the
+    place does not hold has no reader, and its removal breaks no minimum. Each designer's
+    function an accepted write asks is asked once, refused or not."""
 
     @staticmethod
     def judges(net: Net) -> bool:
@@ -134,19 +134,20 @@ class OutsideWrites:
     def reasons(write: OutsideWrite) -> tuple[list[PetritypeError], list[_Kept]]:
         """Every reason that ``write`` is refused for, in order, none for one that lands,
         and the keys of its tokens, worked out as it lands (``_KeptKeys.landed``)."""
-        found, keys = OutsideWrites._given(write)
+        found, keys, fitting = OutsideWrites._given(write)
         found += OutsideWrites._definition(write)
         found += OutsideWrites._as_it_stands(write)
-        found += OutsideWrites._held(write)
+        found += OutsideWrites._held(write, fitting)
         return found, keys
 
     @staticmethod
-    def _given(write: OutsideWrite) -> tuple[list[PetritypeError], list[_Kept]]:
-        """What is given and cannot stand in the place, and the keys of the rest: the
-        type of each token, then each key of each, then the nets each carries."""
+    def _given(write: OutsideWrite) -> tuple[list[PetritypeError], list[_Kept], list[Any]]:
+        """What is given and cannot stand in the place: the type of each token, then each key
+        of each, then the nets each carries. Then the keys of the tokens of the place's type,
+        and those tokens, the only ones whose keys and nets are asked."""
         found: list[PetritypeError] = list(write.unread)
         if not write.tokens:
-            return found, []
+            return found, [], []
         place, key, act = write.place, write.key, write.act
         fitting: list[Any] = []
         for token in write.tokens:
@@ -164,7 +165,7 @@ class OutsideWrites:
             for token in fitting:
                 found += NetCheck.reaches_without_most(token, place, act=act, key=key)
             if write.firing is not None:
-                return found, keys
+                return found, keys, fitting
             leaving: set[int] = set()
             if write.token_ids:
                 going = set(write.token_ids)
@@ -173,7 +174,7 @@ class OutsideWrites:
                     for inner in Containment.carried(token)
                 }
             found += Containment.in_two_places(fitting, act, place, set(), leaving, key)
-        return found, keys
+        return found, keys, fitting
 
     @staticmethod
     def _definition(write: OutsideWrite) -> list[PetritypeError]:
@@ -230,9 +231,10 @@ class OutsideWrites:
         return found if limit is None or write.missing is not None else [*found, limit]
 
     @staticmethod
-    def _held(write: OutsideWrite) -> list[PetritypeError]:
-        """What a firing other than the writer's holds: the net, a subnet, each token the write takes out, each
-        net it brings in, and each net of a token it takes out."""
+    def _held(write: OutsideWrite, fitting: Sequence[Any]) -> list[PetritypeError]:
+        """What a firing other than the writer's holds: the net, a subnet, each token the write
+        takes out, each net that ``fitting``, the tokens given that are of the place's type,
+        bring in, and each net of a token it takes out."""
         net, place, key, act = write.net, write.place, write.key, write.act
         found: list[PetritypeError] = []
         if write.firing is None:
@@ -242,8 +244,8 @@ class OutsideWrites:
             )
         if write.token_ids:
             found += HeldTokens.being_read(net, key, write.token_ids, write.name)
-        if place.nested and write.tokens:
-            found += NetClocks.may_not_enter(net, write.tokens, act, key)
+        if place.nested and fitting:
+            found += NetClocks.may_not_enter(net, fitting, act, key)
         if place.nested and write.token_ids:
             found += NetClocks.may_not_leave(place, write.token_ids, act, key)
         return found

@@ -258,6 +258,27 @@ def test_an_entry_that_states_no_put_or_no_removal_has_a_most_of_none():
     assert kinds(take) == [RemovalBeyondReachError, InFlightError]
 
 
+class Van:
+    """A token of no place of the shed, which carries a net."""
+
+    def __init__(self, load: Net) -> None:
+        self.load = load
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"load": self.load}
+
+
+@pytest.mark.parametrize("write", [
+    lambda net, van: NestedNets.put(net, "Bays", [van]), lambda net, van: drain(net, Extend("Bays", [van])),
+], ids=["put", "Extend"])
+def test_a_token_of_another_type_is_told_for_its_type_alone_whatever_it_carries(write: Callable[[Net, Van], Any]):
+    van = Van(busy(bus()))
+    yard = Yard(lambda net: write(net, van))
+    assert not yard.fire().landed
+    [refusal] = yard.caught
+    assert kinds(refusal) == [TypeMismatchError]
+
+
 # --- a token removed already -------------------------------------------------------------------------
 
 
