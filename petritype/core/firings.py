@@ -365,13 +365,16 @@ class _Waiter:
     (``Flights.until_returned``), kept in its ``Net._wakes``: the loop it waits on,
     the future a launch in the net or a net inside it sets so that the wait looks
     again (``Flights._look_again``), and whether a firing there that lets go of what
-    it held sets it too (``let_go``, ``Flights._let_go_of_nets``)."""
+    it held sets it too (``let_go``, ``Flights._let_go_of_nets``). A run's is kept by the
+    clock its net, ``run``, goes by as well (``ClockState.asleep``), and a firing that comes
+    to hold that net sets it (``Flights._holds_now``)."""
 
-    __slots__ = ("loop", "relook", "let_go")
+    __slots__ = ("loop", "relook", "let_go", "run")
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, let_go: bool = False) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, let_go: bool = False, run: Optional[Net] = None) -> None:
         self.loop = loop
         self.let_go = let_go
+        self.run = run
         self.relook: asyncio.Future = loop.create_future()
 
 
@@ -440,7 +443,8 @@ class Flights:
         except BaseException:
             ThreadLimits.let_go(thread)
             raise
-        HeldTokens._hold(net, transition.name, firing_ids)
+        if firing_ids.read:
+            HeldTokens._hold(net, transition.name, firing_ids)
         firing = firing_ids.firing
         assert firing is not None
         flight = _Flight(
@@ -451,6 +455,8 @@ class Flights:
         net._live[firing] = flight
         # In flight before its launch is told: a fresh set, so a reader on another thread sees a whole value.
         _Writers.field(net, "in_flight", net.in_flight | {transition.name})
+        if net._clock.asleep:
+            Flights._holds_now(flight)
         if ThreadLimits.needs_one(transition):
             flight.counted = True
             ThreadLimits.took(thread_limit, transition)
@@ -529,6 +535,8 @@ class Flights:
         )
         object.__setattr__(flight.handle, "_flight", flight)
         net._live[firing] = flight
+        if net._clock.asleep:
+            Flights._holds_now(flight)
         KeptAnswers.changed(net)
         TimedTransitions.chosen(net, transition)
         flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
@@ -748,20 +756,31 @@ class Flights:
                     _Running.wake(waiter.loop, waiter.relook)
 
     @staticmethod
+    def _holds_now(flight: _Flight) -> None:
+        """``flight`` has just taken its tokens, reserved or launched: each run asleep in a
+        net it holds by them, or at a port (``holding``), looks again, so that it wakes for
+        the firing's next try and its deadline too (``rules/time.md`` 21). The runs of its
+        tree are those asleep on its clock (``ClockState.asleep``)."""
+        for waiter in flight.net._clock.asleep:
+            if any(each is flight for each in Flights.holding(waiter.run)):
+                _Running.wake(waiter.loop, waiter.relook)
+
+    @staticmethod
     def holding(net: Net) -> list[_Flight]:
         """The firings, reserved, between tries or in flight, that hold ``net`` from
         around it: those that took or read a token carrying it, or a net it is inside
-        (``HeldTokens.net_holds``), and those of the transition that holds it at a port
-        (``EncapsulatedNets.held_at_a_port``). None for an abandoned function's, which has
+        (``HeldTokens.net_holds``), and those with an arc on a port of a subnet it is or is
+        inside (``NestedNets.holding_subnet``). None for an abandoned function's, which has
         ended."""
         found = [
             flight for firing_ids, _transition, side, _took, _own in HeldTokens.net_holds(net)
             if firing_ids.firing is not None and (flight := side._live.get(firing_ids.firing)) is not None
         ]
-        at_a_port = EncapsulatedNets.held_at_a_port(net)
-        if at_a_port is not None:
-            around, transition = at_a_port[0], at_a_port[2]
-            found += [flight for flight in around._live.values() if flight.transition.name == transition]
+        for around, place, *_first in EncapsulatedNets._held_at_ports(net):
+            for _transition, _state, firing in NestedNets.holding_subnet(around, place):
+                flight = None if firing is None else around._live.get(firing)
+                if flight is not None:
+                    found.append(flight)
         return found
 
     @staticmethod
@@ -2064,19 +2083,26 @@ class Flights:
     @staticmethod
     async def until_any_returns_or_starts(
         net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (), *, let_go: bool = False,
+        run: Optional[Net] = None,
     ) -> None:
         """``until_any_returns``, ended too as a transition function starts on a thread or
         as a task in ``net`` or a net inside it (``_look_again``), so that a firing
         launched there while the wait goes on, by whoever launched it, is waited for from
         then on: the caller looks again. With ``let_go``, ended too as a firing there ends
-        and lets go of a net it held (``_let_go_of_nets``). The wait is kept on the net
-        (``Net._wakes``) while it lasts."""
-        waiter = _Waiter(asyncio.get_running_loop(), let_go)
+        and lets go of a net it held (``_let_go_of_nets``); with ``run``, the net a run that
+        waits goes in, as a firing around comes to hold that net (``_holds_now``). The wait is
+        kept on the net (``Net._wakes``), and a run's on its clock, while it lasts."""
+        waiter = _Waiter(asyncio.get_running_loop(), let_go, run)
         net._wakes = [*net._wakes, waiter]
+        clock = None if run is None else run._clock
+        if clock is not None:
+            clock.asleep = [*clock.asleep, waiter]
         try:
             await Flights.until_any_returns(flights, [*also, waiter.relook])
         finally:
             net._wakes = [each for each in net._wakes if each is not waiter]
+            if clock is not None:
+                clock.asleep = [each for each in clock.asleep if each is not waiter]
             if not waiter.relook.done():
                 waiter.relook.cancel()
 

@@ -12163,7 +12163,8 @@ class NetClocks:
         """``net`` and every net inside it go by ``state`` from now on, and forget the
         answers they kept until an instant of the clock they went by. Unless ``state``
         is a copy of the clock they went by (``copied``), every start of a timed
-        transition starts over (``TimedTransitions.start_over``)."""
+        transition starts over (``TimedTransitions.start_over``). A run asleep in one of them
+        looks again: what it sleeps to was on the clock they went by."""
         with TimedTransitions.event():
             stack = [net]
             while stack:
@@ -12173,6 +12174,8 @@ class NetClocks:
                     continue
                 old.members.pop(current.net_id, None)
                 current._clock = state
+                for waiter in current._wakes:
+                    _Running.wake(waiter.loop, waiter.relook)
                 owner = None if state.owner is None else state.owner()
                 if owner is not current:
                     state.members[current.net_id] = current

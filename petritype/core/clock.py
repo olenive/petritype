@@ -240,7 +240,9 @@ class ClockState:
     below which no reading goes; the outermost net it belongs to (``owner``, a weak
     reference) and the nets that took it on as they entered that net's tree, by
     ``net_id`` (``members``); the wakes of the waits on it, each called when it is
-    moved, its rate set or it is replaced; and whether a new clock has replaced it
+    moved, its rate set or it is replaced; the runs asleep in a net that goes by it
+    (``asleep``, ``firings._Waiter``), found there by a firing that comes to hold the net;
+    and whether a new clock has replaced it
     (``replaced``), which ends every wait on it. A deep copy is a clock of its own
     that starts as a copy of this one (``ClockStates.copy``); a pickle keeps the
     reading and the rate."""
@@ -254,6 +256,7 @@ class ClockState:
     owner: Optional[weakref.ref] = None
     members: weakref.WeakValueDictionary = field(default_factory=weakref.WeakValueDictionary)
     wakes: list[Wake] = field(default_factory=list)
+    asleep: list[Any] = field(default_factory=list)
     replaced: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 

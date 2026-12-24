@@ -2229,7 +2229,9 @@ async def _wait_for_a_change(
     between tries (``_fail_around``, ``_launch_due``), or, where that try, due, waits for a
     thread, as any function in the tree returns, and as a firing around the net starts,
     fails or lets go of a net; at once if the net was held as the round looked,
-    ``net_held``, and is not now. A clock
+    ``net_held``, and is not now. Held or not, as a firing around comes to hold it, by its
+    token or at a port, reserved or launched, and whoever fires it (``Flights._holds_now``),
+    and as the net enters another tree: the next round learns what that firing waits for. A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
@@ -2286,7 +2288,7 @@ async def _wait_for_a_change(
     try:
         await Flights.until_any_returns_or_starts(
             watched, flying, [helper for helper in (getter, stopper, timer, returned) if helper is not None],
-            let_go=watched is not ctx.net,
+            let_go=watched is not ctx.net, run=ctx.net,
         )
     finally:
         for helper in (returned, timer, stopper, getter):
