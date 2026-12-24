@@ -194,7 +194,7 @@ and how many more. A `message` in `also` is the reason alone, naming no act.
 ```
 
 A write a transition function makes into a net it took goes by the same order
-(since 2026-12-24 in the Python runner): refused for several reasons, it fails
+(since 2026-12-24): refused for several reasons, it fails
 its firing's try, and the `error` of the `failed` or `try_failed`, the log
 entry and an `execution_stopped` tell them all in one such sentence, with no
 `data`. What its arc's reach does not allow is of the third kind; a token it
