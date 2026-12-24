@@ -17,6 +17,7 @@ is in ``tests/test_a_reach_states_what_it_removes.py``.
 """
 
 import asyncio
+import re
 from typing import Any, Optional
 
 import pytest
@@ -213,14 +214,25 @@ class TestRefusedWhenTheNetIsBuilt:
         with pytest.raises(ValueError, match=words):
             Transition("Park", lambda **_: None, inputs=inputs)
 
-    @pytest.mark.parametrize("count, takes", [(2, "2 tokens"), ("all", "every token")])
-    @pytest.mark.parametrize("entry", [
-        Arcs.reach("Bays", passes_on="bus"), Arcs.reach("Bays", count=Arcs.as_many_as("bus")),
-        Arcs.reach("Bays", at_most=Arcs.as_many_as("bus")),
-    ], ids=["passes on", "as many as", "most as many as"])
-    def test_an_entry_that_follows_an_arc_stands_on_an_arc_that_takes_one_token(self, entry, count, takes):
+    @pytest.mark.parametrize("count, takes", [(2, "2 tokens"), ("all", "every token its filter accepts")])
+    @pytest.mark.parametrize("entry, declares", [
+        (Arcs.reach("Bays", passes_on="bus"), "passes on bus"),
+        (Arcs.reach("Bays", passes_on="bus", count=1), "passes on bus"),
+        (Arcs.reach("Bays", passes_on="bus", at_least=0, at_most=1), "passes on bus"),
+        (Arcs.reach("Bays", passes_on="bus", at_most="any"), "passes on bus"),
+        (Arcs.reach("Bays", count=Arcs.as_many_as("bus")), "declares as many as bus"),
+        (Arcs.reach("Bays", at_most=Arcs.as_many_as("bus")), "declares 0..as many as bus"),
+    ], ids=["passes on", "passes on a count", "passes on a range", "passes on any", "as many as", "most as many as"])
+    def test_an_entry_that_follows_an_arc_or_passes_on_stands_on_an_arc_that_takes_one_token(
+        self, entry, declares, count, takes,
+    ):
+        """A number of its own changes nothing for an entry that passes on
+        (``rules/nets-inside-nets.md`` 14)."""
         bus = Arcs.take("bus", "Buses")
-        with pytest.raises(ValueError, match=f"but input arc 'garages' takes {takes}: a reach's numbers are for each"):
+        with pytest.raises(ValueError, match=re.escape(
+            f"the reach of 'Bays' on input arc 'garages' of transition 'Park' {declares}: a reach's number follows an "
+            f"input arc, or passes on, only where its own arc takes exactly one token, and 'garages' takes {takes}"
+        )):
             Transition("Park", lambda **_: None, inputs=[
                 Arcs.take("garages", "Garages", list_of=count, reaches=[entry]), bus,
             ])

@@ -4449,25 +4449,24 @@ class Transition(PositionalArgsBaseModel):
         """A reach entry names, by ``as_many_as`` or ``passes_on``, only an input
         arc of the transition that takes, as an output arc does
         (``check_output_counts``); and one whose number follows an input arc, or
-        that passes on, stands on an arc that takes exactly one token, since its
-        numbers are for each net taken and as many as an arc took could not be met
-        for each of several."""
+        that passes on, whatever number it declares, stands on an arc that takes
+        exactly one token: its numbers are for each net taken, as many as an arc
+        took could be met for each of several only by chance, and a token passed on
+        goes into one."""
         inputs = {arc.name: arc for arc in self.inputs}
         for arc in self.inputs:
             for reach in arc.reaches:
                 said = f"the reach of {reach.place!r} on input arc {arc.name!r} of transition {self.name!r}"
                 Transition._ensure_numbers_follow(reach, said, inputs, "a reach", "entry")
-                follows = Arcs.counted_by(reach)
-                if follows is not None and Arcs.weight(arc) != 1:
-                    how = (
-                        f"passes on the tokens of input arc {reach.passes_on!r}" if follows == reach.passes_on
-                        else f"carries as many as input arc {follows!r} took"
+                if (Arcs.counted_by(reach) is not None or reach.passes_on is not None) and Arcs.weight(arc) != 1:
+                    declares = (
+                        f"passes on {reach.passes_on}" if reach.passes_on is not None
+                        else f"declares {Arcs.count_words(reach)}"
                     )
-                    takes = "every token" if arc.list_of == "all" else f"{arc.list_of} tokens"
+                    takes = "every token its filter accepts" if arc.list_of == "all" else f"{arc.list_of} tokens"
                     raise ValueError(
-                        f"{said} {how}, but input arc {arc.name!r} takes {takes}: a reach's numbers are for each "
-                        f"net taken, and as many as an arc took for each of several nets could not be met. Take one "
-                        f"token along {arc.name!r}, or declare a fixed number"
+                        f"{said} {declares}: a reach's number follows an input arc, or passes on, only where its own "
+                        f"arc takes exactly one token, and {arc.name!r} takes {takes}"
                     )
         return self
 
