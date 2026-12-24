@@ -72,7 +72,9 @@ def test_a_set_of_another_kind_is_refused_naming_the_parameter_and_both_kinds(bu
         net = net_with(built)
         with pytest.raises(TypeError) as refused:
             set_it(net, "p", given)
-        assert str(refused.value).startswith(f"parameter 'p' is {has}, and was given {was}"), str(refused.value)
+        assert str(refused.value).startswith(
+            f"setting parameter 'p' is refused: parameter 'p' is {has}, and was given {was}"
+        ), str(refused.value)
         assert net.params["p"] == built and type(net.params["p"]) is type(built), "nothing changed"
         assert net.drain_events() == [], "nothing told"
 
@@ -127,7 +129,7 @@ def drained(net: Net, command, *, strict: bool) -> None:
 
 def test_the_runtime_refuses_a_set_net_param_of_another_kind(caplog):
     net = net_with(3)
-    with pytest.raises(ValueError, match="invalid command: parameter 'p' is a whole number, and was given a string"):
+    with pytest.raises(ValueError, match="setting parameter 'p' is refused: parameter 'p' is a whole number, and was given a string"):
         drained(net, SetParam("p", "three"), strict=True)
     with caplog.at_level(logging.WARNING):
         drained(net, SetParam("p", "three"), strict=False)
@@ -264,7 +266,7 @@ def test_the_wire_lets_a_parameter_built_as_none_take_any_value():
 def test_a_press_whose_control_sets_a_parameter_to_another_kind_is_invalid_params_as_set_param_is():
     owner, [answer] = asyncio.run(wire(("press", {"control": "say", "value": "three"})))
     assert answer["error"] == {"code": "invalid_params", "message": (
-        "a press of 'say' is refused: invalid command: parameter 'count' is a whole number, and was given a string: "
+        "a press of 'say' is refused: parameter 'count' is a whole number, and was given a string: "
         "a parameter keeps the kind it was declared or built with"
     )}
     assert owner._loaded.outer.net.params["count"] == 3

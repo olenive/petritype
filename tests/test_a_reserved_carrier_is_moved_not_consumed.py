@@ -25,6 +25,7 @@ from petritype import (
     Enabling,
     HeldByFiringError,
     InFlightError,
+    NoSuchTokenError,
     Fire,
     Launch,
     NestedNets,
@@ -477,12 +478,14 @@ async def test_a_fire_a_controls_write_and_a_press_in_a_net_inside_a_net_a_firin
     }
     for act, given in commands.items():
         for command in given:
-            with pytest.raises(HeldByFiringError) as refusal:
+            with pytest.raises((HeldByFiringError, NoSuchTokenError)) as refusal:
                 drain(work, command)
-            assert str(refusal.value).startswith(
+            [held] = [each for each in (refusal.value, *refusal.value.also) if isinstance(each, HeldByFiringError)]
+            assert (held is refusal.value) is not ("99" in str(refusal.value)), "a token the place does not hold leads"
+            assert str(held).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "
                 f"'#{net.net_id}' {verb} the token that carries a net it is inside, until it lands"
-            ), str(refusal.value)
+            ), str(held)
     ctx = RunContext(net=work, inbox=asyncio.Queue(), strict=True)
     with pytest.raises(HeldByFiringError, match="pressing control 'Launch' on net 'Worker' is refused: firing"):
         apply_control(ctx, ControlSpec.launch("Work", "Launch"), None)

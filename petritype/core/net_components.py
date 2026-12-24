@@ -120,6 +120,9 @@ _DRIVEN_WHY = (
     "from one of its ports once it is at rest."
 )
 
+# Why a ``PassOn`` replaces no token.
+_REPLACED_BY_PASS_ON = "a PassOn is no new token, and a replacement is one"
+
 # Why no control of a net a firing holds is pressed (``EncapsulatedNets.ensure_press``).
 _PRESS_WHY = (
     "what the control does meanwhile would be found as the transition function's own change. Press it again once "
@@ -1367,6 +1370,8 @@ class _Refusals:
             f"has a firing between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries
             else "has a firing reserved" if reserved else "is in flight"
         )
+        if firing is not None:
+            state = state.replace("has a firing", "is", 1)
         held = (
             f"the subnet of {place!r}{', which it is inside,' if inside else ''} is held still while "
             f"{'' if firing is None else f'firing {firing} of transition '}{transition!r}, which has an arc on one of "
@@ -12837,7 +12842,7 @@ class Containment:
         ``seen`` holding by identity the nets it gave before: a token is in one place,
         and a net is carried by one token alone. ``leaving`` holds by identity the nets
         of the tokens the act itself takes out of ``place``, every token's for a
-        ``SetTokens``, the replaced token's for a replacement (``_carried_at``): each
+        ``SetTokens``, the replaced token's for a replacement: each
         may come back, once. ``act`` is ``None`` for a net being built, which names the
         place. A place that holds no nets is not looked at, nor the tokens of any
         place: each net given costs a look at its note. It is refused with the first of
@@ -12855,7 +12860,8 @@ class Containment:
         if not place.nested:
             return
         for token in tokens:
-            for inner in Containment.carried(token):
+            named = Containment.named(token)
+            for _name, inner in named:
                 placed = None
                 if id(inner) not in seen:
                     seen.add(id(inner))
@@ -12864,26 +12870,15 @@ class Containment:
                     placed = Containment.placed(inner)
                     if placed is None:
                         continue
-                yield Containment._second_place(act, place, token, inner, placed, key)
-
-    @staticmethod
-    def _carried_at(place: Place, token_id: int) -> AbstractSet[int]:
-        """By identity, the nets the token ``token_id`` of ``place`` carries, which a
-        replacement of it takes out of the place and so may give back
-        (``ensure_one_place``): none for a place that holds no nets, and for a token
-        the place does not hold, one a firing took included."""
-        if not place.nested or token_id not in place._token_ids:
-            return frozenset()
-        return {id(inner) for inner in Containment.carried(place._tokens[place._token_ids.index(token_id)])}
+                yield Containment._second_place(act, place, NestedNets._summary(token, named), inner, placed, key)
 
     @staticmethod
     def _second_place(
-        act: Optional[str], place: Place, token: Any, inner: Net, placed: Optional[_Placed],
+        act: Optional[str], place: Place, summary: str, inner: Net, placed: Optional[_Placed],
         key: Optional[PlaceKey] = None,
     ) -> NetInTwoPlacesError:
-        """The refusal of ``ensure_one_place``: ``token`` gives ``inner``, which is
-        where ``placed`` says, or, ``None``, which the act gives twice."""
-        summary = NestedNets.summary(token)
+        """The refusal of ``ensure_one_place``: a token, ``summary`` in words, gives
+        ``inner``, which is where ``placed`` says, or, ``None``, which the act gives twice."""
         said = (
             "a token that carries a net" if act is not None else f"a token of place {place.name!r} that carries a net"
         )
@@ -12925,16 +12920,21 @@ class Containment:
         it is inside none, or inside nets declared exposed only. The nets of ``up_to``
         are where the looking stops: the nets a running transition function holds,
         which is on their side of whatever is around them."""
+        return next(Containment.encapsulated_nets_around(net, up_to), None)
+
+    @staticmethod
+    def encapsulated_nets_around(net: Net, up_to: Sequence[Net] = ()) -> Iterator[Net]:
+        """Every encapsulated net this net is inside (``encapsulated_around``), the
+        nearest first."""
         seen = {id(net)}
         outer = Containment.around(net)
         while outer is not None and id(outer) not in seen:
             if outer.is_encapsulated:
-                return outer
+                yield outer
             if any(outer is held for held in up_to):
-                return None
+                return
             seen.add(id(outer))
             outer = Containment.around(outer)
-        return None
 
 
 class _Keyless(dict):
@@ -13270,6 +13270,22 @@ class _KeptKeys:
             return list(zip(NetCheck.ensure_keys_land(place, tokens), carried))
         asked = iter(_KeptKeys.landed(place, [token for token, own in zip(tokens, rested) if own is None]))
         return [next(asked) if own is None else own for own in rested]
+
+    @staticmethod
+    def answered(place: Place, tokens: Sequence[Any], act: str) -> tuple[list[_Kept], list[PetritypeError]]:
+        """``landed`` for ``tokens`` a write from outside a firing gives, each key asked
+        once whatever another answers: the keys, and the refusal of ``act`` for each that
+        cannot be read, in the order of the tokens and of the keys declared."""
+        if not place.keys or not tokens:
+            return [], []
+        from petritype.core.keys import Keys  # the module imports this one
+        carried = [_KeptKeys.carried(place, token) for token in tokens]
+        keys, failures = Keys.landing(place, tokens)
+        for failure in failures:
+            if isinstance(failure, KeyFailedError) and failure._reason is not None:
+                failure.act = act
+                failure.args = (_Refusals.refused_words(act, failure._reason),)
+        return list(zip(keys, carried)), failures
 
     @staticmethod
     def rested(kept: _Kept) -> _Kept:
@@ -14265,10 +14281,33 @@ class NetParams:
         with ``TypeError`` (``_kept_kind``)."""
         if name not in net.params:
             raise KeyError(f"the net declares no parameter {name!r}")
-        EncapsulatedNets.ensure_controls(net, f"setting parameter {name!r}")
-        value = NetParams._kept_kind(net, name, value)
+        act = f"setting parameter {name!r}"
+        from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(net):
+            value, found = NetParams.judged(net, name, value, act)
+            if found:
+                raise OutsideWrites.refusal(net, found)
+        else:
+            EncapsulatedNets.ensure_controls(net, act)
+            value = NetParams._kept_kind(net, name, value)
         with _KeptKeys.change():
             NetParams._set(net, name, value)
+
+    @staticmethod
+    def judged(
+        net: Net, name: str, value: Any, act: str, by_control: Optional[str] = None,
+    ) -> tuple[Any, list[PetritypeError]]:
+        """``value`` as the declared parameter ``name`` takes it, for ``act``, a setting
+        from outside a firing, and every reason it is refused for, in order: its kind, then
+        each firing that holds the net or its subnet still (``OutsideWrites.held``)."""
+        from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+        found: list[PetritypeError] = []
+        try:
+            value = NetParams._kept_kind(net, name, value, act)
+        except ParamTypeMismatchError as refusal:
+            found.append(refusal.with_traceback(None))
+        found += OutsideWrites.held(net, act, knob=True, by_control=by_control)
+        return value, found
 
     @staticmethod
     def _set(net: Net, name: str, value: Any) -> None:
@@ -14283,7 +14322,7 @@ class NetParams:
             NetEvents.tell(net, ParamChanged(name))
 
     @staticmethod
-    def _kept_kind(net: Net, name: str, value: Any) -> Any:
+    def _kept_kind(net: Net, name: str, value: Any, act: Optional[str] = None) -> Any:
         """``value`` as the declared parameter ``name`` of ``net`` takes it, or
         ``ParamTypeMismatchError`` naming the parameter, its kind and the kind given. A parameter
         keeps the kind its factory declares (``_declare``), or else the kind it was
@@ -14303,7 +14342,7 @@ class NetParams:
         raise ParamTypeMismatchError(
             name, kind, type(value),
             f"parameter {name!r} is {has}, and was given {_param_kind_words(type(value))}: a parameter keeps the "
-            f"kind it was declared or built with",
+            f"kind it was declared or built with", act,
         )
 
     @staticmethod
@@ -14551,7 +14590,7 @@ class EncapsulatedNets:
       another tree: one it built, or one no place holds.
     - **Tokens.** From outside an encapsulated net, putting, taking or replacing tokens is
       allowed at its ports and refused at any other place with ``EncapsulatedNetError``
-      (``ensure_tokens``): ``NestedNets.put`` and ``NestedNets.take``, the runtime's
+      (``OutsideWrites``, and ``ensure_tokens`` for a transition function's): ``NestedNets.put`` and ``NestedNets.take``, the runtime's
       ``Extend`` and ``SetTokens``, and the runner's ``inject``. A write at
       ``Port(subnet place, port)`` is a write to a place of the net around the
       subnet, judged by that net's rule: an encapsulated net refuses it, since a port of a
@@ -14893,22 +14932,15 @@ class EncapsulatedNets:
             inner = outer
 
     @staticmethod
-    def ensure_not_held_at_a_port(net: Net, act: str, place: Optional[PlaceKey] = None) -> None:
+    def ensure_not_held_at_a_port(net: Net, act: str) -> None:
         """Refuse with ``SubnetHeldError`` ``act`` from outside on a subnet, or a net
         inside one at any depth, while a firing of the net around the subnet, reserved
         or in flight, has an arc other than an inhibitor arc on one of its ports
         (``held_at_a_port``): it fires nothing and nothing from outside changes it
-        until that firing ends. With ``place`` a ``Port`` pair of ``net``, a write
-        there is judged by the subnet of that pair alone. A firing's arcs, and a
-        transition function's writes into a net its firing holds (``ensure_tokens``),
-        never come here."""
-        if isinstance(place, Port):
-            holder = NestedNets.held_subnets(net).get(place.place)
-            if holder is None:
-                return
-            found: Optional[tuple[Net, str, str, bool, bool]] = (net, place.place, holder, holder not in net.in_flight, False)
-        else:
-            found = EncapsulatedNets.held_at_a_port(net)
+        until that firing ends. A write from outside tells each such firing
+        (``OutsideWrites.held``); a firing's arcs, and a transition function's writes into a
+        net its firing holds (``ensure_tokens``), never come here."""
+        found = EncapsulatedNets.held_at_a_port(net)
         if found is None:
             return
         around, subnet_place, transition, waits, inside = found
@@ -15168,11 +15200,15 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_tokens(net: Net, place: PlaceKey, act: str) -> None:
-        """Refuse with ``EncapsulatedNetError`` a write from outside at ``place`` of an
-        encapsulated net, unless it is one of the net's ports; a ``Port`` pair is never
-        one. Called after the place is known to exist.
+        """Refuse a write at ``place`` of a net by a question, which changes none, or by a
+        transition function that holds the net or in whose tree it is. One from outside a
+        firing, the program's, a driver's, the runner's, or a transition function's to a net
+        of another tree (one it built, say), is judged by the nets' own rules, with every
+        other reason it may be refused for (``OutsideWrites``). Called after the place is
+        known to exist.
 
-        At a port, a write by a running transition function that holds the net is
+        At a place of an encapsulated net that is not one of its ports it is refused with
+        ``EncapsulatedNetError``. At a port, a write by a running transition function that holds the net is
         refused with ``UndeclaredReachError`` unless the arc that handed it the net
         names the port in its ``reaches``, and so at any place of an exposed net held by
         an arc that takes: what an arc declares is every place its transition function
@@ -15184,15 +15220,11 @@ class EncapsulatedNets:
         exposed or encapsulated (``deeper``); what goes deeper is put at a place of the
         carried net and moved on by a transition of that net. A transition function's
         write into any other net of its own tree is refused before all of these
-        (``ensure_may_change``). A write by the program, a driver or the runner, and one
-        by a transition function to a net of another tree (one it built, say), is
-        judged by the nets' own rules.
+        (``ensure_may_change``).
 
         A transition function whose firing only read the token that carries the net, or
         a net it is inside, writes nothing there, at a port or anywhere else, exposed or
-        encapsulated (``ensure_not_read``). Anyone else's write the
-        rules let land is refused while a firing reads or has that token
-        (``ensure_not_held_still``)."""
+        encapsulated (``ensure_not_read``)."""
         if _ASKED.get() is not None:
             Questions.ensure_none_asked(net, f"{act} at {_place_words(place)}")
         EncapsulatedNets.ensure_may_change(net, f"{act} at {_place_words(place)}")
@@ -15203,50 +15235,12 @@ class EncapsulatedNets:
             refusal = _Refusals.encapsulated_net(inner if inner is not None else net, inner_place, act, deeper=True)
             EncapsulatedNets.note(net, refusal)
             raise refusal
-        EncapsulatedNets._ensure_by_its_own_rule(net, place, act, holder)
-        if holder == "caller":
-            return  # the transition function's arc handed it this net: its reach is the arc's, judged above
-        # The net's own rule lets the write land, and every net around it must too:
-        # for the program and the runner, and for a transition function that does not
-        # hold the net, up to a net it does hold, whose own side it is on.
-        active = _ACTIVE_FIRING_IDS.get()
-        held = () if active is None else tuple(hold.net for hold in active.held)
-        around = Containment.encapsulated_around(net, held)
-        if around is not None:
-            refusal = _Refusals.encapsulated_net(net, place, act, around=around)
+        node = net.place_named(place)
+        if net.is_encapsulated and isinstance(node, Place) and not node.port:
+            refusal = _Refusals.encapsulated_net(net, place, act)
             EncapsulatedNets.note(net, refusal)
             raise refusal
-        # The rules on the nets let it land, but not while a firing holds the net still,
-        # nor at the port of a subnet a firing of this net holds still.
-        EncapsulatedNets.ensure_not_held_still(net, f"{act} at {_place_words(place)}")
-        EncapsulatedNets.ensure_not_held_at_a_port(net, f"{act} at {_place_words(place)}", place)
-
-    @staticmethod
-    def _ensure_by_its_own_rule(
-        net: Net, place: PlaceKey, act: str, holder: Optional[str],
-    ) -> None:
-        """``ensure_tokens`` for the net alone, whatever nets are around it;
-        ``holder`` is how the write stands to the holds on the net (``standing``),
-        never a transition function's write into a net inside one it holds, refused
-        before. A transition function whose firing took the token that carries the net
-        changes only the places its arc reaches, exposed net or encapsulated
-        (``_ensure_reached``); an encapsulated net only at its ports."""
-        if not isinstance(place, Port):
-            node = net.place_named(place)
-            if not isinstance(node, Place):
-                return
-            if net.is_encapsulated and not node.port:
-                refusal = _Refusals.encapsulated_net(net, place, act)
-                EncapsulatedNets.note(net, refusal)
-                raise refusal
-            if holder == "caller":
-                EncapsulatedNets._ensure_reached(net, place, act, taking=not net.is_encapsulated)
-            return
-        if not net.is_encapsulated:
-            return
-        refusal = _Refusals.encapsulated_net(net, place, act)
-        EncapsulatedNets.note(net, refusal)
-        raise refusal
+        EncapsulatedNets._ensure_reached(net, place, act, taking=not net.is_encapsulated)
 
     @staticmethod
     def _ensure_reached(net: Net, place: str, act: str, taking: bool) -> None:
@@ -15877,6 +15871,19 @@ class NestedNets:
         return held
 
     @staticmethod
+    def holding_subnet(
+        net: Net, place: str,
+    ) -> list[tuple[str, Literal["in_flight", "reserved", "between_tries"], Optional[int]]]:
+        """Each firing of ``net`` under way that holds the subnet of ``place`` still, as
+        ``held_subnets`` says, which finds the first transition: its transition, what it is
+        and its id (``Retries.under_way``)."""
+        touching = {
+            transition.name for transition in net.transitions for arc in (*transition.inputs, *transition.outputs)
+            if isinstance(arc.place, Port) and arc.place.place == place and getattr(arc, "does", None) != "inhibit"
+        }
+        return [each for each in Retries.under_way(net) if each[0] in touching]
+
+    @staticmethod
     def in_passive(net: Net, within: Net) -> bool:
         """Whether ``net`` sits inside a ``"passive"`` place of ``within`` at any
         depth, so that a run on ``within`` launches nothing in ``net``."""
@@ -16128,36 +16135,40 @@ class NestedNets:
         this one included, or that a firing holds, the function's own firing's included,
         is refused with ``ValueError``, nothing put, and so is a put that gives one net
         twice (``Containment.ensure_one_place``). Take the net out first, or put a copy
-        (``duplicate``)."""
+        (``duplicate``).
+
+        A put from outside a firing that is refused tells every reason that holds, the
+        first leading (``PetritypeError.also``, ``OutsideWrites``): the type, the keys and
+        the nets of what is given, the net's definition, the place's capacity, then what a
+        firing holds."""
         place = NestedNets._written_place(inner, place_name, "a put")
+        from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(inner):
+            keys = OutsideWrites.ensure(OutsideWrite(
+                inner, place, place_name, "a put", f"a put into {_place_words(place_name)}",
+                [token if isinstance(token, PassOn) else PassingOn.bare(token) for token in tokens],
+                pass_on="a PassOn is no new token: a transition function passes a token its firing took into a port of "
+                        "a net it took with its token, where the put lands with the firing; anywhere else it puts a "
+                        "new token",
+            ))
+            with _KeptKeys.change():
+                return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a put")
-        firing = CarriedWrites.recording(inner)
+        firing = CarriedWrites.writer(inner)
         bare = [PassingOn.bare(token) for token in tokens]
-        if firing is None and any(isinstance(token, PassOn) for token in tokens):
-            raise ValueError(
-                f"a put of a PassOn at {_place_words(place_name)}: a transition function passes a token its firing "
-                f"took into a port of a net it took with its token, where the put lands with the firing; anywhere "
-                f"else it puts a new token"
-            )
         act = f"a put into {_place_words(place_name)}"
         try:
             for token in bare:
                 NetCheck.ensure_resident_token_type_matches_place_type(token, place)
-            if firing is None:
-                Containment.ensure_one_place(bare, act, place, set())
             keys = _KeptKeys.landed(place, bare)
         except (TypeError, ValueError) as refusal:
             EncapsulatedNets.keep_refused_write(inner, refusal)
             raise
         NetClocks.ensure_may_enter(inner, bare, act, place_name)
-        if firing is not None:
-            CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
-            CarriedWrites.ensure_fits(firing, inner, place_name, place, len(tokens), 0, act)
-            CarriedWrites.put(firing, inner, place_name, tokens, keys, f"a put at {_place_words(place_name)}")
-            return []
-        PlaceLimits.ensure_write(place, place_name, len(tokens), 0, act)
-        with _KeptKeys.change():
-            return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
+        CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
+        CarriedWrites.ensure_fits(firing, inner, place_name, place, len(tokens), 0, act)
+        CarriedWrites.put(firing, inner, place_name, tokens, keys, f"a put at {_place_words(place_name)}")
+        return []
 
     @staticmethod
     def take(inner: Net, place_name: PlaceKey, count: int = 1) -> list:
@@ -16180,43 +16191,48 @@ class NestedNets:
         failing its firing. The place's minimum is judged as the firing lands, on the
         whole of the function's writes there (``CarriedWrites.planned``). One whose
         firing only read the token is refused (``EncapsulatedNets.ensure_not_read``).
-        Anyone else's take of a token a firing reads is refused
-        (``HeldTokens.ensure_free``), then one below the place's minimum, then one of
-        a token whose net has a firing reserved or in flight."""
+
+        A take from outside a firing that is refused tells every reason that holds
+        (``OutsideWrites``): the net's definition, more tokens asked for than there are or
+        else the place's minimum, then what a firing holds, the net, a token it reads or a
+        token whose net has one under way."""
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError(f"count must be a non-negative integer, got {count!r}")
         place = NestedNets._written_place(inner, place_name, "a take")
+        from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(inner):
+            act, holds = f"a take from {_place_words(place_name)}", len(place.tokens)
+            OutsideWrites.ensure(OutsideWrite(
+                inner, place, place_name, "a take", act, token_ids=place._token_ids[:count],
+                missing=TooFewTokensError(place_name, holds, count, act) if holds < count else None,
+            ))
+            with _KeptKeys.change():
+                return TokenIds._remove_oldest_told(inner, place_name, place, count)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a take")
-        firing = CarriedWrites.recording(inner)
+        firing = CarriedWrites.writer(inner)
         act = f"a take from {_place_words(place_name)}"
-        if firing is not None:
-            CarriedWrites.ensure_removal_reached(firing, inner, place_name, count, act)
+        CarriedWrites.ensure_removal_reached(firing, inner, place_name, count, act)
         if len(place.tokens) < count:
             refusal = TooFewTokensError(place_name, len(place.tokens), count)
-            if firing is not None:
-                EncapsulatedNets.note(inner, refusal)
+            EncapsulatedNets.note(inner, refusal)
             raise refusal
         HeldTokens.ensure_free(inner, place_name, place._token_ids[:count], "a take")
-        if firing is not None:
-            CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, count, act)
-            NetClocks.ensure_may_leave(place, place._token_ids[:count], act, place_name)
-            return CarriedWrites.take(firing, inner, place_name, place, count, f"a take at {_place_words(place_name)}")
-        PlaceLimits.ensure_write(place, place_name, 0, count, act)
+        CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, count, act)
         NetClocks.ensure_may_leave(place, place._token_ids[:count], act, place_name)
-        with _KeptKeys.change():
-            return TokenIds._remove_oldest_told(inner, place_name, place, count)
+        return CarriedWrites.take(firing, inner, place_name, place, count, f"a take at {_place_words(place_name)}")
 
     @staticmethod
     def remove(inner: Net, place_name: PlaceKey, token_id: int) -> Any:
         """Remove the token ``token_id`` from a place of a net, an inner net or any
         other, telling ``Removed``, and return it: the Rust library's
         ``remove(place, token_id)``. A port is named by its pair, and an encapsulated
-        net gives tokens up only at its ports, as for ``take``. ``KeyError`` for a
-        token the place does not hold, one a firing took included; a token a firing
-        reads, reserved or in flight, stays until that firing lands
-        (``HeldTokens.ensure_free``); then the place's minimum; and a token whose net
-        has a firing reserved or in flight, at any depth, stays until it has landed or
-        is cancelled (``NetClocks.ensure_may_leave``). Nothing changes when it is refused.
+        net gives tokens up only at its ports, as for ``take``. ``NoSuchTokenError`` for a
+        token the place does not hold, one a firing took included; else the place's
+        minimum; a token a firing reads, reserved or in flight, stays until that firing
+        lands (``BeingReadError``), and one whose net has a firing reserved or in flight, at
+        any depth, until it has landed or is cancelled (``InFlightError``). A refused removal
+        from outside a firing tells every reason that holds, as a ``take`` does, and nothing
+        changes.
 
         A transition function's removal from a net it took with its token, or a net
         inside one, hands it a copy of the token at once and removes it as its firing
@@ -16224,61 +16240,58 @@ class NestedNets:
         ``take`` is, failing its firing: what its reach allows first, then a token the
         place does not hold, then one a firing reads."""
         place = NestedNets._written_place(inner, place_name, "a removal")
+        from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(inner):
+            act, there = f"a removal from {_place_words(place_name)}", token_id in place._token_ids
+            OutsideWrites.ensure(OutsideWrite(
+                inner, place, place_name, "a removal", act, token_ids=[token_id] if there else [],
+                missing=None if there else NoSuchTokenError(place_name, token_id, act),
+            ))
+            with _KeptKeys.change():
+                return TokenIds._remove_told(inner, place_name, place, token_id)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a removal")
-        firing = CarriedWrites.recording(inner)
+        firing = CarriedWrites.writer(inner)
         act = f"a removal from {_place_words(place_name)}"
-        if firing is not None:
-            CarriedWrites.ensure_removal_reached(firing, inner, place_name, 1, act)
+        CarriedWrites.ensure_removal_reached(firing, inner, place_name, 1, act)
         if token_id not in place._token_ids:
             refusal = NoSuchTokenError(place_name, token_id)
-            if firing is not None:
-                EncapsulatedNets.note(inner, refusal)
+            EncapsulatedNets.note(inner, refusal)
             raise refusal
         HeldTokens.ensure_free(inner, place_name, [token_id], "a removal")
-        if firing is not None:
-            CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, 1, act)
-            NetClocks.ensure_may_leave(place, [token_id], act, place_name)
-            CarriedWrites.remove(firing, inner, place_name, place, [token_id], f"a removal at {_place_words(place_name)}")
-            return Copies.handed(place.tokens[place._token_ids.index(token_id)], inner._frozen, firing.memo)
-        PlaceLimits.ensure_write(place, place_name, 0, 1, act)
+        CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, 1, act)
         NetClocks.ensure_may_leave(place, [token_id], act, place_name)
-        with _KeptKeys.change():
-            return TokenIds._remove_told(inner, place_name, place, token_id)
+        CarriedWrites.remove(firing, inner, place_name, place, [token_id], f"a removal at {_place_words(place_name)}")
+        return Copies.handed(place.tokens[place._token_ids.index(token_id)], inner._frozen, firing.memo)
 
     @staticmethod
     def replace(inner: Net, place_name: PlaceKey, token_id: int, token: Any) -> None:
         """Replace the token ``token_id`` of a place of a net, an inner net or any
         other, by ``token``, type-checked, keeping its id and its position among the
         place's tokens, telling ``Mutated``: the Rust library's ``replace(place,
-        token_id, value)``. Refused as ``remove`` refuses, and the new token as
-        ``put`` refuses one, then the old token as ``remove`` refuses a token whose net
-        has a firing reserved or in flight. A transition function does not replace a
-        token: it takes the token and puts a new one, which land with its firing. A
-        new token whose net rests in a place or that a firing holds, or that it carries
+        token_id, value)``. Refused as ``remove`` refuses, but for the minimum, and the new
+        token as ``put`` refuses one, every reason told (``OutsideWrites``). A transition
+        function does not replace a token: it takes the token and puts a new one, which
+        land with its firing. A new token whose net rests in a place or that a firing holds, or that it carries
         twice, is refused as ``put`` refuses one, but a net the old token carries: a
         replacement takes the old token out, so the new one may give its net back."""
         place = NestedNets._written_place(inner, place_name, "a replacement")
+        from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(inner):
+            act, there = f"a replacement at {_place_words(place_name)}", token_id in place._token_ids
+            keys = OutsideWrites.ensure(OutsideWrite(
+                inner, place, place_name, "a replacement", act, [token], token_ids=[token_id] if there else [],
+                missing=None if there else NoSuchTokenError(place_name, token_id, act), pass_on=_REPLACED_BY_PASS_ON,
+            ))
+            with _KeptKeys.change():
+                TokenIds._replace_told(inner, place_name, place, token_id, token, keys)
+            return
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
-        if CarriedWrites.recording(inner) is not None:
-            refusal = ValueError(
-                f"a replacement at {_place_words(place_name)} by a transition function: a transition function "
-                f"changes a token of a net it took by taking it and putting a new one, which land with its firing"
-            )
-            EncapsulatedNets.note(inner, refusal)
-            raise refusal
-        if isinstance(token, PassOn):
-            raise ValueError(f"a replacement by a PassOn at {_place_words(place_name)}: a replacement is a new token")
-        NetCheck.ensure_resident_token_type_matches_place_type(token, place)
-        act = f"a replacement at {_place_words(place_name)}"
-        Containment.ensure_one_place([token], act, place, set(), Containment._carried_at(place, token_id))
-        keys = _KeptKeys.landed(place, [token])
-        if token_id not in place._token_ids:
-            raise NoSuchTokenError(place_name, token_id)
-        HeldTokens.ensure_free(inner, place_name, [token_id], "a replacement")
-        NetClocks.ensure_may_enter(inner, [token], act, place_name)
-        NetClocks.ensure_may_leave(place, [token_id], act, place_name)
-        with _KeptKeys.change():
-            TokenIds._replace_told(inner, place_name, place, token_id, token, keys)
+        refusal = ValueError(
+            f"a replacement at {_place_words(place_name)} by a transition function: a transition function "
+            f"changes a token of a net it took by taking it and putting a new one, which land with its firing"
+        )
+        EncapsulatedNets.note(inner, refusal)
+        raise refusal
 
     @staticmethod
     def set_param(inner: Net, name: str, value: Any) -> None:
@@ -16352,7 +16365,12 @@ class NestedNets:
         net itself reads ``net: 3``. Cut at ``maximum_length`` with ``...``."""
         nets = NestedNets.of(token)
         EncapsulatedNets.ensure_may_read(nets.values(), "reading a summary")
-        counts = ", ".join(f"{name or 'net'}: {NestedNets.token_count(inner)}" for name, inner in nets.items())
+        return NestedNets._summary(token, list(nets.items()), maximum_length)
+
+    @staticmethod
+    def _summary(token: Any, nets: Iterable[tuple[str, Net]], maximum_length: int = 100) -> str:
+        """``summary`` of ``token``, given the nets it carries with their names."""
+        counts = ", ".join(f"{name or 'net'}: {NestedNets.token_count(inner)}" for name, inner in nets)
         if isinstance(token, Net):
             text = counts
         else:
@@ -21172,6 +21190,15 @@ class CarriedWrites:
         return _ACTIVE_FIRING_IDS.get() if hold is not None and hold.does == "take" else None
 
     @staticmethod
+    def writer(net: Net) -> FiringTokenIds:
+        """``recording`` of a write into ``net`` that is not from outside a firing
+        (``OutsideWrites.judges``) and that ``EncapsulatedNets.ensure_tokens`` let go on:
+        there is one, since any other such write is refused there."""
+        firing = CarriedWrites.recording(net)
+        assert firing is not None, "a write that no firing records is judged from outside one"
+        return firing
+
+    @staticmethod
     def ensure_fits(
         firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, adding: int, removing: int, act: str,
     ) -> None:
@@ -22257,7 +22284,13 @@ class NetOperations:
         act = f"switching {transition!r} {'on' if on else 'off'}"
         if net.transition_named(transition) is None:
             raise UnknownTransitionError(transition, act)
-        EncapsulatedNets.ensure_controls(net, act)
+        from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+        if OutsideWrites.judges(net):
+            found = list(OutsideWrites.held(net, act, knob=True))
+            if found:
+                raise OutsideWrites.refusal(net, found)
+        else:
+            EncapsulatedNets.ensure_controls(net, act)
         with _KeptKeys.change():
             NetOperations._switch(net, transition, on)
 

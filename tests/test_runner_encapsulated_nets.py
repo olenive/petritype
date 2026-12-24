@@ -609,7 +609,11 @@ class TestHowAnErrorAnswerNamesANet:
             "place": "Ledger", "nested_id": await nested_id(connection, subnet), "token": "L",
         }))
         named = f"net 'Runner Post' (nested_id {await nested_id(connection, subnet)})"
-        assert message == f"an inject at place 'Ledger' of {named} is refused: {ENCAPSULATED}", "a subnet, by nested_id"
+        around = f"net 'Runner Office' (nested_id {await nested_id(connection, office)})"
+        assert message == (
+            f"an inject at place 'Ledger' of {named} is refused: {ENCAPSULATED.removesuffix('.')}; also, "
+            f"{inside(around).replace('the net is', f'{named} is', 1)}"
+        ), "a subnet, by nested_id, whose net around is encapsulated too"
 
     async def test_the_encapsulated_net_around_by_each_of_the_three(self):
         encapsulated = await loaded(branch, "branch")

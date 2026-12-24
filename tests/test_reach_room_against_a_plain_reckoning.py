@@ -408,12 +408,14 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> Counter:
             write = partial(NestedNets.put, token, "Bays", [5] * number) if put else partial(
                 NestedNets.take, token, "Bays", number,
             )
-            refusal = HeldByFiringError if held else PlaceFullError if put and left is not None and number > left else None
-            if refusal is None:
+            full = put and left is not None and number > left
+            reasons = [PlaceFullError] * full + [HeldByFiringError] * held
+            if not reasons:
                 write()
             else:
-                with pytest.raises(refusal):
+                with pytest.raises(reasons[0]) as refused:
                     write()
+                assert [type(each) for each in (refused.value, *refused.value.also)] == reasons, "every reason, in order"
                 done["refused while held" if held else "refused for capacity"] += 1
     _compare(net, specs, f"net {seed}, after the last act")
     return done

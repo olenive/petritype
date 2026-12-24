@@ -362,7 +362,7 @@ def test_a_replacement_of_a_token_a_firing_took_does_not_give_its_net_back(way):
         REPLACEMENTS[way](target, "Boxes", box, Box(label="new", net=held))
     assert str(refused.value) == taken_words(f"{act} at place 'Boxes'", reserved.id, "Boxes").replace(
         "net: 1", "Box(label='new') ⊂ net: 1",
-    )
+    ).removesuffix(".") + f"; also, place 'Boxes' holds no token {box}"
     assert target.place("Boxes").tokens == [] and Containment.outermost(held) is target
 
 

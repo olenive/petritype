@@ -499,6 +499,6 @@ async def test_a_press_whose_command_brings_a_net_its_arc_cannot_reserve_room_in
     [refused] = await h.send("press", {"control": "park"})
     assert refused["error"]["code"] == "invalid_token"
     assert refused["error"]["message"].startswith(
-        "a press of 'park' is refused: invalid command: a token that carries net 'Garage' (not loaded) arriving in "
-        "place 'Garages' is refused: "
+        "a press of 'park' is refused: a token given carries net 'Garage' (not loaded), and input arc 'garage' of "
+        "transition 'Park' takes from place 'Garages' and reaches place 'Bays' of that net"
     ), refused

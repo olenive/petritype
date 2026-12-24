@@ -784,6 +784,10 @@ ARRIVAL_WORDS = (
 )
 
 
+# Why a write that brings such a net in is refused.
+ENTERS = "is refused: a token given carries net 'Garage', and input arc 'garage' of transition 'Park' takes from place 'Garages'"
+
+
 class TestANetArriving:
     """A net arriving where an arc that takes reaches one of its places with a
     capacity and declares no most is refused, by every path, naming the arc and
@@ -810,10 +814,10 @@ class TestANetArriving:
 
     def test_a_put_by_the_program_and_a_replacement_are_refused(self):
         net = self.bare()
-        with pytest.raises(ValueError, match="arriving in place 'Garages' is refused"):
+        with pytest.raises(ValueError, match=ENTERS):
             NestedNets.put(net, "Garages", [garage(capacity=2)])
         [garage_id] = net.place("Garages").token_ids
-        with pytest.raises(ValueError, match="arriving in place 'Garages' is refused"):
+        with pytest.raises(ValueError, match=ENTERS):
             NestedNets.replace(net, "Garages", garage_id, garage(capacity=2))
         assert len(tokens(net, "Garages")) == 1 and tokens(net, "Garages")[0].place("Bays").capacity is None
 
@@ -824,12 +828,12 @@ class TestANetArriving:
         net = self.bare()
         ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
         ctx.inbox.put_nowait(command())
-        with pytest.raises(ValueError, match="arriving in place 'Garages' is refused"):
+        with pytest.raises(ValueError, match=ENTERS):
             Runner.drain_inbox(ctx)
         loose = RunContext(net=net, inbox=asyncio.Queue())
         loose.inbox.put_nowait(command())
         Runner.drain_inbox(loose)
-        assert "arriving in place 'Garages' is refused" in caplog.text
+        assert ENTERS in caplog.text
         assert len(tokens(net, "Garages")) == 1 and tokens(net, "Garages")[0].place("Bays").capacity is None
 
     def test_an_output_arc_fails_its_firing_as_it_lands(self):
@@ -888,10 +892,10 @@ class TestANetArriving:
                                              "'Park'"):
             world(["Bays"], with_one=True)
         net = world(["Bays"])
-        with pytest.raises(ValueError, match="arriving in place 'Lot' is refused: input arc 'garage'"):
+        with pytest.raises(ValueError, match=ENTERS.replace("place 'Garages'", "port 'Lot' of subnet place 'Yard'")):
             NestedNets.put(net, Port("Yard", "Lot"), [garage(capacity=2)])
         with NestedNets.subnet_scope(net, "Yard") as the_yard:
-            with pytest.raises(ValueError, match="arriving in place 'Lot' is refused: input arc 'garage'"):
+            with pytest.raises(ValueError, match=ENTERS.replace("Garages", "Lot")):
                 NestedNets.put(the_yard, "Lot", [garage(capacity=2)])
         NestedNets.put(world([Arcs.reach("Bays", count=1)]), Port("Yard", "Lot"), [garage(capacity=2)])
 

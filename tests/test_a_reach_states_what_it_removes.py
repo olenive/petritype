@@ -363,7 +363,9 @@ class TestTheTokensToRemoveAreThere:
 
         net = rank(change, [Arcs.reach("Log", removes_at_most="any")])
         assert fire(net).landed
-        assert [str(refusal) for refusal in caught] == ["place 'Log' holds 0 tokens, not 1"]
+        assert [str(refusal) for refusal in caught] == [
+            "a take from place 'Log' is refused: place 'Log' holds 0 tokens, not 1",
+        ]
         assert tokens(net, "Depot") == []
 
 

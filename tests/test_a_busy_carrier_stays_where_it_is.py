@@ -19,11 +19,13 @@ import pytest
 
 from petritype import (
     Arcs,
+    BeingReadError,
     BelowMinimumError,
     Clock,
     ControlSpec,
     EncapsulatedNetError,
     HeldByFiringError,
+    InFlightError,
     NestedNets,
     Net,
     NetJson,
@@ -226,12 +228,19 @@ def test_every_refusal_a_write_had_comes_before_the_busy_carrier():
         await NetOperations.launch(net, "Look")
         for refused in (
             lambda: NestedNets.take(net, "Dock"), lambda: NestedNets.remove(net, "Dock", token),
-            lambda: NestedNets.replace(net, "Dock", token, empty()), lambda: strictly(net, Remove("Dock", token)),
+            lambda: strictly(net, Remove("Dock", token)),
+        ):
+            with pytest.raises(BelowMinimumError) as every:
+                refused()
+            assert [type(each) for each in every.value.also] == [BeingReadError, InFlightError]
+        for refused in (
+            lambda: NestedNets.replace(net, "Dock", token, empty()),
             lambda: strictly(net, Replace("Dock", token, empty())), lambda: strictly(net, SetTokens("Dock", [empty()])),
         ):
-            with pytest.raises(HeldByFiringError, match="reads a token there") as being_read:
+            with pytest.raises(BeingReadError, match="reads a token there") as being_read:
                 refused()
             assert being_read.value.holder == "other"
+            assert [type(each) for each in being_read.value.also] == [InFlightError]
         assert net.place("Dock").token_ids == (token,)
         looked.set()
         while NetOperations.firings_in_flight(net):

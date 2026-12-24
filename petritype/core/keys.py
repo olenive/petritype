@@ -44,7 +44,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
-    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, Place,
+    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
     MapPlaceNames, Questions,
     _Asked, _Change, _Keyless, _KeptKeys, _KeyFailure, _KIND_WORDS, _named, _Refusals,
 )
@@ -313,6 +313,26 @@ class Keys:
                     keys[name] = value
             landing.append(keys)
         return landing
+
+    @staticmethod
+    def landing(place: Place, tokens: Any) -> tuple[list[dict[str, KeyValue]], list[PetritypeError]]:
+        """``ensure_landing`` that goes on past a key that cannot be read: the keys of
+        each of ``tokens``, and each failure as ``_landing`` raises it, every key of every
+        token asked once."""
+        landing: list[dict[str, KeyValue]] = []
+        failures: list[PetritypeError] = []
+        for token in tokens:
+            keys: dict[str, KeyValue] = {}
+            for name, key in (place.keys or {}).items():
+                try:
+                    value = Keys._landing(place, name, key, token, None)
+                except PetritypeError as failure:
+                    failures.append(failure)
+                    continue
+                if value is not None:
+                    keys[name] = value
+            landing.append(keys)
+        return landing, failures
 
     @staticmethod
     def _landing(place: Place, name: str, key: Key, token: Any, token_id: Optional[int]) -> Optional[KeyValue]:

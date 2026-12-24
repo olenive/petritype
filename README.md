@@ -224,7 +224,7 @@ A transition, or its net for each transition that does not, may declare `tries`,
 Transition("Charge", charge, tries=3, switched_off_when_failed=True, inputs=[...], outputs=[...])
 ```
 
-Each of the library's own exceptions inherits from `PetritypeError`, which a caller can catch without catching unrelated Python errors, and from a standard base such as `ValueError` or `TimeoutError`.
+Each of the library's own exceptions inherits from `PetritypeError`, which a caller can catch without catching unrelated Python errors, and from a standard base such as `ValueError` or `TimeoutError`. A write from outside a firing that is refused for several reasons at once raises the first, and its `also` holds the others, each an error of its own.
 
 ### Why nothing fires
 

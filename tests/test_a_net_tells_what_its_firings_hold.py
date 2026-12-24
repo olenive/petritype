@@ -47,6 +47,7 @@ from petritype.core.net_components import (
     ExternalState,
     FiringInFlight,
     HeldByFiringError,
+    SubnetHeldError,
     Holder,
     NestedNets,
     OutrankedError,
@@ -414,7 +415,8 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         assert f"firing 1 of transition 'Peek' of net '#{level.net_id}' reads the token that carries the net" in str(
             refused.value
         )
-        assert str(refused.value).endswith("Make the change once those firings have landed.")
+        assert "Make the change once that firing has landed; also, firing 2 of transition 'Peek'" in str(refused.value)
+        assert [(each.firing, each.transition) for each in (refused.value, *refused.value.also)] == [(1, "Peek"), (2, "Peek")]
         assert cargo.place("Hold").tokens == [7], "nothing changes"
         await NetOperations.fire(net, "Look", threads=4)
         await asyncio.to_thread(outer.entered.wait, 5)
@@ -427,7 +429,9 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         assert said.index("firing 1 of transition 'Look'") < said.index("firing 1 of transition 'Peek'") < said.index(
             "firing 2 of transition 'Peek'"
         ), "each, in the order the holders are listed"
-        assert said.endswith("Make the change once those firings have landed.")
+        assert [(type(each), each.transition) for each in (refused.value, *refused.value.also)] == [
+            (HeldByFiringError, "Look"), (HeldByFiringError, "Peek"), (HeldByFiringError, "Peek"), (SubnetHeldError, "Look"),
+        ], "and the subnet the net is inside, which the firing at its port holds too"
         assert cargo.place("Hold").tokens == [7], "nothing changes"
         inner.open.set()
         outer.open.set()

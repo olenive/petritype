@@ -129,7 +129,8 @@ class TestAKeyThatCannotBeWorkedOutAgain:
         tank = NetOperations.build([Place("Level", int, [1, amount])], exposed=True)
         with pytest.raises(KeyFailedError) as raised:
             NestedNets.put(net, "Tanks", [tank])
-        as_a_landing_raises(raised.value, words.replace("token 1", "a token"), cause, said, None)
+        said_of_it = f"a put into place 'Tanks' is refused: {words.replace('token 1', 'a token')}"
+        as_a_landing_raises(raised.value, said_of_it, cause, said, None)
         assert len(net.place_named("Tanks").tokens) == 1, "nothing lands"
 
     @pytest.mark.counts_calls

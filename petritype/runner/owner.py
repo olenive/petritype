@@ -145,8 +145,15 @@ from petritype.core.net_components import (
     FiringCounts,
     FiringIds,
     HeldByFiringError,
-    InFlightError,
     HeldTokens,
+    InFlightError,
+    KeyFailedError,
+    NetInTwoPlacesError,
+    NoSuchTokenError,
+    ParamTypeMismatchError,
+    PetritypeError,
+    ReachWithoutMostError,
+    TypeMismatchError,
     Net,
     NetEvents,
     NetHeldError,
@@ -232,6 +239,19 @@ DRIVING = frozenset({
 LONGEST_VIEWER = 100
 HIGHEST_REQUEST_NUMBER = 2**53 - 1
 VIEWERS_KEPT = 1000
+
+# A refused write's reason, by the library's error, as the wire codes it (§3): each kind before the one it is of.
+WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
+    (EncapsulatedNetError, ErrorCode.ENCAPSULATED_NET),
+    (InFlightError, ErrorCode.CARRIER_BUSY),
+    (BeingReadError, ErrorCode.TOKENS_BEING_READ),
+    (HeldByFiringError, ErrorCode.HELD_BY_FIRING),
+    (PlaceFullError, ErrorCode.PLACE_FULL),
+    (BelowMinimumError, ErrorCode.BELOW_MINIMUM),
+    (NoSuchTokenError, ErrorCode.UNKNOWN_TOKEN),
+    (ParamTypeMismatchError, ErrorCode.INVALID_PARAMS),
+    ((TypeMismatchError, KeyFailedError, NetInTwoPlacesError, ReachWithoutMostError), ErrorCode.INVALID_TOKEN),
+)
 
 # A launch's refusal, by the library's error, as the wire codes it (§3), in the library's order.
 REFUSALS: tuple[tuple[type, ErrorCode], ...] = (
@@ -3232,17 +3252,14 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {record.type_names[key]}: {self._said(error)}") from error
         try:
             self._apply(record, Extend(place=key, tokens=[token]))
-        except EncapsulatedNetError as error:  # the rule on encapsulated nets (``EncapsulatedNets``)
-            # The command the inject is applied as names itself; the answer names the request.
-            raise ProtocolError(ErrorCode.ENCAPSULATED_NET, self._said(error, "an inject")) from error
-        except HeldByFiringError as error:  # a net a firing holds (``NetOperations.net_held_by``)
-            # The library's act names the place; the answer names the request.
-            said = self._said(error, f"an inject at {_place_words(key)}")
-            raise ProtocolError(ErrorCode.HELD_BY_FIRING, said) from error
-        except PlaceFullError as error:  # the place's capacity, judged after every other refusal
-            raise ProtocolError(ErrorCode.PLACE_FULL, _limit_said(error, f"an inject at {_place_words(key)}")) from error
-        except ValueError as error:  # the strict context's own type check
-            raise ProtocolError(ErrorCode.INVALID_TOKEN, self._said(error)) from error
+        except PetritypeError as error:
+            # The command the inject is applied as names itself; the answer names the request, its
+            # place where the library's words for an encapsulated net do not.
+            act = "an inject" if isinstance(error, EncapsulatedNetError) else f"an inject at {_place_words(key)}"
+            refused = self._write_refused(error, act)
+            if refused is None:
+                raise
+            raise refused from error
         events = self._flush(out)
         added = next((
             e for e in _events_in(events, record) if isinstance(e, core_events.Added) and e.place == key
@@ -3390,23 +3407,16 @@ class Owner:
         place does not hold ``unknown_token``; a token not of the place's type
         ``invalid_token``, and a value not of a parameter's kind ``invalid_params``.
         ``None`` for any other error, which is ``internal``."""
-        if isinstance(error, (PlaceFullError, BelowMinimumError)):
-            code = ErrorCode.PLACE_FULL if isinstance(error, PlaceFullError) else ErrorCode.BELOW_MINIMUM
-            return ProtocolError(code, _limit_said(error, act))
-        tokens = isinstance(command, (Extend, SetTokens, Remove, Replace))
-        if isinstance(error, HeldByFiringError):
-            code = (
-                ErrorCode.CARRIER_BUSY if isinstance(error, InFlightError)
-                else ErrorCode.TOKENS_BEING_READ if isinstance(error, BeingReadError) else ErrorCode.HELD_BY_FIRING
-            )
-            return ProtocolError(code, self._said(error, f"{act} at {_place_words(command.place)}" if tokens else act))
-        if isinstance(error, KeyError) and isinstance(command, (Remove, Replace)):
-            return ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"{act} is refused: {error.args[0]}")
-        if isinstance(error, ValueError) and isinstance(command, SetParam):
-            return ProtocolError(ErrorCode.INVALID_PARAMS, f"{act} is refused: {self._said(error)}")
-        if isinstance(error, ValueError) and tokens:
-            return ProtocolError(ErrorCode.INVALID_TOKEN, f"{act} is refused: {self._said(error)}")
-        return None
+        # The library's act names the place, where what holds the place's token or net is told.
+        placed = isinstance(error, HeldByFiringError) and isinstance(command, (Extend, SetTokens, Remove, Replace))
+        return self._write_refused(error, f"{act} at {_place_words(command.place)}" if placed else act)
+
+    def _write_refused(self, error: Exception, act: str) -> Optional[ProtocolError]:
+        """What a request whose write the library refused answers: the code of the reason
+        that leads (``_write_code``) and the library's words, naming ``act``, the request,
+        for what was refused; ``None`` for an error that is no refusal of a write."""
+        code = _write_code(error)
+        return None if code is None else ProtocolError(code, self._said(error, act))
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
@@ -4565,12 +4575,10 @@ def _descend(net: Net, step: wire.PathStep) -> Net:
     return nets[step.net]
 
 
-def _limit_said(error: Union[PlaceFullError, BelowMinimumError], act: str) -> str:
-    """A refused write's message in the library's words, naming ``act``, the request,
-    for what was refused (§3)."""
-    if isinstance(error, PlaceFullError):
-        return str(PlaceFullError(act, error.place, error.capacity, error.held, error.present, error.adding))
-    return str(BelowMinimumError(act, error.place, error.minimum, error.present, error.left, error.why))
+def _write_code(error: Exception) -> Optional[ErrorCode]:
+    """The code a refused write is answered with for the reason ``error`` (§3), or
+    ``None`` for an error that is no refusal of a write."""
+    return next((code for refusal, code in WRITE_REFUSALS if isinstance(error, refusal)), None)
 
 
 def _where(key: PlaceKey) -> dict:

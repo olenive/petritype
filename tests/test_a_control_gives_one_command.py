@@ -152,7 +152,7 @@ class TestTheCommands:
         (lambda shelf_ids: Replace("Shelf", shelf_ids[0], "five"), ValueError,
          "token 'five' does not match place 'Shelf'"),
         (lambda shelf_ids: Replace("Shelf", shelf_ids[0], PassOn(5)), ValueError,
-         "a Replace at place 'Shelf' by a PassOn: a replacement is a new token"),
+         "a Replace at place 'Shelf' is refused: a PassOn is no new token, and a replacement is one"),
         (lambda _ids: Replace("Shelf", 99, "five"), ValueError, "token 'five' does not match", ),
     ], ids=[
         "unknown place", "subnet place", "a boolean for an id", "a text for an id", "Remove of no token",
@@ -319,14 +319,14 @@ class TestAPress:
         ("subnet_place", "invalid_params",
          "'Level' is a subnet place, which holds no tokens of its own: name one of its ports"),
         ("another_type", "invalid_token",
-         "invalid command: token 'five' does not match place 'Shelf' type <class 'int'>"),
+         "token 'five' does not match place 'Shelf' type <class 'int'>"),
         ("no_token", "unknown_token", "place 'Shelf' holds no token 99"),
         ("full", "place_full",
          "place 'Box' has a capacity of 1 and holds 0, so it has room for 1 and not for 2"),
         ("below", "below_minimum", "place 'Shelf' keeps 1, and it would be left with 0 of the 3 present"),
         ("no_param", "invalid_params", "the net declares no parameter 'nope'"),
         ("another_kind", "invalid_params",
-         "invalid command: parameter 'speed' is a whole number, and was given a string: a parameter keeps the kind "
+         "parameter 'speed' is a whole number, and was given a string: a parameter keeps the kind "
          "it was declared or built with"),
         ("no_list", "internal", "Extend.tokens is a list, not 5"),
         ("no_id", "internal", "a Remove names its token by its id, a whole number, not '1'"),
