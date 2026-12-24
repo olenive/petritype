@@ -65,6 +65,7 @@ from petritype.core.net_components import (
     EncapsulatedNets,
     FiringCounts,
     FiringIds,
+    MalformedSaveError,
     Net,
     NetCheck,
     NetEvents,
@@ -73,15 +74,14 @@ from petritype.core.net_components import (
     Place,
     PetritypeError,
     PlaceLimits,
+    SubnetNotSavedError,
     SubnetPlace,
     TimedTransitions,
     TokenIds,
     TypeMismatchError,
     KeptAnswers,
     _KeptKeys,
-    _MalformedSave,
     _Refusals,
-    _SubnetNotSaved,
     _Writers,
 )
 from petritype.core.outside_writes import OutsideWrites
@@ -675,7 +675,7 @@ class NetJson:
         added to ``found``."""
         act = NetJson._act(within)
         if not isinstance(marking, dict):
-            found.add(found.tokens, within, _MalformedSave(
+            found.add(found.tokens, within, MalformedSaveError(
                 "marking", f"a marking is an object of place name to list of tokens, not {type(marking).__name__}", act,
             ))
             marking = {}
@@ -687,7 +687,7 @@ class NetJson:
                 continue
             tokens = marking.get(name, [])
             if not isinstance(tokens, list):
-                found.add(found.tokens, within, _MalformedSave(
+                found.add(found.tokens, within, MalformedSaveError(
                     name, f"the tokens of {name!r} must be a list, not {type(tokens).__name__}", act,
                 ))
                 continue
@@ -744,7 +744,7 @@ class NetJson:
         added to ``found``, told as met in that subnet place."""
         act = NetJson._act(within)
         if place.subnet.template is None:
-            found.add(found.definition, within, _SubnetNotSaved(
+            found.add(found.definition, within, SubnetNotSavedError(
                 place.name, NetJson._unstamped(place, "it has no saved form to load"), act,
             ))
             return {}, None, None, None
@@ -753,7 +753,7 @@ class NetJson:
             return NetJson._marking_plan(place.subnet, {}, inside, found), None, None, None
         entry = NetJson._subnet_form(marking[place.name])
         if entry is None:
-            found.add(found.tokens, within, _MalformedSave(
+            found.add(found.tokens, within, MalformedSaveError(
                 place.name, f"the entry of subnet place {place.name!r} is a list of one, its subnet in its saved form", act,
             ))
             return {}, None, None, None
@@ -815,8 +815,8 @@ class NetJson:
         not of it, ``JsonForm._as_param``), switches and counts (each
         must name a transition), its subnets' saved forms included. Checked at every
         depth before anything is changed, and refused with every reason, as
-        ``import_marking`` is; a part of the form that is malformed is a ``TypeError`` and a
-        ``ValueError``. The net's next firing is numbered the larger of its own next number and
+        ``import_marking`` is; a part of the form that is malformed is a
+        ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
         one more than the firings the loaded counts record, and so is each subnet's
         (``FiringIds.loaded``). Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
@@ -833,7 +833,7 @@ class NetJson:
         transition's landed and failed. What refuses it is added to ``found``."""
         act = NetJson._act(within)
         if not isinstance(saved, dict):
-            found.add(found.tokens, within, _MalformedSave(
+            found.add(found.tokens, within, MalformedSaveError(
                 "a saved form", f"a saved net is an object with marking, params, switched_on and counts, not "
                 f"{type(saved).__name__}", act,
             ))
@@ -841,7 +841,7 @@ class NetJson:
         given = saved.get("params", {})
         params: dict[str, Any] = {}
         if not isinstance(given, dict):
-            found.add(found.params, within, _MalformedSave("params", "params must be an object", act))
+            found.add(found.params, within, MalformedSaveError("params", "params must be an object", act))
             given = {}
         for name, value in given.items():
             params[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value), act)
@@ -850,11 +850,11 @@ class NetJson:
         switched_on, counts = saved.get("switched_on", {}), saved.get("counts", {})
         said = "switched_on must be an object of transition name to boolean"
         if not isinstance(switched_on, dict):
-            found.add(found.counts, within, _MalformedSave("switched_on", said, act))
+            found.add(found.counts, within, MalformedSaveError("switched_on", said, act))
         else:
             for name, on in switched_on.items():
                 if not isinstance(on, bool):
-                    found.add(found.counts, within, _MalformedSave("switched_on", f"{said}, not {on!r} for {name!r}", act))
+                    found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {on!r} for {name!r}", act))
         ended = NetJson._counts_plan(counts, within, found)
         return NetJson._marking_plan(net, saved.get("marking", {}), within, found), params, switched_on, ended
 
@@ -864,14 +864,14 @@ class NetJson:
         0. Each entry that is not so is added to ``found``."""
         said, act = 'counts must be an object of transition name to {"landed": n, "failed": n}', NetJson._act(within)
         if not isinstance(counts, dict):
-            found.add(found.counts, within, _MalformedSave("counts", said, act))
+            found.add(found.counts, within, MalformedSaveError("counts", said, act))
             return {}
         plan: dict[str, tuple[int, int]] = {}
         for name, entry in counts.items():
             if not isinstance(entry, dict) or set(entry) != {"landed", "failed"} or not all(
                 type(value) is int and value >= 0 for value in entry.values()
             ):
-                found.add(found.counts, within, _MalformedSave("counts", f"{said}, not {entry!r} for {name!r}", act))
+                found.add(found.counts, within, MalformedSaveError("counts", f"{said}, not {entry!r} for {name!r}", act))
                 continue
             plan[name] = (entry["landed"], entry["failed"])
         return plan

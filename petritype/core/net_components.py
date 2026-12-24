@@ -861,11 +861,17 @@ class RemovedAlreadyError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, self._reason))
 
 
-class _MalformedSave(PetritypeError, TypeError, ValueError):
-    """A part of a saved form that a load cannot read (``NetJson``): ``what`` names it, a
-    place whose entry it is or a member of the form (``"marking"``, ``"params"``,
-    ``"switched_on"``, ``"counts"``). The plain ``TypeError`` or ``ValueError`` it was
-    raised as, able to tell the other reasons (``PetritypeError.also``)."""
+class MalformedSaveError(PetritypeError, TypeError, ValueError):
+    """A part of a saved form or of a marking that a load cannot read: not of the shape a
+    save writes (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``).
+    Nothing changed. A token that does not decode is a ``TypeMismatchError``, and a parameter's
+    value of another kind a ``ParamTypeMismatchError``.
+
+    Attributes:
+        what: The part: the place whose entry it is, or else ``"a saved form"``,
+            ``"marking"``, ``"params"``, ``"switched_on"`` or ``"counts"``.
+        act: What was refused, in a few words: the load, of the net or of a subnet place.
+    """
 
     def __init__(self, what: str, why: str, act: str):
         self.what = what
@@ -874,21 +880,20 @@ class _MalformedSave(PetritypeError, TypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, why))
 
 
-class _SubnetNotSaved(PetritypeError, TypeError):
-    """A load into a net whose subnet place ``place`` holds a net built without a
-    template, which has no saved form (``NetJson``): the plain ``TypeError`` it was raised
-    as, able to tell the other reasons (``PetritypeError.also``)."""
+class SubnetNotSavedError(PetritypeError, TypeError):
+    """A load into a net with a subnet place whose subnet was built without a template, and
+    so has no saved form (``NetJson.load_into``, ``NetJson.import_marking``). Nothing changed.
+
+    Attributes:
+        place: The subnet place, by its name in the net or subnet that has it.
+        act: What was refused, in a few words: the load, of the net or of a subnet place.
+    """
 
     def __init__(self, place: str, why: str, act: str):
         self.place = place
         self.act = act
         self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
-
-
-# They have no public names, so a failure that names their type names the plain error.
-_MalformedSave.__name__ = _MalformedSave.__qualname__ = "TypeError"
-_SubnetNotSaved.__name__ = _SubnetNotSaved.__qualname__ = "TypeError"
 
 
 class NetInTwoPlacesError(PetritypeError, ValueError):
@@ -1987,7 +1992,7 @@ class _Refusals:
             return type(refusal), refusal.token is None
         if isinstance(refusal, HeldByFiringError):
             return type(refusal), refusal.holder == "in_flight"
-        if isinstance(refusal, _MalformedSave) and refusal.what in ("params", "switched_on", "counts"):
+        if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "counts"):
             return type(refusal), refusal.what
         return type(refusal), None
 

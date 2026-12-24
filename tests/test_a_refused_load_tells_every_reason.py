@@ -16,8 +16,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, HeldByFiringError, Key, Net, NetJson, NetOperations, PetritypeError, Place, PlaceFullError, Port, SubnetPlace,
-    Templates, Transition,
+    Arcs, HeldByFiringError, Key, MalformedSaveError, Net, NetJson, NetOperations, PetritypeError, Place, PlaceFullError, Port,
+    SubnetNotSavedError, SubnetPlace, Templates, Transition,
 )
 from petritype.core.net_components import Questions
 
@@ -134,7 +134,7 @@ def test_a_load_tells_every_reason_at_every_depth_in_the_order_of_a_write():
         ("KeyFailedError", "Shelf"), ("KeyFailedError", "Rack"),
         ("ReachWithoutMostError", "Crates"),
         ("ParamTypeMismatchError", "speed"), ("ParamTypeMismatchError", "heat"), ("ParamNotSerializableError", "rate"),
-        ("TypeError", None), ("TypeError", None),
+        ("MalformedSaveError", None), ("MalformedSaveError", None),
         ("EncapsulatedNetError", None),
         ("PlaceFullError", "Shelf"), ("PlaceFullError", "Rack"),
         ("HeldByFiringError", None), ("HeldByFiringError", None), ("HeldByFiringError", None),
@@ -144,7 +144,7 @@ def test_a_load_tells_every_reason_at_every_depth_in_the_order_of_a_write():
         "a load", "a load", south, "a load", north, "a load", "a load", north, south, "a load", north,
         "loading a saved form", "a load", north,
     ]
-    assert isinstance(reasons[9], TypeError) and isinstance(reasons[9], ValueError)
+    assert [(each.what, each.act) for each in reasons[9:11]] == [("switched_on", "a load"), ("counts", north)]
     assert [(each.firing, each.transition) for each in reasons[14:]] == [(1, "Pick"), (2, "Call"), (1, "Lift")]
     said = str(refusal).split("; also, ")
     assert said[2] == "in subnet place 'South': a token of 'Gate' does not decode as <class 'int'>: expected an integer, got 'x'"
@@ -273,11 +273,22 @@ def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
     net = yard()
     fire(net, "Pick")
     refusal = refused(lambda: NetJson.load_into(net, saved))
-    assert isinstance(refusal, TypeError) and isinstance(refusal, ValueError)
-    assert kinds(refusal) == ["TypeError", "HeldByFiringError"]
+    assert isinstance(refusal, MalformedSaveError) and isinstance(refusal, TypeError) and isinstance(refusal, ValueError)
+    assert kinds(refusal) == ["MalformedSaveError", "HeldByFiringError"]
     assert str(refusal).endswith("; also, firing 1 of its transition 'Pick' is reserved")
     refusal.also = ()
     assert words.removeprefix("in subnet place 'North': ") in str(refusal)
+
+
+def test_a_failed_firing_names_a_malformed_form_s_error():
+    """A transition function that restores a net from a form of its own."""
+    net = NetOperations.build([
+        Place("Forms", dict, [{"template": "Bay", "counts": 3}]),
+        Transition("Unpack", lambda form: NetJson.restore(form) and None, inputs=[Arcs.take("form", "Forms")], inline=True),
+    ])
+    firing = asyncio.run(NetOperations.fire(net, "Unpack"))
+    assert firing is not None and isinstance(firing.outcome.error.__cause__, MalformedSaveError)
+    assert type(firing.outcome.error.__cause__).__name__ == "MalformedSaveError"
 
 
 def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
@@ -337,9 +348,10 @@ def test_a_subnet_with_no_saved_form_and_each_encapsulated_net_around_are_told_t
     middle = NetOperations.build([SubnetPlace("Yard", inner)], template="Middle")
     outer = NetOperations.build([SubnetPlace("Middle", middle)], template="Outer")
     refusal = refused(lambda: inner.import_marking({"In": ["x"], "Shed": [{"marking": {"Attic": []}}]}))
-    assert kinds(refusal) == ["TypeMismatchError", "TypeError", "EncapsulatedNetError", "EncapsulatedNetError"]
+    assert kinds(refusal) == ["TypeMismatchError", "SubnetNotSavedError", "EncapsulatedNetError", "EncapsulatedNetError"]
     reasons = told(refusal)
-    assert reasons[1].place == "Shed" and [each.around for each in reasons[2:]] == ["Middle", outer.template]
+    assert isinstance(reasons[1], SubnetNotSavedError) and isinstance(reasons[1], TypeError)
+    assert (reasons[1].place, reasons[1].act) == ("Shed", "a load") and [each.around for each in reasons[2:]] == ["Middle", outer.template]
     assert "subnet place 'Shed' holds a net built without a template, so it has no saved form to load" in str(refusal)
 
 

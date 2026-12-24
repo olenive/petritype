@@ -67,6 +67,7 @@ from petritype import (
     ManualTime,
     LaunchedToken,
     LongestFiring,
+    MalformedSaveError,
     Mutated,
     OutputArc,
     Net,
@@ -115,6 +116,7 @@ from petritype import (
     Runner,
     Shared,
     SubnetHeldError,
+    SubnetNotSavedError,
     SubnetPlace,
     SwitchWaiting,
     Templates,
@@ -723,6 +725,14 @@ def save_and_restore() -> None:
     restored: Net = NetJson.restore(saved)
     copy = NestedNets.duplicate(restored)
     assert tokens_of(copy, "Orders In") == ["Advance"] and copy.net_id != restored.net_id
+    try:
+        NetJson.load_into(unit, saved)
+    except MalformedSaveError as malformed:
+        part: tuple[str, str] = (malformed.what, malformed.act)
+        print(part, malformed.also)
+    except SubnetNotSavedError as unsaved:
+        subnet: tuple[str, str] = (unsaved.place, unsaved.act)
+        print(subnet, unsaved.also)
 
 
 async def what_holds_a_net_and_a_places_limits() -> None:

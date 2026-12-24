@@ -22,6 +22,7 @@ from petritype import (
     InFlightError,
     KeptAnswerError,
     KeyFailedError,
+    MalformedSaveError,
     NetHeldError,
     NetInTwoPlacesError,
     NoSuchTokenError,
@@ -39,6 +40,7 @@ from petritype import (
     RemovalBeyondReachError,
     RemovedAlreadyError,
     SubnetHeldError,
+    SubnetNotSavedError,
     ThreadUnavailableError,
     TimedOutError,
     DeadlinePassedError,
@@ -75,6 +77,7 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     FunctionStillRunningError: RuntimeError,
     KeptAnswerError: AssertionError,
     KeyFailedError: ValueError,
+    MalformedSaveError: TypeError,
     ThreadUnavailableError: RuntimeError,
     HeldByFiringError: ValueError,
     BeingReadError: HeldByFiringError,
@@ -100,6 +103,7 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     WaitingForThreadError: RuntimeError,
     ReadOnlyError: RuntimeError,
     SubnetHeldError: RuntimeError,
+    SubnetNotSavedError: TypeError,
     TimedOutError: TimeoutError,
     DeadlinePassedError: TimeoutError,
     TooManyFiringsError: RuntimeError,
@@ -111,8 +115,8 @@ def test_petritype_error_hierarchy_preserves_stdlib_bases():
     for error, base in ERROR_BASES.items():
         assert issubclass(error, PetritypeError), f"{error.__name__} is not a PetritypeError"
         assert issubclass(error, base), f"{error.__name__} has lost its {base.__name__} base"
-    for error in (TypeMismatchError, ParamTypeMismatchError):
-        assert issubclass(error, ValueError), f"{error.__name__} is what a command raises too"
+    for error in (TypeMismatchError, ParamTypeMismatchError, MalformedSaveError):
+        assert issubclass(error, ValueError), f"{error.__name__} is a ValueError too"
 
 
 def test_every_error_the_library_defines_is_in_the_table_and_exported():

@@ -26,7 +26,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from petritype import (
-    Arcs, EncapsulatedNetError, HeldByFiringError, Key, KeyFailedError, Net, NetJson, NetOperations,
+    Arcs, EncapsulatedNetError, HeldByFiringError, Key, KeyFailedError, MalformedSaveError, Net, NetJson, NetOperations,
     ParamNotSerializableError, ParamTypeMismatchError, PetritypeError, Place, PlaceFullError, Port, ReachWithoutMostError,
     SubnetHeldError, SubnetPlace, Templates, Transition, TypeMismatchError,
 )
@@ -200,8 +200,8 @@ class Scene:
             if whole and of["rate"] in ("kind", "no data"):
                 found.append((ParamTypeMismatchError if of["rate"] == "kind" else ParamNotSerializableError, act))
         for act, of, whole in sides:
-            found += [(TypeError, act, "switched_on")] if whole and not of["on"] else []
-            found += [(TypeError, act, "counts")] if whole and not of["counts"] else []
+            found += [(MalformedSaveError, act, "switched_on")] if whole and not of["on"] else []
+            found += [(MalformedSaveError, act, "counts")] if whole and not of["counts"] else []
         found += [(EncapsulatedNetError,)] if self.around is not None and not self.around_exposed else []
         found += [(PlaceFullError, act) for act, of, _whole in sides if len(of["tokens"]) > (of["capacity"] or 9)]
         holds = SubnetHeldError if self.around_kind == "subnet" else HeldByFiringError
@@ -222,9 +222,8 @@ class Scene:
             where = "south" if "inside subnet place 'South'" in said else "carried" if "at place 'Bins'" in said else "yard"
             return type(refusal), "Hold" if refusal.holder == "other" else where, refusal.firing
         assert isinstance(refusal, PetritypeError)
-        if hasattr(refusal, "what"):
-            assert isinstance(refusal, (TypeError, ValueError))
-            return TypeError, refusal.act, refusal.what  # type: ignore[attr-defined]
+        if isinstance(refusal, MalformedSaveError):
+            return MalformedSaveError, refusal.act, refusal.what
         return type(refusal), refusal.act  # type: ignore[attr-defined]
 
     # --- removing a cause ---
@@ -242,7 +241,7 @@ class Scene:
             self.bins[self.bins.index("Tight Bin")] = "Plain Bin"
         elif kind in (ParamTypeMismatchError, ParamNotSerializableError):
             of["rate"] = "fits"
-        elif kind is TypeError:
+        elif kind is MalformedSaveError:
             of["on" if which[1] == "switched_on" else "counts"] = True
         elif kind is EncapsulatedNetError:
             self.around_exposed = True
