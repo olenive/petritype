@@ -2217,14 +2217,17 @@ async def _wait_for_a_change(
     fails or lets go of a net; at once if the net was held as the round looked,
     ``net_held``, and is not now. Held or not, as a firing around comes to hold it, by its
     token or at a port, reserved or launched, and whoever fires it (``Flights._holds_now``),
-    and as the net enters another tree: the next round learns what that firing waits for. A clock
+    and as the net enters another tree: the next round learns what that firing waits for. A
+    run that would choose, ``chooses``, looks again as anything changes in its tree, a token, a
+    parameter, a switch or a stepping rule, whoever changes it (``KeptAnswers.wake_runs``); a
+    change that gives it nothing costs one round. A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
     in ``held``, for the next round to take first, or back in the inbox if the run ends
     first (``_give_back``). A run that chooses nothing new until then, ``chooses`` false,
     its limit on launches spent or a firing of a sequential run's own net in flight, only
-    carries on what is under way: a command does not wake it, nor a timed transition, and
+    carries on what is under way: no command, change or timed transition wakes it, and
     a try and the deadline of a firing between tries do."""
     inbox, stop = ctx.inbox if chooses else None, ctx.stop if stoppable else None
     if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
@@ -2274,7 +2277,7 @@ async def _wait_for_a_change(
     try:
         await Flights.until_any_returns_or_starts(
             watched, flying, [helper for helper in (getter, stopper, timer, returned) if helper is not None],
-            let_go=watched is not ctx.net, run=ctx.net,
+            let_go=watched is not ctx.net, run=ctx.net, chooses=chooses,
         )
     finally:
         for helper in (returned, timer, stopper, getter):
@@ -2541,7 +2544,8 @@ class Runner:
         blocked, with no polling, until a transition function returns, input arrives in
         ``ctx.inbox``, ``ctx.stop`` is set, a real-time limit passes, or the net's clock
         reads the next due instant of a timed transition (a clock that stands still reads
-        it only when advanced, and the run is idle meanwhile). A round that changed
+        it only when advanced, and the run is idle meanwhile), or anything changes in the
+        net's tree, by the program's own call too. A round that changed
         anything is followed by the next at once (after one turn of the event loop), so a
         net that never rests runs as fast as the machine allows.
 

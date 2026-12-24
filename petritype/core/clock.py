@@ -248,7 +248,7 @@ class ClockState:
     reference) and the nets that took it on as they entered that net's tree, by
     ``net_id`` (``members``); the wakes of the waits on it, each called when it is
     moved, its rate set or it is replaced; the runs asleep in a net that goes by it
-    (``asleep``, ``firings._Waiter``), found there by a firing that comes to hold the net;
+    (``asleep``, ``firings._Waiter``), found there by a firing that comes to hold the net and by a change in its tree;
     and whether a new clock has replaced it
     (``replaced``), which ends every wait on it. A deep copy is a clock of its own
     that starts as a copy of this one (``ClockStates.copy``); a pickle keeps the

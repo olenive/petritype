@@ -263,7 +263,8 @@ def test_a_run_of_a_net_put_into_another_as_it_sleeps_learns_who_comes_to_hold_i
 
 
 @MODES
-def test_a_firing_around_that_holds_another_net_does_not_wake_it(mode: ExecutionMode, waits):
+def test_a_firing_around_that_holds_another_net_costs_it_one_round(mode: ExecutionMode, waits):
+    """As any change in its tree does; it finds nothing and sleeps on."""
     async def go() -> None:
         other = NetOperations.build([Place("Door", int, [1], port=True)], exposed=True)
         mill = Mill("reads at its port", SubnetPlace("Barn", other), Transition(
@@ -272,6 +273,7 @@ def test_a_firing_around_that_holds_another_net_does_not_wake_it(mode: Execution
         run = mill.running(mode)
         await asleep(waits, run)
         assert (await tended(mill, "Feed")).outcome.landed
+        await asleep(waits, run)
         for _turn in range(50):
             await asyncio.sleep(0)
         assert waits.empty() and not run.done()

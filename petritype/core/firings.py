@@ -368,14 +368,18 @@ class _Waiter:
     again (``Flights._look_again``), and whether a firing there that lets go of what
     it held sets it too (``let_go``, ``Flights._let_go_of_nets``). A run's is kept by the
     clock its net, ``run``, goes by as well (``ClockState.asleep``), and a firing that comes
-    to hold that net sets it (``Flights._holds_now``)."""
+    to hold that net sets it (``Flights._holds_now``), and, where the run would choose
+    something as it wakes (``chooses``), any change in its tree (``KeptAnswers.wake_runs``)."""
 
-    __slots__ = ("loop", "relook", "let_go", "run")
+    __slots__ = ("loop", "relook", "let_go", "run", "chooses")
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, let_go: bool = False, run: Optional[Net] = None) -> None:
+    def __init__(
+        self, loop: asyncio.AbstractEventLoop, let_go: bool = False, run: Optional[Net] = None, chooses: bool = False,
+    ) -> None:
         self.loop = loop
         self.let_go = let_go
         self.run = run
+        self.chooses = chooses
         self.relook: asyncio.Future = loop.create_future()
 
 
@@ -2080,16 +2084,17 @@ class Flights:
     @staticmethod
     async def until_any_returns_or_starts(
         net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (), *, let_go: bool = False,
-        run: Optional[Net] = None,
+        run: Optional[Net] = None, chooses: bool = False,
     ) -> None:
         """``until_any_returns``, ended too as a transition function starts on a thread or
         as a task in ``net`` or a net inside it (``_look_again``), so that a firing
         launched there while the wait goes on, by whoever launched it, is waited for from
         then on: the caller looks again. With ``let_go``, ended too as a firing there ends
         and lets go of a net it held (``_let_go_of_nets``); with ``run``, the net a run that
-        waits goes in, as a firing around comes to hold that net (``_holds_now``). The wait is
+        waits goes in, as a firing around comes to hold that net (``_holds_now``), and, where that
+        run ``chooses``, as anything changes in its tree (``KeptAnswers.wake_runs``). The wait is
         kept on the net (``Net._wakes``), and a run's on its clock, while it lasts."""
-        waiter = _Waiter(asyncio.get_running_loop(), let_go, run)
+        waiter = _Waiter(asyncio.get_running_loop(), let_go, run, chooses)
         net._wakes = [*net._wakes, waiter]
         clock = None if run is None else run._clock
         if clock is not None:

@@ -7562,6 +7562,7 @@ class ThreadLimits:
         where a launching call first lands what has returned."""
         EncapsulatedNets.ensure_not_driven(net, "stating the thread limit")
         ThreadLimits._state(net, limit)
+        KeptAnswers.wake_runs(net)  # a run may launch more, or its firing now fits
 
     @staticmethod
     def _state(net: "Net", threads: Any) -> int:
@@ -11191,13 +11192,16 @@ class KeptAnswers:
         marks stale the keys kept for a token that carries it (``_KeptKeys``), and the change being made notes
         that token, to work its keys out again once it is whole (``_KeptKeys``).
         Follows the nets' notes outward (``Containment.noted_around``): a stale note
-        marks too much, never too little."""
-        net._gen += 1
+        marks too much, never too little. Each run asleep in the tree that would choose
+        looks again (``wake_runs``)."""
+        private = net.__pydantic_private__  # read once, since every change comes here
+        assert private is not None
+        net._gen = private["_gen"] + 1
         net._tree = None
         net._quiet = None
         inner = net
         seen = {id(net)}
-        inside = net._inside
+        inside = private["_inside"]
         carriers: list[Place] = []  # the places of the tokens that carry it, at each depth
         # Marked once every answer of an earlier state is dropped: noting a timed transition asks at once.
         reached: list[tuple[Net, Place]] = []
@@ -11225,6 +11229,8 @@ class KeptAnswers:
             inside = inner._inside
         for outer, place in reached:
             KeptAnswers._mark_on(outer, place)
+        if private["_clock"].asleep:
+            KeptAnswers.wake_runs(net)
 
     @staticmethod
     def unsettle(net: Net) -> None:
@@ -11233,6 +11239,19 @@ class KeptAnswers:
         net._quiet = None
         for outer in Containment.noted_around(net):
             outer._quiet = None
+        if net._clock.asleep:
+            KeptAnswers.wake_runs(net)
+
+    @staticmethod
+    def wake_runs(net: Net) -> None:
+        """Something in ``net`` changed: each run asleep in its tree, found on its clock
+        (``ClockState.asleep``), that would choose looks again (``rules/time.md`` 21). It
+        does once the call that makes the change has given the event loop its turn, so on
+        the whole of it. A round that changes nothing wakes no run, so two never wake one
+        another in turn."""
+        for waiter in net._clock.asleep:
+            if waiter.chooses:
+                _Running.wake(waiter.loop, waiter.relook)
 
     @staticmethod
     def forget(net: Net) -> None:
