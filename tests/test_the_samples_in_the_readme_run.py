@@ -19,10 +19,9 @@ import asyncio
 import inspect
 import re
 import signal
-import sys
 from contextlib import contextmanager
 from pathlib import Path
-from types import CodeType, ModuleType, SimpleNamespace
+from types import CodeType, SimpleNamespace
 from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 import pytest
@@ -139,14 +138,6 @@ GIVEN: dict[str, Callable[[], dict[str, Any]]] = {
 }
 
 
-@pytest.fixture
-def data_frames(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stand-in for ``pandas``, which no extra brings: a class pydantic has no schema for."""
-    pandas = ModuleType("pandas")
-    vars(pandas)["DataFrame"] = type("DataFrame", (), {})
-    monkeypatch.setitem(sys.modules, "pandas", pandas)
-
-
 # --- Running a sample ----------------------------------------------------------------------------
 
 
@@ -207,7 +198,7 @@ def shown(sample: Sample) -> list[str]:
 @pytest.mark.parametrize("at", [
     pytest.param(at, id=f"line {sample.line}, {sample.section}") for at, sample in enumerate(SAMPLES)
 ])
-def test_a_sample_does_what_it_says(at: int, data_frames: None, capsys: pytest.CaptureFixture[str]):
+def test_a_sample_does_what_it_says(at: int, capsys: pytest.CaptureFixture[str]):
     running = to_run(SAMPLES, at)
     if not running:
         compiled(SAMPLES[at])
