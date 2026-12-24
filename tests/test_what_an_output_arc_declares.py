@@ -200,6 +200,8 @@ class TestRefusedWhenBuilt:
         ({"count": 3}, "declares count=3"),
         ({"at_least": 0, "at_most": 3}, "declares at_most=3"),
         ({"at_least": 3}, "declares at_least=3"),
+        ({"at_least": 3, "at_most": "any"}, "declares at_least=3"),
+        ({"at_least": 3, "at_most": Arcs.as_many_as("parcels")}, "declares at_least=3"),
     ])
     def test_an_arc_that_passes_on_more_than_its_input_arc_takes(self, declared, said):
         with pytest.raises(ValidationError) as refused:
@@ -207,7 +209,8 @@ class TestRefusedWhenBuilt:
                        outputs=[Arcs.output("out", "Out", passes_on="parcels", **declared)])
         assert (
             f"output arc 'out' of transition 'Ship' passes on the tokens of input arc 'parcels', which takes 2, but "
-            f"{said}: it cannot pass on more than that arc took"
+            f"{said}: it cannot pass on more than that arc took. Declare 2 or fewer, or leave the number out to pass on "
+            f"all it took"
         ) in str(refused.value)
 
     @pytest.mark.parametrize("list_of", [None, 1], ids=["one token", "a list of one"])
