@@ -22,6 +22,8 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   Where a parameter has been set since the net was built, ``built_with`` follows ``params``:
   every parameter with the value the net was built with (``Net.built_with``), which its
   template is handed to build it again, with the shape it had, before ``params`` are set.
+  Left out, the net was built with its ``params``. The net a form ends in, built for it or
+  one that lives, must have been built with exactly what the form says.
   A saved form never takes a value from the template, which may have changed since: it
   gives its marking, every parameter, every switch and an entry for every subnet place, or is refused
   (``IncompleteSaveError``).
@@ -776,8 +778,10 @@ class NetJson:
         built_with = saved.get("built_with")
         unknown = lacking(names(built_with), net.params, f"{_IN_BUILT_WITH}the net declares no parameter")
         unbuilt = tuple(name for name in net.params if name not in built_with) if isinstance(built_with, dict) else ()
-        otherwise = [name for name in net.params if name in names(built_with)
-                     and NetJson._built_otherwise(net, name, built_with[name], NetJson._act(within))[0]]
+        # A net with no template saves no ``built_with``, so a form without one tells nothing of it.
+        said = built_with if net.template is None else NetJson._said_built_with(saved)
+        otherwise = [name for name in net.params if name in names(said)
+                     and NetJson._built_otherwise(net, name, said[name], NetJson._act(within))[0]]
         if otherwise:
             found.others.append(
                 f"{NetJson._within(within)}the saved net was built with another value of parameter "
@@ -807,10 +811,16 @@ class NetJson:
                 NetJson._not_there(place.subnet, entry, (*within, place.name), ENTRY_KEYS, found)
 
     @staticmethod
+    def _said_built_with(saved: dict) -> Any:
+        """What ``saved`` says its net was built with, as it is given: its ``built_with``, or,
+        where it gives none, its ``params``."""
+        return saved["built_with"] if "built_with" in saved else saved.get("params")
+
+    @staticmethod
     def _built_otherwise(net: Net, name: str, given: Any, act: str) -> tuple[bool, Optional[PetritypeError]]:
-        """Whether ``given``, what a form says parameter ``name`` was built with, is another
-        value than ``net`` was built with, both as a save writes them, and what refuses it
-        where it is no value of that parameter (``NetParams.taken``)."""
+        """Whether ``given``, what a form says parameter ``name`` was built with
+        (``_said_built_with``), is another value than ``net`` was built with, both as a save
+        writes them, and what refuses it where it is no value of that parameter (``NetParams.taken``)."""
         built = NetJson._text(net, name, net._built_with[name])
         if NetJson._text(net, name, given) == built:
             return False, None
@@ -989,10 +999,11 @@ class NetJson:
         refused when not of it, ``JsonForm._as_param``), the switch of every transition and
         its counts (each must name a transition), its subnets' saved forms included. One
         that leaves out its marking, a parameter, a switch or a subnet place is an
-        ``IncompleteSaveError``, and so is a ``built_with`` that leaves out a parameter; one that
-        gives another value than ``net`` was built with is refused as a form saved from another
-        template is, with a ``ValueError``. Checked at every depth before anything is changed,
-        and refused with every reason, as ``import_marking`` is; a part of the form that is malformed is a
+        ``IncompleteSaveError``, and so is a ``built_with`` that leaves out a parameter. One whose
+        ``built_with``, or, where it gives none, ``params``, is not what ``net`` was built with is
+        refused as a form saved from another template is, with a ``ValueError``. Checked at every
+        depth before anything is changed, and refused with every reason, as ``import_marking``
+        is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
         one more than the firings the loaded counts record, and so is each subnet's
         (``FiringIds.loaded``). Returns the net. A whole-state act,
@@ -1093,11 +1104,12 @@ class NetJson:
     def restore(saved: dict) -> Net:
         """A net rebuilt from its saved form: by its template, handed what the saved net was
         built with, ``built_with``, or else its ``params`` (``Templates.build``), then
-        ``load_into``, a new net with nothing to tell, refused as that is.
-        ``LookupError`` when the template is unknown or the form names none, told alone."""
+        ``load_into``, a new net with nothing to tell, refused as that is, and so where the
+        template built it with other values than those. ``LookupError`` when the template is
+        unknown or the form names none, told alone."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
             raise LookupError("a saved net names the template that rebuilds it")
-        built_with = saved.get("built_with", saved.get("params"))
+        built_with = NetJson._said_built_with(saved)
         net = Templates.build(saved["template"], built_with if isinstance(built_with, dict) else None)
         NetJson.load_into(net, saved)
         NetJson._forget_setup(net)

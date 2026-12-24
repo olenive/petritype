@@ -6,7 +6,9 @@ given. A drawn rack is a net of its own, carried by a token of a yard, and the s
 yard, built with values drawn. Then parameters are set, and the yard or a rack replaced by a
 restore of its save, a duplicate or a pickle, in an order drawn. The reckoning is two dicts a
 rack: the shape is worked out from the first, the values are the second, and a save says
-``built_with`` where the two differ."""
+``built_with`` where the two differ. A form loaded into a net that lives, or into the subnet of
+one, is refused where that net was built with other values than the form says: its
+``built_with``, or its ``params`` where it gives none."""
 
 import json
 import pickle
@@ -72,10 +74,14 @@ SETTINGS = st.sampled_from(sorted(VALUES)).flatmap(lambda name: st.tuples(st.sam
 STEPS = st.lists(st.one_of(SETTINGS, st.sampled_from(sorted(REMAKES))), max_size=8)
 
 
-def nets(outer: Net) -> dict[str, Net]:
+def subnet_of(outer: Net) -> Net:
     subnet = outer.subnet("Rack")
     assert subnet is not None
-    return {"yard": outer, "subnet": subnet, "carried": outer.place("Racks").tokens[0]}
+    return subnet
+
+
+def nets(outer: Net) -> dict[str, Net]:
+    return {"yard": outer, "subnet": subnet_of(outer), "carried": outer.place("Racks").tokens[0]}
 
 
 def ensure_as_reckoned(outer: Net, built: dict[str, dict], present: dict[str, dict]) -> None:
@@ -107,3 +113,39 @@ def test_a_net_with_any_parameters_set_after_its_build_comes_back_with_its_shape
         remade = remake(outer)
         ensure_as_reckoned(remade, built, present)
         assert NetJson.save(remade) == NetJson.save(outer)
+
+
+@given(PARTS, PARTS, PARTS, st.booleans(), st.booleans())
+def test_a_form_is_taken_only_by_a_net_built_with_what_the_form_says(living, carried, present, kept, in_subnet):
+    """``kept``: whether the form keeps the ``built_with`` its save wrote, if any."""
+    origin = made("Rack", **carried)
+    for name, value in present.items():
+        NestedNets.set_param(origin, name, value)
+    form = json.loads(json.dumps(NetJson.save(origin)))
+    if not kept:
+        form.pop("built_with", None)
+    said = carried if kept else present
+    otherwise = [name for name in VALUES if said[name] != living[name]]
+    outer = made("Yard", **living)
+    net = subnet_of(outer) if in_subnet else made("Rack", **living)
+    before = NetJson.save(net)
+
+    def load() -> None:
+        if in_subnet:
+            outer.import_marking({"Rack": [form]})
+        else:
+            NetJson.load_into(net, form)
+
+    if otherwise:
+        with pytest.raises(ValueError) as raised:
+            load()
+        listed = ", ".join(map(repr, otherwise[:3])) + (", and 1 more" if len(otherwise) == 4 else "")
+        where = "in subnet place 'Rack': " if in_subnet else ""
+        assert str(raised.value) == f"{where}the saved net was built with another value of parameter {listed} than this net"
+        assert NetJson.save(net) == before
+    elif carried["pumps"] == living["pumps"] and (carried["label"] is None or living["label"] is not None):
+        load()
+        assert net.params == present and net.built_with == living
+    else:  # stripped of ``built_with``, it says what is not so, and names what the net lacks or leaves some out
+        with pytest.raises(KeyError):
+            load()

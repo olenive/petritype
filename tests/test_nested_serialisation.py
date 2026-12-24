@@ -223,6 +223,7 @@ class TestSavedForm:
                 "template": "Inbox With Mutable Params",
                 "marking": {"In": [7]},
                 "params": {"items": ["a"], "meta": {"k": "loaded"}},
+                "built_with": {"items": [], "meta": {"k": "v"}},
                 "switched_on": {},
             }
             restored = NetJson.restore(saved)

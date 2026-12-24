@@ -5189,7 +5189,7 @@ class Net(BaseModel):
         return {
             "title": cls.__name__,
             "description": "A net in its saved form: the template that rebuilds it, its marking by "
-                           "place, its parameters, what it was built with where they differ, what it was built with where they differ, its "
+                           "place, its parameters, what it was built with where they differ, its "
                            "transition switches and each transition's landed and "
                            "failed firings (PROTOCOL.md §12.5).",
             "type": "object",

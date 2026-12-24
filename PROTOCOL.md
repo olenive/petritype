@@ -2645,18 +2645,19 @@ each inner net, that net's state:
   `switched_on` its transition switches, and `counts` the landed and failed
   firings of each transition that has any (§5.2); a loaded net's launched are
   their sum. A loaded net numbers its tokens afresh.
-- `built_with`, beside `params` and only where a parameter's value has changed
-  since the net was built, gives every parameter the value it was built with:
-  `"params": {"pumps": 3}, "built_with": {"pumps": 2}` (since 2026-12-24). The
-  template builds the net with it, or else with `params`, which are then set.
+- `built_with`, beside `params` where one has changed since the build,
+  gives every parameter the value it was built with:
+  `"params": {"pumps": 3}, "built_with": {"pumps": 2}` (since 2026-12-24).
+  Left out, it is `params`. The template builds with it, then `params` are
+  set; a net or a subnet built otherwise refuses the form.
 - A place missing from `marking` loads empty, and without `counts` every count
   is zero; nothing else may be left out: `params`, and `built_with` where
   given, give every parameter, `switched_on` every transition, `{}` where there
   is none, and `marking` every subnet place (§12.7). A form that leaves one
   out, an unknown name, key or template, or a value that does not decode is
   `invalid_token`. The message tells every reason, in the order of §3; told
-  alone are the unknown names, those left out, and a form of another template
-  or of a net built with other values (since 2026-12-24).
+  alone are unknown names, those left out, and a form of another template
+  or a net built otherwise (since 2026-12-24).
 - `inject` into a nested place takes this form, builds the inner nets, then
   appends the token and emits `added` for it alone: the inner tokens arrived
   with it and are read with it. Its nets are known from then on (§12.3,

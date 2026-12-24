@@ -378,6 +378,86 @@ def test_a_form_of_a_net_built_otherwise_is_refused_alone_by_a_net_that_lives():
     assert net.params == {"pumps": 8} and net.built_with == {"pumps": 2}, "one built alike loads"
 
 
+# --- a form that gives no ``built_with`` was built with its ``params`` ---------------------------------
+
+
+OTHERWISE = "the saved net was built with another value of parameter 'pumps' than this net"
+
+
+def tank(size: int = 5) -> Net:
+    """A net whose parameter shapes no name: one built with another ``size`` has the same places
+    and transitions."""
+    return NetOperations.build([Place("In", int, port=True, capacity=size)], params={"pumps": size}, template="Tank")
+
+
+def test_a_form_with_no_built_with_is_held_to_its_params_by_a_net_that_lives(templates):
+    templates("Tank", tank)
+    net, saved = tank(5), NetJson.save(tank(3))
+    assert "built_with" not in saved
+    before = NetJson.save(net)
+    refused(lambda: NetJson.load_into(net, saved), ValueError, OTHERWISE)
+    assert NetJson.save(net) == before
+    NetJson.load_into(net, {**saved, "built_with": {"pumps": 5}})
+    assert net.params == {"pumps": 3} and net.built_with == {"pumps": 5}
+
+
+def test_a_net_that_lives_takes_a_form_of_what_it_was_built_with_whatever_it_has_now():
+    net = grown()
+    NetJson.load_into(net, form(2, 2))
+    assert net.params == {"pumps": 2} and net.built_with == {"pumps": 2}
+    refused(lambda: NetJson.load_into(grown(), form(3, 2)), ValueError, OTHERWISE)
+
+
+def test_a_subnet_places_entry_with_no_built_with_is_held_to_its_params(templates):
+    templates("Tank", tank)
+    templates("Depot", lambda: NetOperations.build([SubnetPlace("Tank", tank(5))], template="Depot"))
+    net = Templates.build("Depot")
+    marking = {"Tank": [NetJson.save(tank(3))]}
+    words = f"in subnet place 'Tank': {OTHERWISE}"
+    refused(lambda: net.import_marking(marking), ValueError, words)
+    refused(lambda: NetJson.load_into(net, {**NetJson.save(net), "marking": marking}), ValueError, words)
+    refused(lambda: NetJson.restore({**NetJson.save(net), "marking": marking}), ValueError, words)
+    net.import_marking({"Tank": [{**NetJson.save(tank(3)), "built_with": {"pumps": 5}}]})
+    assert inside(net, "Tank").params == {"pumps": 3}
+
+
+@pytest.mark.parametrize("factory", [
+    lambda: tank(5), lambda pumps=5: tank(pumps * 2), lambda pumps="5": tank(int(pumps)),
+], ids=["takes no argument for it", "alters what it is handed", "takes another type"])
+def test_a_net_built_for_a_form_is_held_to_what_the_form_says(templates, factory):
+    templates("Tank", factory)
+    saved = NetJson.save(tank(3))
+    for said in (saved, {**saved, "built_with": {"pumps": 3}}):
+        refused(lambda said=said: NetJson.restore(said), ValueError, OTHERWISE)
+
+
+def test_a_restore_is_refused_where_the_template_has_changed_what_it_builds_with(templates):
+    templates("Fixed", lambda: NetOperations.build([Place("In", int)], params={"heat": 900}, template="Fixed"))
+    saved = NetJson.save(Templates.build("Fixed"))
+    assert NetJson.save(NetJson.restore(saved)) == saved
+    templates("Fixed", lambda: NetOperations.build([Place("In", int)], params={"heat": 800}, template="Fixed"))
+    refused(lambda: NetJson.restore(saved), ValueError,
+            "the saved net was built with another value of parameter 'heat' than this net")
+
+
+def test_a_param_that_is_no_value_of_its_kind_is_refused_as_that_and_once():
+    refusal = refused(lambda: NetJson.load_into(grown(), {**form(2, 2), "params": {"pumps": "two"}}), ParamTypeMismatchError,
+                      "a load is refused: parameter 'pumps' is a whole number, and was given a string: "
+                      "a parameter keeps the kind it was declared or built with")
+    assert refusal.also == ()
+
+
+def test_a_net_built_without_a_template_is_held_only_to_a_built_with_that_is_given():
+    def plain(heat: int) -> Net:
+        return NetOperations.build([Place("In", int)], params={"heat": heat})
+
+    net, saved = plain(1), NetJson.save(plain(2))
+    NetJson.load_into(net, saved)
+    assert net.params == {"heat": 2}
+    refused(lambda: NetJson.load_into(net, {**saved, "built_with": {"heat": 2}}), ValueError,
+            "the saved net was built with another value of parameter 'heat' than this net")
+
+
 def test_a_form_of_a_net_built_otherwise_tells_its_own_keys_and_names_and_what_is_wrong_elsewhere():
     saved = NetJson.save(yard())
     saved["marking"]["Rack"] = [{**GROWN, "built_with": {"pumps": 3, "hoses": 1}, "extra": 1}]
@@ -430,7 +510,7 @@ def test_the_schema_of_a_net_names_the_key_and_does_not_ask_for_it():
 
 
 @pytest.mark.asyncio
-async def test_the_wire_carries_what_a_carried_net_was_built_with():
+async def test_the_wire_carries_what_a_carried_net_was_built_with(templates):
     @petri_net(name="works")
     def works() -> Net:
         return yard()
@@ -454,6 +534,11 @@ async def test_the_wire_carries_what_a_carried_net_was_built_with():
     ):
         error = (await send("inject", place="Crates", token={"rack": {**GROWN, "built_with": built_with}}))["error"]
         assert error["code"] == "invalid_token" and said in error["message"]
+    templates("Rack", lambda: rack(2))
+    error = (await send("inject", place="Crates", token={"rack": form(3, 2)}))["error"]
+    assert error["code"] == "invalid_token" and OTHERWISE in error["message"]
+    taken = (await send("inject", place="Crates", token={"rack": GROWN}))["result"]
+    assert (await send("get_token", id=taken["id"]))["result"]["value"] == {"rack": GROWN}
 
 
 @pytest.mark.asyncio

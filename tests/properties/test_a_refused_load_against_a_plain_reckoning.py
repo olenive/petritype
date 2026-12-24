@@ -170,6 +170,8 @@ class Scene:
             "params": {"rate": VALUES[of["rate"]]}, "switched_on": {"Wait": of["on"] or "no", **switches},
             "counts": {"Wait": {"landed": 1, "failed": 0} if of["counts"] else 1},
         }
+        if of["rate"] == "fits":  # a value set since the build, which a form must tell
+            given["built_with"] = {"rate": 1.0}
         if of["absent"]:
             given["marking" if "marking" not in of["left out"] else "counts"]["Attic"] = []
         for each in of["left out"]:

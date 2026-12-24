@@ -319,6 +319,7 @@ def test_a_load_and_a_restore_that_list_a_parameter_of_another_kind_are_refused(
 def test_a_load_takes_a_whole_number_for_a_number_with_a_fraction_as_one_and_any_value_where_built_as_none(templates):
     register_kinds(templates)
     saved = NetJson.save(Templates.build("Kinds Outer"))
+    saved["built_with"] = dict(saved["params"])
     saved["params"].update(rate=3, mode="fast")
     restored = NetJson.restore(saved)
     assert restored.params["rate"] == 3.0 and type(restored.params["rate"]) is float
@@ -382,6 +383,7 @@ def set_by_control(net: Net, name: str, value) -> None:
 
 def set_by_load(net: Net, name: str, value) -> None:
     saved = NetJson.save(net)
+    saved.setdefault("built_with", dict(saved["params"]))
     saved["params"][name] = value
     NetJson.load_into(net, saved)
 
