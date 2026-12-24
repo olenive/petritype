@@ -1672,49 +1672,34 @@ class _Refusals:
         what: Literal["due", "recheck", "deadline", "try"] = "recheck", firing: Optional[int] = None,
     ) -> str:
         """``DueFirstError``'s sentence, ``net`` named as first named."""
-        when = ClockStates.words(due)
-        if what == "try":
-            whose = f"the clock stands still and firing {firing} of transition {transition!r} of {net} is due to try again"
-            if reached:
-                return (
-                    f"{act} is refused: {whose} at {when}, the clock's reading, and has not; a catch-up, a wait, a "
-                    f"step or a fire of the net launches its try"
-                )
-            return f"{act} is refused: {whose} at {when}, before that; advance to {when} first"
-        if what == "deadline":
-            whose = f"the clock stands still and firing {firing} of transition {transition!r} of {net} must land by"
-            if reached:
-                return (
-                    f"{act} is refused: {whose} {when}, the clock's reading, and has not ended; a catch-up, a wait, a "
-                    f"step or a fire of the net ends it"
-                )
-            return f"{act} is refused: {whose} {when}, before that; advance to {when} first"
-        fires = what == "due"
-        doing = "to fire" if fires else "to be asked again"
-        if reached:
-            done = "been chosen" if fires else "been"
-            return (
-                f"{act} is refused: the clock stands still and transition {transition!r} of {net} is due {doing} at "
-                f"{when}, the clock's reading, and has not {done}; step or fire the net first"
-            )
         return (
-            f"{act} is refused: the clock stands still and transition {transition!r} of {net} is due {doing} at "
-            f"{when}, before that; advance to {when} first, and step or fire the net"
+            f"{act} is refused: the clock stands still and "
+            f"{_Refusals.due_first_reason(net, transition, due, reached, what, firing, leads=True)}"
         )
 
     @staticmethod
     def due_first_reason(
-        net: str, transition: str, due: datetime.datetime, what: Literal["due", "recheck", "deadline", "try"],
-        firing: Optional[int],
+        net: str, transition: str, due: datetime.datetime, reached: bool,
+        what: Literal["due", "recheck", "deadline", "try"], firing: Optional[int], *, leads: bool,
     ) -> str:
-        """What is due and when, in the words of what a net waits for on the clock
-        (``Waits``), for ``DueFirstError`` where it follows another; ``net`` as first named."""
+        """What is due, when, and what makes it happen, ``net`` named as first named. The one
+        that ``leads`` says to advance to its instant first; one that follows another does not,
+        since that advance would be refused for the one that leads."""
         when = ClockStates.words(due)
-        if what == "try":
-            return f"the next try of firing {firing} of transition {transition!r} of {net} is due at {when}"
-        if what == "deadline":
-            return f"firing {firing} of transition {transition!r} of {net} reaches its net_time_deadline at {when}"
-        return f"transition {transition!r} of {net} is due to {'fire' if what == 'due' else 'be asked again'} at {when}"
+        if what in ("deadline", "try"):
+            whose = f"firing {firing} of transition {transition!r} of {net}"
+            said = f"{whose} must land by {when}" if what == "deadline" else f"{whose} is due to try again at {when}"
+            yet = "has not ended" if what == "deadline" else "has not"
+            how = f"a catch-up, a wait, a step or a fire of the net {'ends it' if what == 'deadline' else 'launches its try'}"
+            first, now = f"advance to {when} first", how
+        else:
+            said = f"transition {transition!r} of {net} is due to {'fire' if what == 'due' else 'be asked again'} at {when}"
+            yet = "has not been chosen" if what == "due" else "has not been"
+            how = "a step or a fire of the net does it"
+            first, now = f"advance to {when} first, and step or fire the net", "step or fire the net first"
+        if reached:
+            return f"{said}, the clock's reading, and {yet}; {now}"
+        return f"{said}, before that; {first}" if leads else f"{said}, before the instant asked; {how}"
 
     @staticmethod
     def keeping(error: BaseException) -> bool:
@@ -2110,7 +2095,9 @@ class _Refusals:
             return error._who_of(first)
         if isinstance(error, DueFirstError):
             net = first(error._nets[0]) if error._nets else _Refusals.library_words(error.net)[0]
-            return _Refusals.due_first_reason(net, error.transition, error.due, error._what, error._firing)
+            return _Refusals.due_first_reason(
+                net, error.transition, error.due, error._reached, error._what, error._firing, leads=False,
+            )
         said = _Refusals.words(error, name)
         return str(error) if said is None else said
 
@@ -11963,8 +11950,7 @@ class KeptAnswers:
         net: Net, in_flight: bool = True, rechecks: bool = True,
         kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
     ) -> Optional["_Next"]:
-        """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
-        and ``NetOperations.next_due``: the earliest of ``every_due``, and among equal
+        """The next time anything is due in ``net``'s tree: the earliest of ``every_due``, and among equal
         instants the first it gives; ``None`` when there is none."""
         return min(KeptAnswers.every_due(net, in_flight, rechecks, kinds), key=lambda each: each.at, default=None)
 
@@ -22917,18 +22903,15 @@ class NetOperations:
             raise ValueError(
                 f"{act} is refused: it would move the clock past {LAST_WORDS}, the last instant a net's clock keeps"
             )
-        due = KeptAnswers.due(net)
-        if ClockStates.stands_still(state) and due is not None and (target is None or target > exact):
-            passed = [
-                each for each in KeptAnswers.every_due(net)
-                if each.at <= reading or target is not None and each.at < target
-            ]
+        due = sorted(KeptAnswers.every_due(net), key=lambda each: each.at)
+        if ClockStates.stands_still(state) and (target is None or target > exact):
+            passed = [each for each in due if each.at <= reading or target is not None and each.at < target]
             if passed:
-                raise _Refusals.due_first(act, sorted(passed, key=lambda each: each.at), reading)
+                raise _Refusals.due_first(act, passed, reading)
         if target is None:
-            if due is None:
+            if not due:
                 raise ValueError(f"{act} to the next time anything is due is refused: nothing is due")
-            target = Fraction(due.at)
+            target = Fraction(due[0].at)
         NetClocks._settle(net, state)
         return ClockStates.instant(ClockStates.advance(state, target))
 

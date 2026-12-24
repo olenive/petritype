@@ -111,23 +111,61 @@ def test_the_message_names_three_and_says_how_many_more():
         assert str(refused(net, by=HOUR)) == (
             f"advancing the clock is refused: the clock stands still and transition 'Bake' of {name} is due to fire at "
             f"{at(10)}, before that; advance to {at(10)} first, and step or fire the net; also, transition 'Ring' of {name} "
-            f"is due to fire at {at(20)}; also, firing 1 of transition 'Cool' of {name} reaches its net_time_deadline at "
-            f"{at(30)}, and 2 more"
+            f"is due to fire at {at(20)}, before the instant asked; a step or a fire of the net does it; also, firing 1 of "
+            f"transition 'Cool' of {name} must land by {at(30)}, before the instant asked; a catch-up, a wait, a step or a "
+            f"fire of the net ends it, and 2 more"
         )
 
     in_a_bakery(check, **ALL)
 
 
-@pytest.mark.parametrize("due, words", [
-    ({"Bake": 10, "Look": 20}, "transition 'Look' of {} is due to be asked again at " + at(20)),
-    ({"Bake": 10, "Glaze": 20}, "the next try of firing 1 of transition 'Glaze' of {} is due at " + at(20)),
-], ids=["a recheck", "a try"])
-def test_a_recheck_and_a_try_are_told_as_such(due: dict[str, int], words: str):
-    def check(net: Net) -> None:
-        said = str(refused(net, by=HOUR))
-        assert said.endswith("; also, " + words.format(f"net '#{net.net_id}'")), said
+DOES = "a step or a fire of the net does it"
+LANDS = "a catch-up, a wait, a step or a fire of the net"
+FOLLOWING: dict[str, tuple[str, str, str]] = {
+    "Ring": ("transition 'Ring' of {} is due to fire at {}", f"; {DOES}", ", and has not been chosen; step or fire the net first"),
+    "Look": ("transition 'Look' of {} is due to be asked again at {}", f"; {DOES}", ", and has not been; step or fire the net first"),
+    "Cool": ("firing 1 of transition 'Cool' of {} must land by {}", f"; {LANDS} ends it", f", and has not ended; {LANDS} ends it"),
+    "Glaze": ("firing 1 of transition 'Glaze' of {} is due to try again at {}", f"; {LANDS} launches its try",
+              f", and has not; {LANDS} launches its try"),
+}
 
-    in_a_bakery(check, **due)
+
+@pytest.mark.parametrize("name", FOLLOWING)
+def test_one_that_follows_says_what_makes_it_happen_and_never_to_advance_to_it(name: str):
+    """An advance there would be refused for the one that leads."""
+    def check(net: Net) -> None:
+        what, before, reached = FOLLOWING[name]
+        what = what.format(f"net '#{net.net_id}'", at(10))
+        said = str(refused(net, by=HOUR))
+        assert said.endswith(f"; also, {what}, before the instant asked{before}"), said
+        NetOperations.advance(net)
+        NetOperations.advance(net, to=NINE + 10 * MINUTE)
+        said = str(refused(net, by=HOUR))
+        assert said.endswith(f"; also, {what}, the clock's reading{reached}"), said
+
+    in_a_bakery(check, Bake=10, **{name: 10})
+
+
+def test_no_function_is_asked_again_to_tell_it():
+    asked: list[str] = []
+
+    def rested(start: datetime.datetime) -> datetime.datetime:
+        asked.append("timing")
+        return start + 10 * MINUTE
+
+    def light(token: int) -> bool:
+        asked.append("guard")
+        return False
+
+    net = NetOperations.build([
+        Place("Dough", int, [1]), Place("Window", int, [1]),
+        Transition("Bake", lambda token: None, inputs=[Arcs.take("token", "Dough")], timing=Timings.function(rested)),
+        Transition("Look", lambda token: None, inputs=[Arcs.take("token", "Window")], guard=Guards.function(light),
+                   reads_external_state=ExternalState(what="the daylight", recheck_every=20 * MINUTE)),
+    ], clock=Clock.simulated(NINE))
+    TransitionStatuses.of_net(net)
+    asked.clear()
+    assert len(refused(net, by=HOUR).also) == 1 and asked == []
 
 
 @pytest.mark.parametrize("minutes, names", [
@@ -185,11 +223,14 @@ async def test_the_wire_tells_the_others_as_a_refused_write_does():
     h = await on_the_wire(Bake=10, Ring=20, Look=30)
     lines = await h.send("advance", {"by": 3600})
     assert code(lines) == "due_first"
+    then = f"before the instant asked; {DOES}"
     assert error(lines)["data"] == {"also": [
-        {"code": "due_first", "message": f"transition 'Ring' of net 'bakery' is due to fire at {at(20)}"},
-        {"code": "due_first", "message": f"transition 'Look' of net 'bakery' is due to be asked again at {at(30)}"},
+        {"code": "due_first", "message": f"transition 'Ring' of net 'bakery' is due to fire at {at(20)}, {then}"},
+        {"code": "due_first", "message": f"transition 'Look' of net 'bakery' is due to be asked again at {at(30)}, {then}"},
     ]}
-    assert error(lines)["message"].endswith(f"; also, transition 'Look' of net 'bakery' is due to be asked again at {at(30)}")
+    assert error(lines)["message"].endswith(
+        f"; also, transition 'Look' of net 'bakery' is due to be asked again at {at(30)}, {then}",
+    )
 
 
 @pytest.mark.asyncio
