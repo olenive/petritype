@@ -483,14 +483,18 @@ def test_a_designers_timing_is_never_named_as_a_standard_timing(name):
         Timings.function(own)
 
 
-def test_a_guard_or_a_filter_may_be_named_as_a_standard_timing():
+@pytest.mark.parametrize("asked_as", ["guard", "filter"])
+def test_a_guard_or_a_filter_may_be_named_as_a_standard_timing(asked_as):
     def every(x: int) -> bool:
         return True
 
+    guard = Guards.function(every) if asked_as == "guard" else None
+    filter = Filters.function(every) if asked_as == "filter" else None
+
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Transition("Tick", keep, guard=Guards.function(every), timing=Timings.every(10 * SECOND),
-                   inputs=[Arcs.take("x", "In", filter=Filters.function(every))], outputs=[Arcs.output("y", "Out")]),
+        Transition("Tick", keep, guard=guard, timing=Timings.every(10 * SECOND),
+                   inputs=[Arcs.take("x", "In", filter=filter)], outputs=[Arcs.output("y", "Out")]),
     ], clock=Clock.simulated(NINE))
     assert TransitionStatuses.of(net, "Tick").due == NINE + 10 * SECOND
 

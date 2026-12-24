@@ -9,12 +9,15 @@ choice. What a guard may ask for is checked when the net is built."""
 
 import asyncio
 import re
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, Counts, Guard, Guards, Net, NetOperations, Place, Transition, TransitionStatuses, petri_net
+from petritype import (
+    Arcs, Counts, Guard, Guards, InputArc, Net, NetOperations, Place, Priorities, Timings, Transition,
+    TransitionStatuses, petri_net,
+)
 from petritype.core.filters import Filters, GuardJson
 from petritype.core.net_components import NestedNets, NetParams, ReadOnlyError
 from petritype.runner.owner import Owner
@@ -270,12 +273,65 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
                            inputs=[Arcs.take("parcel", "Parcels", filter=Filters.function(heavy_parcel, name="heavy"))],
                            outputs=[Arcs.output("loaded", "Loaded")]),
             ])
-        assert NetOperations.build([
-            Place("Parcels", Parcel), Place("Loaded", str),
-            Transition("Load", lambda parcel: "x", guard=Guards.function(heavy_parcel, name="heavy"),
-                       inputs=[Arcs.take("parcel", "Parcels", filter=Filters.function(heavy_parcel, name="heavy"))],
-                       outputs=[Arcs.output("loaded", "Loaded")]),
-        ]) is not None, "one function under its name, as a filter and as a guard"
+
+    def test_one_function_given_as_functions_of_two_kinds_is_two_functions(self):
+        """Each kind is handed something else and answers something else, so one name
+        would stand for two (``rules/nets-and-tokens.md`` 15)."""
+        def heavy(parcel: Any) -> Any:
+            return True
+
+        def one(parcel: Any) -> str:
+            return "x"
+
+        def every(parcel: list[Parcel]) -> str:
+            return "x"
+
+        def in_a_filter(made: Any) -> InputArc:
+            return Arcs.take("parcel", "Parcels", list_of="all" if made.over == "all" else None, filter=made)
+
+        plain = Arcs.take("parcel", "Parcels")
+        guard, filter, over_all = Guards.function(heavy), Filters.function(heavy), Filters.over_all(heavy)
+        priority, timing = Priorities.function(heavy), Timings.function(heavy)
+
+        def built(first: InputArc = plain, second: InputArc = plain, *, on_first: Any = None, on_second: Any = None):
+            sent = every if second.list_of == "all" else one
+            return NetOperations.build([
+                Place("Parcels", Parcel), Place("Loaded", str),
+                Transition("Load", lambda parcel: "x", inputs=[first], outputs=[Arcs.output("loaded", "Loaded")],
+                           **on_first or {}),
+                Transition("Ship", sent, inputs=[second], outputs=[Arcs.output("loaded", "Loaded")],
+                           **on_second or {}),
+            ])
+
+        filtered = "input arc 'parcel' of transition 'Ship' has a filter named 'heavy'"
+        load, ship = "of transition 'Load'", "of transition 'Ship'"
+        for arrange, said in [
+            (lambda: built(in_a_filter(filter), on_first={"guard": guard}),
+             f"input arc 'parcel' {load} has a filter named 'heavy', as a function of the guard {load} is, but it is a "
+             "filter where that is a guard, and so another function; a name names one function in a net, among its "
+             "filters, guards, priorities, selector, timings, deadlines, waits between tries, placement functions and "
+             "binding functions: name the two apart"),
+            (lambda: built(in_a_filter(filter), on_second={"guard": guard}),
+             f"the guard {ship} is named 'heavy', as a function of input arc 'parcel' {load} is, but it is a guard "
+             "where that is a filter, and so another function"),
+            (lambda: built(in_a_filter(filter), in_a_filter(over_all)),
+             f"{filtered}, as a function of input arc 'parcel' {load} is, but it is a filter over all where that is a "
+             "filter, and so another function"),
+            (lambda: built(on_first={"priority": priority}, on_second={"guard": guard}),
+             f"the guard {ship} is named 'heavy', as a function of the priority {load} is, but it is a guard where "
+             "that is a priority, and so another function"),
+            (lambda: built(on_first={"priority": priority}, on_second={"timing": timing}),
+             f"the timing {ship} is named 'heavy', as a function of the priority {load} is, but it is a timing where "
+             "that is a priority, and so another function"),
+        ]:
+            with pytest.raises(ValueError, match=re.escape(said)):
+                arrange()
+
+        assert built(in_a_filter(filter), in_a_filter(filter)) is not None, "one filter on two arcs"
+        assert built(on_first={"guard": guard}, on_second={"guard": Guards.function(heavy)}) is not None
+        assert built(on_first={"timing": timing}, on_second={"net_time_deadline": timing}) is not None, (
+            "a deadline is a timing function, as a timing is"
+        )
 
 
 # --- same_key and all_of -----------------------------------------------------------------------------

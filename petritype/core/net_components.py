@@ -16610,80 +16610,84 @@ class NetCheck:
         one function in the net, among its filters, guards, priorities, selector,
         timings, net-time deadlines, waits between tries, placement functions and
         binding functions: two functions by one name, which the wire and a definition
-        could not tell apart, are refused."""
+        could not tell apart, are refused (``_ensure_one_function``)."""
         from petritype.core.keys import Filtering  # the module imports this one
 
         places = MapPlaceNames.to_places(net)
-        designers: dict[str, tuple[Any, str]] = {}
+        designers: dict[str, tuple[Any, str, str]] = {}
         named = []
         if net.transition_selector is not None:
-            named.append((net.transition_selector, "the net's selector"))
+            named.append((net.transition_selector, "selector", "the net's selector"))
         named.extend(
-            (transition.priority, f"the priority of transition {transition.name!r}")
+            (transition.priority, "priority", f"the priority of transition {transition.name!r}")
             for transition in net.transitions if isinstance(transition.priority, Priority)
         )
         named.extend(
-            (transition.timing, f"the timing of transition {transition.name!r}")
+            (transition.timing, "timing", f"the timing of transition {transition.name!r}")
             for transition in net.transitions if transition.timing is not None and transition.timing.call is not None
         )
         named.extend(
-            (transition.net_time_deadline, f"the net-time deadline of transition {transition.name!r}")
+            (transition.net_time_deadline, "timing", f"the net-time deadline of transition {transition.name!r}")
             for transition in net.transitions
             if transition.net_time_deadline is not None and transition.net_time_deadline.call is not None
         )
         if net.wait_between_tries is not None and net.wait_between_tries.call is not None:
-            named.append((net.wait_between_tries, "the net's wait between tries"))
+            named.append((net.wait_between_tries, "timing", "the net's wait between tries"))
         named.extend(
-            (transition.wait_between_tries, f"the wait between tries of transition {transition.name!r}")
+            (transition.wait_between_tries, "timing", f"the wait between tries of transition {transition.name!r}")
             for transition in net.transitions
             if transition.wait_between_tries is not None and transition.wait_between_tries.call is not None
         )
         named.extend(
-            (transition.placement_function, f"the placement function of transition {transition.name!r}")
+            (transition.placement_function, "placement function", f"the placement function of transition {transition.name!r}")
             for transition in net.transitions if transition.placement_function is not None
         )
         named.extend(
-            (transition.binding_function, f"the binding function of transition {transition.name!r}")
+            (transition.binding_function, "binding function", f"the binding function of transition {transition.name!r}")
             for transition in net.transitions
             if transition.binding_function is not None and transition.binding_function.call is not None
         )
-        for function, said in named:
-            first = designers.setdefault(function.function, (function.call, said))
-            if first[0] is not function.call:
-                raise ValueError(
-                    f"{said} is named {function.function!r}, as a function of {first[1]} is, but is another function; "
-                    f"a name names one function in a net, {_ONE_NAME}"
-                )
+        for function, kind, said in named:
+            NetCheck._ensure_one_function(designers, function, kind, said, f"{said} is named")
         for transition in net.transitions:
             if isinstance(transition.guard, Guard):
                 said = f"the guard of transition {transition.name!r}"
                 for part in GuardParts.of(transition.guard):
-                    if part.call is None:
-                        continue
-                    first = designers.setdefault(part.function, (part.call, said))
-                    if first[0] is not part.call:
-                        raise ValueError(
-                            f"{said} is named {part.function!r}, as a function of {first[1]} is, but is another "
-                            f"function; a name names one function in a net, {_ONE_NAME}"
-                        )
+                    if part.call is not None:
+                        NetCheck._ensure_one_function(designers, part, "guard", said, f"{said} is named")
             for arc in transition.inputs:
                 if arc.filter is None:
                     continue
                 place = places.get(arc.place)
                 said = f"input arc {arc.name!r} of transition {transition.name!r}"
                 for part in Filtering.parts(arc.filter):
-                    if part.call is None:
-                        continue
-                    first = designers.setdefault(part.function, (part.call, said))
-                    if first[0] is not part.call:
-                        raise ValueError(
-                            f"{said} has a filter named {part.function!r}, as a function of {first[1]} is, but is "
-                            f"another function; a name names one function in a net, {_ONE_NAME}"
-                        )
+                    if part.call is not None:
+                        kind = "filter over all" if part.over == "all" else "filter"
+                        NetCheck._ensure_one_function(designers, part, kind, said, f"{said} has a filter named")
                 if place is not None:
                     why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place))
                     if why is not None:
                         raise ValueError(f"{said}: {why}")
+
+    @staticmethod
+    def _ensure_one_function(
+        designers: dict[str, tuple[Any, str, str]], given: Any, kind: str, said: str, named: str,
+    ) -> None:
+        """Note in ``designers``, by name, the designer's function ``given``, of
+        ``kind`` and of what ``said`` names; ``ValueError``, opening with ``named``,
+        where another has its name: another callable, or the same one given as a
+        function of another kind, which is handed something else. A deadline and a
+        wait between tries are timings."""
+        call, first_kind, first = designers.setdefault(given.function, (given.call, kind, said))
+        if call is given.call and first_kind == kind:
+            return
+        another = "is another function" if call is not given.call else (
+            f"it is a {kind} where that is a {first_kind}, and so another function"
+        )
+        raise ValueError(
+            f"{named} {given.function!r}, as a function of {first} is, but {another}; a name names one function in a "
+            f"net, {_ONE_NAME}"
+        )
 
     @staticmethod
     def ensure_guards_are_sound(net: Net) -> None:
