@@ -195,6 +195,7 @@ from petritype.core.net_components import (
     _place_words,
 )
 from petritype.core.keys import Filtering, Keys, Query
+from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
 from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, Waits
 from petritype.runner import protocol as wire
@@ -3230,10 +3231,11 @@ class Owner:
         included, with ``encapsulated_net`` (§12.7); nothing is added. A net inside an
         encapsulated net takes no token from the runner at all, by ``path`` or by
         ``nested_id``, an encapsulated net shielding the nets inside it: every net
-        around the one addressed must be declared exposed. A net a firing holds
-        (``NetOperations.net_held_by``) refuses it with ``held_by_firing``, after
-        ``encapsulated_net`` (§12.3). A place that has no room for the token refuses it
-        with ``place_full``, after every other refusal (§6.4)."""
+        around the one addressed must be declared exposed. A place that has no room for
+        the token refuses it with ``place_full``, and a net a firing holds
+        (``NetOperations.net_held_by``) with ``held_by_firing``. Every reason that holds is
+        told, the first leading: a token that does not decode, the net's definition, the
+        place's room, what a firing holds (§3, §6.4)."""
         place = _string(params, "place")
         port = _optional_string(params, "port")
         if "token" not in params:
@@ -3249,7 +3251,10 @@ class Owner:
         try:
             token = Serializable.decode(node.type, params["token"])
         except ValueError as error:
-            raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {record.type_names[key]}: {self._said(error)}") from error
+            refusal = _unread(record.net, key, node, params["token"], f"not a {record.type_names[key]}: {self._said(error)}")
+            refused = self._write_refused(refusal, f"an inject at {_place_words(key)}")
+            assert refused is not None
+            raise refused from error
         try:
             self._apply(record, Extend(place=key, tokens=[token]))
         except PetritypeError as error:
@@ -3414,9 +3419,19 @@ class Owner:
     def _write_refused(self, error: Exception, act: str) -> Optional[ProtocolError]:
         """What a request whose write the library refused answers: the code of the reason
         that leads (``_write_code``) and the library's words, naming ``act``, the request,
-        for what was refused; ``None`` for an error that is no refusal of a write."""
+        for what was refused; ``None`` for an error that is no refusal of a write. Where
+        the write is refused for other reasons too (``PetritypeError.also``), the ``data``
+        tells each, its code and its words, which the message says after its own (§3)."""
         code = _write_code(error)
-        return None if code is None else ProtocolError(code, self._said(error, act))
+        if code is None:
+            return None
+        others = [
+            wire.OtherReason(
+                code=_write_code(each) or ErrorCode.INTERNAL, message=self._read_out(NetNames.reason(each, self._wire_name)),
+            )
+            for each in (error.also if isinstance(error, PetritypeError) else ())
+        ]
+        return ProtocolError(code, self._said(error, act), wire.RefusedWrite(also=others).wire() if others else None)
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
@@ -4573,6 +4588,16 @@ def _descend(net: Net, step: wire.PathStep) -> Net:
     if step.net not in nets:
         raise LookupError(f"token {step.token!r} in {step.place!r} holds no net named {step.net!r}")
     return nets[step.net]
+
+
+def _unread(net: Net, key: PlaceKey, place: Place, given: Any, why: str) -> PetritypeError:
+    """The refusal of an ``inject`` of ``given`` at ``key`` of ``net``, which does not decode
+    to a token of ``place``, ``why`` saying so, telling every other reason the write would
+    be refused for (``OutsideWrites``)."""
+    unread = TypeMismatchError(key, place.type, type(given), why)
+    act = f"an Extend at {_place_words(key)}"
+    found, _keys = OutsideWrites.reasons(OutsideWrite(net, place, key, "an Extend", act, unread=[unread]))
+    return OutsideWrites.refusal(net, found)
 
 
 def _write_code(error: Exception) -> Optional[ErrorCode]:

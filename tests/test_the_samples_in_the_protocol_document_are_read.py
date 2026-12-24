@@ -57,6 +57,8 @@ def read_notification(sample: Any) -> None:
 def read_error(sample: Any) -> None:
     error = sample["error"]
     assert wire.Lines.error(sample["id"], wire.ErrorCode(error["code"]), error["message"], error.get("data")) == sample
+    if "also" in error.get("data", {}):
+        read_as(wire.RefusedWrite, error["data"])
 
 
 def read_filter(sample: Any) -> None:

@@ -136,7 +136,7 @@ without parsing `message`:
 | `invalid_token` | the JSON did not decode to the place's type, or a press's command carries a token not of it (§6.6) |
 | `encapsulated_net` | `inject` named a place of an encapsulated net that is not one of its ports, a port pair of one of its subnet places included, or any place of a net inside an encapsulated net (§12.7) |
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
-| `place_full` | a request's write would take a place over its capacity (§5.1): an `inject`, after every other refusal, or a press's command (§6.6); nothing changes |
+| `place_full` | a request's write would take a place over its capacity (§5.1): an `inject` or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
 | `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function, where it is and why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
@@ -155,6 +155,43 @@ without parsing `message`:
 | `key_failed` | the request's change was made: the change, or the end of a firing the answer waits for, stands and was told, but a key of a token whose net it changed could not be worked out again, and the token rests without keys; `data` names it (§13.1) |
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what; the request's change, where it was made, stands and was told |
+
+A write is an `inject`, or the command a press gives (§6.6) that puts,
+replaces or removes tokens, sets a parameter or moves a switch. One refused
+for several reasons at once tells them all (since 2026-12-24 in the Python
+runner): `code` is the first's, `data` is `{"also": [{code, message}, ...]}`,
+the others, and `message` says each after its own words. `data` is absent
+where there is one reason. The reasons come in this order, from what never
+changes to what soon does:
+
+1. what the request names does not exist, or is of the wrong shape, a place
+   whose tokens have no JSON form included: told alone;
+2. what is given cannot stand in the place: a token that does not decode or
+   is of another type, then a key that cannot be read, then a net it carries
+   that may not enter, `invalid_token`; a parameter's value of another kind,
+   `invalid_params`;
+3. the net's definition does not let the write in, `encapsulated_net`: the
+   place is not a port, then each encapsulated net around, the nearest first;
+4. the place as it stands: a token it does not hold, `unknown_token`, or else
+   `place_full` or `below_minimum`;
+5. what a firing holds: the net, then a subnet, `held_by_firing`; a token,
+   `tokens_being_read`; a net a token carries, one that would enter before one
+   that would leave, `carrier_busy`.
+
+A reason leaves out only what it makes meaningless: a token of another type
+has no keys, and one the place does not hold no reader. Each reason is told
+as often as it holds, by token and by firing, in the order they stand; the
+`message` says the first three of a kind and how many more. A `message` in
+`also` is the reason alone, naming no act.
+
+```json error
+{"id": "9", "error": {
+  "code": "below_minimum",
+  "message": "a press of 'remove' is refused: place 'Reference' keeps 1, and it would be left with 0 of the 1 present; also, firing 3 of transition 'Read' reads token 7, until it lands",
+  "data": {"also": [
+    {"code": "tokens_being_read",
+     "message": "firing 3 of transition 'Read' reads token 7, until it lands"}]}}}
+```
 
 An error's `message`, the text of a `failed`, a log entry and an
 `execution_stopped`, and a `waiting`'s `words` (§5) are for people. Where they
@@ -1397,8 +1434,11 @@ request when it arrives.
   treats the answer as a failed request (§3). A control's `press` is the net's
   own, and what it does lands at any place of its net (§6.6).
 - An `inject` into a place with no room for the token, counting what firings
-  reserved or in flight hold there (§5.3), is refused `place_full`, after
-  every other refusal, and nothing is added or told. A nested token whose
+  reserved or in flight hold there (§5.3), is refused `place_full`, and
+  nothing is added or told. Where it is refused for other reasons too, the
+  token, the net's definition or a firing that holds the net, it tells them
+  all in the order of §3 (since 2026-12-24 in the Python runner, which told
+  `place_full` alone and last until then). A nested token whose
   saved net does not fit its own places' limits does not decode:
   `invalid_token`.
 - A parameter value decodes by its declared type: Rust's by the type
@@ -1459,7 +1499,8 @@ and carries the value, nothing more.
   none. A function that raises, or gives what is no command, is `internal`
   with its words.
 - A command is applied whole or refused whole, nothing changed, with the code
-  the same refusal has elsewhere: `unknown_place`, a subnet place named
+  the same refusal has elsewhere, and every reason told where a write is
+  refused for several (§3): `unknown_place`, a subnet place named
   without its port `invalid_params`, `invalid_token`, `place_full`,
   `below_minimum` (§5.1), `unknown_token` for a token the place does not
   hold, one a firing took included, `tokens_being_read` for one a firing
@@ -2507,10 +2548,10 @@ the list counted from 0.
     (below). The message names each holding firing by its id and
     transition, and says the change can be made once it has landed, or, for
     an abandoned function, once it has returned. Every other refusal of the
-    `inject` comes first: `invalid_params`, `unknown_place`,
-    `not_serializable`, `invalid_token` for a token that does not decode,
-    and `encapsulated_net`; of a `launch` or a `cancel`, only
-    `invalid_params`.
+    `inject` leads: `invalid_params`, `unknown_place` and `not_serializable`,
+    each told alone, then `invalid_token`, `encapsulated_net` and
+    `place_full`, which this one follows in `data.also` (§3), as does one for
+    each firing more; of a `launch` or a `cancel`, only `invalid_params`.
 - `switch_on`, `switch_off`, `set_param`, `start`, `stop`, `reset`, `fire`,
   `step` and `press` act on the outer net only; any of them given `path` or
   `nested_id` is `invalid_params`: an answer names the net a firing was in, a

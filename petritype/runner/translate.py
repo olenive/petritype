@@ -433,6 +433,12 @@ class NetNames:
         return str(error) if said is None else said
 
     @staticmethod
+    def reason(error: Exception, name: Callable[[Net, bool], tuple[str, str]]) -> str:
+        """Why ``error``, one reason a write is refused for beside another, refuses, with
+        each net named by ``name`` (``_Refusals.reason``)."""
+        return _Refusals.reason(error, name)
+
+    @staticmethod
     def unknown(_net_id: int) -> tuple[str, str]:
         """A net known by its id alone, which is not loaded and which no template built."""
         return "a net that is not loaded", "the net"
