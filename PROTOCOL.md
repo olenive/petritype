@@ -70,7 +70,9 @@ are out of scope.
 - **Times** are ISO 8601 strings in UTC (`"2026-10-03T09:15:02.413Z"`);
   durations are `duration_ms` as a JSON number.
 - **Unknown fields are ignored and unknown notifications are skipped.** That
-  is what lets a version grow without a bump (§10).
+  is what lets a version grow without a bump (§10). A saved net (§12.5) is
+  the exception: a key it does not have is refused, as a parameter a net
+  does not declare is (§6.2).
 - Optional fields are marked `?` below and are omitted, never `null`, unless
   stated otherwise. That is what a runtime writes; what it reads is more
   forgiving: `null` for an optional field of a request counts as the field's
@@ -2646,7 +2648,8 @@ each inner net, that net's state:
   their sum, and a form without `counts` loads every count zero. Token ids are not preserved: a loaded
   inner net numbers its tokens afresh. A place missing from `marking` loads
   empty; an unknown place, an unknown template, a parameter the template
-  does not declare or a token that does not decode is `invalid_token`. The
+  does not declare, a key other than these five or a token that does not
+  decode is `invalid_token`. The
   message tells every reason the inner net does not load, in the order of §3,
   the names it lacks, and a subnet's form saved from another template, told
   alone (since 2026-12-24; a runner told the first until then).
