@@ -667,7 +667,7 @@ class Controls:
             start, stop = config.get("start"), config.get("stop")
             if (start is not None and value < start) or (stop is not None and value > stop):
                 raise ProtocolError(
-                    ErrorCode.INVALID_PARAMS, f"{JsonWords.of(value)} is outside the slider's range {start}..{stop}",
+                    ErrorCode.INVALID_PARAMS, f"{value!r} is outside the slider's range {start}..{stop}",
                 )
             return value
         if kind == "select":

@@ -3513,7 +3513,7 @@ class Owner:
             try:
                 by = timedelta(seconds=seconds)
             except OverflowError as error:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is too long: {JsonWords.of(seconds)} seconds") from error
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is too long: {seconds!r} seconds") from error
         try:
             reading = NetOperations.advance(self._loaded.outer.net, to=to, by=by)
         except ClockNotSimulatedError as error:

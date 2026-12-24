@@ -14,8 +14,11 @@ from petritype import (
     Arcs, Clock, Filters, NetJson, NetOperations, Parameter, Place, Timings, Transition, petri_net,
 )
 from petritype.core.characters import JsonWords
+from petritype.core.serialisation import JsonForm, WrittenTimes
+from petritype.runner import protocol as wire
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
+from petritype.runner.translate import Topologies
 from petritype.runtime import ControlSpec, SetParam
 
 NINE = datetime(2026, 12, 24, 9, tzinfo=timezone.utc)
@@ -115,3 +118,34 @@ def test_a_parameter_a_filter_compares_and_a_malformed_switch_are_said_so():
     saved = {**NetJson.save(net), "switched_on": {"Go": None, "Change": True, "Hold": True}}
     with pytest.raises(ValueError, match="object of transition name to boolean, not null for 'Go'"):
         NetJson.load_into(net, saved)
+    with pytest.raises(ValueError, match="not {\"landed\": null, \"failed\": 0} for 'Go'"):
+        NetJson.load_into(net, {**NetJson.save(net), "counts": {"Go": {"landed": None, "failed": 0}}})
+
+
+@pytest.mark.parametrize("read, said", [
+    (lambda: JsonForm.decode(bool, "yes"), 'expected true or false, got "yes"'),
+    (lambda: JsonForm.decode(float, "2.5"), 'expected a number, got "2.5"'),
+    (lambda: JsonForm.decode(str, 2.5), "expected a string, got 2.5"),
+    (lambda: WrittenTimes.length(True), "is a length, a number of seconds, 0 or more, not true"),
+    (lambda: Filters.equal("open", [True]), "a finite number with a fraction, not [true]"),
+    (lambda: transition(placement_function={"function": None}), "its name as 'function', not {\"function\": null}"),
+    (lambda: transition(binding_function={"function": None}), "its name as 'function', not {\"function\": null}"),
+    (lambda: transition(timing={"function": None}), "an object with a 'function', not {\"function\": null}"),
+    (lambda: transition(timing={"function": "every", "length": True}),
+     "the length of the timing 'every' is true, which does not fit it"),
+    (lambda: arc(direction="in", does="inhibit", list_of="all"), "inhibits and has list_of \"all\""),
+    (lambda: arc(direction="out", list_of="all"), "has list_of \"all\"; an output arc"),
+])
+def test_what_a_reader_refuses_of_a_token_a_filter_and_a_topology_is_said_so(read, said):
+    with pytest.raises(ValueError) as refused_:
+        read()
+    assert said in str(refused_.value)
+
+
+def transition(**given: Any) -> Any:
+    [declared] = Topologies.of(desk()).transitions
+    return wire.TopologyTransition.model_validate({**declared.model_dump(exclude_none=True), **given})
+
+
+def arc(**given: Any) -> Any:
+    return wire.Arc.model_validate({"transition": "T", "place": "In", "name": "n", **given})

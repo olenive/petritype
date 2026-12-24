@@ -195,7 +195,7 @@ class WrittenTimes:
         try:
             return datetime.timedelta(seconds=value)
         except OverflowError as error:
-            raise ValueError(f"is too long: {JsonWords.of(value)} seconds") from error
+            raise ValueError(f"is too long: {value!r} seconds") from error
 
 
 class JsonForm:
@@ -457,7 +457,7 @@ class JsonForm:
         if scalar is float and not isinstance(payload, (int, float)):
             raise ValueError(f"expected a number, got {JsonWords.of(payload)}")
         if scalar is str and not isinstance(payload, str):
-            raise ValueError(f"expected a string, got {JsonWords.of(payload)}")
+            raise ValueError(f"expected a string, got {payload!r}")
         try:
             return place_type(payload)
         except (TypeError, ValueError) as error:

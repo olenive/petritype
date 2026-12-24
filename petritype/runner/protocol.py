@@ -441,7 +441,7 @@ class TopologyTransition(Tolerant):
     @classmethod
     def _tries(cls, value: int) -> int:
         if value < 1:
-            raise ValueError(f"a transition's tries is a whole number, 1 or more, not {JsonWords.of(value)}")
+            raise ValueError(f"a transition's tries is a whole number, 1 or more, not {value!r}")
         return value
 
     @field_validator("guard")

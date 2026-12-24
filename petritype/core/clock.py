@@ -409,7 +409,7 @@ class ClockStates:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"a clock's rate is a number, 0 or more, not {JsonWords.of(value)}")
         if not math.isfinite(value) or value < 0:
-            raise ValueError(f"a clock's rate is a finite number, 0 or more, not {JsonWords.of(value)}")
+            raise ValueError(f"a clock's rate is a finite number, 0 or more, not {value!r}")
         return float(value)
 
     @staticmethod
