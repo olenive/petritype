@@ -2644,7 +2644,10 @@ each inner net, that net's state:
   their sum, and a form without `counts` loads every count zero. Token ids are not preserved: a loaded
   inner net numbers its tokens afresh. A place missing from `marking` loads
   empty; an unknown place, an unknown template, a parameter the template
-  does not declare or a token that does not decode is `invalid_token`.
+  does not declare or a token that does not decode is `invalid_token`. The
+  message tells every reason the inner net does not load, in the order of §3,
+  the names it lacks told alone (the Python runner since 2026-12-24; it told
+  the first until then).
 - `inject` into a nested place takes this form, builds the inner nets from
   their templates and imports their markings, parameters and switches, then
   appends the token and emits `added` for it alone: the inner tokens arrived

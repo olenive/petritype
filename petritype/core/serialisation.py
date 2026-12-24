@@ -53,6 +53,7 @@ import functools
 import json
 import math
 import re
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, get_origin
 
 from pydantic import BaseModel, TypeAdapter
@@ -70,15 +71,20 @@ from petritype.core.net_components import (
     NetOperations,
     NetParams,
     Place,
-    PlaceFullError,
+    PetritypeError,
     PlaceLimits,
     SubnetPlace,
     TimedTransitions,
     TokenIds,
+    TypeMismatchError,
     KeptAnswers,
     _KeptKeys,
+    _MalformedSave,
+    _Refusals,
+    _SubnetNotSaved,
     _Writers,
 )
+from petritype.core.outside_writes import OutsideWrites
 
 JSON_SCALARS = (bool, int, float, str)
 
@@ -476,6 +482,26 @@ class Templates:
         Templates._factories.pop(name, None)
 
 
+@dataclass(eq=False)
+class _Found:
+    """What refuses a load, as it is found at every depth, by the kinds that ``NetJson._judged``
+    tells in their order; ``entering`` are the nets its tokens bring, by ``id``."""
+
+    tokens: list[PetritypeError] = field(default_factory=list)
+    keys: list[PetritypeError] = field(default_factory=list)
+    nets: list[PetritypeError] = field(default_factory=list)
+    params: list[PetritypeError] = field(default_factory=list)
+    counts: list[PetritypeError] = field(default_factory=list)
+    definition: list[PetritypeError] = field(default_factory=list)
+    limits: list[PetritypeError] = field(default_factory=list)
+    entering: set[int] = field(default_factory=set)
+
+    @staticmethod
+    def add(among: list[PetritypeError], within: tuple[str, ...], *reasons: PetritypeError) -> None:
+        """Add ``reasons``, met in the subnet of the subnet places ``within``, to ``among``."""
+        among += [_Refusals.inside(reason, within) for reason in reasons]
+
+
 class NetJson:
     """Functions that save a net as JSON and load one back (the module docstring)."""
 
@@ -530,9 +556,11 @@ class NetJson:
     def import_marking(net: Net, marking: dict[str, list]) -> None:
         """Replace the whole marking with ``marking``: every place listed gets
         the tokens given, decoded strictly to its type; a place not listed is
-        emptied; a name that is no place of the net is a ``KeyError``, and a
-        token that does not decode a ``ValueError``, and a place given more tokens
-        than its capacity a ``PlaceFullError``, all before anything is changed; a
+        emptied. A refused load changes nothing and tells every reason it is refused for,
+        the first leading (``PetritypeError.also``, ``_judged``): a token that does not decode
+        is a ``TypeMismatchError``, a place given more tokens than its capacity a
+        ``PlaceFullError``, a firing under way a ``HeldByFiringError``. Names that are no
+        place of the net are told alone, in one ``KeyError``. A
         place given fewer than its minimum takes them (``PlaceLimits``). Tokens get
         fresh ids; each place records ``Resynced``, since the
         events cannot describe a marking replaced wholesale. A subnet place's
@@ -542,8 +570,7 @@ class NetJson:
         act, the program's: a running transition function is refused it on a net it
         holds, and everyone on a net inside an encapsulated net, which is loaded with the
         net around it (``EncapsulatedNets.ensure_whole_state``)."""
-        EncapsulatedNets.ensure_whole_state(net, "loading a marking")
-        plan = NetJson._marking_plan(net, marking)
+        plan = NetJson._judged(net, {"marking": marking}, "loading a marking")[0]
         with _KeptKeys.change():
             NetJson._apply_marking(net, plan)
 
@@ -552,67 +579,185 @@ class NetJson:
         """``TypeError`` naming ``place`` if its subnet was built without a template:
         it then has no saved form."""
         if place.subnet.template is None:
-            raise TypeError(
-                f"subnet place {place.name!r} holds a net built without a template, so {consequence}"
-            )
+            raise TypeError(NetJson._unstamped(place, consequence))
 
     @staticmethod
-    def _marking_plan(net: Net, marking: dict[str, list]) -> dict[str, Any]:
-        """``marking`` checked against ``net`` and decoded, at every depth, with
-        nothing changed: for each place its decoded tokens with their keys, worked
-        out as they land, and for each subnet place the plan of its subnet's load
-        (``_load_plan``)."""
-        if not isinstance(marking, dict):
-            raise TypeError("a marking is an object of place name to list of tokens")
-        places = {place.name: place for place in net.places}
-        unknown = sorted(set(marking) - set(places))
-        if unknown:
-            raise KeyError(f"the net has no place {', '.join(map(repr, unknown))}")
-        plan: dict[str, Any] = {}
-        for name, place in places.items():
-            if isinstance(place, SubnetPlace):
-                NetJson._ensure_stamped(place, "it has no saved form to load")
-                plan[name] = NetJson._subnet_plan(place, marking)
-                continue
-            tokens = marking.get(name, [])
-            if not isinstance(tokens, list):
-                raise ValueError(f"the tokens of {name!r} must be a list")
-            try:
-                decoded = [JsonForm.decode(place.type, token) for token in tokens]
-            except ValueError as error:
-                raise ValueError(f"a token of {name!r} does not decode as {place.type}: {JsonForm.message(error)}") from error
-            plan[name] = (decoded, _KeptKeys.landed(place, decoded))
-            if place.nested:
-                # A net arriving where an arc reaches it with room it cannot reserve is refused.
-                for token in decoded:
-                    NetCheck.ensure_reaches_declare_room(token, place)
-            # Restored below a minimum or not, never over a capacity (``PlaceLimits``).
-            PlaceLimits.ensure_write(place, name, len(decoded), len(place.tokens), "a load", keeps=False)
+    def _unstamped(place: SubnetPlace, consequence: str) -> str:
+        return f"subnet place {place.name!r} holds a net built without a template, so {consequence}"
+
+    @staticmethod
+    def _judged(net: Net, saved: Any, act: str) -> tuple:
+        """The plan of a load of ``saved`` into ``net``, checked and decoded at every depth
+        with nothing changed (``_load_plan``), or every reason it is refused for, in the order
+        of a write's (``OutsideWrites``, ``rules/from-outside.md`` 2):
+
+        1. who may load nothing there (``EncapsulatedNets.ensure_whole_state``), then what
+           the form names that the net or a subnet lacks (``_ensure_named``): told alone;
+        2. what is given cannot stand, at every depth: each token that does not decode, each
+           key, the nets carried, each parameter's value, then the switches and the counts;
+        3. the net's definition does not let it in: a subnet that has no saved form, then each
+           encapsulated net around;
+        4. the place as it would stand: over its capacity, never below its minimum;
+        5. what a firing holds (``EncapsulatedNets.whole_state_held``).
+
+        Within a step the net's places go in the order declared, a subnet's in its place's
+        turn. ``act`` names the load of the net as a whole."""
+        EncapsulatedNets.ensure_whole_state(net, act)
+        NetJson._ensure_named(net, saved)
+        found = _Found()
+        plan = NetJson._load_plan(net, saved, (), found)
+        reasons = [
+            *found.tokens, *found.keys, *found.nets, *found.params, *found.counts,
+            *found.definition, *EncapsulatedNets.whole_state_encapsulated(net, act),
+            *found.limits,
+            *EncapsulatedNets.whole_state_held(net, act),
+        ]
+        if reasons:
+            raise OutsideWrites.refusal(net, reasons)
         return plan
 
     @staticmethod
-    def _subnet_plan(place: SubnetPlace, marking: dict[str, list]) -> tuple:
+    def _ensure_named(net: Net, saved: Any) -> None:
+        """Refuse a saved form that names what is not there, every such name at every depth
+        in one refusal: a ``KeyError``, or, where all that is wrong is that a form was saved
+        from another template than built its net, a ``ValueError``."""
+        others, unknown = NetJson._not_there(net, saved, "")
+        if unknown:
+            raise KeyError("; ".join([*others, *unknown]))
+        if others:
+            raise ValueError("; ".join(others))
+
+    @staticmethod
+    def _not_there(net: Net, saved: Any, within: str) -> tuple[list[str], list[str]]:
+        """What ``_ensure_named`` refuses, in words that begin with ``within``: each form saved
+        from another template than built its net, whose names are then not looked at, and
+        the names each other form gives of what its net lacks. A part of a form that is
+        malformed names nothing (``_load_plan``)."""
+        def names(of: Any) -> list[Any]:
+            return list(of) if isinstance(of, dict) else []
+
+        def lacking(given: list[Any], there: Any, what: str) -> list[str]:
+            missing = sorted(set(given) - set(there), key=str)
+            return [f"{within}{what} {', '.join(map(repr, missing))}"] if missing else []
+
+        form = saved if isinstance(saved, dict) else {}
+        unknown = lacking(names(form), SAVED_KEYS, "a saved net has no key")
+        template = form.get("template")
+        if template is not None and net.template is not None and template != net.template:
+            return [f"{within}the saved net is a {template!r}, this net a {net.template!r}"], unknown
+        marking = form.get("marking", {})
+        unknown += lacking(names(form.get("params")), net.params, "the net declares no parameter")
+        unknown += lacking(
+            names(form.get("switched_on")) + names(form.get("counts")), [each.name for each in net.transitions],
+            "the net has no transition",
+        )
+        unknown += lacking(names(marking), [place.name for place in net.places], "the net has no place")
+        others: list[str] = []
+        for place in net.places:
+            if isinstance(place, SubnetPlace) and place.subnet.template is not None and place.name in names(marking):
+                entry = NetJson._subnet_form(marking[place.name])
+                inner = NetJson._not_there(place.subnet, entry, f"{within}in subnet place {place.name!r}: ")
+                others += inner[0]
+                unknown += inner[1]
+        return others, unknown
+
+    @staticmethod
+    def _subnet_form(entry: Any) -> Optional[dict]:
+        """The saved form that ``entry``, a subnet place's in a marking, is a list of, or
+        ``None`` where it is no list of one."""
+        return entry[0] if isinstance(entry, list) and len(entry) == 1 and isinstance(entry[0], dict) else None
+
+    @staticmethod
+    def _marking_plan(net: Net, marking: Any, within: tuple[str, ...], found: "_Found") -> dict[str, Any]:
+        """``marking``, whose names ``net`` has, decoded at every depth with nothing changed:
+        for each place its decoded tokens with their keys, worked out as they land, and for
+        each subnet place the plan of its subnet's load (``_load_plan``). What refuses it is
+        added to ``found``."""
+        act = NetJson._act(within)
+        if not isinstance(marking, dict):
+            found.add(found.tokens, within, _MalformedSave(
+                "marking", f"a marking is an object of place name to list of tokens, not {type(marking).__name__}", act,
+            ))
+            marking = {}
+        plan: dict[str, Any] = {}
+        for place in net.places:
+            name = place.name
+            if isinstance(place, SubnetPlace):
+                plan[name] = NetJson._subnet_plan(place, marking, within, found)
+                continue
+            tokens = marking.get(name, [])
+            if not isinstance(tokens, list):
+                found.add(found.tokens, within, _MalformedSave(
+                    name, f"the tokens of {name!r} must be a list, not {type(tokens).__name__}", act,
+                ))
+                continue
+            decoded = []
+            for token in tokens:
+                made, misfit = NetJson._token(place, token, act)
+                if misfit is None:
+                    decoded.append(made)
+                else:
+                    found.add(found.tokens, within, misfit)
+            keys, unread = _KeptKeys.answered(place, decoded, act)
+            found.add(found.keys, within, *unread)
+            if place.nested and decoded:
+                for token in decoded:
+                    # A net arriving where an arc reaches it with room it cannot reserve is refused.
+                    found.add(found.nets, within, *NetCheck.reaches_without_most(token, place, act=act))
+                found.add(found.nets, within, *Containment.in_two_places(decoded, act, place, found.entering))
+            plan[name] = (decoded, keys)
+            # Restored below a minimum or not, never over a capacity (``PlaceLimits``). The marking is
+            # replaced whole, so what firings hold there counts for nothing: each is a reason itself.
+            over = PlaceLimits.write_refused(
+                place, name, len(tokens), len(place.tokens), act, keeps=False, own=place._out + place._coming,
+            )
+            if over is not None:
+                found.add(found.limits, within, over)
+        return plan
+
+    @staticmethod
+    def _token(place: Place, given: Any, act: str) -> tuple[Any, Optional[TypeMismatchError]]:
+        """The token of ``place`` that ``given`` decodes to, or what refuses it, the error met
+        its cause."""
+        try:
+            token = JsonForm.decode(place.type, given)
+        except ValueError as error:
+            refusal = TypeMismatchError(
+                place.name, place.type, type(given),
+                f"a token of {place.name!r} does not decode as {place.type}: {JsonForm.message(error)}", act,
+            )
+            refusal.__cause__ = error
+            return None, refusal
+        return token, NetCheck.misfit(token, place, act=act) if place.nested else None
+
+    @staticmethod
+    def _act(within: tuple[str, ...]) -> str:
+        """A load of the net, or of the subnet of the subnet places ``within``, the outermost
+        first, as a refusal says what was refused."""
+        return "a load" + "".join(f" of subnet place {place!r}" for place in reversed(within))
+
+    @staticmethod
+    def _subnet_plan(place: SubnetPlace, marking: dict, within: tuple[str, ...], found: "_Found") -> tuple:
         """The plan of a subnet place's entry: its one saved form loaded into the
         subnet, or, when the marking leaves the place out, the subnet's marking
-        loaded empty with its parameters and switches left as they are. An error
-        inside the subnet keeps its plain type and says which subnet place it was in."""
-        try:
-            if place.name not in marking:
-                return NetJson._marking_plan(place.subnet, {}), None, None, None
-            entry = marking[place.name]
-            if not isinstance(entry, list) or len(entry) != 1 or not isinstance(entry[0], dict):
-                raise ValueError("the entry of a subnet place is a list of one, its subnet in its saved form")
-            return NetJson._load_plan(place.subnet, entry[0])
-        except PlaceFullError as error:
-            raise PlaceFullError(
-                f"{error.act} of subnet place {place.name!r}", error.place, error.capacity, error.held, error.present,
-                error.adding,
-            ) from error
-        except (KeyError, TypeError, ValueError, LookupError) as error:
-            message = error.args[0] if error.args else str(error)
-            within = f"in subnet place {place.name!r}: {message}"
-            kind = next(plain for plain in (KeyError, TypeError, ValueError, LookupError) if isinstance(error, plain))
-            raise kind(within) from error
+        loaded empty with its parameters and switches left as they are. What refuses it is
+        added to ``found``, told as met in that subnet place."""
+        act = NetJson._act(within)
+        if place.subnet.template is None:
+            found.add(found.definition, within, _SubnetNotSaved(
+                place.name, NetJson._unstamped(place, "it has no saved form to load"), act,
+            ))
+            return {}, None, None, None
+        inside = (*within, place.name)
+        if place.name not in marking:
+            return NetJson._marking_plan(place.subnet, {}, inside, found), None, None, None
+        entry = NetJson._subnet_form(marking[place.name])
+        if entry is None:
+            found.add(found.tokens, within, _MalformedSave(
+                place.name, f"the entry of subnet place {place.name!r} is a list of one, its subnet in its saved form", act,
+            ))
+            return {}, None, None, None
+        return NetJson._load_plan(place.subnet, entry, inside, found)
 
     @staticmethod
     def _apply_marking(net: Net, plan: dict[str, Any]) -> None:
@@ -669,66 +814,63 @@ class NetJson:
         parameters (each one the net declares, decoded to its kind and refused when
         not of it, ``JsonForm._as_param``), switches and counts (each
         must name a transition), its subnets' saved forms included. Checked at every
-        depth before anything is changed. Returns the net. A whole-state act,
+        depth before anything is changed, and refused with every reason, as
+        ``import_marking`` is; a part of the form that is malformed is a ``TypeError`` and a
+        ``ValueError``. Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
-        EncapsulatedNets.ensure_whole_state(net, "loading a saved form")
-        plan = NetJson._load_plan(net, saved)
+        plan = NetJson._judged(net, saved, "loading a saved form")
         with _KeptKeys.change():
             NetJson._apply_load(net, plan)
         return net
 
     @staticmethod
-    def _load_plan(net: Net, saved: dict) -> tuple:
-        """A saved form checked against ``net`` and decoded, with nothing
+    def _load_plan(net: Net, saved: Any, within: tuple[str, ...], found: "_Found") -> tuple:
+        """A saved form, whose names ``net`` has, checked and decoded with nothing
         changed: ``(marking plan, params, switched_on, counts)``, the counts as each
-        transition's landed and failed."""
+        transition's landed and failed. What refuses it is added to ``found``."""
+        act = NetJson._act(within)
         if not isinstance(saved, dict):
-            raise TypeError("a saved net is an object with marking, params, switched_on and counts")
-        unknown = sorted(set(saved) - set(SAVED_KEYS))
-        if unknown:
-            raise KeyError(f"a saved net has no key {', '.join(map(repr, unknown))}")
-        template = saved.get("template")
-        if template is not None and net.template is not None and template != net.template:
-            raise ValueError(f"the saved net is a {template!r}, this net a {net.template!r}")
-        params = saved.get("params", {})
-        if not isinstance(params, dict):
-            raise TypeError("params must be an object")
-        undeclared = sorted(set(params) - set(net.params))
-        if undeclared:
-            raise KeyError(f"the net declares no parameter {', '.join(map(repr, undeclared))}")
-        kept = {}
-        for name, value in params.items():
-            kept[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value))
+            found.add(found.tokens, within, _MalformedSave(
+                "a saved form", f"a saved net is an object with marking, params, switched_on and counts, not "
+                f"{type(saved).__name__}", act,
+            ))
+            return {}, {}, {}, {}
+        given = saved.get("params", {})
+        params: dict[str, Any] = {}
+        if not isinstance(given, dict):
+            found.add(found.params, within, _MalformedSave("params", "params must be an object", act))
+            given = {}
+        for name, value in given.items():
+            params[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value), act)
             if unfit is not None:
-                raise unfit
-        params = kept
-        switched_on = saved.get("switched_on", {})
-        if not isinstance(switched_on, dict) or not all(isinstance(on, bool) for on in switched_on.values()):
-            raise TypeError("switched_on must be an object of transition name to boolean")
-        names = {t.name for t in net.transitions}
-        unknown = sorted(set(switched_on) - names)
-        if unknown:
-            raise KeyError(f"the net has no transition {', '.join(map(repr, unknown))}")
-        counts = NetJson._counts_plan(saved.get("counts", {}), names)
-        return NetJson._marking_plan(net, saved.get("marking", {})), params, switched_on, counts
+                found.add(found.params, within, unfit)
+        switched_on, counts = saved.get("switched_on", {}), saved.get("counts", {})
+        said = "switched_on must be an object of transition name to boolean"
+        if not isinstance(switched_on, dict):
+            found.add(found.counts, within, _MalformedSave("switched_on", said, act))
+        else:
+            for name, on in switched_on.items():
+                if not isinstance(on, bool):
+                    found.add(found.counts, within, _MalformedSave("switched_on", f"{said}, not {on!r} for {name!r}", act))
+        ended = NetJson._counts_plan(counts, within, found)
+        return NetJson._marking_plan(net, saved.get("marking", {}), within, found), params, switched_on, ended
 
     @staticmethod
-    def _counts_plan(counts: Any, names: set[str]) -> dict[str, tuple[int, int]]:
-        """A saved form's ``counts`` checked against the net's transition ``names``:
-        each transition's landed and failed, whole numbers from 0."""
-        said = 'counts must be an object of transition name to {"landed": n, "failed": n}'
+    def _counts_plan(counts: Any, within: tuple[str, ...], found: "_Found") -> dict[str, tuple[int, int]]:
+        """A saved form's ``counts``, each transition's landed and failed, whole numbers from
+        0. Each entry that is not so is added to ``found``."""
+        said, act = 'counts must be an object of transition name to {"landed": n, "failed": n}', NetJson._act(within)
         if not isinstance(counts, dict):
-            raise TypeError(said)
-        unknown = sorted(set(counts) - names)
-        if unknown:
-            raise KeyError(f"the net has no transition {', '.join(map(repr, unknown))}")
+            found.add(found.counts, within, _MalformedSave("counts", said, act))
+            return {}
         plan: dict[str, tuple[int, int]] = {}
         for name, entry in counts.items():
             if not isinstance(entry, dict) or set(entry) != {"landed", "failed"} or not all(
                 type(value) is int and value >= 0 for value in entry.values()
             ):
-                raise TypeError(f"{said}, not {entry!r} for {name!r}")
+                found.add(found.counts, within, _MalformedSave("counts", f"{said}, not {entry!r} for {name!r}", act))
+                continue
             plan[name] = (entry["landed"], entry["failed"])
         return plan
 
@@ -760,8 +902,8 @@ class NetJson:
     @staticmethod
     def restore(saved: dict) -> Net:
         """A net rebuilt from its saved form: ``Templates.build(saved["template"])``
-        then ``load_into``, a new net with nothing to tell. ``LookupError`` when the
-        template is unknown or the form names none."""
+        then ``load_into``, a new net with nothing to tell, refused as that is.
+        ``LookupError`` when the template is unknown or the form names none, told alone."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
             raise LookupError("a saved net names the template that rebuilds it")
         net = NetJson.load_into(Templates.build(saved["template"]), saved)

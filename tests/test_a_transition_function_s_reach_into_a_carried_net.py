@@ -867,7 +867,7 @@ class TestANetArriving:
 
             marking = NetJson.export_marking(build(Arcs.reach("Bays", at_most=1)))
             net = depot(putting(), ["Bays"], garage(template="Reach Garage"))
-            with pytest.raises(ValueError, match="carries net 'Reach Garage' arriving in place 'Garages' is refused"):
+            with pytest.raises(ValueError, match="a load is refused: a token given carries net 'Reach Garage', and "):
                 NetJson.import_marking(net, marking)
             assert tokens(net, "Garages")[0].place("Bays").capacity is None, "nothing changed"
         finally:

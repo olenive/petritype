@@ -295,10 +295,10 @@ def templates():
 
 
 @pytest.mark.parametrize("change, message", [
-    (lambda saved: saved["params"].update(count="three"), "parameter 'count' is a whole number, and was given a string"),
-    (lambda saved: saved["params"].update(rate=None), "parameter 'rate' is a number with a fraction, and was given None"),
+    (lambda saved: saved["params"].update(count="three"), "a load is refused: parameter 'count' is a whole number, and was given a string"),
+    (lambda saved: saved["params"].update(rate=None), "a load is refused: parameter 'rate' is a number with a fraction, and was given None"),
     (lambda saved: saved["marking"]["Level"][0]["params"].update(speed=True),
-     "in subnet place 'Level': parameter 'speed' is a whole number, and was given true or false"),
+     "a load of subnet place 'Level' is refused: parameter 'speed' is a whole number, and was given true or false"),
 ])
 def test_a_load_and_a_restore_that_list_a_parameter_of_another_kind_are_refused(templates, change, message):
     register_kinds(templates)

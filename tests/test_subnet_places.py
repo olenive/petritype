@@ -1122,7 +1122,7 @@ def test_loading_a_marking_checks_every_depth_before_changing_anything():
         ({"Level 3": [{"marking": {"Lobby": [7]}}]}, ValueError),
         ({"Level 3": [{"template": "Cabin", "marking": {}}]}, ValueError),
     ]:
-        with pytest.raises(kind, match="in subnet place 'Level 3'"):
+        with pytest.raises(kind, match="subnet place 'Level 3'"):
             w.import_marking({"Door": [], **bad})
         assert names(w, "Door") == ["Ada"] and names(w, LOBBY) == ["Bo"], bad
     w.import_marking({"Door": [hero("Cy").model_dump()]})

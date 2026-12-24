@@ -7,6 +7,7 @@ from collections import Counter
 import dataclasses
 from dataclasses import dataclass, field
 import datetime
+import functools
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
@@ -410,7 +411,7 @@ class PetritypeError(Exception):
     type (``ValueError`` or ``RuntimeError``) for backwards compatibility.
 
     Attributes:
-        also: The other reasons a write was refused for, a program's or a transition
+        also: The other reasons a write or a load was refused for, a program's or a transition
             function's, where several held as it was asked: this error is the first, and each of these is
             an error of its own, in the order ``rules/from-outside.md`` 2 gives. The
             message tells them after its own, of one kind the first three and how many
@@ -856,6 +857,36 @@ class _RemovedAlready(PetritypeError, ValueError):
 
 # It has no public name, so a failure that names its type names the plain error.
 _RemovedAlready.__name__ = _RemovedAlready.__qualname__ = "ValueError"
+
+
+class _MalformedSave(PetritypeError, TypeError, ValueError):
+    """A part of a saved form that a load cannot read (``NetJson``): ``what`` names it, a
+    place whose entry it is or a member of the form (``"marking"``, ``"params"``,
+    ``"switched_on"``, ``"counts"``). The plain ``TypeError`` or ``ValueError`` it was
+    raised as, able to tell the other reasons (``PetritypeError.also``)."""
+
+    def __init__(self, what: str, why: str, act: str):
+        self.what = what
+        self.act = act
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
+class _SubnetNotSaved(PetritypeError, TypeError):
+    """A load into a net whose subnet place ``place`` holds a net built without a
+    template, which has no saved form (``NetJson``): the plain ``TypeError`` it was raised
+    as, able to tell the other reasons (``PetritypeError.also``)."""
+
+    def __init__(self, place: str, why: str, act: str):
+        self.place = place
+        self.act = act
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
+# They have no public names, so a failure that names their type names the plain error.
+_MalformedSave.__name__ = _MalformedSave.__qualname__ = "TypeError"
+_SubnetNotSaved.__name__ = _SubnetNotSaved.__qualname__ = "TypeError"
 
 
 class NetInTwoPlacesError(PetritypeError, ValueError):
@@ -1945,11 +1976,18 @@ class _Refusals:
         return _Refusals.library_words(EncapsulatedNets.label(net))
 
     @staticmethod
-    def kind(refusal: Exception) -> tuple[type, bool]:
+    def kind(refusal: Exception) -> tuple[type, Any]:
         """What kind of reason ``refusal`` is among those of one write: those of one kind
         are the same reason several times (``all_words``). A net under way that would
-        enter and one that would leave are two."""
-        return type(refusal), isinstance(refusal, InFlightError) and refusal.token is None
+        enter and one that would leave are two, and so are a firing that holds the net and
+        one under way inside it, and the malformed parts of a saved form."""
+        if isinstance(refusal, InFlightError):
+            return type(refusal), refusal.token is None
+        if isinstance(refusal, HeldByFiringError):
+            return type(refusal), refusal.holder == "in_flight"
+        if isinstance(refusal, _MalformedSave) and refusal.what in ("params", "switched_on", "counts"):
+            return type(refusal), refusal.what
+        return type(refusal), None
 
     @staticmethod
     def all_words(
@@ -1961,7 +1999,7 @@ class _Refusals:
         many more there are. Each but the last ends without its full stop."""
         refusals = (error, *error.also)
         many = Counter(_Refusals.kind(refusal) for refusal in refusals)
-        told: Counter[tuple[type, bool]] = Counter()
+        told: Counter[tuple[type, Any]] = Counter()
         said: list[str] = []
         for refusal in refusals:
             kind = _Refusals.kind(refusal)
@@ -1988,7 +2026,7 @@ class _Refusals:
             if error._reason is not None:
                 quoted = _Refusals.quoted(error)
                 return _Refusals.quoting_words(error._reason, quoted, name) if quoted else error._reason
-        if isinstance(error, EncapsulatedNetError) and error._nets and error.place is not None and not error.deeper:
+        if isinstance(error, EncapsulatedNetError) and error._nets and not error.deeper:
             net, around = error._nets
             return _Refusals.encapsulated_reason(
                 name(net, False), error.place, None if around is None else name(around, True),
@@ -2010,7 +2048,14 @@ class _Refusals:
     @staticmethod
     def encapsulated_reason(net: tuple[str, str], place: Any, around: Optional[tuple[str, str]]) -> str:
         """Why ``EncapsulatedNetError`` refuses a write at ``place``, where it follows
-        another reason: as ``encapsulated_net_words``, naming the net and the place."""
+        another reason: as ``encapsulated_net_words``, naming the net and the place, which is
+        ``None`` for a load."""
+        if around is not None and place is None:
+            return (
+                f"{net[0]} is inside {around[0]}, which is encapsulated, and loading replaces the tokens of every "
+                f"place, so from outside {around[1]} it is not done. Load {around[1]} as a whole, which loads the "
+                f"nets inside it, or declare {around[1]} exposed."
+            )
         if around is not None:
             return (
                 f"{net[0]} is inside {around[0]}, which is encapsulated, so from outside {around[1]} nothing inside "
@@ -2021,6 +2066,19 @@ class _Refusals:
             f"{net[0]} is encapsulated and {_place_words(place)} is not one of its ports, so from outside it is not "
             f"written. To make it land, {_PUT_IT_RIGHT}."
         )
+
+    @staticmethod
+    def inside(error: PetritypeError, places: Sequence[str]) -> PetritypeError:
+        """``error``, a reason a load is refused for that is met in the subnet of ``places``,
+        each the subnet place the next is inside, saying so where it follows another reason or
+        another act (``reason``): its own act names them itself (``NetJson``)."""
+        within = "".join(f"in subnet place {place!r}: " for place in places)
+        if within and error._reason_of is not None:
+            reason_of = error._reason_of
+            error._reason_of = lambda name: within + reason_of(name)
+        elif within and error._reason is not None:
+            error._reason = within + error._reason
+        return error
 
     @staticmethod
     def _own_words(
@@ -12292,7 +12350,7 @@ class NetClocks:
     def ensure_between_firings(net: Net, act: str) -> None:
         """Refuse ``act``, a new clock for ``net``, with ``HeldByFiringError`` while a
         firing anywhere in its tree is reserved or in flight, as a load into the net
-        is then (``EncapsulatedNets.ensure_whole_state``): a new clock starts every
+        is then (``EncapsulatedNets.whole_state_held``): a new clock starts every
         wait over, so it is given between firings. The first such firing is named:
         the net's own first, then the nets inside, a net before those inside it."""
         found = NetClocks._first_firing(net)
@@ -14847,7 +14905,7 @@ class EncapsulatedNets:
       holds or a net inside one, exposed or encapsulated, with ``HeldByFiringError``
       (``ensure_whole_state``), and so is the program while a firing holds the net.
       Everyone is refused a load while a firing is reserved or in flight in the net or
-      a net inside it, or of the net around it at its ports (``firing_in_flight``).
+      a net inside it, or of the net around it at its ports (``whole_state_held``).
       Saving, duplicating and restoring into a new net stay allowed to a transition
       function, on a net it may read.
     - **Who is failed.** A refusal a running transition function meets fails its
@@ -15173,76 +15231,50 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_whole_state(net: Net, act: str) -> None:
-        """Refuse with ``HeldByFiringError`` a whole-state act (loading a marking or a
-        saved form) on a net a firing holds now, or, by a running transition function,
-        on a net inside one it holds: such an act replaces the tokens of every place,
-        the ports no arc names among them. It is the program's and the runner's,
-        between firings: one made while a firing holds the net would be found as its
-        transition function's own edit as it lands, and anyone else's is refused on a
-        net inside one a firing holds, at any depth (``ensure_not_held_still``).
-        Refuse it too, from everyone, while a firing is reserved or in flight in the
-        net or in a net inside it, at any depth (``firing_in_flight``), and with
-        ``SubnetHeldError`` while one of the net around a subnet it is or is inside
-        is, on one of the subnet's ports (``ensure_not_held_still``): the landing
-        would deposit into the marking loaded or into a net the load replaced, and a
-        cancellation put its tokens back there; the program cancels first. Refuse with
-        ``EncapsulatedNetError`` the same act on a net inside an encapsulated net, by
-        the program, the runner or a transition function that does not hold it: the
-        net around it is loaded as a whole instead, or declared exposed."""
+        """Refuse whoever may make no whole-state act (loading a marking or a saved form) on
+        the net, whatever else the load could be refused for: a question
+        (``Questions``) and a transition function on a net of its tree it does not hold, or
+        whose firing has ended, with ``ReadOnlyError``, and one on a net it holds, or a net
+        inside one, with ``HeldByFiringError``. Such an act replaces the tokens of every
+        place, the ports no arc names among them. It is the program's and the runner's,
+        between firings. What else refuses it is ``whole_state_encapsulated`` and
+        ``whole_state_held``."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
-        if holder is not None:
+        if holder in ("caller", "inside"):
             refusal = _Refusals.held_by_firing(net, act, holder, whole_state=True)
-            EncapsulatedNets.note(net, refusal)
-            raise refusal
-        EncapsulatedNets.ensure_not_held_still(net, act)
-        flight = EncapsulatedNets.firing_in_flight(net)
-        if flight is not None:
-            who, reserved = flight
-            refusal = _Refusals.held_by_firing(
-                net, act, "in_flight", whole_state=True, who=who, why=_RESERVED_LOAD_WHY if reserved else None,
-            )
-            EncapsulatedNets.note(net, refusal)
-            raise refusal
-        # No firing holds the net. An encapsulated net around it shields it from a load as
-        # from a put: the load writes every place of it.
-        active = _ACTIVE_FIRING_IDS.get()
-        held = () if active is None else tuple(hold.net for hold in active.held)
-        around = Containment.encapsulated_around(net, held)
-        if around is not None:
-            refusal = _Refusals.encapsulated_net(net, None, act, around=around)
             EncapsulatedNets.note(net, refusal)
             raise refusal
 
     @staticmethod
-    def firing_in_flight(net: Net) -> Optional[tuple[Callable[[Callable[[Net], str]], str], bool]]:
-        """A firing reserved or in flight that a load of the net would land under, in
-        words as a function of how a net is named (``_Refusals.naming``), and whether
-        it is reserved; or ``None``: one of the net's own; one in a
-        net inside it, at any depth: of a subnet, which a load fills, or of a net a
-        token carries, which a load replaces, so that its firing would land in a net
-        in no tree. (A firing of the net around a subnet on one of its ports holds the
-        subnet still, refused first: ``ensure_not_held_at_a_port``.) The net's own first, then its
-        subnets level by level, each with the nets its tokens carry, in the order of
-        their places. In a net, a firing in flight is named before a reservation,
-        each said to be what it is: in flight until it lands, or reserved, which ends
-        at its launch or a cancel."""
-        def first(net: Net) -> Optional[tuple[str, bool]]:
-            if net.in_flight:
-                return next((t.name for t in net.transitions if t.name in net.in_flight), min(net.in_flight)), False
-            reserved = {flight.transition.name for flight in net._live.values() if flight.reserved}
-            if reserved:
-                return next(t.name for t in net.transitions if t.name in reserved), True
-            return None
+    def whole_state_encapsulated(net: Net, act: str) -> Iterator[EncapsulatedNetError]:
+        """The refusal of a whole-state act on ``net`` for each encapsulated net around it,
+        the nearest first, but one the running transition function holds: an encapsulated net
+        shields the nets inside it from a load as from a put, since the load writes every
+        place. The net around is loaded as a whole instead, or declared exposed."""
+        active = _ACTIVE_FIRING_IDS.get()
+        held = () if active is None else tuple(hold.net for hold in active.held)
+        for around in Containment.encapsulated_nets_around(net, held):
+            yield _Refusals.encapsulated_net(net, None, act, around=around)
 
-        def state(reserved: bool, where: Net, transition: str) -> str:
-            return Retries.waiting_words(where, transition) if reserved else "is in flight until it lands"
-
-        found = first(net)
-        if found is not None:
-            words = f"a firing of its transition {found[0]!r} {state(found[1], net, found[0])}"
-            return (lambda _name: words), found[1]
+    @staticmethod
+    def whole_state_held(net: Net, act: str) -> Iterator[HeldByFiringError]:
+        """The refusal of a whole-state act on ``net`` for each firing that holds the net, a
+        net it is inside or a subnet it is or is inside (``OutsideWrites.held``), then for
+        each firing under way that the load would replace what it lands in: the landing would
+        deposit into the marking loaded or into a net the load replaced, and a cancellation
+        put its tokens back there; the program cancels first. The net's own first, then
+        those of its subnets, level by level, each with the nets its tokens carry, in the
+        order of their places; in a net, those in flight before those that wait. (A firing
+        of the net around a subnet on one of its ports holds the subnet still, and is told
+        before.)"""
+        from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+        yield from OutsideWrites.held(net, act, whole_state=True)
+        for transition, state, firing in Retries.under_way(net):
+            yield EncapsulatedNets._under_a_load(net, act, state, firing, transition, lambda one, whose, state, _name: (
+                f"{one} of its {whose} {state}"
+            ))
         # Each net to look into, with the subnet place of ``net`` it is inside, if any.
         levels: list[tuple[Optional[str], Net]] = [(None, net)]
         while levels:
@@ -15250,50 +15282,63 @@ class EncapsulatedNets:
             for place in current.places:
                 if isinstance(place, SubnetPlace):
                     named = place.name if within is None else within
-                    found = first(place.subnet)
-                    if found is not None:
-                        words = (
-                            f"a firing of transition {found[0]!r} inside subnet place {named!r} "
-                            f"{state(found[1], place.subnet, found[0])}"
-                        )
-                        return (lambda _name, words=words: words), found[1]
+                    for transition, state, firing in Retries.under_way(place.subnet):
+                        def words(one: str, whose: str, state: str, _name: Callable[[Net], str], named: str = named) -> str:
+                            return f"{one} of {whose} inside subnet place {named!r} {state}"
+
+                        yield EncapsulatedNets._under_a_load(net, act, state, firing, transition, words)
                     levels.append((named, place.subnet))
                 elif place.nested:
-                    words = EncapsulatedNets._carried_firing(place, within)
-                    if words is not None:
-                        return words
-        return None
+                    yield from EncapsulatedNets._carried_under_a_load(net, act, current, place, within)
 
     @staticmethod
-    def _carried_firing(
-        place: Place, within: Optional[str],
-    ) -> Optional[tuple[Callable[[Callable[[Net], str]], str], bool]]:
-        """The first firing reserved or in flight in a net a token of ``place``
-        carries, at any depth (``NetClocks._first_firing``), in words naming the token
-        and its place, inside the subnet place ``within`` where it is in a subnet, as a
-        function of how a net is named, and whether it is reserved; or ``None``.
-        Tokens oldest first."""
-        for token_id, token in zip(place._token_ids, place.tokens):
+    def _carried_under_a_load(
+        net: Net, act: str, current: Net, place: Place, within: Optional[str],
+    ) -> Iterator[HeldByFiringError]:
+        """``whole_state_held`` for each firing under way in a net a token of ``place``, of
+        ``current``, carries, at any depth (``NetClocks._under_way``), in words naming the
+        token and its place, inside the subnet place ``within`` where it is in a subnet: the
+        tokens there oldest first, then those a firing took."""
+        at = f"place {place.name!r}" + ("" if within is None else f" inside subnet place {within!r}")
+        there = [(token_id, token, "at") for token_id, token in zip(place._token_ids, place.tokens)]
+        there += [
+            (token_id, token, "taken from") for taken, token_id, _stamp, token, _keys
+            in NetOperations._out_with_firings(current) if taken is place
+        ]
+        for token_id, token, how in there:
             for carried in Containment.carried(token):
-                found = NetClocks._first_firing(carried)
-                if found is None:
-                    continue
-                where, transition, reserved = found
-                at = f"place {place.name!r}" + ("" if within is None else f" inside subnet place {within!r}")
-                state = Retries.waiting_words(where, transition) if reserved else "is in flight"
-                until = "" if reserved else ", until it lands"
+                for where, transition, state, firing in NetClocks._under_way(carried):
+                    def words(
+                        one: str, whose: str, state: str, name: Callable[[Net], str], where: Net = where,
+                        carried: Net = carried, carries: str = f"token {token_id} {how} {at}",
+                    ) -> str:
+                        inside = "" if where is carried else f", a net inside {name(carried)}"
+                        state, _, until = state.partition(" until")
+                        return (
+                            f"{one} of {whose} {state} in {name(where)}{inside}, which {carries} carries"
+                            + (f", until{until}" if until else "")
+                        )
 
-                def words(name: Callable[[Net], str], where: Net = where, carried: Net = carried,
-                          transition: str = transition, state: str = state, until: str = until,
-                          token_id: int = token_id, at: str = at) -> str:
-                    inside = "" if where is carried else f", a net inside {name(carried)}"
-                    return (
-                        f"a firing of transition {transition!r} {state} in {name(where)}{inside}, which token "
-                        f"{token_id} at {at} carries{until}"
-                    )
+                    yield EncapsulatedNets._under_a_load(net, act, state, firing, transition, words)
 
-                return words, reserved
-        return None
+    @staticmethod
+    def _under_a_load(
+        net: Net, act: str, state: Literal["in_flight", "reserved", "between_tries"], firing: Optional[int],
+        transition: str, words: Callable[[str, str, str, Callable[[Net], str]], str],
+    ) -> HeldByFiringError:
+        """The refusal of ``act``, a load of ``net``, for ``firing`` of ``transition``, under
+        way there or in a net inside, which ``words`` says, given how the firing and its
+        transition are called, what the firing is and how a net is named
+        (``_Refusals.naming``)."""
+        said = {
+            "in_flight": "is in flight until it lands", "reserved": "is reserved", "between_tries": "is between tries",
+        }[state]
+        one, whose = "a firing" if firing is None else f"firing {firing}", f"transition {transition!r}"
+        return _Refusals.held_by_firing(
+            net, act, "in_flight", whole_state=True, why=None if state == "in_flight" else _RESERVED_LOAD_WHY,
+            who=functools.partial(words, "a firing", whose, said), reason_of=functools.partial(words, one, whose, said),
+            firing=firing, transition=transition,
+        )
 
     @staticmethod
     def label(net: Net) -> str:
