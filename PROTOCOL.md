@@ -133,7 +133,7 @@ without parsing `message`:
 | `unknown_place`, `unknown_transition`, `unknown_token` | a name or id that does not exist now, in a request or in the command a press gives (§6.6) |
 | `unknown_control` | `press` named a control the net does not declare (§6.6) |
 | `not_serializable` | the place has no JSON form, so a token cannot be injected or shown as JSON |
-| `invalid_token` | the JSON did not decode to the place's type, or a press's command carries a token not of it (§6.6) |
+| `invalid_token` | a token given may not stand in the place: the JSON did not decode to its type, a press's command carries one not of it (§6.6), a key of it cannot be read, or a net it carries may not enter |
 | `encapsulated_net` | `inject` named a place of an encapsulated net that is not one of its ports, a port pair of one of its subnet places included, or any place of a net inside an encapsulated net (§12.7) |
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject` or a press's command (§6.6); nothing changes |
@@ -158,11 +158,11 @@ without parsing `message`:
 
 A write is an `inject`, or the command a press gives (§6.6) that puts,
 replaces or removes tokens, sets a parameter or moves a switch. One refused
-for several reasons at once tells them all (since 2026-12-24 in the Python
-runner): `code` is the first's, `data` is `{"also": [{code, message}, ...]}`,
-the others, and `message` says each after its own words. `data` is absent
-where there is one reason. The reasons come in this order, from what never
-changes to what soon does:
+for several reasons at once tells them all (since 2026-12-24): `code` is the
+first's, `data` is `{"also": [{code, message}, ...]}`, the others, and
+`message` says each after its own words. `data` is absent where there is one
+reason. The reasons come in this order, from what never changes to what soon
+does:
 
 1. what the request names does not exist, or is of the wrong shape, a place
    whose tokens have no JSON form included: told alone;
@@ -179,10 +179,10 @@ changes to what soon does:
    that would leave, `carrier_busy`.
 
 A reason leaves out only what it makes meaningless: a token of another type
-has no keys, and one the place does not hold no reader. Each reason is told
-as often as it holds, by token and by firing, in the order they stand; the
-`message` says the first three of a kind and how many more. A `message` in
-`also` is the reason alone, naming no act.
+is told for its type alone, whatever it carries, and one the place does not
+hold has no reader. Each reason is told as often as it holds, by token and by
+firing, in the order they stand; the `message` says the first three of a kind
+and how many more. A `message` in `also` is the reason alone, naming no act.
 
 ```json error
 {"id": "9", "error": {
@@ -1033,12 +1033,14 @@ by: `{"kind": "real"}`, following the time of day, or
 it stands still, at 1 it runs with real time, at 60 an hour a minute); real
 when left out. As at the top level (§2), a key it does not know is ignored and
 `null` counts as absent. Anything else is `invalid_params`, a real clock with a
-`start` or a `rate` among it. The clock is made afresh for the net the factory
-builds, reading the source of real time that net's clock read, and is given to
-a net at rest: a factory's net with a firing reserved or in flight is
-`invalid_params`. An instant a
-request gives is written as the runner writes one (§2), with or without its
-milliseconds, and is no earlier than 1970-01-01T00:00:00Z.
+`start` or a `rate` among it. A name in `params` that the net does not declare
+(§6.1) is `invalid_params`, the `message` naming each such name, as
+`set_param` refuses one (§6.4); no net is built, and the one loaded before
+stays. The clock is made afresh for the net the factory builds, reading the
+source of real time that net's clock read, and is given to a net at rest: a
+factory's net with a firing reserved or in flight is `invalid_params`. An
+instant a request gives is written as the runner writes one (§2), with or
+without its milliseconds, and is no earlier than 1970-01-01T00:00:00Z.
 The Python runner also accepts the version 0 form `{module, function,
 factory_params}`, so a host can move to the runner before it moves to
 `describe`.
@@ -1442,12 +1444,11 @@ request when it arrives.
   own, and what it does lands at any place of its net (§6.6).
 - An `inject` into a place with no room for the token, counting what firings
   reserved or in flight hold there (§5.3), is refused `place_full`, and
-  nothing is added or told. Where it is refused for other reasons too, the
-  token, the net's definition or a firing that holds the net, it tells them
-  all in the order of §3 (since 2026-12-24 in the Python runner, which told
-  `place_full` alone and last until then). A nested token whose
-  saved net does not fit its own places' limits does not decode:
-  `invalid_token`.
+  nothing is added or told. A nested token whose saved net does not fit its
+  own places' limits does not decode: `invalid_token`.
+- An `inject` refused for several reasons, the token, the net's definition,
+  the place's room or a firing that holds the net, tells them all in the
+  order of §3.
 - A parameter value decodes by its declared type: Rust's by the type
   registered for the parameter's wire name, Python's by the annotation of the
   factory parameter of that name, or, for one the factory does not annotate,
@@ -2563,12 +2564,13 @@ the list counted from 0.
     answered `held_by_firing`, and nothing changes: an `inject`, a `launch`
     or a `cancel`, since every other such method acts on the outer net alone
     (below). The message names each holding firing by its id and
-    transition, and says the change can be made once it has landed, or, for
-    an abandoned function, once it has returned. Every other refusal of the
-    `inject` leads: `invalid_params`, `unknown_place` and `not_serializable`,
-    each told alone, then `invalid_token`, `encapsulated_net` and
-    `place_full`, which this one follows in `data.also` (§3), as does one for
-    each firing more; of a `launch` or a `cancel`, only `invalid_params`.
+    transition, an `inject`'s the first three (§3), and says the change can be
+    made once it has landed, or, for an abandoned function, once it has
+    returned. Every other refusal of the `inject` leads: `invalid_params`,
+    `unknown_place` and `not_serializable`, each told alone, then
+    `invalid_token`, `encapsulated_net` and `place_full`, which this one
+    follows in `data.also` (§3), as does one for each firing more; of a
+    `launch` or a `cancel`, only `invalid_params`.
 - `switch_on`, `switch_off`, `set_param`, `start`, `stop`, `reset`, `fire`,
   `step` and `press` act on the outer net only; any of them given `path` or
   `nested_id` is `invalid_params`: an answer names the net a firing was in, a
@@ -2646,8 +2648,8 @@ each inner net, that net's state:
   empty; an unknown place, an unknown template, a parameter the template
   does not declare or a token that does not decode is `invalid_token`. The
   message tells every reason the inner net does not load, in the order of §3,
-  the names it lacks told alone (the Python runner since 2026-12-24; it told
-  the first until then).
+  the names it lacks, and a subnet's form saved from another template, told
+  alone (the Python runner since 2026-12-24; it told the first until then).
 - `inject` into a nested place takes this form, builds the inner nets from
   their templates and imports their markings, parameters and switches, then
   appends the token and emits `added` for it alone: the inner tokens arrived
