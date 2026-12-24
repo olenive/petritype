@@ -4,6 +4,7 @@ import contextvars
 import copy
 from copy import deepcopy
 from collections import Counter
+from collections.abc import Collection
 import dataclasses
 from dataclasses import dataclass, field
 import datetime
@@ -19290,6 +19291,10 @@ class _Accepted:
             self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
 
+    def complete(self) -> bool:
+        """Whether every token has been asked of the filter, or there is none to ask."""
+        return self.filter is None or self.scanned >= len(self.place._tokens)
+
     def every(self) -> Sequence[int]:
         """The index of every token the filter accepts."""
         if self.filter is None:
@@ -19751,11 +19756,13 @@ class _Node:
             return [tokens[index] for index in indices]
         return tokens[indices[0]]
 
-    def blocked_by(self, chosen: dict[int, Sequence[int]], group: Sequence["_Node"], tried: bool) -> set[int]:
+    def blocked_by(self, chosen: dict[int, Sequence[int]], group: Sequence["_Node"], tried: bool) -> "_Blame":
         """The arcs before this one, by position in ``group``, whose other choices
         might give it a candidate that could do once its candidates are spent,
         ``tried`` saying whether it had any, with the arc its token is paired
         with and those whose token's nets bound its take (``carriers``): the search goes back no further than the latest of them.
+        No filter is asked of a token here: where what an arc could choose turns on
+        tokens its filter has not been asked of, it is blamed perhaps (``_Blame``).
 
         Where it had one, an arc that shares its place and took a token its filter
         accepts, or, for an arc that takes or reads all, given what the arcs before
@@ -19770,7 +19777,7 @@ class _Node:
         place where one before it takes or reads all, or its filter is over all;
         and, where its token is paired, every one that took a token its filter
         accepts."""
-        why = {*self.carriers, *(() if self.source is None else (self.source,))}
+        why = _Blame({*self.carriers, *(() if self.source is None else (self.source,))})
         if not self.sharers:
             return why
         filter = self.accepted.filter
@@ -19786,31 +19793,27 @@ class _Node:
             def left_to_it(index: int) -> bool:
                 return self.could_take(index) and index not in taken_by_reset
 
-            return why | {
-                position for position in self.sharers
-                if group[position] is not reset and any(left_to_it(index) for index in chosen[position])
-                and group[position].could_leave(left_to_it)
-            }
+            for position in self.sharers:
+                if group[position] is not reset and any(left_to_it(index) for index in chosen[position]):
+                    why.unless_all_usable(position, group[position], self, left_to_it)
+            return why
         if (filter is not None and filter.over is not None) or before:
-            return why | set(self.sharers)
+            why.on.update(self.sharers)
+            return why
         accepted = self._accepted()
         if self.source is not None or (tried and Arcs.weight(self.arc) != "all"):
-            return why | {position for position in self.sharers if accepted.intersection(chosen[position])}
-        if tried:
-            return why | {
-                position for position in self.sharers
-                if accepted.intersection(chosen[position]) or any(group[position].could_take(index) for index in accepted)
-            }
-        if self.blocking:
-            return why | {
-                position for position in self.sharers
-                if any(group[position].could_take(index) for index in self.blocking)
-                or (self.bound is not None and accepted.intersection(chosen[position]))
-            }
-        return why | {
-            position for position in self.sharers
-            if any(self.could_take(index) for index in chosen[position]) and group[position].could_leave(self.could_take)
-        }
+            why.on.update([position for position in self.sharers if accepted.intersection(chosen[position])])
+        elif tried or self.blocking:
+            for position in self.sharers:
+                if (tried or self.bound is not None) and accepted.intersection(chosen[position]):
+                    why.on.add(position)
+                else:
+                    why.if_it_could_take(position, group[position], accepted if tried else self.blocking)
+        else:
+            for position in self.sharers:
+                if any(self.could_take(index) for index in chosen[position]):
+                    why.unless_all_usable(position, group[position], self, self.could_take)
+        return why
 
     def _accepted(self) -> set[int]:
         """The indices of every token this arc's filter accepts, worked out once."""
@@ -19823,10 +19826,83 @@ class _Node:
         choose: its filter accepts it and it does not pass it over."""
         return index in self._accepted() and not self.passes_over(index)
 
-    def could_leave(self, usable: Callable[[int], bool]) -> bool:
-        """Whether this arc could choose a token that is not ``usable`` to another,
-        so leaving that one a token it could use."""
-        return any(not self.passes_over(index) and not usable(index) for index in self.accepted.every())
+    def could_choose(self, wanted: Callable[[int], bool], ask: bool = False) -> Optional[bool]:
+        """Whether this arc could choose a token that is ``wanted``, one its filter
+        accepts and it does not pass over. As far as its filter has answered,
+        ``None`` where only a token it has not been asked of could say; with ``ask``
+        it is asked on, of one token after another, until one says."""
+        accepted = self.accepted
+        if accepted.complete():
+            return any(wanted(index) and not self.passes_over(index) for index in accepted.every())
+        if any(wanted(index) and not self.passes_over(index) for index in accepted.found):
+            return True
+        if not ask:
+            return None
+        position = len(accepted.found)
+        while (index := accepted.at(position)) is not None:
+            if wanted(index) and not self.passes_over(index):
+                return True
+            position += 1
+        return False
+
+
+class _Blame:
+    """The earlier arcs of a part of the search, by position, that a failure to find a
+    choice depends on: ``on``, those that could change it by choosing otherwise, and
+    ``perhaps``, those of which only tokens their filters have not been asked of could
+    say, each with what it would have to be able to choose: one of some tokens, or one
+    that an arc which found too few could not use, by that arc. Such an arc is judged
+    once the search has come back to it (``holds``), where it would look at its next
+    tokens anyway, so no filter is asked of a token the search has not come to, and
+    the search goes back as far as if each had been."""
+
+    __slots__ = ("on", "perhaps")
+
+    def __init__(self, on: Iterable[int] = ()) -> None:
+        self.on: set[int] = set(on)
+        self.perhaps: dict[int, tuple[set[int], dict[_Node, Callable[[int], bool]]]] = {}
+
+    def if_it_could_take(self, position: int, node: _Node, tokens: Collection[int]) -> None:
+        """Blame ``node``, the arc at ``position``, if it could take one of ``tokens``."""
+        could = (
+            any(node.could_take(index) for index in tokens) if node.accepted.complete()
+            else node.could_choose(tokens.__contains__)
+        )
+        if could:
+            self.on.add(position)
+        elif could is None:
+            self.perhaps.setdefault(position, (set(), {}))[0].update(tokens)
+
+    def unless_all_usable(self, position: int, node: _Node, short: _Node, usable: Callable[[int], bool]) -> None:
+        """Blame ``node``, the arc at ``position``, if it could choose a token that is not
+        ``usable`` to ``short``, the arc that found too few, so leaving it one more."""
+        could = node.could_choose(lambda index: not usable(index))
+        if could:
+            self.on.add(position)
+        elif could is None:
+            self.perhaps.setdefault(position, (set(), {}))[1][short] = usable
+
+    def add(self, other: "_Blame") -> None:
+        """Blame those ``other`` blames too."""
+        self.on |= other.on
+        for position, (tokens, usable) in other.perhaps.items():
+            if position not in self.on:
+                mine = self.perhaps.setdefault(position, (set(), {}))
+                mine[0].update(tokens)
+                mine[1].update(usable)
+
+    def holds(self, position: int, node: _Node) -> bool:
+        """Whether ``node``, the arc at ``position``, which the search has come back to, is
+        to blame: where that is not known, its filter is asked on until it is."""
+        if position in self.on:
+            return True
+        found = self.perhaps.pop(position, None)
+        if found is None:
+            return False
+        tokens, usable = found
+        return node.could_choose(
+            lambda index: index in tokens or any([not each(index) for each in usable.values()]), ask=True,
+        ) is True
 
 
 def _paired_values(place: Place, index: int, token: Any, keys: list[str], keys_of: Any) -> Optional[tuple]:
@@ -20831,19 +20907,21 @@ class Bindings:
                 chosen[at] = first
             return [chosen[at] for at in range(len(group))]
 
-        def tried(at: int) -> Optional[set[int]]:
+        def tried(at: int) -> Optional[_Blame]:
             """``None`` when the arcs from ``at`` on have a choice, the choices before
-            it standing; otherwise the earlier arcs, by position, that the failure
-            depends on."""
+            it standing; otherwise the earlier arcs that the failure depends on, and
+            perhaps later ones, which have tried every choice."""
             if at == len(group):
                 return None
             node = group[at]
             if node.narrow is not None:
                 node.bounded_by(node.narrow(chosen))
-            why: set[int] = set()
+            why = _Blame()
             had = False
-            taken = taken_before(at)
-            for candidate in node.candidates(taken, paired(at)):
+            taken, values = taken_before(at), paired(at)
+            if node.source is not None and values is None:
+                return _Blame((node.source,))  # its partner lacks a key: no token of this arc is looked at
+            for candidate in node.candidates(taken, values):
                 had = True
                 chosen[at] = candidate
                 refused = next(
@@ -20857,21 +20935,20 @@ class Bindings:
                     position, asked = refused
                     if node.refused is not None and position < node.alone:
                         node.refused.add(candidate[0])
-                    why.update(asked)
+                    why.on.update(asked)
                     continue
                 if node.fits is not None and not node.fits(chosen):
-                    why.update(range(at))
+                    why.on.update(range(at))
                     continue
                 below = tried(at + 1)
                 if below is None:
                     return None
-                if at not in below:
+                if not below.holds(at, node):
                     del chosen[at]
                     return below
-                why |= below
+                why.add(below)
             chosen.pop(at, None)
-            why |= node.blocked_by(chosen, group, had or node.refused_one(taken))
-            why.discard(at)
+            why.add(node.blocked_by(chosen, group, had or node.refused_one(taken)))
             return why
 
         if tried(0) is not None:
