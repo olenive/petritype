@@ -14369,10 +14369,10 @@ class NetParams:
         with ``TypeError`` (``_kept_kind``)."""
         act = f"setting parameter {name!r}"
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
-        if name not in net.params:
-            raise KeyError(f"the net declares no parameter {name!r}")
         if not OutsideWrites.judges(net):
             EncapsulatedNets.ensure_controls(net, act)
+        if name not in net.params:
+            raise KeyError(f"the net declares no parameter {name!r}")
         value, found = NetParams.judged(net, name, value, act)
         if found:
             raise OutsideWrites.refusal(net, found)
@@ -22287,10 +22287,10 @@ class NetOperations:
     def _switch_checked(net: Net, transition: str, on: bool) -> None:
         act = f"switching {transition!r} {'on' if on else 'off'}"
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
-        if net.transition_named(transition) is None:
-            raise UnknownTransitionError(transition, act)
         if not OutsideWrites.judges(net):
             EncapsulatedNets.ensure_controls(net, act)
+        if net.transition_named(transition) is None:
+            raise UnknownTransitionError(transition, act)
         found = list(OutsideWrites.held(net, act, knob=True))
         if found:
             raise OutsideWrites.refusal(net, found)

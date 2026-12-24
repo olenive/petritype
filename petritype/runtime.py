@@ -1071,10 +1071,10 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
 
     if isinstance(cmd, SetParam):
         act = f"setting parameter {cmd.param!r}"
-        if not isinstance(cmd.param, str) or cmd.param not in net.params:
-            return _reject(ctx, f"the net declares no parameter {cmd.param!r}")
         if not OutsideWrites.judges(net):
             return _knob_refused(ctx, cmd, act)
+        if not isinstance(cmd.param, str) or cmd.param not in net.params:
+            return _reject(ctx, f"the net declares no parameter {cmd.param!r}")
         value, found = NetParams.judged(net, cmd.param, cmd.value, act, _by_a_control(cmd, act))
         if found:
             return _refuse_write(ctx, found)
@@ -1084,10 +1084,10 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     if isinstance(cmd, (SwitchOn, SwitchOff)):
         on = isinstance(cmd, SwitchOn)
         act = f"switching {cmd.transition!r} {'on' if on else 'off'}"
-        if _transition_named(net, cmd.transition) is None:
-            return _reject(ctx, f"unknown transition {cmd.transition!r}")
         if not OutsideWrites.judges(net):
             return _knob_refused(ctx, cmd, act)
+        if _transition_named(net, cmd.transition) is None:
+            return _reject(ctx, f"unknown transition {cmd.transition!r}")
         found = list(OutsideWrites.held(net, act, knob=True, by_control=_by_a_control(cmd, act)))
         if found:
             return _refuse_write(ctx, found)

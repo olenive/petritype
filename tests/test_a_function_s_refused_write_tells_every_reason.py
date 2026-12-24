@@ -20,6 +20,7 @@ from petritype import (
     SubnetPlace, SwitchOff, Timings, TooFewTokensError, Transition, TryFailed, TypeMismatchError, UndeclaredReachError,
     petri_net,
 )
+from petritype.core.net_components import NetParams
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import by_control
@@ -409,8 +410,11 @@ WRONG: dict[str, Callable[[Net], Any]] = {
     "a Replace": lambda net: drain(net, Replace("Shelf", 99, "x")),
     "an Extend dropped": lambda net: drain(net, Extend("Shelf", ["x"]), strict=False),
     "a parameter": lambda net: NestedNets.set_param(net, "speed", "fast"),
+    "a parameter it lacks": lambda net: NetParams.set(net, "height", 1),
     "a SetParam": lambda net: drain(net, SetParam("speed", "fast")),
-    "a switch": lambda net: NetOperations.switch_off(net, next(t.name for t in net.transitions)),
+    "a SetParam it lacks": lambda net: drain(net, SetParam("height", 1)),
+    "a switch it lacks": lambda net: NetOperations.switch_off(net, "Sing"),
+    "a SwitchOff it lacks": lambda net: drain(net, SwitchOff("Sing")),
 }
 
 
@@ -481,7 +485,7 @@ def test_a_function_that_only_read_the_net_is_told_that_alone(name: str):
     assert caught == ([] if "dropped" in name else [cause])
 
 
-@pytest.mark.parametrize("command", [Extend("Shelf", ["x"]), Remove("Attic", 1), SetParam("speed", "fast"), SwitchOff("Weigh")],
+@pytest.mark.parametrize("command", [Extend("Shelf", ["x"]), Remove("Attic", 1), SetParam("height", 1), SwitchOff("Sing")],
                          ids=lambda command: type(command).__name__)
 def test_a_control_s_command_a_function_applies_to_the_net_it_took_is_told_alone(command: Any):
     yard = Yard(lambda net: drain(net, by_control(command)))
