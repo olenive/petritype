@@ -146,6 +146,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Fixes
 
+- A step asks the net's selector again after a launch only where the names it would choose among, or a parameter it is handed, have changed: a selector is asked once for the same in a piece of work, and its answer, or its failure, stands there. It was asked at every launch, so one that counts its calls or draws at random may choose otherwise than before (`rules/nets-and-tokens.md` 14).
 - When a transition that reads external state is next asked again stands until it is asked, whatever changes in the net meanwhile, and while it is switched off, or has no room for another firing, it is due nothing. A token put, a parameter set or a switch dropped the instant, so that `advance` went past it and `until_returned` slept through it, and `advance` was refused for the recheck of a transition switched off (`rules/time.md` 19).
 - A sequential run that waits for a firing in flight wakes as a try comes due, or as a firing between tries reaches its deadline, in its net, a net inside it, or a net around whose firing holds it, at its limit on launches too, as a concurrent run does. It waited for the firing to land, so that one whose function waited for that try ran until its real-time limit (`rules/time.md` 21).
 - A wait answers as soon as another call cancels its firing, waits for a try that comes due as it looks, and waits for the thread a due try needs; so does the runner's wait.

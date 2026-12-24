@@ -38,7 +38,9 @@ def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, p
     """``Parcels -(Ship)-> Shipped``, ``Ship`` as many at once as there are parcels, two
     or more, with the function ``failing`` names, which raises for the parcel
     ``at_parcel``; its transition function breaks the parcels in ``breaks``; its events
-    kept."""
+    kept. The selector raises once ``Ship`` is offered alone: ``Pallet``, which takes two
+    parcels at once, is offered beside it until one is shipped, so that the selector is
+    asked again after that launch."""
 
     def fails(kind: str, parcel: int) -> None:
         if failing == kind and parcel == at_parcel:
@@ -64,12 +66,9 @@ def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, p
         fails("binding function", parcel[0])
         return {"parcel": [parcel[0]]}
 
-    chosen: list[int] = []
-
     def choose(transitions: list[str]) -> str:
         asked.append(f"choose({transitions})")
-        chosen.append(len(chosen))
-        fails("selector", len(chosen))
+        fails("selector", at_parcel if len(transitions) == 1 else 1)
         return transitions[0]
 
     def ship(parcel: int) -> int:
@@ -77,6 +76,9 @@ def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, p
         if parcel in breaks:
             raise ValueError(f"parcel {parcel} broke")
         return parcel
+
+    def stack(pair: list[int]) -> None:
+        asked.append(f"stack({pair})")
 
     declared: dict[str, Any] = {
         "guard": {"guard": Guards.function(guard)},
@@ -89,6 +91,8 @@ def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, p
                    inputs=[Arcs.take("parcel", "Parcels",
                                      filter=Filters.function(accepts) if failing == "filter" else None)],
                    outputs=[Arcs.output("shipped", "Shipped")], **declared),
+        *([Transition("Pallet", stack, inline=inline, inputs=[Arcs.take("pair", "Parcels", list_of=2)])]
+          if failing == "selector" else []),
         *more.pop("others", ()),
     ], transition_selector=Selectors.function(choose) if failing == "selector" else None, record_events=True,
         exposed=True, **more)
@@ -99,7 +103,7 @@ ASKED = {
     "filter": ["filter(1)", "ship(1)", "filter(2)"],
     "binding function": ["pick([1, 2])", "ship(1)", "pick([2])"],
     "priority": ["priority(1)", "ship(1)", "priority(2)"],
-    "selector": ["choose(['Ship'])", "ship(1)", "choose(['Ship'])"],
+    "selector": ["choose(['Ship', 'Pallet'])", "ship(1)", "choose(['Ship'])"],
 }
 
 

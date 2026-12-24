@@ -3017,8 +3017,9 @@ class Launching:
         once (``TimedTransitions``); ``timed_chosen`` names those a run's round chose in
         an earlier step, which this one passes over. They are handed to the net's
         selector in declaration order (``Selection.pick``), the one chosen is launched
-        (``before_launch`` handed the net and it first, a run's fuse), and the selector is asked again
-        among those of them that can still launch, until none can. A transition may be
+        (``before_launch`` handed the net and it first, a run's fuse), and the net chooses again
+        among those of them that can still launch, until none can, its selector asked again
+        only where those have changed. A transition may be
         picked again while its auto-concurrency allows; a priority function is asked
         again of its next binding, which launches only at the step's level. A launch
         never lets another transition into the same step. An inline transition function

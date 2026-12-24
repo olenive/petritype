@@ -10860,8 +10860,9 @@ class KeptAnswers:
     the call that failed alone is asked again, whatever stage it failed in, the
     answers the other calls gave standing (``_Answer.failed_in``, ``_Answer.later``).
     The hold, the thread limit and the threads in use, the
-    refusal while an abandoned function runs and the selector are read at each
-    choice, never kept. ``NetOperations.check_kept_answers`` makes a net check what it
+    refusal while an abandoned function runs are read at each choice, never kept. The
+    selector is asked at a choice, once in a piece of work for the same names and
+    parameters (``_Asks.selected``). ``NetOperations.check_kept_answers`` makes a net check what it
     keeps against a fresh working out at every use, for tests."""
 
     # --- what a change reaches, from the structure ---
@@ -18855,7 +18856,8 @@ class Selection:
     def pick(net: Net, offered: list[Transition]) -> Transition:
         """The one of ``offered``, a non-empty list in declared order, that ``net``
         launches: its selector's answer, handed the names and the parameters it asks
-        for, as a question (``Questions``), or its tie-break's
+        for, as a question (``Questions``), once for the same of them in a piece of work
+        (``_Asks.selected``), or its tie-break's
         (``default_transition_selector``). ``ValueError`` for a selector that declines
         or answers what it was not offered, an error before launch, as is a selector
         that raises."""
@@ -18866,7 +18868,10 @@ class Selection:
             return chosen
         names = [transition.name for transition in offered]
         handed = {name: net.params[name] for name in selector.asks}
-        answer = Questions.ask("selector", selector.function, selector.call, list(names), **handed)
+        answer = _Asks.selected(
+            net._asked, names, selector.asks,
+            lambda: Questions.ask("selector", selector.function, selector.call, list(names), **handed),
+        )
         if answer is None:
             raise ValueError(
                 f"the selector {selector.function!r} declined among {names}; a selector answers one of the "
@@ -19053,8 +19058,8 @@ class _Part(NamedTuple):
 
 
 class _Shared(NamedTuple):
-    """What a guard, a priority or a binding function answered in the piece of work under
-    way (``_Asks.shared``): the tokens it was handed, the places, by ``id``, and the
+    """What a guard, a priority, a binding function or a selector answered in the piece of
+    work under way (``_Asks.shared``, ``_Asks.selected``): the tokens it was handed, the places, by ``id``, and the
     names of what else it read, its answer, and what it raised."""
 
     tokens: list[Any]
@@ -19064,7 +19069,7 @@ class _Shared(NamedTuple):
 
 
 class _AllShared:
-    """Each answer the guards, priorities and binding functions of a net gave in the piece
+    """Each answer the guards, priorities, binding functions and selector of a net gave in the piece
     of work under way (``_Shared``), by what it was asked, in ``found``, and in ``reads``
     all that any of them read, so that a change none read drops nothing
     (``_Asks.drop``)."""
@@ -19090,7 +19095,8 @@ class _Asks:
     under ``"asked"``, a filter's by the ``id`` of the place: dropped as the next piece of work
     begins (``KeptAnswers.begin``), and a place's as a net a token there carries changes
     (``KeptAnswers.changed``). So does a guard, a priority or a binding function, of the
-    same tokens, levels and parameters (``shared``)."""
+    same tokens, levels and parameters (``shared``), and the net's selector, of the same
+    names and parameters (``selected``)."""
 
     @staticmethod
     def once(asked: Optional[dict], place: Place, indices: Sequence[int]) -> Optional[Callable[[Filter, Any], Any]]:
@@ -19151,18 +19157,37 @@ class _Asks:
             for part in parts
         ])
         tokens = [part.place._tokens[index] for part in parts if part.place is not None for index in part.indices]
+        return _Asks._answered(
+            asked, key, tokens, lambda: [part.name if part.place is None else id(part.place) for part in parts], ask,
+        )
+
+    @staticmethod
+    def selected(asked: dict, names: Sequence[str], params: Iterable[str], ask: Callable[[], Any]) -> Any:
+        """What ``ask``, a net's selector, answers, handed the transitions ``names`` and the
+        parameters ``params``: from ``asked``, the net's answers of this piece of work,
+        where it was handed the same before, so that a step, which chooses again after each
+        launch, asks it again only where the names it would choose among have changed."""
+        return _Asks._answered(asked, ("selector", *names), [], lambda: params, ask)
+
+    @staticmethod
+    def _answered(
+        asked: dict, key: tuple, tokens: list[Any], reads: Callable[[], Iterable[Union[int, str]]], ask: Callable[[], Any],
+    ) -> Any:
+        """What ``asked`` has of the question ``key`` about ``tokens``, or else what ``ask``
+        answers, kept there with what it ``reads``, so that a change of that drops it
+        (``drop``). What it raised is raised again without asking."""
         there: Optional[_AllShared] = asked.get(_Shared)
         if there is None:
             there = asked[_Shared] = _AllShared()
         found = there.found.get(key)
         if found is None or any([kept is not token for kept, token in zip(found.tokens, tokens)]):
-            reads = frozenset([part.name if part.place is None else id(part.place) for part in parts])
+            read = frozenset(reads())
             try:
-                found = _Shared(tokens, reads, ask())
+                found = _Shared(tokens, read, ask())
             except Exception as error:
-                found = _Shared(tokens, reads, None, error)
+                found = _Shared(tokens, read, None, error)
             there.found[key] = found
-            there.reads.update(reads)
+            there.reads.update(read)
         if found.error is not None:
             raise found.error
         return found.answer
