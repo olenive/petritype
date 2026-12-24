@@ -422,8 +422,9 @@ class PetritypeError(Exception):
 
     Attributes:
         also: The other reasons a write or a load was refused for, a program's or a transition
-            function's, where several held as it was asked: this error is the first, and each of these is
-            an error of its own, in the order ``rules/from-outside.md`` 2 gives. The
+            function's, or an ``advance``, where several held as it was asked: this error is the first, and each
+            of these is an error of its own, in the order ``rules/from-outside.md`` 2 gives, or, of an
+            ``advance``, the earliest due first (``DueFirstError``). The
             message tells them after its own, of one kind the first three and how many
             more. Empty where there is one reason, and for every other error.
     """
@@ -1298,7 +1299,9 @@ class DueFirstError(PetritypeError, RuntimeError):
     asked again, at its net's next choice or reading; and the net-time deadline of a
     firing in flight (``Transition.net_time_deadline``), which has happened once the
     firing has landed or failed. Nothing changed; on the wire its code is
-    ``due_first``.
+    ``due_first``. It tells everything the advance would pass, as things stand: the
+    earliest leads, and ``also`` holds a ``DueFirstError`` for each other, the
+    earliest first (``KeptAnswers.every_due``).
 
     Attributes:
         act: What was refused, in a few words.
@@ -1634,15 +1637,23 @@ class _Refusals:
 
     @staticmethod
     def due_first(
-        net: "Net", act: str, transition: str, due: datetime.datetime, reached: bool,
-        what: Literal["due", "recheck", "deadline", "try"] = "recheck", firing: Optional[int] = None,
+        act: str, passed: Sequence["_Next"], reading: int,
     ) -> "DueFirstError":
-        """The ``DueFirstError`` an ``advance`` meets, keeping the net the transition is due in."""
-        refusal = DueFirstError(
-            act, EncapsulatedNets.label(net), transition, due, _reached=reached, _what=what, _firing=firing,
-        )
-        refusal._nets = (net,)
-        return refusal
+        """The ``DueFirstError`` an ``advance`` meets for what it would pass, ``passed``, the
+        first leading and the others its ``also``, each keeping the net it is due in, the
+        clock reading ``reading``."""
+        refusals = []
+        for each in passed:
+            refusal = DueFirstError(
+                act, EncapsulatedNets.label(each.net), each.transition, ClockStates.instant(each.at),
+                _reached=each.at <= reading, _what=each.kind, _firing=each.firing,
+            )
+            refusal._nets = (each.net,)
+            refusals.append(refusal)
+        first, *others = refusals
+        if others:
+            first.also = tuple(others)
+        return first
 
     @staticmethod
     def not_due_words(
@@ -1690,6 +1701,20 @@ class _Refusals:
             f"{act} is refused: the clock stands still and transition {transition!r} of {net} is due {doing} at "
             f"{when}, before that; advance to {when} first, and step or fire the net"
         )
+
+    @staticmethod
+    def due_first_reason(
+        net: str, transition: str, due: datetime.datetime, what: Literal["due", "recheck", "deadline", "try"],
+        firing: Optional[int],
+    ) -> str:
+        """What is due and when, in the words of what a net waits for on the clock
+        (``Waits``), for ``DueFirstError`` where it follows another; ``net`` as first named."""
+        when = ClockStates.words(due)
+        if what == "try":
+            return f"the next try of firing {firing} of transition {transition!r} of {net} is due at {when}"
+        if what == "deadline":
+            return f"firing {firing} of transition {transition!r} of {net} reaches its net_time_deadline at {when}"
+        return f"transition {transition!r} of {net} is due to {'fire' if what == 'due' else 'be asked again'} at {when}"
 
     @staticmethod
     def keeping(error: BaseException) -> bool:
@@ -2083,6 +2108,9 @@ class _Refusals:
             )
         if isinstance(error, HeldByFiringError) and error._who_of is not None:
             return error._who_of(first)
+        if isinstance(error, DueFirstError):
+            net = first(error._nets[0]) if error._nets else _Refusals.library_words(error.net)[0]
+            return _Refusals.due_first_reason(net, error.transition, error.due, error._what, error._firing)
         said = _Refusals.words(error, name)
         return str(error) if said is None else said
 
@@ -11936,26 +11964,33 @@ class KeptAnswers:
         kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
     ) -> Optional["_Next"]:
         """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
-        and its refusal and ``NetOperations.next_due`` (``_Next``): the earliest due
-        instant of a timed transition noted enabled (``TimedTransitions``), which has
-        not been chosen for it, the earliest instant a transition that reads external
-        state is due to be asked again (``_recheck``), and the earliest net-time deadline of a firing in flight
+        and ``NetOperations.next_due``: the earliest of ``every_due``, and among equal
+        instants the first it gives; ``None`` when there is none."""
+        return min(KeptAnswers.every_due(net, in_flight, rechecks, kinds), key=lambda each: each.at, default=None)
+
+    @staticmethod
+    def every_due(
+        net: Net, in_flight: bool = True, rechecks: bool = True,
+        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
+    ) -> Iterator["_Next"]:
+        """Everything due in ``net``'s tree (``_Next``), whenever it is: the due
+        instant of each timed transition noted enabled (``TimedTransitions``), which has
+        not been chosen for it, the instant each transition that reads external
+        state is due to be asked again (``_recheck``), and the net-time deadline of each firing in flight
         (``NetTimeDeadlines``), which has not ended, in ``net`` or any net inside it, at
-        any depth, and the next try of a firing between tries, unless its transition is
+        any depth, and the next try of each firing between tries, unless its transition is
         switched off, and its deadline (``Retries``), neither for a firing whose cancel was
         asked, on the clock of the tree in whole
-        milliseconds since the Unix epoch; ``None`` when there is none. Every net inside is looked in, whether or not a
+        milliseconds since the Unix epoch. Every net inside is looked in, whether or not a
         step of the net around enters it: one in a passive place, one a firing holds
-        still, and one a token taken by a firing reserved or in flight carries. Among
-        equal instants, the first in the order the tree is walked (``depth_first`` over
+        still, and one a token taken by a firing reserved or in flight carries. In
+        the order the tree is walked (``depth_first`` over
         ``_inside``); within a net, the due instants of timed transitions in the order
-        declared, then the rechecks in the order declared, then the deadlines by
+        declared, then the rechecks in the order declared, then the deadlines and the tries by
         firing id. With ``in_flight`` off, no deadline of a firing in flight: what is
         due that no firing has launched for; with ``rechecks`` off, no recheck, which
         launches nothing itself; with ``kinds``, handed each net, only what is of a kind
         it answers (``_Next.kind``)."""
-        found: Optional[_Next] = None
-
         def enters(inner: Net) -> bool:
             tree = KeptAnswers.tree(inner)
             return tree.external or tree.timed or KeptAnswers.has_firings(inner)
@@ -11971,22 +12006,21 @@ class KeptAnswers:
                 TimedTransitions.settled(current)
             for transition in current.transitions:
                 state = current._timed.get(transition.name) if transition.name in timings else None
-                if state is not None and state.due is not None and (found is None or state.due < found.at):
-                    found = _Next(state.due, current, transition.name, "due")
+                if state is not None and state.due is not None:
+                    yield _Next(state.due, current, transition.name, "due")
             for transition in current.transitions if rechecks and current._rechecks else ():
                 at = KeptAnswers._recheck(current, transition)
-                if at is not None and (found is None or at < found.at):
-                    found = _Next(at, current, transition.name, "recheck")
+                if at is not None:
+                    yield _Next(at, current, transition.name, "recheck")
             for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):
                 firing_ids = flight.firing_ids
                 between = firing_ids.next_try_ms is not None
                 at = NetTimeDeadlines.due_at(flight) if wanted is None or "deadline" in wanted else None
-                if at is not None and (between or in_flight and not flight.reserved) and (found is None or at < found.at):
-                    found = _Next(at, current, flight.transition.name, "deadline", firing)
+                if at is not None and (between or in_flight and not flight.reserved):
+                    yield _Next(at, current, flight.transition.name, "deadline", firing)
                 at = Retries.due_at(current, flight) if wanted is None or "try" in wanted else None
-                if at is not None and (found is None or at < found.at):
-                    found = _Next(at, current, flight.transition.name, "try", firing)
-        return found
+                if at is not None:
+                    yield _Next(at, current, flight.transition.name, "try", firing)
 
     @staticmethod
     def _inside(net: Net) -> Iterator[Net]:
@@ -22841,8 +22875,8 @@ class NetOperations:
         negative ``by``, and one past 9999-12-31T23:59:59.999Z, the last instant a
         net's clock keeps; with ``DueFirstError``, on a clock that stands still (rate
         0), while anything due has not happened, and past the next time anything is
-        due, a part of a millisecond counted; and with ``ValueError`` given neither,
-        with nothing due.
+        due, a part of a millisecond counted, telling everything it would pass, the
+        earliest first; and with ``ValueError`` given neither, with nothing due.
 
         What can be due, in the net or any net inside it (``next_due``), is a timed
         transition (``Transition.timing``), which has happened once it has been chosen
@@ -22882,12 +22916,13 @@ class NetOperations:
                 f"{act} is refused: it would move the clock past {LAST_WORDS}, the last instant a net's clock keeps"
             )
         due = KeptAnswers.due(net)
-        if ClockStates.stands_still(state) and due is not None:
-            at, where, transition, what, firing = due
-            if at <= reading and (target is None or target > exact):
-                raise _Refusals.due_first(where, act, transition, ClockStates.instant(at), True, what, firing)
-            if target is not None and target > exact and target > at:
-                raise _Refusals.due_first(where, act, transition, ClockStates.instant(at), False, what, firing)
+        if ClockStates.stands_still(state) and due is not None and (target is None or target > exact):
+            passed = [
+                each for each in KeptAnswers.every_due(net)
+                if each.at <= reading or target is not None and each.at < target
+            ]
+            if passed:
+                raise _Refusals.due_first(act, sorted(passed, key=lambda each: each.at), reading)
         if target is None:
             if due is None:
                 raise ValueError(f"{act} to the next time anything is due is refused: nothing is due")

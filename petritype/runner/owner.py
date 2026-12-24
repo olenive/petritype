@@ -3431,13 +3431,19 @@ class Owner:
         code = _write_code(error)
         if code is None:
             return None
+        return ProtocolError(code, self._said(error, act), self._other_reasons(error))
+
+    def _other_reasons(self, error: Exception) -> Optional[dict]:
+        """The ``data`` that tells the reasons ``error`` refuses for beside its own
+        (``PetritypeError.also``), each its code and its words; ``None`` where there is none."""
         others = [
             wire.OtherReason(
-                code=_write_code(each) or ErrorCode.INTERNAL, message=self._read_out(NetNames.reason(each, self._wire_name)),
+                code=ErrorCode.DUE_FIRST if isinstance(each, DueFirstError) else _write_code(each) or ErrorCode.INTERNAL,
+                message=self._read_out(NetNames.reason(each, self._wire_name)),
             )
             for each in (error.also if isinstance(error, PetritypeError) else ())
         ]
-        return ProtocolError(code, self._said(error, act), wire.RefusedWrite(also=others).wire() if others else None)
+        return wire.RefusedWrite(also=others).wire() if others else None
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
@@ -3500,7 +3506,8 @@ class Owner:
         ``clock_not_simulated`` on a real clock; ``invalid_params`` for an instant
         before the reading or a negative ``by``; ``due_first`` on a clock that stands
         still, while something due has not happened or past the next time something
-        is due, its message naming what is due, its net and when (§6.3); and
+        is due, its message naming what is due, its net and when, its ``data`` each other
+        thing it would pass (§6.3); and
         ``invalid_params`` for nothing due when given neither."""
         if "to" in params and "by" in params:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, "advance takes an instant 'to' or a length 'by', not both")
@@ -3520,7 +3527,7 @@ class Owner:
         except ClockNotSimulatedError as error:
             raise ProtocolError(ErrorCode.CLOCK_NOT_SIMULATED, str(error)) from error
         except DueFirstError as error:
-            raise ProtocolError(ErrorCode.DUE_FIRST, self._said(error)) from error
+            raise ProtocolError(ErrorCode.DUE_FIRST, self._said(error), self._other_reasons(error)) from error
         except ValueError as error:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         self._tell_clock(reading, out)

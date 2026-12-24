@@ -241,7 +241,7 @@ class Requests:
 
 
 class OtherReason(Wire):
-    """One reason more that a write was refused for (§3): the ``code`` it would be
+    """One reason more that a write or an ``advance`` was refused for (§3): the ``code`` it would be
     answered with alone, and its ``message``, for people. A code this version does not
     know is kept as written."""
 
@@ -251,8 +251,9 @@ class OtherReason(Wire):
 
 class RefusedWrite(Wire):
     """The ``data`` of the error that answers a write refused for several reasons, an
-    ``inject`` or a press (§3): ``also``, every reason but the one that leads, whose code
-    and message are the error's own, in their order (§6.4). Absent where there is one."""
+    ``inject`` or a press (§3), or an ``advance`` that would pass several things due
+    (§6.3): ``also``, every reason but the one that leads, whose code
+    and message are the error's own, in their order. Absent where there is one."""
 
     also: list[OtherReason]
 
