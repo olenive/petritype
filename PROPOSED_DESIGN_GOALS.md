@@ -58,7 +58,7 @@ carry: one way to define a net, one `Runner`, two execution modes.
   caller owns, and so does the lifecycle: `run_indefinitely` is a coroutine the caller
   launches and cancels, with the caller's queue and event. The library starts only the
   thread each synchronous transition function runs on.
-- **Observers get the live net by reference.** Not changing it is a contract.
+- **Observers get the live net by reference.** A change one makes of its tree is refused.
   Immutable snapshots per step were rejected as the default: a copy per step costs too
   much at high firing rates, and tokens need not be serializable. A serializable
   summary is the concern of the one consumer that crosses a process boundary.

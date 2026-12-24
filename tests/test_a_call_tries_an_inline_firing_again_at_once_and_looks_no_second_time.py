@@ -15,6 +15,7 @@ from petritype import (
     Arcs, Clock, ExecutionMode, Failed, Fire, Firing, Landed, Launched, ManualTime, Nested, Net, NetOperations, Place,
     RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, TryFailed, TryLaunched, petri_net,
 )
+from tests.firing_helpers import as_the_program
 from tests.test_runner_owner import Harness, methods
 
 NINE = datetime.datetime(2026, 12, 22, 9, tzinfo=datetime.timezone.utc)
@@ -40,6 +41,7 @@ class Desk:
                  booking: bool = False, free: int = 0) -> None:
         self.moving, self.source = moving, ManualTime(NINE)
         self.told: list[tuple[str, str]] = []
+        self.as_it_works: Any = None  # what the program does as ``Mine``'s function runs
         mine: list[int] = []
         others: list[int] = []
 
@@ -47,6 +49,8 @@ class Desk:
             mine.append(job)
             if moving:
                 self.source.move_on(10 * SECOND)
+            if self.as_it_works is not None:
+                as_the_program(self.as_it_works)
             if len(mine) <= 2:
                 raise ValueError("not yet")
             return job
@@ -167,10 +171,11 @@ def test_a_call_leaves_an_inline_firing_whose_next_try_is_not_due_at_once_betwee
 
 
 def test_a_try_due_at_once_waits_while_its_transition_is_switched_off():
-    """The program switches ``Mine`` off as it is told that a try of it failed."""
+    """The program switches ``Mine`` off as each try runs, which fails."""
     async def go() -> None:
         desk = Desk(False)
-        desk.begin(lambda event, net: NetOperations.switch_off(net, "Mine") if isinstance(event, TryFailed) else None)
+        desk.begin()
+        desk.as_it_works = lambda: NetOperations.switch_off(desk.net, "Mine")
         firing = await NetOperations.fire(desk.net, "Mine")
         assert firing is not None and firing.between_tries and desk.told == [("Mine", "launched"), ("Mine", "failed try")]
         NetOperations.switch_on(desk.net, "Mine")

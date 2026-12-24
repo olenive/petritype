@@ -702,11 +702,7 @@ def test_a_sequential_firing_holds_its_subnet_still_while_its_transition_functio
 
     def observe(event, _path, net):
         if net.in_flight:
-            try:
-                with NestedNets.subnet_scope(net, "Level 3"):
-                    seen.append("free")
-            except SubnetHeldError as error:
-                seen.append(error.transition_name)
+            seen.append(NestedNets.held_subnets(net).get("Level 3", "free"))
 
     # Told of each launch of the world's own transitions (``inside`` off: not of the level's).
     NetOperations.observe(w, observe, inside=False)

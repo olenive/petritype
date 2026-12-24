@@ -2166,6 +2166,7 @@ class Flights:
         waited for until they have returned (``Retries.ensure_run_may_launch``). ``into``
         is as for ``launch_due``."""
         while True:
+            EncapsulatedNets.ensure_not_told(net, "a wait")
             await Flights.land_tree(net)
             # Read before the tries due launch: a try that comes due after it is ahead, and waited for.
             reading = ClockStates.reading(net._clock)
@@ -3240,8 +3241,8 @@ class Launching:
         outermost net's log."""
         observers_raised: list[Exception] = []
         for flight in launched:
-            if not Flights._still_to_land(flight):
-                continue
+            if not Flights._still_to_land(flight) or EncapsulatedNets.told(net):
+                continue  # refused within a call to an observer, it lands nothing there
             try:
                 Flights.land(flight)
             except Exception as raised:  # an observer's, the landing whole
@@ -3434,6 +3435,7 @@ class Launching:
         tree, only the returns of abandoned functions are told. ``goes_on``, given, is
         asked before each try due launches (``Flights.launch_due_in``); ``handed`` is as for
         ``Flights.land_net``."""
+        EncapsulatedNets.ensure_not_told(net, "a catch-up")
         if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
@@ -3483,10 +3485,11 @@ class Launching:
         are gathered into the outermost net's log after the landing and after the
         cancel, so that its record keeps them in the order they happened
         (``NestedNets.drain``). With nothing under way in the tree it does nothing."""
+        act = "a cancellation"
+        EncapsulatedNets.ensure_not_told(net, act)
         outermost = Containment.outermost(net)
         if not any(each._live for each in Flights.tree(outermost)):
             return []
-        act = "a cancellation"
         EncapsulatedNets.ensure_not_driven(net, act)
         ended: list[Firing] = []
         cancelled: list[_Flight] = []

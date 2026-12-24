@@ -77,9 +77,10 @@ class OutsideWrites:
     @staticmethod
     def judges(net: Net) -> bool:
         """Whether a write into ``net`` now is from outside a firing: no question is being
-        asked, and no transition function runs that holds the net or whose tree the net is
-        in: that one writes into a net its firing took alone (``writer``)."""
-        if _ASKED.get() is not None:
+        asked, no observer of its tree is being called (``EncapsulatedNets.told``), and no
+        transition function runs that holds the net or whose tree the net is in: that one
+        writes into a net its firing took alone (``writer``)."""
+        if _ASKED.get() is not None or EncapsulatedNets.told(net):
             return False
         active = _ACTIVE_FIRING_IDS.get()
         return active is None or not (

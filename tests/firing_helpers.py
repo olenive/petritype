@@ -5,12 +5,13 @@ tests that do that.
 these helpers raise a failure's ``TransitionFailedError``, so a test that expects a
 landing fails when a firing fails, and one that expects a failure catches it.
 ``HeldStarts`` holds the threads transition functions run on back from calling
-them."""
+them, and ``as_the_program`` makes a change in the middle of a call."""
 
 import asyncio
+import contextvars
 import threading
 import time
-from typing import Callable, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 import pytest
 
@@ -53,6 +54,14 @@ class HeldStarts:
         self.open.set()
         for _ in range(count):
             assert await asyncio.to_thread(self.gone_on.acquire, True, 5), "a held thread never went on"
+
+
+def as_the_program(change: Callable[[], Any]) -> None:
+    """Make ``change`` from inside an inline transition function, which runs as its call
+    works, as code that tells no firing: the library takes it for the program's, as it
+    does a thread's that a transition function starts itself
+    (``EncapsulatedNets.ensure_may_read``)."""
+    contextvars.Context().run(change)
 
 
 async def fire_and_land(net: Net, times: Optional[int] = 1) -> int:

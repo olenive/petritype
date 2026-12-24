@@ -9,9 +9,10 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, ExternalState, Filters, Launched, NestedNets, Net, NetOperations, Place, RunContext, Runner, Transition,
+    Arcs, ExternalState, Filters, NestedNets, Net, NetOperations, Place, RunContext, Runner, Transition,
     TransitionStatuses,
 )
+from tests.test_a_function_two_transitions_share_is_asked_once import as_first_launches, go
 
 pytestmark = [pytest.mark.counts_calls]
 
@@ -219,17 +220,12 @@ def test_a_change_in_the_net_a_token_carries_between_two_pieces_of_work_asks_aga
 
 @pytest.mark.asyncio
 async def test_a_change_in_the_net_a_token_carries_within_a_step_asks_again():
-    """As ``First`` launches, an observer puts into the net the token carries: ``T`` and
+    """As ``First`` launches, its function puts into the net the token carries: ``T`` and
     ``U``, which the same step would launch, are asked for again, and the token no longer
     passes their filter."""
     asked = Asked(empty)
-    net = yard(asked, Place("Go", int, [1]), Transition("First", eat, inputs=[Arcs.take("x", "Go")], inline=True))
-
-    def fill(event: Any, _path: Any, _net: Net) -> None:
-        if isinstance(event, Launched) and event.transition == "First":
-            NestedNets.put(net.place("Nets").tokens[0], "Bays", [7])
-
-    NetOperations.observe(net, fill)
+    net = yard(asked, *go())
+    as_first_launches(net, lambda: NestedNets.put(net.place("Nets").tokens[0], "Bays", [7]))
     asked.drained()
     fired = await NetOperations.step(net)
     assert [firing.transition for firing in fired] == ["First"]
@@ -240,16 +236,10 @@ async def test_a_change_in_the_net_a_token_carries_within_a_step_asks_again():
 async def test_a_token_that_arrives_within_a_step_asks_nothing_again_of_those_that_rest():
     asked = Asked(lambda token: token > 1)
     net = NetOperations.build([
-        Place("Go", int, [1]), Place("S", int, [1, 2]),
-        Transition("First", eat, inputs=[Arcs.take("x", "Go")], inline=True),
+        *go(), Place("S", int, [1, 2]),
         *[Transition(name, eat, inputs=[one(asked)], inline=True) for name in ("T", "U")],
     ], exposed=True)
-
-    def add(event: Any, _path: Any, _net: Net) -> None:
-        if isinstance(event, Launched) and event.transition == "First":
-            NestedNets.put(net, "S", [3])
-
-    NetOperations.observe(net, add)
+    as_first_launches(net, lambda: NestedNets.put(net, "S", [3]))
     asked.drained()
     fired = await NetOperations.step(net)
     assert [firing.transition for firing in fired] == ["First", "T", "U"]

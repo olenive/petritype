@@ -17,6 +17,7 @@ from petritype import (
     TryLaunched, petri_net,
 )
 from petritype.core.net_components import NetParams
+from tests.firing_helpers import as_the_program
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import MOVING
 from tests.test_runner_owner import Harness, methods
 
@@ -196,29 +197,31 @@ def test_let_go_within_a_call_by_a_firing_whose_try_is_due_it_fails_in_that_call
     asyncio.run(go())
 
 
-def test_a_try_whose_wait_an_observer_makes_fail_as_the_call_works_does_not_launch():
-    """``Charge`` fails by its deadline as the call looks, and the program sets ``pause`` as
-    it is told: ``Again``'s try, due, whose wait has failed then, launches no more."""
+def test_a_try_whose_wait_the_program_makes_fail_as_the_call_works_does_not_launch():
+    """``Charge``'s try, the first due, runs as the call works, and the program sets ``pause``
+    then: ``Again``'s try, due too, whose wait has failed by now, launches no more."""
     async def go() -> None:
-        shop = [node for name, more in (("Again", {}), ("Charge", {"net_time_deadline": Timings.after(60 * SECOND)}))
-                for node in (Place(f"{name} in", int, [1]), Transition(
-                    name, declined, inputs=[Arcs.take("x", f"{name} in")], inline=True, tries=3,
-                    wait_between_tries=Timings.wait_function(pausing), **more))]
-        net = NetOperations.build(shop, params={"pause": 60.0}, clock=Clock.simulated(NINE), exposed=True)
-        again = await NetOperations.fire(net, "Again")
+        tries: list[int] = []
+
+        def charge(x: int) -> None:
+            tries.append(x)
+            if len(tries) == 1:
+                raise ValueError("declined")
+            as_the_program(lambda: NetParams.set(net, "pause", -1.0))
+
+        net = NetOperations.build([node for name, function in (("Charge", charge), ("Again", declined)) for node in (
+            Place(f"{name} in", int, [1]),
+            Transition(name, function, inputs=[Arcs.take("x", f"{name} in")], inline=True, tries=3,
+                       wait_between_tries=Timings.wait_function(pausing)),
+        )], params={"pause": 60.0}, clock=Clock.simulated(NINE), exposed=True)
         await NetOperations.fire(net, "Charge")
+        again = await NetOperations.fire(net, "Again")
         NetOperations.advance(net, by=60 * SECOND)
         tried: list[str] = []
-
-        def heard(event: Any, _path: Any, _net: Net) -> None:
-            if isinstance(event, Failed) and event.transition == "Charge":
-                NetParams.set(net, "pause", -1.0)
-            if isinstance(event, TryLaunched):
-                tried.append(event.transition)
-
-        NetOperations.observe(net, heard)
+        NetOperations.observe(net, lambda event, _path, _net: tried.append(event.transition)
+                              if isinstance(event, TryLaunched) else None)
         await NetOperations.catch_up(net)
-        assert tried == [] and again.outcome.kind == "net_function"
+        assert tried == ["Charge"] and again.outcome.kind == "net_function"
 
     asyncio.run(go())
 

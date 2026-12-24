@@ -5,7 +5,7 @@ the failure, stands. A function given to one transition as one given to several
 (``test_a_function_two_transitions_share_is_asked_once.py``), and as a filter. A change that
 reaches what it was handed asks it again, and so does the next piece of work.
 
-Each function records what it is handed. An observer makes the change as ``First`` launches
+Each function records what it is handed. ``First``'s function makes the change as it launches
 within a step, before ``T`` is chosen."""
 
 from typing import Any, Callable

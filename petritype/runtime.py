@@ -1188,12 +1188,9 @@ def _prepare(net: Net) -> tuple[dict, dict, dict]:
     """Build the adjacency maps, once as a run starts: ``(place_nodes, incoming,
     read)``. The marking is not swept: each token was checked where it entered.
 
-    A transition function runs no net it took or read with its token, nor a net
-    inside one (``EncapsulatedNets.ensure_not_driven``); no net runs while a
-    function abandoned in its tree has not returned, unless its transition is switched off
-    when it fails, when the run waits for it (``Retries.ensure_run_may_launch``),
-    nor while it is held still (``NetHeldError``)."""
-    EncapsulatedNets.ensure_not_driven(net, "a run")
+    No net runs while a function abandoned in its tree has not returned, unless its
+    transition is switched off when it fails, when the run waits for it
+    (``Retries.ensure_run_may_launch``), nor while it is held still (``NetHeldError``)."""
     Retries.ensure_run_may_launch(net, "a run")
     Launching.held(net, "a run")
     return NetOperations.maps(net)
@@ -2475,6 +2472,7 @@ class Runner:
         still only an ``advance`` reaches it, the run waiting meanwhile, since a
         firing in flight keeps it from rest.
         """
+        EncapsulatedNets.ensure_not_driven(ctx.net, "a run")
         until_ms = _checked_until(ctx.net, until)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
         change = ctx._change = _Change(threading.get_ident())
@@ -2551,6 +2549,7 @@ class Runner:
         (nothing is about to launch), but the moment a firing is about to launch,
         ``TooManyFiringsError`` is raised out of this call with the summary attached.
         """
+        EncapsulatedNets.ensure_not_driven(ctx.net, "a run")
         pace = _checked_pace(pace)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
         change = ctx._change = _Change(threading.get_ident())

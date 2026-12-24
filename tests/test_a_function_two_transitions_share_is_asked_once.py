@@ -10,10 +10,11 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Candidates, ExecutionMode, ExternalState, Guards, Launched, Level, NestedNets, Net,
+    Arcs, BindingFunctions, Candidates, ExecutionMode, ExternalState, Guards, Level, NestedNets, Net,
     NetOperations, Place, Port, Priorities, RunContext, Runner, SubnetPlace, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NetParams
+from tests.firing_helpers import as_the_program
 
 pytestmark = [pytest.mark.counts_calls, pytest.mark.asyncio]
 
@@ -308,16 +309,26 @@ async def test_a_binding_function_handed_another_level_is_asked_again():
 # --- a change that reaches what it was handed, within a step ----------------------------------------
 
 
-def as_first_launches(net: Net, change: Callable[[], Any]) -> None:
-    def told(event: Any, _path: Any, _net: Net) -> None:
-        if isinstance(event, Launched) and event.transition == "First":
-            change()
+class Eats:
+    """``First``'s function: takes its token and makes each of ``changes``, as the call that
+    launched it works, before that chooses again."""
 
-    NetOperations.observe(net, told)
+    def __init__(self) -> None:
+        self.changes: list[Callable[[], Any]] = []
+
+    def __call__(self, x: int) -> None:
+        for change in self.changes:
+            as_the_program(change)
+
+
+def as_first_launches(net: Net, change: Callable[[], Any]) -> None:
+    first = net.transition_named("First")
+    assert first is not None and isinstance(first.function, Eats)
+    first.function.changes.append(change)
 
 
 def go() -> list[Any]:
-    return [Place("Go", int, [1]), Transition("First", eat, inputs=[Arcs.take("x", "Go")], inline=True)]
+    return [Place("Go", int, [1]), Transition("First", Eats(), inputs=[Arcs.take("x", "Go")], inline=True)]
 
 
 async def test_a_parameter_set_within_a_step_asks_again_once():

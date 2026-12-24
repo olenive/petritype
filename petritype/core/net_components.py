@@ -173,6 +173,13 @@ _PLACEMENT_WHY = (
     "the routing needs."
 )
 
+# Why an observer changes no net of the tree it is told of (``EncapsulatedNets.ensure_not_told``).
+_OBSERVER_WHY = (
+    "an observer reads the net it is told of and changes no net of its tree, since it is called while a change is "
+    "being made. Make the change after that: from the program, in a task the observer creates, or by a command it "
+    "sends to a run's inbox."
+)
+
 # What failed after a firing's first failure, by the kind it would have failed with alone (``NetEvents.then_words``);
 # and the try a failing wait between tries followed, whatever its kind (``_FailedTry``).
 _THEN_WORDS = {
@@ -1349,10 +1356,14 @@ class ReadOnlyError(PetritypeError, RuntimeError):
     function hands a result on through an output arc, or a port of a net its firing
     took. Reading such a net is refused it too, with ``NotCarriedError``.
 
+    An observer is refused every act that changes a net of the tree it is told of
+    (``EncapsulatedNets.ensure_not_told``). The refusal is the observer's failure unless
+    it catches it.
+
     Attributes:
         asked: The function that was running, in a few words (``"the guard of
             transition 'Board'"``, ``"the transition function of transition
-            'Board'"``).
+            'Board'"``, ``"an observer"``).
         net: The net, as for ``EncapsulatedNetError``.
         act: What was refused, in a few words (``"a put at place 'Door'"``).
     """
@@ -5017,6 +5028,10 @@ class Net(BaseModel):
     # attached; every change assigns a fresh list, so a call in progress goes on with the
     # list it began with. Kept in memory only: neither saved, copied nor pickled.
     _observers: list["Observation"] = PrivateAttr(default_factory=list)
+    # The threads on which an observer is being called now with an event of the tree this
+    # net is the outermost of, one entry for each call within another
+    # (``EncapsulatedNets.told``). Kept in memory only, as the observers are.
+    _telling: list[int] = PrivateAttr(default_factory=list)
     # The id the next firing of this net will get (``FiringIds``): from 1, on through a
     # reset of the protocol runner, which carries it over. A save does not write it: a
     # restored, copied or unpickled net goes on from its counts.
@@ -5237,6 +5252,7 @@ class Net(BaseModel):
         memo.setdefault(id(self._abandoned), [])  # and its abandoned functions
         memo.setdefault(id(self._elsewhere), [])
         memo.setdefault(id(self._observers), [])  # and its observers
+        memo.setdefault(id(self._telling), [])  # and the calls to them
         memo.setdefault(id(self._live), {})  # and its firings in flight
         memo.setdefault(id(self._wakes), [])  # and the waits at a return
         memo.setdefault(id(self._runs), [])  # and the runs going on it
@@ -5265,6 +5281,7 @@ class Net(BaseModel):
         copy._elsewhere = []
         copy._holding = {}
         copy._observers = []
+        copy._telling = []
         copy._lifting = []
         copy._live = {}
         copy._wakes = []
@@ -5345,7 +5362,7 @@ class Net(BaseModel):
         if private:
             state["__pydantic_private__"] = {
                 **private, "_frozen": {}, "_reading": [], "_abandoned": [], "_elsewhere": [], "_holding": {},
-                "_observers": [],
+                "_observers": [], "_telling": [],
                 "_live": {}, "_wakes": [], "_runs": [], "_thread_refused": False, "_lifting": [], "_kept": {},
                 "_rechecks": {},
                 "_index": None,
@@ -13195,7 +13212,9 @@ class Containment:
         leaving: AbstractSet[int] = frozenset(), key: Optional[PlaceKey] = None,
     ) -> Iterator[NetInTwoPlacesError]:
         """What ``ensure_one_place`` refuses ``act`` for, each net of each token in their
-        order; ``key`` is the place as the act named it."""
+        order; ``key`` is the place as the act named it. The net an observer is being told of
+        enters none either, since it would go by another tree's clock: that is told alone
+        (``EncapsulatedNets.ensure_not_told``)."""
         if not place.nested:
             return
         for token in tokens:
@@ -13208,6 +13227,7 @@ class Containment:
                         continue
                     placed = Containment.placed(inner)
                     if placed is None:
+                        EncapsulatedNets.ensure_not_told(inner, act or f"building it into place {place.name!r}")
                         continue
                 yield Containment._second_place(act, place, NestedNets._summary(token, named), inner, placed, key)
 
@@ -14084,8 +14104,8 @@ class NetEvents:
     observer attached during a call is called from the next event on; one detached
     during a call is not called again.
 
-    An observer only reads; Python cannot stop one that changes the net it is handed,
-    and the library does not guard against it. One that raises never disturbs the
+    An observer only reads: while it is called, every change of a net of the tree is
+    refused it (``EncapsulatedNets.ensure_not_told``). One that raises never disturbs the
     change it was told of: the change is finished whole, the record
     holds the event, and every other observer is still called for it. By default the
     net carries on: the failure is logged at error level each time and counted on the
@@ -14229,7 +14249,7 @@ class NetEvents:
         net._version += 1
 
     @staticmethod
-    def call(net: Net, event: Event, announce: bool = True) -> None:
+    def call(net: Net, event: Event, announce: bool = True, landing_in: Optional[Net] = None) -> None:
         """Call every observer of the net with ``event``, then every observer with
         ``inside`` of each net it is inside, outward, with the way down to it. Each is
         called though one before it failed (``_call_each``); what those attached with
@@ -14237,26 +14257,30 @@ class NetEvents:
         told so to the
         nets around is told up to its version; and, with ``announce``, a net that
         ``event`` announces in a place of this net, a token of it carrying it, is then
-        told as it is (``tell_as_it_is``)."""
+        told as it is (``tell_as_it_is``). ``landing_in``, given, is the net whose firing's
+        landing made the change in ``net``, a net it took: its tree is told of too, though
+        ``net`` may rest in no place by now."""
         with NetEvents.one_change():
             raised: list[Exception] = []
             own = net._observers
-            if own:
-                NetEvents._call_each(net, own, False, event, (), net, raised)
-            if NetEvents._watched_from_around(net):
-                path: tuple[PathStep, ...] = ()
-                inner, seen = net, {id(net)}
-                while True:
-                    found = Containment.around_with_step(inner)
-                    if found is None or id(found[0]) in seen:
-                        break
-                    outer, step = found
-                    seen.add(id(outer))
-                    path = (step, *path)
-                    if any(observation.inside for observation in outer._observers):
-                        net._told = net._version
-                        NetEvents._call_each(outer, outer._observers, True, event, path, net, raised)
-                    inner = outer
+            watched = NetEvents._watched_from_around(net)
+            with NetEvents._telling(net, landing_in) if own or watched else nullcontext():
+                if own:
+                    NetEvents._call_each(net, own, False, event, (), net, raised)
+                if watched:
+                    path: tuple[PathStep, ...] = ()
+                    inner, seen = net, {id(net)}
+                    while True:
+                        found = Containment.around_with_step(inner)
+                        if found is None or id(found[0]) in seen:
+                            break
+                        outer, step = found
+                        seen.add(id(outer))
+                        path = (step, *path)
+                        if any(observation.inside for observation in outer._observers):
+                            net._told = net._version
+                            NetEvents._call_each(outer, outer._observers, True, event, path, net, raised)
+                        inner = outer
             if raised:
                 scope = _TELLING.get()
                 assert scope is not None
@@ -14264,6 +14288,22 @@ class NetEvents:
             if announce:
                 for carried in NetEvents._announced(net, event):
                     NetEvents.tell_as_it_is(carried)
+
+    @staticmethod
+    @contextmanager
+    def _telling(net: Net, landing_in: Optional[Net]) -> Iterator[None]:
+        """Around the calls to the observers of one event of ``net``: marked, on the
+        outermost net of its tree and of that of ``landing_in``, as made on this thread
+        (``EncapsulatedNets.told``)."""
+        thread = threading.get_ident()
+        outermost = [Containment.outermost(each) for each in (net, landing_in) if each is not None]
+        for each in outermost:
+            each._telling.append(thread)
+        try:
+            yield
+        finally:
+            for each in outermost:
+                each._telling.remove(thread)
 
     @staticmethod
     def _announced(net: Net, event: Event) -> list[Net]:
@@ -14522,7 +14562,7 @@ class NetEvents:
             NetEvents.keep(inner, event)
         if not NetEvents.observed(net):
             for inner, event in written:
-                NetEvents.call(inner, event)
+                NetEvents.call(inner, event, landing_in=net)
             return
         if NetEvents.keeping(net):
             NestedNets.drain(net)
@@ -14535,7 +14575,7 @@ class NetEvents:
         )
         NetEvents.keep(net, landed)
         for inner, event in written:
-            NetEvents.call(inner, event)
+            NetEvents.call(inner, event, landing_in=net)
         NetEvents.call(net, landed)
 
     @staticmethod
@@ -15050,6 +15090,8 @@ class EncapsulatedNets:
       it carries, nor in a net inside one, exposed or encapsulated
       (``ensure_not_read``), and one whose firing took it writes there as its firing
       lands (``CarriedWrites``).
+    - **Observers.** An observer changes no net of the tree it is told of, whichever
+      side of it that net is on (``ensure_not_told``).
     - **Questions.** A guard, a priority, a timing, a key function, a transition
       selector and a placement function change no net at all, at a port or anywhere
       else, whichever side of it they are on: each of the three checks here refuses
@@ -15123,10 +15165,11 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_may_change(net: Net, act: str) -> None:
-        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the transition
-        function running in this context. Every act the rules here judge asks this first; a
+        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the observer being
+        called or the transition function running. Every act the rules here judge asks this first; a
         reading asks ``ensure_may_read``.
 
+        - An observer changes no net of the tree it is told of (``ensure_not_told``).
         - A transition function abandoned changes no net of its tree
           (``ensure_not_abandoned``).
         - A transition function changes no net of the tree its own net is in, nor of the
@@ -15135,6 +15178,8 @@ class EncapsulatedNets:
           a token its firing took or read carries, or a net inside one, which the rules
           on holds judge. The refusal fails the firing as it lands, also when the
           function caught it."""
+        if net._telling or net._inside is not None:  # else no observer is being told of its tree: no call
+            EncapsulatedNets.ensure_not_told(net, act)
         active = _ACTIVE_FIRING_IDS.get()
         if active is None:
             return
@@ -15146,6 +15191,35 @@ class EncapsulatedNets:
         )
         EncapsulatedNets.kept(active, refusal, EncapsulatedNets._scoped(active, net))
         raise refusal
+
+    @staticmethod
+    def told(net: Net) -> bool:
+        """Whether an observer is being called on this thread with an event of the tree
+        ``net`` is in (``NetEvents.call``). The mark is on the tree, and not in the context,
+        which a task the observer creates would take with it: that task runs later, and is
+        the program's. Another thread is no observer's, a transition function's that writes
+        meanwhile into a net its firing took among them."""
+        if not net._telling and not any(outer._telling for outer in Containment.noted_around(net)):
+            return False
+        thread = threading.get_ident()
+        seen: set[int] = set()
+        each: Optional[Net] = net
+        while each is not None and id(each) not in seen:
+            if thread in each._telling:
+                return True
+            seen.add(id(each))
+            each = Containment.around(each)
+        return False
+
+    @staticmethod
+    def ensure_not_told(net: Net, act: str) -> None:
+        """Refuse with ``ReadOnlyError`` ``act``, a change to the net made from inside a call
+        to an observer of its tree (``told``). An observer is called within a change: a
+        change of its own there would be heard by the others before the one they are being
+        told of, and be made on a net half changed. A call that is async is judged as it
+        begins to run, and a wait each time it looks (``Flights.until_ended``)."""
+        if EncapsulatedNets.told(net):
+            raise _Refusals.read_only("an observer", net, act, _OBSERVER_WHY)
 
     @staticmethod
     def ensure_not_abandoned(net: Net, act: str) -> None:
@@ -15648,9 +15722,9 @@ class EncapsulatedNets:
         cursor without firing it, a control of it. ``why`` says why. The program and the
         runner are not refused, nor is a transition function on a net of another tree;
         on any other net of its own it is refused first (``ensure_may_change``)."""
+        EncapsulatedNets.ensure_may_change(net, act)
         if _ACTIVE_FIRING_IDS.get() is None:
             return
-        EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
         if holder not in ("caller", "inside"):
             return
@@ -21755,7 +21829,8 @@ class CarriedWrites:
         removed with a write in ``plan``, carries: a net still resting in a place, one
         a token the firing read carries included, and one another firing holds
         (``Containment.placed``), cannot be carried on. A net no place has held costs
-        one look at its note."""
+        one look at its note, and lands unless an observer is being told of it
+        (``EncapsulatedNets.ensure_not_told``)."""
         landed: set[int] = set()
         ours: Optional[set[int]] = None  # the nets of the tokens the firing took or removed, by identity
         for token in landing:
@@ -21767,6 +21842,7 @@ class CarriedWrites:
                     )
                 landed.add(id(net))
                 if net._inside is None:
+                    EncapsulatedNets.ensure_not_told(net, "a landing")
                     continue
                 if ours is None:
                     ours = {
@@ -22155,8 +22231,10 @@ class NetOperations:
         the events of every net inside ``net``, at any depth, nets that arrive later
         included; without, for ``net``'s own events alone.
 
-        An observer only reads: Python cannot keep it from changing what it is handed,
-        and nothing guards against it. It is a plain function, called and not awaited:
+        An observer only reads: a change of the net, or of any net of its tree, made from
+        inside its call is refused with ``ReadOnlyError``, and nothing changes
+        (``EncapsulatedNets.ensure_not_told``). A task it creates and a command it sends to a
+        run's inbox are judged when they run. It is a plain function, called and not awaited:
         an async function is refused with ``TypeError`` (``AsyncFunctions``). One that raises never
         disturbs the change it was told of: the change is finished whole, the record
         holds the event and every other observer is called for it. By

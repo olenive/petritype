@@ -450,8 +450,10 @@ finally:
 ```
 
 An observer such as `render` receives each event (`Launched`, `Landed`,
-`Added` and so on), its path and its net. `record_events=True` keeps
-events for `net.drain_events()`.
+`Added` and so on), its path and its net. It only reads: a change it
+makes of that net's tree is refused with `ReadOnlyError`, so it queues a
+command on the run's `inbox` instead. `record_events=True` keeps events
+for `net.drain_events()`.
 
 For an interactive run, supply an `asyncio.Queue` as `inbox` and an
 `asyncio.Event` as `stop`, use `Runner.run_indefinitely(ctx)` and set

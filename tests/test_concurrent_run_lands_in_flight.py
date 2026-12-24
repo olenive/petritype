@@ -21,7 +21,6 @@ from petritype.core.net_components import (
     FiringCounts,
     Net,
     NetOperations,
-    NetParams,
     Transition,
     Place,
     TransitionFailedError,
@@ -48,12 +47,16 @@ def other(b: int) -> str:
     return f"other {b}"
 
 
+def other_beside(b: int, waiting: list[int]) -> str:
+    return other(b)
+
+
 def raises_the_second_time(what: str):
-    """A function of ``Other``'s token and a parameter that answers once, passing or 0, and raises
-    when asked again, which a sweep does once it has launched ``Slow``."""
+    """A function of ``Other``'s tokens that answers once, passing or 0, and raises when asked
+    again, which a sweep does once it has launched ``Slow``."""
     asked = []
 
-    def question(b: int, again: bool):
+    def question(b: int, waiting: list[int]):
         asked.append(b)
         if len(asked) > 1:
             raise RuntimeError(f"the {what} raises")
@@ -73,8 +76,8 @@ def selector_that_raises_the_second_time(names: list[str]) -> str:
 def two_lanes(what: str, slow_function=slow, **settings) -> Net:
     """``Slow`` takes from ``A`` and ``Other`` from ``B``, each into ``Done``; ``Slow``
     is declared first, so it launches first, and then ``what`` raises, asked again in
-    the same sweep. A guard and a priority read the parameter ``again``, which an observer
-    sets as ``Slow`` launches: the sweep binds ``Other`` again, asking them again."""
+    the same sweep. For a guard and a priority ``Other`` reads what waits in ``A``, which
+    ``Slow``'s launch empties: the sweep binds ``Other`` again, asking them again."""
     other_settings: dict = {}
     net_settings: dict = {}
     if what == "guard":
@@ -83,7 +86,7 @@ def two_lanes(what: str, slow_function=slow, **settings) -> Net:
         other_settings = {"priority": Priorities.function(raises_the_second_time(what), name="priority")}
     if what == "selector":
         net_settings = {"transition_selector": Selectors.function(selector_that_raises_the_second_time)}
-    net = NetOperations.build([
+    return NetOperations.build([
         Place("A", int, [1]), Place("B", int, [2]), Place("Done", str),
         Transition(
             "Slow", slow_function,
@@ -91,16 +94,11 @@ def two_lanes(what: str, slow_function=slow, **settings) -> Net:
             outputs=[Arcs.output("done", "Done")],
         ),
         Transition(
-            "Other", other, **other_settings,
-            inputs=[Arcs.take("b", "B")],
+            "Other", other_beside if other_settings else other, **other_settings,
+            inputs=[Arcs.take("b", "B"), *([Arcs.read("waiting", "A", list_of="all")] if other_settings else [])],
             outputs=[Arcs.output("done", "Done")],
         ),
-    ], exposed=True, record_events=True, params={"again": False}, **net_settings, **settings)
-    if what in ("guard", "priority"):
-        NetOperations.observe(net, lambda event, _path, _net: (
-            NetParams.set(net, "again", True) if isinstance(event, Launched) and event.transition == "Slow" else None
-        ))
-    return net
+    ], exposed=True, record_events=True, **net_settings, **settings)
 
 
 async def run(ctx: RunContext, indefinitely: bool, to_completion: bool = False) -> None:

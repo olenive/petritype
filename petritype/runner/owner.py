@@ -142,6 +142,7 @@ from petritype.core.net_components import (
     ClockNotSimulatedError,
     Counts,
     DueFirstError,
+    EncapsulatedNets,
     EncapsulatedNetError,
     FiringCounts,
     FiringIds,
@@ -1416,7 +1417,9 @@ class Owner:
         (``_cancel_in_flight``). On failure raise ``load_failed``, or
         ``invalid_params`` where the factory's net has a firing reserved, in
         flight or between tries, which no clock is given to, and keep the previous net,
-        its firings untouched."""
+        its firings untouched. Refused, nothing changed, from inside an observer of that net."""
+        if self._loaded is not None:
+            EncapsulatedNets.ensure_not_told(self._loaded.outer.net, f"a {reason}")
         try:
             net = entry.factory(**kwargs)
         except Exception as error:
