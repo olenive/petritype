@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The protocol becomes version 4, and a reader of version 4 does not read version 3 (PROTOCOL.md §10). Every shared transcript is recorded again, and `30_arcs_sharing_a_place`, `31_a_placement_function` and `32_a_binding_function` are new.
+The protocol becomes version 4, and a reader of version 4 does not read version 3 (PROTOCOL.md §10). Every shared transcript is recorded again, and `30_arcs_sharing_a_place`, `31_a_placement_function`, `32_a_binding_function` and `33_a_refused_write_tells_every_reason` are new.
 
 ### Changes that can break a program or a reader of the wire
 

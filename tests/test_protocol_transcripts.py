@@ -122,8 +122,9 @@ NET_MODULES = {
 # process must have; the bakery's timed transitions, whose designer's timing and runs
 # the process must have; and the kiln's limits and batch firing, whose crates' template
 # and control must import there too; the arcs of one transition sharing a place; a
-# placement function, whose order the process must keep; and the depot's binding
-# functions, which the process must have.
+# placement function, whose order the process must keep; the depot's binding
+# functions, which the process must have; and a refused write's reasons, told in
+# their order by a real process.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
@@ -133,6 +134,7 @@ OVER_PIPES = (
     "24_the_search_for_a_binding.json", "25_timed_transitions.json", "26_a_deadline_on_the_net_clock.json",
     "27_runs_by_the_clock.json", "28_a_place_s_limits.json", "29_batch_firing.json",
     "30_arcs_sharing_a_place.json", "31_a_placement_function.json", "32_a_binding_function.json",
+    "33_a_refused_write_tells_every_reason.json",
 )
 
 PROCESS_TIMEOUT = 60.0
