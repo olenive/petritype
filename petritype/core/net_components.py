@@ -4863,8 +4863,8 @@ class Net(BaseModel):
     # list it began with. Kept in memory only: neither saved, copied nor pickled.
     _observers: list["Observation"] = PrivateAttr(default_factory=list)
     # The id the next firing of this net will get (``FiringIds``): from 1, on through a
-    # reset of the protocol runner, which carries it over. Kept in memory only: a
-    # restored, copied or unpickled net counts from 1.
+    # reset of the protocol runner, which carries it over. A save does not write it: a
+    # restored, copied or unpickled net goes on from its counts.
     _next_firing_id: int = PrivateAttr(default=1)
     # The four counts of each transition's firings (``FiringCounts``), by name, each
     # ``[reserved, launched, landed, failed]``; a transition never chosen is absent. A
@@ -5049,8 +5049,8 @@ class Net(BaseModel):
     def __deepcopy__(self, memo=None):
         """A deep copy is a new net, what a save and a restore would give: it gets its
         own ``net_id``, so a duplicated nested token is told apart from the original,
-        every token gets the id a restore gives it (``TokenIds._renumber``), it gives
-        its firings ids from 1, its round-robin tie-break and its ring start afresh,
+        every token gets the id a restore gives it (``TokenIds._renumber``), it numbers
+        its firings on from its landed and failed ones (``FiringIds.go_on``), its round-robin tie-break and its ring start afresh,
         the cursors being the original's alone (``forget_cursors``), no firing holds
         it and nothing observes it, no transition landed last and its record holds
         what a restore tells (``_told_as_loaded``), and it goes by a clock of its own
@@ -5086,7 +5086,7 @@ class Net(BaseModel):
         _Writers.field(copy, "net_id", next(_net_ids))
         for place in copy.places:
             place._net = copy.net_id
-        copy._next_firing_id = 1
+        FiringIds.go_on(copy)
         _Writers.field(copy, "last_landed", None)
         copy._last_pick = None
         copy._ring_cursor = None
@@ -5190,7 +5190,8 @@ class Net(BaseModel):
     def __setstate__(self, state: Any) -> None:
         """A net loaded by ``pickle`` is a new net, as a deep copy is: it gets its
         own ``net_id``, its tokens the ids a restore gives them, its record and last
-        landing a restore's, it gives its firings ids from 1, its cursors start afresh, no
+        landing a restore's, its firings numbered on from its landed and failed ones
+        (``FiringIds.go_on``), its cursors start afresh, no
         firing holds it, no place holds it yet, the nets inside it are inside it, and it
         goes by a clock of its own with the reading and rate pickled. It keeps its counts,
         reserved and launched made their landed plus failed."""
@@ -5200,7 +5201,7 @@ class Net(BaseModel):
         _Writers.field(self, "net_id", next(_net_ids))
         for place in self.places:
             place._net = self.net_id
-        self._next_firing_id = 1
+        FiringIds.go_on(self)
         _Writers.field(self, "last_landed", None)
         self._last_pick = None
         self._ring_cursor = None
@@ -5935,8 +5936,11 @@ class FiringIds:
     later one, counted on the net itself (``Net._next_firing_id``), each net inside a
     net on its own. An id is never used twice in one net: the count goes on through
     a reset, so the protocol runner, which builds its net afresh at a reset, carries
-    the count over (``carry_over``). A restored, copied or newly built net counts
-    from 1, and a save does not keep the count."""
+    the count over (``carry_over``). A restored, copied or unpickled net goes on from the
+    landed and failed firings its counts record (``go_on``), which is what a save keeps: a
+    firing reserved, in flight or between tries in the net it was made from was never made
+    in it, so its id is given again. A newly built net counts from 1, and a load into a net
+    leaves its count as it is."""
 
     @staticmethod
     def give(net: Net) -> int:
@@ -5948,8 +5952,16 @@ class FiringIds:
     @staticmethod
     def carry_over(old: Net, new: Net) -> None:
         """``new`` is built in place of ``old`` (a reset): it goes on counting where
-        ``old`` stopped."""
-        new._next_firing_id = old._next_firing_id
+        ``old`` stopped, or from its own count where that is the larger, its factory having
+        fired it or restored it."""
+        new._next_firing_id = max(old._next_firing_id, new._next_firing_id)
+
+    @staticmethod
+    def go_on(net: Net) -> None:
+        """``net`` was just restored, copied or unpickled: its next firing is one more than
+        the landed and failed firings its counts record, summed over its transitions. Each
+        net inside it goes by its own."""
+        net._next_firing_id = 1 + sum(kept[2] + kept[3] for kept in net._counts.values())
 
 
 class Counts(BaseModel):

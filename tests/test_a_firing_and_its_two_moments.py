@@ -4,8 +4,8 @@ The library records both moments of every firing itself: ``Launched`` as the
 tokens are taken, then ``Landed`` as the outputs are placed, or ``Failed``. Each
 carries the firing's id, a whole number counted per net from 1, never used twice
 in one net: the protocol runner, which builds its net afresh at a reset, carries
-the count over, and a copied, unpickled or restored net counts from 1. The
-protocol runner tells what the library recorded, in the fields the library uses.
+the count over, and a copied, unpickled or restored net goes on from its landed
+and failed firings. The protocol runner tells what the library recorded, in the fields the library uses.
 """
 
 from unittest.mock import ANY
@@ -127,7 +127,7 @@ class TestTheId:
         fire(net)
         assert moments(net.drain_events()) == [("Launched", 3), ("Landed", 3)]
 
-    def test_a_copied_an_unpickled_and_a_restored_net_count_from_one(self):
+    def test_a_copied_an_unpickled_and_a_restored_net_count_on(self):
         Templates.register("Firing Id Chain", lambda: chain())
         try:
             net = Templates.build("Firing Id Chain")
@@ -137,7 +137,7 @@ class TestTheId:
             for other in (deepcopy(net), pickle.loads(pickle.dumps(net)), NetJson.restore(NetJson.save(net))):
                 other.record_events = True
                 fire(other)
-                assert moments(other.drain_events()) == [("Launched", 1), ("Landed", 1)], type(other)
+                assert moments(other.drain_events()) == [("Launched", 3), ("Landed", 3)], type(other)
             fire(net)
             assert moments(net.drain_events()) == [("Launched", 3), ("Landed", 3)], "the original goes on"
         finally:

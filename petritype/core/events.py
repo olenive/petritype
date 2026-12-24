@@ -22,8 +22,8 @@ transition that waits for its launch (``Transition.waits_for_launch``) is told
 ``Reserved`` when its tokens are taken, and ``Launched`` only when it is launched
 (``NetOperations.launch``). Every one carries the
 firing's id (``firing``), a whole number counted per net from 1, never used twice
-in one net, a reset included; a restored or duplicated net counts from 1. The
-fields are the protocol's, under the same names (PROTOCOL.md §7.1).
+in one net, a reset included; a restored or duplicated net goes on from its landed and
+failed firings. The fields are the protocol's, under the same names (PROTOCOL.md §7.1).
 
 An event inside an inner net (a net held by a token of a ``nested`` place, or
 the subnet of a subnet place, see ``NestedNets``) reaches the outer net's log

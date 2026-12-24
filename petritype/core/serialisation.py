@@ -60,6 +60,7 @@ from petritype.core.net_components import (
     Containment,
     EncapsulatedNets,
     FiringCounts,
+    FiringIds,
     Net,
     NetCheck,
     NetEvents,
@@ -611,9 +612,11 @@ class NetJson:
     def _forget_setup(net: Net) -> None:
         """A net just restored starts, as a freshly built net does, with nothing to
         tell: its version and what the nets around were told of it start at zero, and
-        so do every subnet's (``NetEvents.tell_as_it_is``)."""
+        so do every subnet's (``NetEvents.tell_as_it_is``). It numbers its firings on from
+        its counts, whatever its template's factory fired (``FiringIds.go_on``)."""
         net._version = 0
         net._told = 0
+        FiringIds.go_on(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetJson._forget_setup(place.subnet)

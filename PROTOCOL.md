@@ -1323,9 +1323,9 @@ request when it arrives.
   limit or its `deadline_at` has passed, before the net has looked, or once its
   cancel is asked, is refused as one asked once
   abandoned; such a refusal, which it went on from, is no error, here or on its
-  `failed`, nor is the runtime's own stop of an async function. A net counts its
-  firings from 1, so an `abandoned` entry and a `function_returned` of an
-  earlier generation carry that `generation`. After a `load` of a different net,
+  `failed`, nor is the runtime's own stop of an async function. A net built
+  afresh counts its firings from 1, so an `abandoned` entry and a
+  `function_returned` of an earlier generation carry that `generation`. After a `load` of a different net,
   a function of the old net is listed and told so under its old transition's
   name, whether or not the new net has that transition. A function of a net
   inside the old tree goes on refusing launches, and is neither listed nor told.
@@ -1631,7 +1631,11 @@ whole number counted per net, each inner net and subnet on its own: 1 for
 a net's first firing, the next integer at each later launch. No net uses
 one twice: the count goes on through a `reset` (a runner that rebuilds its
 net carries it over), and starts at 1 for a net loaded afresh and for
-every inner net built new. A reader treats it as opaque. `launched_at` is
+every inner net built new. A net restored from a save, or duplicated, goes on
+from the firings its save records: its next number is one more than its landed
+and failed ones together (since 2026-12-24 in the Python library), so one
+reserved, in flight or between tries as the save was made, which was never
+made in it, has its number given again. A reader treats it as opaque. `launched_at` is
 the time of the launch, as its `in_flight` entry (§5.2) and its log entry's
 `started_at` (§8) give it; `reserved_at` the time of a reservation, as its
 `reserved` entry gives it. `due_at`, on a firing of a timed transition, is the

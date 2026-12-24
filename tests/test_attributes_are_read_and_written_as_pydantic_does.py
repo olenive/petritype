@@ -138,7 +138,7 @@ async def test_copies_and_pickles_of_a_place_and_a_net_keep_their_private_attrib
 
     assert twin.net_id != net.net_id
     assert FiringCounts.of_net(twin) == Counts(reserved=1, launched=1, landed=1, failed=0)
-    assert twin._next_firing_id == 1, "a copy gives its firings ids from 1"
+    assert twin._next_firing_id == 2, "a copy numbers its firings on from its counts"
     assert (list(twin.place("Words").tokens), list(twin.place("Heard").tokens)) == (["bee"], ["ant"])
     assert all(each._net == twin.net_id for each in twin.places)
     assert net.place("Words")._net == net.net_id, "the net copied is as it was"
