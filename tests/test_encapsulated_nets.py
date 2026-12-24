@@ -1743,7 +1743,7 @@ class TestATransitionFunctionReplacesTheNetOfATokenItTook:
         asyncio.run(go())
 
 
-# --- what the record of the knobs keeps --------------------------------------------------------------------
+# --- what is read-only to the function that holds the net --------------------------------------------------
 
 
 def file_keeping(letter: str, **knobs) -> str:
@@ -1777,16 +1777,8 @@ def held(unit: Net, action) -> Net:
     return office_passing_on(action, unit)
 
 
-class TestTheRecordOfItsKnobs:
-    """What a transition function holding a net could still change behind the library's
-    back is recorded as the hold begins and compared as the firing lands."""
-
-    def test_a_stepping_rule_changed_past_the_library_fails_the_firing(self):
-        unit = post_keeping()
-        failure = fails_with(
-            held(unit, lambda net: setattr(net.place_named("Ledger"), "stepping", "passive")), HeldByFiringError,
-        )
-        assert "a change by a transition function to its stepping rules" in str(failure.__cause__)
+class TestWhatIsReadOnlyToItsHolder:
+    """A transition function holding a net edits none of what it reads there."""
 
     @pytest.mark.parametrize("value, edit", [
         (["a"], lambda knob: knob.append("sneaky")),

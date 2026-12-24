@@ -599,10 +599,8 @@ class HeldByFiringError(PetritypeError, ValueError):
     or to fire one of its transitions by name, while its firing held the net
     (``EncapsulatedNets``): setting a parameter (``NetParams.set``,
     ``NestedNets.set_param``), the runtime's ``SetParam``, ``SwitchOn``, ``SwitchOff``
-    and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, or, found when the
-    function returns, a change it made past the library to a stepping rule
-    (``EncapsulatedNets.record``). Refused on every net
-    a firing holds, exposed or encapsulated. Also a transition function's whole-state
+    and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, and a place's stepping
+    rule (``Place.stepping``). Refused on every net a firing holds, exposed or encapsulated. Also a transition function's whole-state
     act (``NetJson.import_marking``, ``NetJson.load_into``) on a net it holds or a net
     inside one. The program, its drivers and the runner keep all of them on every net.
     A transition function of the same tree meets ``ReadOnlyError`` first on every net
@@ -2731,12 +2729,38 @@ def _place_fixed_words(kind: str, place: Any, attribute: str, act: str) -> str:
     )
 
 
-def _stepping_changed(place: Any) -> None:
-    """A place's stepping rule was assigned: which nets a deep step of its net enters
-    may have changed (``KeptAnswers.unsettle``)."""
-    owner = None if place._net is None else _NETS_BY_ID.get(place._net)
-    if owner is not None:
-        KeptAnswers.unsettle(owner)
+def _change_stepping(place: Any, holds_nets: bool, rule: Any, assign: Callable[[], None]) -> None:
+    """``assign`` ``rule`` as the stepping rule of ``place``, refused as a setting is
+    (``NetParams.set``): to whoever may change nothing in its net; with ``ValueError`` for
+    what is no rule, and for any on a place that holds no nets; and while a firing holds
+    its net. Which nets a deep step of its net enters may then have changed
+    (``KeptAnswers.unsettle``). A place in no net yet is only held to the rules there are."""
+    name = place.__dict__.get("name")
+    act = f"changing the stepping rule of place {name!r}"
+    net = None if place._net is None else _NETS_BY_ID.get(place._net)
+    from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+    if net is not None and not OutsideWrites.judges(net):
+        EncapsulatedNets.ensure_controls(net, act)
+    if not holds_nets:
+        if rule is not None:
+            raise ValueError(_no_stepping_words(name))
+    elif rule not in get_args(Stepping):
+        *rules, last = (repr(each) for each in get_args(Stepping))
+        raise ValueError(f"{act} is refused: {rule!r} is no stepping rule; it is one of {', '.join(rules)} and {last}")
+    found = [] if net is None else list(OutsideWrites.held(net, act, knob=True))
+    if net is not None and found:
+        raise OutsideWrites.refusal(net, found)
+    assign()
+    if net is not None:
+        KeptAnswers.unsettle(net)
+
+
+def _no_stepping_words(name: Any) -> str:
+    return f"Place {name!r} holds no nets, so it has no stepping rule; stepping applies to a nested place."
+
+
+def _stepping_deleted_words(place: Any) -> str:
+    return f"the stepping rule of place {place.__dict__.get('name')!r} cannot be deleted from it; assign another"
 
 
 def _owned_words(kind: str, place: Any, owner: int, net: Optional["Net"], name: Callable[["Net"], str]) -> str:
@@ -2899,7 +2923,8 @@ class Place(PositionalArgsBaseModel):
     never, so that only the program steps them. A place that
     holds no nets has no rule: its ``stepping`` is ``None``, and giving it one is
     an error. The rule is part of the net's definition, not saved with it; it
-    may be changed by assigning ``stepping``, from the next deep step on.
+    may be changed by assigning ``stepping``, from the next deep step on, by whoever
+    may set a parameter of the net (``NetParams.set``).
 
     ``keys`` declares the keys the place works out from each token
     (``petritype.core.keys``): a sequence of field names of the token's type, each
@@ -3028,15 +3053,18 @@ class Place(PositionalArgsBaseModel):
             raise AttributeError(_tokens_words(self.__dict__.get("name"), "'tokens' cannot be assigned"))
         if name in _PLACE_FIXED:
             raise AttributeError(_place_fixed_words("place", self, name, "set on it"))
-        super().__setattr__(name, value)
         if name == "stepping":
-            _stepping_changed(self)
+            _change_stepping(self, self.nested, value, lambda: super(Place, self).__setattr__(name, value))
+            return
+        super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
         if name == "tokens":
             raise AttributeError(_tokens_words(self.__dict__.get("name"), "'tokens' cannot be deleted"))
         if name in _PLACE_FIXED:
             raise AttributeError(_place_fixed_words("place", self, name, "deleted from it"))
+        if name == "stepping":
+            raise AttributeError(_stepping_deleted_words(self))
         super().__delattr__(name)
 
     def __copy__(self) -> Self:
@@ -3136,9 +3164,7 @@ class Place(PositionalArgsBaseModel):
     @model_validator(mode="after")
     def check_type_matches_tokens(self):
         if self.stepping is not None and not self.nested:
-            raise ValueError(
-                f"Place {self.name!r} holds no nets, so it has no stepping rule; stepping applies to a nested place."
-            )
+            raise ValueError(_no_stepping_words(self.name))
         if self.nested and self.stepping is None:
             self.stepping = "inner_first"
         self.tokens._place = self.name
@@ -5966,7 +5992,7 @@ class SubnetPlace(PositionalArgsBaseModel):
     ``stepping`` is the place's stepping rule (``Stepping``), as for a place
     whose tokens carry nets: a deep step of the outer net counts the subnet as
     one net at this place's position. The rule is part of the definition, not
-    saved; it may be changed by assigning ``stepping``. A port's own stepping
+    saved; it may be changed by assigning ``stepping``, as a place's is. A port's own stepping
     rule, if it is a nested place, is the subnet's to give.
 
     The subnet may be any built net. Built through a template (``Templates``)
@@ -6016,13 +6042,16 @@ class SubnetPlace(PositionalArgsBaseModel):
         built: assigning any of them raises ``AttributeError``."""
         if name in _SUBNET_PLACE_FIXED:
             raise AttributeError(_place_fixed_words("subnet place", self, name, "set on it"))
-        super().__setattr__(name, value)
         if name == "stepping":
-            _stepping_changed(self)
+            _change_stepping(self, True, value, lambda: super(SubnetPlace, self).__setattr__(name, value))
+            return
+        super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
         if name in _SUBNET_PLACE_FIXED:
             raise AttributeError(_place_fixed_words("subnet place", self, name, "deleted from it"))
+        if name == "stepping":
+            raise AttributeError(_stepping_deleted_words(self))
         super().__delattr__(name)
 
     def __copy__(self) -> Self:
@@ -15001,10 +15030,7 @@ class _Hold:
     when it ends otherwise. ``NestedNets.subnet_scope`` on a held net sets one on the
     subnet for the block's time. Passive state.
 
-    ``controls`` is the before-record of what the transition function could still
-    change in the net behind the library's back (``EncapsulatedNets.record``).
-    ``refusal`` is the first refusal or difference found while the hold stood, which
-    fails the firing as it lands, even if the function caught the error. ``reaches``
+    ``refusal`` is the first refusal met while the hold stood, which fails the firing as it lands, even if the function caught the error. ``reaches``
     is what the arc that handed the net over names, by place: the places the function
     may change, the ports of an encapsulated net, any place of an exposed one
     (``EncapsulatedNets.unreached``), each with its ``Reach``. ``does`` is what
@@ -15015,7 +15041,6 @@ class _Hold:
     lent by ``subnet_scope``, and ``arc`` the arc that handed it over, ``""`` likewise."""
 
     net: "Net"
-    controls: tuple
     refusal: Optional[Exception] = None
     reaches: Mapping[str, Reach] = field(default_factory=dict)
     does: str = ""
@@ -15079,8 +15104,8 @@ class EncapsulatedNets:
       encapsulated net is refused likewise, since it writes every place of it: the net
       around is loaded as a whole. The knobs of a net inside stay with the
       program. Which net a net is inside is ``Containment``'s to say.
-    - **Knobs and firing by name.** Setting a parameter, a transition's switch or
-      keywords, and firing by name (``Fire``) stay with the program, its drivers and
+    - **Knobs and firing by name.** Setting a parameter, a transition's switch or a
+      place's stepping rule, and firing by name (``Fire``) stay with the program, its drivers and
       the runner. A transition function of the net around a net, while its firing
       holds the net, is refused them with ``HeldByFiringError`` (``ensure_controls``),
       on an encapsulated net and on one declared exposed alike: ``exposed`` exposes the
@@ -15128,14 +15153,9 @@ class EncapsulatedNets:
       refusal on a net of another tree is not failed for it. One the program meets is
       the program's alone: no firing that holds the net is failed for it.
 
-    **The before-and-after check.** A transition function holds the live net. Its
-    places' tokens, its parameters and its switches are read-only to it, as to a
-    program, and a parameter it reads is a copy, but it can still change a place's
-    stepping rule by assigning it. So each hold records these (``record``), and the
-    firing fails as it lands if they differ (``release``). Each move of the net's own
-    while the hold stands compares first and records afresh after (``moving``), so that
-    the net's own firings count as its own. A change made inside a token object is not
-    seen."""
+    What a transition function reads of a net it holds, its places' tokens, its parameters
+    and its switches, is read-only to it, as to a program, and a parameter it reads is a
+    copy. A change made inside a token object is not seen."""
 
     @staticmethod
     def inside_a_net_the_running_function_holds(net: Net) -> bool:
@@ -15770,21 +15790,13 @@ class EncapsulatedNets:
         raise refusal
 
     @staticmethod
-    def record(net: Net) -> tuple:
-        """The before-record of a hold: what a transition function could still
-        change in the net behind the library's back, the stepping rules of its places."""
-        return tuple(getattr(place, "stepping", None) for place in net.places)
-
-    @staticmethod
     def hold(
         net: Net, reaches: Iterable[Reach] = (), does: str = "", transition: str = "", arc: str = "",
     ) -> _Hold:
-        """A new hold on the net, with its before-record, set on the net; ``reaches``
-        is what the arc that hands the net over names, ``does`` what it does, ``arc``
+        """A new hold on the net, set on it; ``reaches`` is what the arc that hands the net over names, ``does`` what it does, ``arc``
         its name, and ``transition`` the transition whose firing holds it."""
         hold = _Hold(
-            net, EncapsulatedNets.record(net), reaches={reach.place: reach for reach in reaches}, does=does,
-            transition=transition, arc=arc,
+            net, reaches={reach.place: reach for reach in reaches}, does=does, transition=transition, arc=arc,
         )
         net._holds.append(hold)
         return hold
@@ -15825,20 +15837,19 @@ class EncapsulatedNets:
     def release(firing_ids: "FiringTokenIds") -> Optional[Exception]:
         """Release the firing's holds and return the first refusal its
         transition function met (``FiringTokenIds.refusal``), else the first
-        refusal or difference found on a hold, if any; releasing again releases
-        nothing."""
+        found on a hold, if any; releasing again releases nothing."""
         held, firing_ids.held = firing_ids.held, []
         found = firing_ids.refusal
         for hold in held:
             EncapsulatedNets.unhold(hold)
             if found is None:
-                found = hold.refusal or EncapsulatedNets.difference(hold)
+                found = hold.refusal
         return found
 
     @staticmethod
     def settle(firing_ids: "FiringTokenIds") -> None:
         """The transition function returned: release the firing's holds, and raise the first
-        refusal or difference, which fails the firing."""
+        refusal, which fails the firing."""
         found = EncapsulatedNets.release(firing_ids)
         if found is not None:
             raise found
@@ -15852,35 +15863,6 @@ class EncapsulatedNets:
                 return
 
     @staticmethod
-    def difference(hold: _Hold) -> Optional[Exception]:
-        """What changed under the hold since its record, as the refusal it would
-        have been: ``HeldByFiringError`` for knobs that differ."""
-        if hold.controls != EncapsulatedNets.record(hold.net):
-            return _Refusals.held_by_firing(
-                hold.net, "a change by a transition function to its stepping rules",
-            )
-        return None
-
-    @staticmethod
-    @contextmanager
-    def moving(net: Net) -> Iterator[None]:
-        """Around a move of the net's own (one of its firings, a deep step from it)
-        while a firing holds it: compare each hold's record first, keeping what a
-        transition function changed as the hold's refusal, and record afresh after, so
-        that what the net did itself is its own. Nothing for a net no firing holds."""
-        if not net._holds:
-            yield
-            return
-        for hold in net._holds:
-            if hold.refusal is None:
-                hold.refusal = EncapsulatedNets.difference(hold)
-        try:
-            yield
-        finally:
-            for hold in net._holds:
-                hold.controls = EncapsulatedNets.record(net)
-
-    @staticmethod
     def pass_on(net: Net, subnet: Net) -> list[_Hold]:
         """``subnet_scope`` on a net a firing holds lends its transition function the subnet: hold
         the subnet for the block's time."""
@@ -15889,12 +15871,11 @@ class EncapsulatedNets:
     @staticmethod
     def hand_back(net: Net, holds: list[_Hold]) -> None:
         """The block of ``subnet_scope`` ended: release the subnet's holds, and keep
-        any refusal or difference found there on the holds of the net around it."""
+        any refusal found there on the holds of the net around it."""
         for hold in holds:
             EncapsulatedNets.unhold(hold)
-            found = hold.refusal or EncapsulatedNets.difference(hold)
-            if found is not None:
-                EncapsulatedNets.note(net, found)
+            if hold.refusal is not None:
+                EncapsulatedNets.note(net, hold.refusal)
 
 
 @dataclass(frozen=True, eq=False)

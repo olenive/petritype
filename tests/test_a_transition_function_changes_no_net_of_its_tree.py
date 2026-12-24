@@ -185,6 +185,7 @@ ACTS: dict[str, tuple[Callable[[Net], Any], tuple[str, ...]]] = {
     "forget_cursors": (lambda net: net.forget_cursors(), EVERY_NET),
     "default selector": (lambda net: default_transition_selector(net, list(net.transitions)), EVERY_NET),
     "record_events": (lambda net: setattr(net, "record_events", True), EVERY_NET),
+    "a stepping rule": (lambda net: setattr(net.places[0], "stepping", "passive"), EVERY_NET),
     "check_kept_answers": (lambda net: NetOperations.check_kept_answers(net), EVERY_NET),
     "subnet_scope": (scope, ("world",)),
     "a control": (lambda net: apply_control(RunContext(net=net, inbox=asyncio.Queue()), BUTTON, None), EVERY_NET),

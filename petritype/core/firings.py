@@ -430,17 +430,16 @@ class Flights:
             due_at=TimedTransitions.due_at(net, transition),
         )
         try:
-            with EncapsulatedNets.moving(net):
-                arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
-                    transition=transition,
-                    transition_names_to_incoming_arcs=incoming,
-                    place_names_to_nodes=place_nodes,
-                    transition_names_to_read_arcs=read,
-                    firing_ids=firing_ids,
-                    net_params=net.params,
-                    binding=binding,
-                    net=net,
-                )
+            arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
+                transition=transition,
+                transition_names_to_incoming_arcs=incoming,
+                place_names_to_nodes=place_nodes,
+                transition_names_to_read_arcs=read,
+                firing_ids=firing_ids,
+                net_params=net.params,
+                binding=binding,
+                net=net,
+            )
         except BaseException:
             ThreadLimits.let_go(thread)
             raise
@@ -515,18 +514,17 @@ class Flights:
             priority=priority, net=net, transition=transition.name, within=_ACTIVE_FIRING_IDS.get(),
             due_at=TimedTransitions.due_at(net, transition),
         )
-        with EncapsulatedNets.moving(net):
-            arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
-                transition=transition,
-                transition_names_to_incoming_arcs=incoming,
-                place_names_to_nodes=place_nodes,
-                transition_names_to_read_arcs=read,
-                firing_ids=firing_ids,
-                net_params=net.params,
-                binding=binding,
-                net=net,
-                reserve=True,
-            )
+        arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
+            transition=transition,
+            transition_names_to_incoming_arcs=incoming,
+            place_names_to_nodes=place_nodes,
+            transition_names_to_read_arcs=read,
+            firing_ids=firing_ids,
+            net_params=net.params,
+            binding=binding,
+            net=net,
+            reserve=True,
+        )
         HeldTokens._hold(net, transition.name, firing_ids)
         firing = firing_ids.firing
         assert firing is not None
@@ -1213,37 +1211,36 @@ class Flights:
         # Out of flight before it is told landed or failed.
         Flights._out_of_flight(flight)
         try:
-            with EncapsulatedNets.moving(net):
-                if isinstance(failure, asyncio.CancelledError):
+            if isinstance(failure, asyncio.CancelledError):
+                NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
+                outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
+            elif failure is not None:
+                if not isinstance(failure, Exception):
+                    # A transition function that raised what no firing catches (``SystemExit``, say)
+                    # fails as cancelled.
                     NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
                     outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
-                elif failure is not None:
-                    if not isinstance(failure, Exception):
-                        # A transition function that raised what no firing catches (``SystemExit``, say)
-                        # fails as cancelled.
-                        NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
-                        outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
-                    else:
-                        kind = NetTimeDeadlines.kind(firing_ids, function)
-                        try:
-                            NetOperations._handle_failed_firing(
-                                transition, failure, place_nodes, firing_ids, kind, net, later,
-                            )
-                        except TransitionFailedError as error:
-                            outcome = FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
                 else:
+                    kind = NetTimeDeadlines.kind(firing_ids, function)
                     try:
-                        NetOperations._deposit_and_record(
-                            net=net, transition=transition, result=value, place_names_to_nodes=place_nodes,
-                            firing_ids=firing_ids, duration_ms=duration_ms,
+                        NetOperations._handle_failed_firing(
+                            transition, failure, place_nodes, firing_ids, kind, net, later,
                         )
                     except TransitionFailedError as error:
-                        outcome = FiringOutcome.model_construct(landed=False, produced=(), kind="result", error=error)
-                    else:
-                        outcome = FiringOutcome.model_construct(
-                            landed=True, produced=tuple(firing_ids.produced), note=firing_ids.note, kind=None,
-                            error=None,
-                        )
+                        outcome = FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
+            else:
+                try:
+                    NetOperations._deposit_and_record(
+                        net=net, transition=transition, result=value, place_names_to_nodes=place_nodes,
+                        firing_ids=firing_ids, duration_ms=duration_ms,
+                    )
+                except TransitionFailedError as error:
+                    outcome = FiringOutcome.model_construct(landed=False, produced=(), kind="result", error=error)
+                else:
+                    outcome = FiringOutcome.model_construct(
+                        landed=True, produced=tuple(firing_ids.produced), note=firing_ids.note, kind=None,
+                        error=None,
+                    )
         finally:
             Flights.let_go(flight)
         object.__setattr__(flight.handle, "_outcome", outcome)
@@ -1770,8 +1767,8 @@ class Flights:
         firing_ids: FiringTokenIds, found: Exception,
     ) -> Literal["transition_function", "placement_function"]:
         """The kind of the function that met ``found``, a refusal its firing keeps
-        (``FiringTokenIds.refusal_kind``): its transition function's for a refusal or a
-        difference found on a hold."""
+        (``FiringTokenIds.refusal_kind``): its transition function's for a refusal found
+        on a hold."""
         return firing_ids.refusal_kind if found is firing_ids.refusal else "transition_function"
 
     @staticmethod
@@ -1959,26 +1956,25 @@ class Flights:
                 later = Flights._refused(flight, found)
         Flights._out_of_flight(flight)
         try:
-            with EncapsulatedNets.moving(net):
-                if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError):
-                    kind = NetTimeDeadlines.kind(firing_ids, function)
-                    NetOperations._drop_firing(
-                        transition.name, firing_ids, flight.place_nodes, net, failure, kind, later,
-                    )
-                    outcome = Flights._failed(transition, firing_ids, failure, kind, later)
-                elif failure is not None:
-                    # Its own cancellation, its task's or its loop's, or what no firing catches (``SystemExit``,
-                    # say), in its own words, as a landing tells it.
-                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, later=later)
-                    outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
-                else:
-                    # The library's own cancel, in the same words on its ``Failed`` and as its outcome's cause.
-                    cancel = NetOperations._cancel(error, None if abandoned else Flights._became(flight))
-                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, cancel, later=later)
-                    if own is not None:
-                        # Its own failure is the cause, also where a refused write is told in its place.
-                        cancel.__cause__ = own.error
-                    outcome = Flights._failed(transition, firing_ids, cancel, "cancelled", later)
+            if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError):
+                kind = NetTimeDeadlines.kind(firing_ids, function)
+                NetOperations._drop_firing(
+                    transition.name, firing_ids, flight.place_nodes, net, failure, kind, later,
+                )
+                outcome = Flights._failed(transition, firing_ids, failure, kind, later)
+            elif failure is not None:
+                # Its own cancellation, its task's or its loop's, or what no firing catches (``SystemExit``,
+                # say), in its own words, as a landing tells it.
+                NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, later=later)
+                outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
+            else:
+                # The library's own cancel, in the same words on its ``Failed`` and as its outcome's cause.
+                cancel = NetOperations._cancel(error, None if abandoned else Flights._became(flight))
+                NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, cancel, later=later)
+                if own is not None:
+                    # Its own failure is the cause, also where a refused write is told in its place.
+                    cancel.__cause__ = own.error
+                outcome = Flights._failed(transition, firing_ids, cancel, "cancelled", later)
         finally:
             Flights.let_go(flight)
         object.__setattr__(flight.handle, "_outcome", outcome)

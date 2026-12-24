@@ -143,6 +143,7 @@ def test_each_act_is_named():
         "forget_cursors": "forgetting its cursors",
         "default selector": "choosing with the default selector, which moves its tie-break cursor",
         "record_events": "switching its record of events", "check_kept_answers": "switching its check of what it keeps",
+        "a stepping rule": "changing the stepping rule of place 'Spare'",
         "the thread limit": "stating the thread limit", "advance": "advancing the clock",
         "set_clock_rate": "setting the clock's rate", "set_clock": "setting the clock",
         "a control": "pressing control 'Add'", "a press that fires": "pressing control 'Do'",
