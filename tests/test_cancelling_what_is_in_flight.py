@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Counts, Failed, FiringCounts, FunctionStillRunningError, Landed, Launched, Nested, Net,
+    AbandonedFunctions, Arcs, Counts, Failed, FiringCounts, FunctionReturned, FunctionStillRunningError, Landed, Launched, Nested, Net,
     NetOperations, PathStep, Place, SubnetPlace, Transition, TransitionFailedError,
 )
 from petritype.core.firings import Flights
@@ -248,6 +248,41 @@ async def test_with_nothing_in_flight_it_does_nothing():
     net = construct([Place("In", int, [1])], record_events=True)
     assert await NetOperations.cancel_in_flight(net) == []
     assert net.drain_events() == []
+
+
+def desk(gate: Gate, template: str, *places: SubnetPlace) -> Net:
+    """A net ``template`` with one lane, ``Work``, through ``gate``, that keeps its events."""
+    return construct([
+        Place("In", int, [1, 2]), Place("Out", int), *places,
+        Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ], template=template, exposed=True)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("where, asked", [("the net", "the net"), ("inside", "the net"), ("the net", "inside")])
+async def test_with_nothing_under_way_it_still_tells_the_return_of_an_abandoned_function(fails, where, asked):
+    """The function is abandoned and returns before the cancel, which hands back nothing and
+    launches nothing, and tells the return in whichever net of the tree it is, as every call
+    that lands does (``rules/firing.md`` 2, 19)."""
+    gate = Gate(fails)
+    inside = desk(gate if where == "inside" else Gate(), "Inside")
+    net = desk(gate if where == "the net" else Gate(), "The net", SubnetPlace("Desk", inside))
+    nets = {"the net": net, "inside": inside}
+    told: list = []
+    NetOperations.observe(net, lambda event, path, at: told.append((at, event)))
+    await NetOperations.fire(nets[where], "Work")
+    await gate.is_entered()
+    await NetOperations.cancel_in_flight(nets[where])
+    [record] = AbandonedFunctions.of(nets[where])
+    gate.open.set()
+    await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+    told.clear()
+    assert await NetOperations.cancel_in_flight(nets[asked]) == []
+    [(at, event)] = told
+    assert at is nets[where] and isinstance(event, FunctionReturned)
+    assert (event.firing, event.transition, event.error) == (record.firing, "Work", "ValueError: no" if fails else None)
+    assert AbandonedFunctions.of(nets[where]) == ()
+    assert await NetOperations.cancel_in_flight(nets[asked]) == [] and len(told) == 1, "told once"
 
 
 async def test_an_observer_that_raises_is_raised_once_every_firing_has_ended():

@@ -3487,11 +3487,13 @@ class Launching:
         the tree is told to that net's observers and log. The events of the nets inside
         are gathered into the outermost net's log after the landing and after the
         cancel, so that its record keeps them in the order they happened
-        (``NestedNets.drain``). With nothing under way in the tree it does nothing."""
+        (``NestedNets.drain``). With nothing under way in the tree, only the returns of
+        abandoned functions are told, as by a catch-up."""
         act = "a cancellation"
         EncapsulatedNets.ensure_not_told(net, act)
         outermost = Containment.outermost(net)
         if not any(each._live for each in Flights.tree(outermost)):
+            AbandonedFunctions.notice(net)
             return []
         EncapsulatedNets.ensure_not_driven(net, act)
         ended: list[Firing] = []
