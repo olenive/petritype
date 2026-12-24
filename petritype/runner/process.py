@@ -477,6 +477,8 @@ class Process:
                 else:
                     out = await owner.handle(item)
                 if not stream.write(out.lines, Gauges.of(owner)):
+                    for waiting in (*(launch.coroutine for launch in out.launches), *out.returning):
+                        waiting.close()  # the host has gone: nothing will await it
                     break
                 for launch in out.launches:
                     task = loop.create_task(fly(launch))

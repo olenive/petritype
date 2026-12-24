@@ -8,6 +8,8 @@ on the child's ``PYTHONPATH``, and the repository root goes there too, for a
 conformance net of ``tests/protocol_nets``.
 """
 
+import asyncio
+import gc
 import io
 import itertools
 import json
@@ -18,10 +20,12 @@ import subprocess
 import sys
 import threading
 import tracemalloc
+import warnings
 from pathlib import Path
 
 import pytest
 
+from petritype import Arcs, Net, NetOperations, Place, Transition, petri_net
 from petritype.runner import protocol as wire
 from petritype.runner.owner import Beat, Owner
 from petritype.runner.process import (
@@ -31,6 +35,7 @@ from petritype.runner.process import (
     DEFAULT_MAX_LINE_BYTES,
     Frames,
     Gauges,
+    Process,
     ProtocolStream,
     Reading,
     TooLong,
@@ -717,6 +722,50 @@ def test_an_answer_nested_too_deep_to_write_becomes_an_internal_error_and_the_re
     assert "request '1' is not JSON" in capsys.readouterr().err
     while deep:  # let go of a level at a time
         deep = deep[0]
+
+
+class GoneAt(io.BytesIO):
+    """A stream whose reader has gone by the write that holds ``mark``."""
+
+    def __init__(self, mark: bytes) -> None:
+        super().__init__()
+        self.mark = mark
+
+    def write(self, data) -> int:
+        if self.mark in bytes(data):
+            raise BrokenPipeError
+        return super().write(data)
+
+
+def test_a_runner_whose_host_has_gone_leaves_no_wait_never_awaited():
+    """What the call that could not be written handed out, the wake at a function's return,
+    is closed: it was left to warn that it was never awaited."""
+    async def forever(x: int) -> int:
+        await asyncio.Event().wait()
+        return x
+
+    @petri_net(name="long")
+    def make() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1]), Place("Out", int),
+            Transition("Wait", forever, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        ])
+
+    reading, writing = os.pipe()
+    try:
+        os.write(writing, b'{"id": "1", "method": "load", "params": {"net": "long"}}\n{"id": "2", "method": "step"}\n')
+        stream = ProtocolStream(GoneAt(b'"launched"'))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            asyncio.run(Process.serve(Registry.from_factories([make]), stream, reading, 60.0))
+            gc.collect()
+    finally:
+        os.close(writing)  # the end of file lets the reader go
+        for thread in threading.enumerate():
+            if thread.name == "petritype-runner-reader":
+                thread.join(TIMEOUT)
+        os.close(reading)
+    assert stream.broken and [str(each.message) for each in caught] == []
 
 
 def test_frames_encode_one_object_per_line():

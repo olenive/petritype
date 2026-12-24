@@ -59,12 +59,14 @@ async def due_with_no_thread(h: Harness, monkeypatch: pytest.MonkeyPatch) -> lis
 
 
 async def tries_again(h: Harness) -> None:
-    """The firing stayed between tries, its try due: the next call launches it."""
+    """The firing stayed between tries, its try due: the next call launches it. Lands all
+    that is in flight, in whatever order the threads return, so that no wake the runner
+    handed out is left never awaited."""
     [between] = result(await h.send("get_state"))["transitions"]["Charge"]["between_tries"]
     assert between["firing"] == 1
     lines = await h.send("step", land=False)
     assert methods(lines)[0] == "try_launched"
-    while "landed" not in methods(lines):
+    while "landed" not in methods(lines) or h.pending:
         lines += await asyncio.wait_for(h.land(again=False), 5)
 
 
