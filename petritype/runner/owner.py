@@ -123,6 +123,7 @@ from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Unio
 from pydantic import TypeAdapter
 
 from petritype.core import events as core_events
+from petritype.core.characters import JsonWords
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
 from petritype.core.firings import _OwnChange, Firing, Flights, Launching
@@ -1191,7 +1192,7 @@ class Owner:
         if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= HIGHEST_REQUEST_NUMBER:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,
-                f'"request_number" must be a whole number from 1 to {HIGHEST_REQUEST_NUMBER}, not {number!r}',
+                f'"request_number" must be a whole number from 1 to {HIGHEST_REQUEST_NUMBER}, not {JsonWords.of(number)}',
             )
         last_applied = self._numbers.get(viewer, 0)
         if number <= last_applied:
@@ -2583,7 +2584,7 @@ class Owner:
         name = _optional_string(params, "transition")
         firing = params.get("firing")
         if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {firing!r}')
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {JsonWords.of(firing)}')
         if (name is None) == (firing is None):
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS, 'launch names a "transition" or a "firing": one of the two, not both',
@@ -2613,7 +2614,7 @@ class Owner:
         name = _optional_string(params, "transition")
         firing = params.get("firing")
         if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {firing!r}')
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {JsonWords.of(firing)}')
         if (name is None) == (firing is None):
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS, 'cancel names a "transition" or a "firing": one of the two, not both',
@@ -3508,11 +3509,11 @@ class Owner:
             seconds = params["by"]
             # A negative length is the library's to refuse, after a real clock (``NetOperations.advance``).
             if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is a number of seconds, 0 or more, not {seconds!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is a number of seconds, 0 or more, not {JsonWords.of(seconds)}")
             try:
                 by = timedelta(seconds=seconds)
             except OverflowError as error:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is too long: {seconds!r} seconds") from error
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is too long: {JsonWords.of(seconds)} seconds") from error
         try:
             reading = NetOperations.advance(self._loaded.outer.net, to=to, by=by)
         except ClockNotSimulatedError as error:
@@ -4788,7 +4789,7 @@ def _clock(params: dict, source: Optional[RealTime]) -> Clock:
         start = _instant(value.get("start"), "clock.start")
         rate = _rate(value["rate"], "clock.rate") if "rate" in value else 0.0
         return Clock.simulated(start, rate, source)
-    raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a clock's 'kind' is \"real\" or \"simulated\", not {kind!r}")
+    raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a clock's 'kind' is \"real\" or \"simulated\", not {JsonWords.of(kind)}")
 
 
 def _number(value: float) -> Union[int, float]:
@@ -4874,7 +4875,7 @@ def _threads(params: dict) -> Optional[int]:
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,
             f'"threads" must be a whole number of 1 or more, how many threads the net\'s transition functions may '
-            f"use at once, not {value!r}",
+            f"use at once, not {JsonWords.of(value)}",
         )
     return value
 

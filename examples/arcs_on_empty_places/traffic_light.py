@@ -71,6 +71,7 @@ schedule or by hand, and the light held and let go::
 from __future__ import annotations
 
 import asyncio
+import json
 
 from petritype import FiringInfo, Guards, PassOn, TransitionStatuses, petri_net
 from petritype.runtime import ControlSpec, PlaceStyle
@@ -143,6 +144,13 @@ def change(light: Colour) -> Colour:
     return next_colour(light)
 
 
+def written(value: bool | int | float | str) -> str:
+    """A launch's value as the wire writes it: a text as it is, ``true``, and ``3`` for ``3.0``."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(int(value) if isinstance(value, float) and value.is_integer() else value)
+
+
 def hold(light: Colour, firing: FiringInfo) -> str:
     """The officer lets the light go: the hold noted, with the reason its launch handed it
     (``launch_value``), ``"held at red for the parade"``, or ``"held at red"`` for none. A
@@ -150,8 +158,8 @@ def hold(light: Colour, firing: FiringInfo) -> str:
     reason = firing.launch_value
     if reason is None:
         return f"held at {light}"
-    firing.note(f"held for the {reason}")
-    return f"held at {light} for the {reason}"
+    firing.note(f"held for the {written(reason)}")
+    return f"held at {light} for the {written(reason)}"
 
 
 # --- the net ---------------------------------------------------------------------------------

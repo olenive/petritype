@@ -60,7 +60,7 @@ from typing import Any, Callable, Mapping, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import EPOCH, LAST_WORDS, ClockStates, _LAST_MS, _instant
 from petritype.core.filters import TIMINGS, Parameter, _listed, _named, unfit_name
 
@@ -138,7 +138,7 @@ def _checked_time(value: Any, what: str) -> int:
     found = _TIME_OF_DAY.fullmatch(value)
     hours, minutes, seconds = (int(part) if part is not None else 0 for part in found.groups()) if found else (99, 0, 0)
     if not found or hours > 23 or minutes > 59 or seconds > 59:
-        raise ValueError(f"{what} is the text HH:MM or HH:MM:SS, a time of day from 00:00 to 23:59:59, not {value!r}")
+        raise ValueError(f"{what} is the text HH:MM or HH:MM:SS, a time of day from 00:00 to 23:59:59, not {JsonWords.of(value)}")
     return ((hours * 60 + minutes) * 60 + seconds) * 1_000_000
 
 
@@ -150,7 +150,7 @@ def _checked_offset(value: Any, what: str) -> int:
     found = _UTC_OFFSET.fullmatch(value)
     if not found or int(found.group(2)) > 23 or int(found.group(3)) > 59:
         raise ValueError(
-            f"{what} is the text +HH:MM or -HH:MM, an offset from UTC of less than a day, not {value!r}; a time "
+            f"{what} is the text +HH:MM or -HH:MM, an offset from UTC of less than a day, not {JsonWords.of(value)}; a time "
             f"zone's name is no offset"
         )
     sign = -1 if found.group(1) == "-" else 1

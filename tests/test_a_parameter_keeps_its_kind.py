@@ -110,7 +110,7 @@ class Parcel(BaseModel):
 
 
 def test_the_build_refuses_a_parameter_built_as_none_that_a_filter_compares_a_key_with():
-    with pytest.raises(ValueError, match="with parameter 'home', which is None"):
+    with pytest.raises(ValueError, match="with parameter 'home', which is null"):
         NetOperations.build([
             Place("Dock", Parcel, keys=("zone",)), Place("Out", Parcel),
             Transition("Move", lambda parcel: parcel, inputs=[

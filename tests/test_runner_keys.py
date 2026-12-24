@@ -290,7 +290,7 @@ class TestQueryAndDistinct:
         ({"filter": {"function": "all_of", "filters": []}}, "joins no filters"),
         ({"filter": {"function": "all_of", "filters": [{"function": "nope"}]}}, "no standard filter"),
         ({"filter": {"function": "equal", "key": "class", "value": 1.5}}, "with 1.5, a number with a fraction"),
-        ({"filter": {"function": "equal", "key": "class", "value": True}}, "with True, true or false"),
+        ({"filter": {"function": "equal", "key": "class", "value": True}}, "with true, true or false"),
         ({"filter": {"function": "equal", "key": "class", "parameter": "nope"}}, "which the net does not have"),
         ({"filter": {"function": "equal", "key": "class", "parameter": "spread_threshold"}}, "which is 200"),
         ({"prefix": 3}, '"prefix" is a string'),

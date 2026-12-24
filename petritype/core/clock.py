@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, field_validator, model_validator
 
+from petritype.core.characters import JsonWords
+
 UTC = datetime.timezone.utc
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = datetime.timedelta(microseconds=1)
@@ -405,9 +407,9 @@ class ClockStates:
         """``value`` as a clock's rate: a finite number, 0 or more; anything else,
         ``True`` and ``False`` included, is refused with ``ValueError``."""
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"a clock's rate is a number, 0 or more, not {value!r}")
+            raise ValueError(f"a clock's rate is a number, 0 or more, not {JsonWords.of(value)}")
         if not math.isfinite(value) or value < 0:
-            raise ValueError(f"a clock's rate is a finite number, 0 or more, not {value!r}")
+            raise ValueError(f"a clock's rate is a finite number, 0 or more, not {JsonWords.of(value)}")
         return float(value)
 
     @staticmethod

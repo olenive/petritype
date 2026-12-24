@@ -40,7 +40,7 @@ def rejected(command, words: str = "invalid command: ") -> ValueError:
 
 
 @pytest.mark.parametrize("command, kind, words", [
-    (Launch(transition="Move", value=[1]), ValueError, "a launch hands its firing None, True or False"),
+    (Launch(transition="Move", value=[1]), ValueError, "a launch hands its firing nothing, true or false"),
 ])
 def test_a_rejection_for_an_error_it_met_has_that_error_as_its_cause(command, kind, words):
     refusal = rejected(command)

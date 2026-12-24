@@ -837,7 +837,7 @@ def test_a_launch_value_of_another_kind_is_refused_before_anything_happens(value
 
     async def go():
         await NetOperations.fire(net, "Approve")
-        with pytest.raises(ValueError, match="a launch hands its firing None, True or False, a finite number or a text"):
+        with pytest.raises(ValueError, match="a launch hands its firing nothing, true or false, a finite number or a text"):
             await NetOperations.launch(net, "Approve", value=value)
         assert NetOperations.firings_reserved(net) and not NetOperations.firings_in_flight(net)
 

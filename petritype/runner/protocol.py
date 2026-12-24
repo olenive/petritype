@@ -33,7 +33,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_serializer, model_validator,
 )
 
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.timings import TAKES
 
@@ -441,7 +441,7 @@ class TopologyTransition(Tolerant):
     @classmethod
     def _tries(cls, value: int) -> int:
         if value < 1:
-            raise ValueError(f"a transition's tries is a whole number, 1 or more, not {value!r}")
+            raise ValueError(f"a transition's tries is a whole number, 1 or more, not {JsonWords.of(value)}")
         return value
 
     @field_validator("guard")
@@ -465,7 +465,7 @@ class TopologyTransition(Tolerant):
             return None
         function = value.get("function")
         if not isinstance(function, str) or not function:
-            raise ValueError(f"a placement function is an object with its name as 'function', not {value!r}")
+            raise ValueError(f"a placement function is an object with its name as 'function', not {JsonWords.of(value)}")
         others = sorted(set(value) - {"function"})
         if others:
             raise ValueError(f"placement function {function!r} is its name alone, with no {', '.join(others)}")
@@ -501,7 +501,7 @@ class _BindingFunctionJson:
         kind."""
         function = value.get("function") if isinstance(value, dict) else None
         if not isinstance(function, str) or not function:
-            raise ValueError(f"a binding function is an object with its name as 'function', not {value!r}")
+            raise ValueError(f"a binding function is an object with its name as 'function', not {JsonWords.of(value)}")
         given = set(value) - {"function"}
         if function not in _BindingFunctionJson.MEMBERS:
             if given:
@@ -528,7 +528,7 @@ class _BindingFunctionJson:
                 fits = isinstance(argument, int) and not isinstance(argument, bool) and argument >= lowest
             if not fits:
                 raise ValueError(
-                    f"the {member} of the binding function {function!r} is {argument!r}, which does not fit it"
+                    f"the {member} of the binding function {function!r} is {JsonWords.of(argument)}, which does not fit it"
                 )
 
 
@@ -551,7 +551,7 @@ class TimingJson:
         the wrong kind. A function that is no standard one's is a designer's, known by
         its name alone, and kept with whatever it carries."""
         if not isinstance(value, dict) or not isinstance(value.get("function"), str):
-            raise ValueError(f"a timing is an object with a 'function', not {value!r}")
+            raise ValueError(f"a timing is an object with a 'function', not {JsonWords.of(value)}")
         function = value["function"]
         if function not in TimingJson.MEMBERS:
             return
@@ -571,7 +571,7 @@ class TimingJson:
             else:
                 fits = isinstance(argument, str)
             if not fits:
-                raise ValueError(f"the {member} of the timing {function!r} is {argument!r}, which does not fit it")
+                raise ValueError(f"the {member} of the timing {function!r} is {JsonWords.of(argument)}, which does not fit it")
 
 
 # A number of tokens on the wire: a whole number, never below zero.
@@ -734,19 +734,19 @@ class Arc(Tolerant):
         if self.direction == "in":
             if self.does in ("take", "read") and self.count is not None:
                 raise ValueError(
-                    f"{said} {self.does}s and has count {self.count!r}; an arc that takes or reads carries "
+                    f"{said} {self.does}s and has count {JsonWords.of(self.count)}; an arc that takes or reads carries "
                     f"list_of where it declares one, and an inhibitor arc alone a count"
                 )
             if self.does == "inhibit" and self.list_of is not None:
-                raise ValueError(f"{said} inhibits and has list_of {self.list_of!r}; an inhibitor arc carries a count")
+                raise ValueError(f"{said} inhibits and has list_of {JsonWords.of(self.list_of)}; an inhibitor arc carries a count")
             if self.count == "all" or isinstance(self.count, AsManyAs):
-                shown = self.count.wire() if isinstance(self.count, AsManyAs) else repr(self.count)
+                shown = JsonWords.of(self.count.wire() if isinstance(self.count, AsManyAs) else self.count)
                 if self.does == "inhibit":
                     raise ValueError(f"{said} inhibits and has count {shown}; an inhibitor arc's count is a number")
                 raise ValueError(f"{said} has count {shown}; an input arc's count is a number")
             return self
         if self.list_of is not None:
-            raise ValueError(f"{said} has list_of {self.list_of!r}; an output arc carries a count or a range")
+            raise ValueError(f"{said} has list_of {JsonWords.of(self.list_of)}; an output arc carries a count or a range")
         if self.count == "all":
             raise ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc")
         ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=True)

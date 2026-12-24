@@ -25,7 +25,7 @@ from petritype.core import serialisation as _serialisation
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
     Transition, _Refusals,
@@ -659,25 +659,25 @@ class Controls:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a {kind} control needs a value")
         if kind == "toggle":
             if not isinstance(value, bool):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a toggle's value is true or false, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a toggle's value is true or false, not {JsonWords.of(value)}")
             return value
         if kind == "slider":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a slider's value is a number, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a slider's value is a number, not {JsonWords.of(value)}")
             start, stop = config.get("start"), config.get("stop")
             if (start is not None and value < start) or (stop is not None and value > stop):
                 raise ProtocolError(
-                    ErrorCode.INVALID_PARAMS, f"{value!r} is outside the slider's range {start}..{stop}",
+                    ErrorCode.INVALID_PARAMS, f"{JsonWords.of(value)} is outside the slider's range {start}..{stop}",
                 )
             return value
         if kind == "select":
             options = list(config.get("options") or ())
             if not isinstance(value, str) or value not in options:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{value!r} is not one of the options {options}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{JsonWords.of(value)} is not one of the options {JsonWords.of(options)}")
             return value
         if kind == "text":
             if not isinstance(value, str):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {value!r}")
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {JsonWords.of(value)}")
             return value
         raise ProtocolError(ErrorCode.INTERNAL, f"the control has an unknown kind {kind!r}")
 

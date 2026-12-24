@@ -41,6 +41,7 @@ import typing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from petritype.core.characters import JsonWords
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
@@ -553,7 +554,7 @@ class Filtering:
             for value in fixed:
                 if not _of_kind(value, kind):
                     return (
-                        f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with {value!r}, "
+                        f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with {JsonWords.of(value)}, "
                         f"{_KIND_WORDS.get(type(value), type(value).__name__)}"
                     )
             if part.parameter is not None:
@@ -566,7 +567,7 @@ class Filtering:
                 if not _of_kind(value, kind):
                     return (
                         f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with parameter "
-                        f"{part.parameter!r}, which is {value!r}, {_KIND_WORDS.get(type(value), type(value).__name__)}"
+                        f"{part.parameter!r}, which is {JsonWords.of(value)}, {_KIND_WORDS.get(type(value), type(value).__name__)}"
                     )
         return None
 

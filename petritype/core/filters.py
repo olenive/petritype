@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optio
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 from petritype.core.async_functions import AsyncFunctions
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 
 
 __all__ = ["ArcKey", "Filter", "FilterJson", "Filters", "Guard", "GuardJson", "Guards", "KeyValue", "Parameter"]
@@ -113,7 +113,7 @@ def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
     if "value" in given and not _is_value(given["value"]):
         return (
             f"the value of filter {function!r} is a string, a whole number, true or false, or a finite number "
-            f"with a fraction, not {given['value']!r}"
+            f"with a fraction, not {JsonWords.of(given['value'])}"
         )
     if "values" in given:
         values = given["values"]

@@ -69,6 +69,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optiona
 
 from pydantic import BaseModel, ConfigDict
 
+from petritype.core.characters import JsonWords
 from petritype.core.clock import ClockState, ClockStates, RealTime
 from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, TryFailed, TryLaunched
 from petritype.core.net_components import (
@@ -2587,7 +2588,7 @@ class Launching:
         if isinstance(value, float) and math.isfinite(value):
             return value
         raise ValueError(
-            f"a launch hands its firing None, True or False, a finite number or a text, not {value!r}"
+            f"a launch hands its firing nothing, true or false, a finite number or a text, not {JsonWords.of(value)}"
         )
 
     @staticmethod

@@ -1,6 +1,7 @@
-"""Text that can be saved and sent: a Python string may hold half a character, a
+"""Text that can be saved and sent, and values as a sentence writes them. A Python string may hold half a character, a
 surrogate alone (``"\\ud800"``), which cannot be written as UTF-8."""
 
+import json
 from typing import Any, Optional
 
 
@@ -48,3 +49,17 @@ class Characters:
         if isinstance(name, str) and Characters.holds_half_a_character(name):
             return f"{what} is named {name!r}, which holds half a character"
         return None
+
+
+class JsonWords:
+    """A value of the net, of a request or of a saved form as a sentence for people writes it."""
+
+    @staticmethod
+    def of(value: Any) -> str:
+        """``value`` as the wire writes it, in JSON's words: ``true``, ``null``, ``"red"``;
+        as Python writes it where it has no JSON form."""
+        try:
+            words = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            return repr(value)
+        return json.dumps(value) if Characters.holds_half_a_character(words) else words

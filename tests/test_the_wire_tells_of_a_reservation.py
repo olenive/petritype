@@ -227,8 +227,8 @@ async def test_a_launch_tells_launched_without_tokens_and_with_its_value_and_ans
     ({"transition": "Approve", "firing": 1}, 'launch names a "transition" or a "firing"'),
     ({"firing": "1"}, '"firing" is a firing\'s id'),
     ({"firing": True}, '"firing" is a firing\'s id'),
-    ({"transition": "Approve", "value": [1]}, "a launch hands its firing None, True or False"),
-    ({"transition": "Approve", "value": {"a": 1}}, "a launch hands its firing None, True or False"),
+    ({"transition": "Approve", "value": [1]}, "a launch hands its firing nothing, true or false, a finite number or a text, not [1]"),
+    ({"transition": "Approve", "value": {"a": 1}}, "a launch hands its firing nothing, true or false"),
     ({"transition": "Approve", "path": [], "nested_id": "2"}, "give a path or a nested_id, not both"),
     ({"transition": "Approve", "path": "Orders"}, "path"),
 ])

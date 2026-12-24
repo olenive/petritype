@@ -250,10 +250,10 @@ class TestAReader:
         ({"function": "as_much_as_fits", "arc": "a", "most": 0}, "the most of the binding function 'as_much_as_fits' "
          "is 0, which does not fit it"),
         ({"function": "as_much_as_fits", "arc": "a", "most": True}, "the most of the binding function "
-         "'as_much_as_fits' is True, which does not fit it"),
-        ({"function": "even_shares", "arcs": "ab"}, "the arcs of the binding function 'even_shares' is 'ab', which "
+         "'as_much_as_fits' is true, which does not fit it"),
+        ({"function": "even_shares", "arcs": "ab"}, "the arcs of the binding function 'even_shares' is \"ab\", which "
          "does not fit it"),
-        ({"function": "even_shares", "arcs": ["a", 1]}, "the arcs of the binding function 'even_shares' is ['a', 1], "
+        ({"function": "even_shares", "arcs": ["a", 1]}, "the arcs of the binding function 'even_shares' is [\"a\", 1], "
          "which does not fit it"),
     ])
     def test_refuses_one_with_no_name_or_whose_members_do_not_fit_it(self, binding, said):

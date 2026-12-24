@@ -161,10 +161,10 @@ def test_a_load_tells_every_reason_at_every_depth_in_the_order_of_a_write():
     assert [(each.what, each.act) for each in reasons[9:11]] == [("switched_on", "a load"), ("counts", north)]
     assert [(each.firing, each.transition) for each in reasons[14:]] == [(1, "Pick"), (2, "Call"), (1, "Lift")]
     said = str(refusal).split("; also, ")
-    assert said[2] == "in subnet place 'South': a token of 'Gate' does not decode as <class 'int'>: expected an integer, got 'x'"
+    assert said[2] == "in subnet place 'South': a token of 'Gate' does not decode as <class 'int'>: expected an integer, got \"x\""
     assert said[4].startswith("in subnet place 'North': key 'weight' of a token in 'Rack' cannot be read: ")
     assert said[7].startswith("in subnet place 'North': parameter 'heat' is a whole number, and was given a string")
-    assert said[9] == "switched_on must be an object of transition name to boolean, not 'yes' for 'Pick'"
+    assert said[9] == "switched_on must be an object of transition name to boolean, not \"yes\" for 'Pick'"
     assert said[10].startswith("in subnet place 'North': counts must be an object of transition name to ")
     assert said[11].startswith(f"net 'Yard' is inside net '#{around.net_id}', which is encapsulated, and loading replaces")
     assert said[13].startswith("in subnet place 'North': place 'Rack' has a capacity of 2")
@@ -192,7 +192,7 @@ def test_a_load_of_a_marking_and_a_restore_tell_every_reason_alike():
 def test_one_reason_many_times_is_each_in_the_fields_and_three_in_the_words():
     refusal = refused(lambda: yard().import_marking({"Shelf": [], "North": [bay_form({"Gate": list("abcde")})]}))
     assert kinds(refusal) == ["TypeMismatchError"] * 5
-    assert str(refusal).endswith("got 'c', and 2 more") and str(refusal).count("; also, ") == 2
+    assert str(refusal).endswith('got "c", and 2 more') and str(refusal).count("; also, ") == 2
 
 
 def test_a_reason_two_subnets_down_names_both_subnet_places():
@@ -317,7 +317,7 @@ def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
 
 def test_the_error_that_a_token_or_a_key_met_is_its_reasons_cause():
     refusal = refused(lambda: yard().import_marking({"Shelf": ["x", -1]}))
-    assert [str(each.__cause__) for each in told(refusal)] == ["expected an integer, got 'x'", "no weight"]
+    assert [str(each.__cause__) for each in told(refusal)] == ["expected an integer, got \"x\"", "no weight"]
     assert refusal.expected is int and refusal.found is str
 
 
@@ -329,7 +329,7 @@ def test_malformed_switches_and_counts_are_two_reasons_in_the_words_each_the_fir
     saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
     said = str(refused(lambda: NetJson.load_into(net, saved))).split("; also, ")
     assert ["counts must" in each for each in said] == [False] * 3 + [True] * 3
-    assert said[2].endswith("'no' for 'Pick 2', and 1 more") and said[5].endswith("1 for 'Pick 2', and 1 more")
+    assert said[2].endswith("\"no\" for 'Pick 2', and 1 more") and said[5].endswith("1 for 'Pick 2', and 1 more")
 
 
 def test_a_net_given_twice_is_refused_and_a_net_inside_is_told_with_all_its_own_reasons():

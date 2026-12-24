@@ -66,7 +66,7 @@ from typing import Any, Callable, Optional, get_origin
 
 from pydantic import BaseModel, TypeAdapter
 
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import EPOCH
 from petritype.core.events import Resynced
 from petritype.core.net_components import (
@@ -170,7 +170,7 @@ class WrittenTimes:
         found = _INSTANT.fullmatch(value) if isinstance(value, str) else None
         if found is None:
             raise ValueError(
-                f"must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {value!r}"
+                f"must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {JsonWords.of(value)}"
             )
         year, month, day, hour, minute, second, millisecond = found.groups()
         try:
@@ -181,7 +181,7 @@ class WrittenTimes:
         except ValueError as error:
             raise ValueError(f"is no instant: {error}") from error
         if instant < EPOCH:
-            raise ValueError(f"is no earlier than 1970-01-01T00:00:00Z, not {value!r}")
+            raise ValueError(f"is no earlier than 1970-01-01T00:00:00Z, not {JsonWords.of(value)}")
         return instant
 
     @staticmethod
@@ -191,11 +191,11 @@ class WrittenTimes:
         the parameter judges."""
         fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         if not fits or (value < 0 and not negative):
-            raise ValueError(f"is a length, a number of seconds, 0 or more, not {value!r}")
+            raise ValueError(f"is a length, a number of seconds, 0 or more, not {JsonWords.of(value)}")
         try:
             return datetime.timedelta(seconds=value)
         except OverflowError as error:
-            raise ValueError(f"is too long: {value!r} seconds") from error
+            raise ValueError(f"is too long: {JsonWords.of(value)} seconds") from error
 
 
 class JsonForm:
@@ -448,16 +448,16 @@ class JsonForm:
             raise ValueError(f"expected a JSON scalar for {place_type.__name__}, got {type(payload).__name__}")
         if scalar is bool:
             if not isinstance(payload, bool):
-                raise ValueError(f"expected true or false, got {payload!r}")
+                raise ValueError(f"expected true or false, got {JsonWords.of(payload)}")
             return payload
         if isinstance(payload, bool):
             raise ValueError(f"expected {place_type.__name__}, got a boolean")
         if scalar is int and not isinstance(payload, int):
-            raise ValueError(f"expected an integer, got {payload!r}")
+            raise ValueError(f"expected an integer, got {JsonWords.of(payload)}")
         if scalar is float and not isinstance(payload, (int, float)):
-            raise ValueError(f"expected a number, got {payload!r}")
+            raise ValueError(f"expected a number, got {JsonWords.of(payload)}")
         if scalar is str and not isinstance(payload, str):
-            raise ValueError(f"expected a string, got {payload!r}")
+            raise ValueError(f"expected a string, got {JsonWords.of(payload)}")
         try:
             return place_type(payload)
         except (TypeError, ValueError) as error:
@@ -1041,7 +1041,7 @@ class NetJson:
         else:
             for name, on in switched_on.items():
                 if not isinstance(on, bool):
-                    found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {on!r} for {name!r}", act))
+                    found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {JsonWords.of(on)} for {name!r}", act))
         ended = NetJson._counts_plan(counts, within, found)
         return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, ended
 
@@ -1058,7 +1058,7 @@ class NetJson:
             if not isinstance(entry, dict) or set(entry) != {"landed", "failed"} or not all(
                 type(value) is int and value >= 0 for value in entry.values()
             ):
-                found.add(found.counts, within, MalformedSaveError("counts", f"{said}, not {entry!r} for {name!r}", act))
+                found.add(found.counts, within, MalformedSaveError("counts", f"{said}, not {JsonWords.of(entry)} for {name!r}", act))
                 continue
             plan[name] = (entry["landed"], entry["failed"])
         return plan

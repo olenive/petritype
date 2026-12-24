@@ -28,6 +28,7 @@ from typing import Any, Callable, Mapping, Optional, Union, overload
 
 from pydantic import BaseModel, ConfigDict, NonNegativeInt, PrivateAttr, model_validator
 
+from petritype.core.characters import JsonWords
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
 
 
@@ -411,7 +412,7 @@ class BindingFunctions:
         value = params[bound.name]
         if type(value) is not int or value < lowest:
             raise ValueError(
-                f"{said} reads its {what} from parameter {bound.name!r}, which holds {value!r}; a {what} is a whole "
+                f"{said} reads its {what} from parameter {bound.name!r}, which holds {JsonWords.of(value)}; a {what} is a whole "
                 f"number, {lowest} or more"
             )
         return value

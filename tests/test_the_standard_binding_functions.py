@@ -290,7 +290,7 @@ class TestRefusedWhenBuilt:
          "'as_much_as_fits' of transition 'T' reads its most from parameter 'most', which holds 0; a most is a whole "
          "number, 1 or more"),
         (BindingFunctions.as_much_as_fits("a", least=Parameter("least")), {"least": "two"}, "reads its least from "
-         "parameter 'least', which holds 'two'; a least is a whole number, 0 or more"),
+         "parameter 'least', which holds \"two\"; a least is a whole number, 0 or more"),
         (BindingFunctions.as_much_as_fits("a", least=Parameter("least"), most=2), {"least": 3}, "the binding function "
          "'as_much_as_fits' of transition 'T' has a least of 3 above its most of 2, so nothing could ever move"),
         (BindingFunctions.as_much_as_fits("a", most=1), {}, "the binding function 'as_much_as_fits' of transition 'T' "

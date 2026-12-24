@@ -492,10 +492,10 @@ class TestTheWire:
     @pytest.mark.parametrize("entry, why", [
         ({"does": "take", "count": 1}, "input arc 'x' takes and has count 1; an arc that takes or reads carries "
                                        "list_of where it declares one, and an inhibitor arc alone a count"),
-        ({"does": "read", "count": "all", "at_least": 0}, "input arc 'x' reads and has count 'all'"),
+        ({"does": "read", "count": "all", "at_least": 0}, "input arc 'x' reads and has count \"all\""),
         ({"does": "inhibit", "list_of": 1}, "input arc 'x' inhibits and has list_of 1; an inhibitor arc carries a "
                                             "count"),
-        ({"does": "inhibit", "count": "all"}, "input arc 'x' inhibits and has count 'all'; an inhibitor arc's count "
+        ({"does": "inhibit", "count": "all"}, "input arc 'x' inhibits and has count \"all\"; an inhibitor arc's count "
                                               "is a number"),
         ({"direction": "out", "list_of": 1, "count": 1}, "output arc 'x' has list_of 1; an output arc carries a "
                                                          "count or a range"),
