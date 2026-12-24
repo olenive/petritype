@@ -13376,7 +13376,7 @@ class _KeptKeys:
 
     @staticmethod
     def answered(place: Place, tokens: Sequence[Any], act: str) -> tuple[list[_Kept], list[PetritypeError]]:
-        """``landed`` for ``tokens`` a write from outside a firing gives, each key asked
+        """``landed`` for ``tokens`` a write gives (``OutsideWrites``), each key asked
         once whatever another answers: the keys, and the refusal of ``act`` for each that
         cannot be read, in the order of the tokens and of the keys declared."""
         if not place.keys or not tokens:
@@ -17147,7 +17147,7 @@ class NetCheck:
         act: Optional[str] = None, key: Optional[PlaceKey] = None,
     ) -> Iterator[ReachWithoutMostError]:
         """What ``ensure_reaches_declare_room`` refuses ``token`` for, each arc's entry and
-        each net it reaches in turn. ``act``, a write from outside a firing, leads the
+        each net it reaches in turn. ``act``, a write (``OutsideWrites``), leads the
         words where given; ``key`` is the place as it named it."""
         at = place.name if key is None else key
         carried = PlaceLimits._carried(token)
