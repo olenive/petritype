@@ -135,6 +135,7 @@ OVER_PIPES = (
     "27_runs_by_the_clock.json", "28_a_place_s_limits.json", "29_batch_firing.json",
     "30_arcs_sharing_a_place.json", "31_a_placement_function.json", "32_a_binding_function.json",
     "33_a_refused_write_tells_every_reason.json", "34_what_a_net_was_built_with.json",
+    "35_a_recheck_and_a_switch.json",
 )
 
 PROCESS_TIMEOUT = 60.0
