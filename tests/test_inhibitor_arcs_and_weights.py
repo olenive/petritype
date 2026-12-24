@@ -354,7 +354,7 @@ class TestEveryMode:
         release = asyncio.Event()
 
         async def take_unit(call: str, unit: str) -> str:
-            await asyncio.wait_for(release.wait(), timeout=2.0)
+            await asyncio.wait_for(release.wait(), timeout=5.0)
             return unit
 
         def watch(watcher: str) -> str:
@@ -395,12 +395,12 @@ class TestEveryMode:
         ])
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
         running = asyncio.ensure_future(Runner.run(ctx))
-        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=5.0)
         assert net.in_flight == {"Read"} and FiringCounts.of_transition(net, "Watch") == Counts()
         ctx.inbox.put_nowait(Fire("Watch"))
         assert Runner.drain_inbox(ctx) == 0, "the unit being read is in its place"
         release.set()
-        summary = await asyncio.wait_for(running, timeout=1.0)
+        summary = await asyncio.wait_for(running, timeout=5.0)
         assert summary.transition_counts == {"Read": Counts(reserved=1, launched=1, landed=1)} and tokens(net, "Units") == ["unit"]
     def test_an_inner_net_is_held_back_in_a_deep_step(self):
         def outer(*signs: str) -> Net:

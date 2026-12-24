@@ -64,21 +64,17 @@ construct = NetOperations.build
 
 class Gate:
     """A transition function on a thread that waits for ``open``, saying ``started``
-    as it starts and ``returned`` as it returns."""
+    as it starts."""
 
     def __init__(self) -> None:
         self.open = threading.Event()
         self.started = threading.Event()
-        self.returned = threading.Event()
 
     def function(self, x: int) -> int:
         self.started.set()
-        try:
-            if not self.open.wait(5):
-                raise TimeoutError("the gate never opened")
-            return x * 10
-        finally:
-            self.returned.set()
+        if not self.open.wait(5):
+            raise TimeoutError("the gate never opened")
+        return x * 10
 
 
 def lane(function, tokens=(1,), *, inline: bool = False, auto_concurrency: int = 1, **settings) -> Net:
@@ -94,14 +90,10 @@ def double(x: int) -> int:
     return x * 2
 
 
-async def turns_until(condition, turns: int = 2000) -> None:
-    """A turn of the loop at a time until ``condition`` holds: for a transition
-    function on a thread, which runs beside the loop."""
-    for _ in range(turns):
-        if condition():
-            return
-        await asyncio.sleep(0.001)
-    raise AssertionError("the condition never held")
+async def until_returned(net: Net) -> None:
+    """Until a transition function of ``net`` has returned, landing nothing: until the
+    library has its result, a moment after the function's own last line."""
+    await asyncio.wait_for(NetOperations.until_returned(net), 5)
 
 
 # --- A. the calls ---------------------------------------------------------------------------------
@@ -121,7 +113,7 @@ class TestTheCalls:
         assert (firing.id, firing.transition, firing.path, firing.outcome) == (1, "Work", (), None)
         assert net.in_flight == {"Work"} and net.place("In").tokens == []
         gate.open.set()
-        await asyncio.to_thread(gate.returned.wait, 5)
+        await until_returned(net)
         assert net.place("Out").tokens == [] and firing.outcome is None, "nothing lands outside a call"
         assert await NetOperations.catch_up(net) == [firing]
         outcome = firing.outcome
@@ -189,7 +181,7 @@ class TestTheCalls:
         two = await NetOperations.fire(net, "Second")
         assert one is not None and two is not None
         first.open.set()
-        await asyncio.to_thread(first.returned.wait, 5)
+        await until_returned(net)
         second.open.set()
         [outcome] = await NetOperations.wait(net, [two])
         assert outcome.landed and one.outcome is not None and one.outcome.landed, "the first landed meanwhile"
@@ -298,7 +290,7 @@ class TestTheCalls:
             await waiting
         assert FiringCounts.in_flight(net, "Work") == 1
         gate.open.set()
-        await asyncio.to_thread(gate.returned.wait, 5)
+        await until_returned(net)
         [landed] = await NetOperations.catch_up(net)
         assert landed.outcome is not None and landed.outcome.landed and net.place("Out").tokens == [10]
 
@@ -593,7 +585,7 @@ class TestTheThreadLimit:
                 await NetOperations.fire(net, "Own", threads=8)
         finally:
             gate.open.set()
-        assert await asyncio.to_thread(gate.returned.wait, 5)
+        await until_returned(net)
         await NetOperations.catch_up(net)
         assert ThreadLimits.in_use(ThreadLimits.of_net(net)) == 0, "its share given back as its return is told"
         own = await NetOperations.fire(net, "Own", threads=8, wait=True)
@@ -752,7 +744,7 @@ class TestRefusals:
         with pytest.raises(NotEnabledError):
             Runner.drain_inbox(ctx)
         gate.open.set()
-        await turns_until(gate.returned.is_set)
+        await until_returned(net)
         [landed] = await NetOperations.catch_up(net)
         assert landed.outcome is not None and landed.outcome.landed
 

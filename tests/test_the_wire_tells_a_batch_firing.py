@@ -183,8 +183,9 @@ async def test_times_is_on_a_batch_firing_alone_and_not_on_another_in_flight_bes
     assert [each.get("times") for each in entries(state, "Throw", "in_flight")] == [3]
     starts.open.set()
     await h.land()
+    # Both functions were let go at once, on two threads: either may return, and be logged, first.
     log = result(await h.send("get_log"))["entries"]
-    assert [(each["transition"], each.get("times")) for each in log] == [("Sweep", None), ("Throw", 3)]
+    assert sorted((each["transition"], each.get("times")) for each in log) == [("Sweep", None), ("Throw", 3)]
 
 
 # --- the reader ----------------------------------------------------------------------------------

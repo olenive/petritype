@@ -3,10 +3,14 @@ between calls (``NetOperations.check_kept_answers``): each net is switched to ch
 it is built, copied or unpickled, by a patch that lives in the tests alone. The tests
 that count how often a function is asked are excused (``counts_calls``), since the check
 asks each function again, and so are those whose key function reads what its token does
-not hold (``reads_outside_its_token``), which the check finds."""
+not hold (``reads_outside_its_token``), which the check finds.
+
+``pytest --hold-back=functions`` or ``--hold-back=calls`` runs the suite with one side of
+each race with a transition function on a thread slowed (``holding_back``)."""
 
 import pytest
 
+from holding_back import PLACES, hold_back
 from petritype.core.net_components import Net, NetOperations
 
 
@@ -14,6 +18,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--check-kept-answers", action="store_true", default=False,
         help="every net checks what it keeps against a fresh working out at every use",
+    )
+    parser.addoption(
+        "--hold-back", choices=PLACES, default=None,
+        help="slow transition functions on threads, or the calls that look at them, to find a test that races",
     )
 
 
@@ -25,6 +33,13 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "reads_outside_its_token: a key function of the test reads what its token does not hold, "
         "which the check finds",
     )
+
+
+@pytest.fixture(autouse=True)
+def _one_side_is_held_back(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    place = request.config.getoption("--hold-back")
+    if place is not None:
+        hold_back(place, monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -83,7 +83,7 @@ def test_two_transition_functions_in_flight_in_a_concurrent_run_run_at_once():
     """Each waits for the other at a barrier: only transition functions on threads of
     their own can both arrive. Inline, the first would hold the loop and the barrier
     would break."""
-    barrier = threading.Barrier(2, timeout=2.0)
+    barrier = threading.Barrier(2, timeout=5.0)
 
     def meet(x: int) -> int:
         barrier.wait()

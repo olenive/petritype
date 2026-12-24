@@ -116,7 +116,7 @@ def test_an_abandoned_transition_function_learns_that_it_was_abandoned_and_has_n
         source.move_on(datetime.timedelta(seconds=1))
         [outcome] = await NetOperations.wait(net, [firing])
         assert outcome is not None and outcome.kind == "timed_out"
-        assert done.wait(2)
+        assert done.wait(5)
         for record in AbandonedFunctions.of(net):
             await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
         await NetOperations.catch_up(net)  # the next call on the net tells the return

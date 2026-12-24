@@ -111,7 +111,7 @@ async def told(net: Net, count: Optional[int] = None) -> None:
     await NetOperations.catch_up(net)
 
 
-async def until(condition, timeout: float = 2.0) -> None:
+async def until(condition, timeout: float = 5.0) -> None:
     async def wait():
         while not condition():
             await asyncio.sleep(0.002)
@@ -360,7 +360,8 @@ def test_a_return_told_when_no_loop_was_left_to_tell_it_is_recorded_at_the_next_
     net = gated(gate)
     asyncio.run(abandon(net, gate))  # the loop the function ran under has closed
     gate.open.set()
-    assert gate.returned.wait(2)
+    [record] = AbandonedFunctions.of(net)
+    assert record.returned.wait(5), "the library has its return, a moment after its last line"
     assert len(AbandonedFunctions.of(net)) == 1, "nothing has looked yet"
     asyncio.run(fire_and_land(net, times=1))
     assert AbandonedFunctions.of(net) == ()

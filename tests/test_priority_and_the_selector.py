@@ -42,7 +42,7 @@ from petritype import (
 )
 from petritype.core.net_components import NestedNets
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel
-from firing_helpers import fire_and_land, fire_one, land_in_flight
+from firing_helpers import fire_and_land, fire_one, land_in_flight, set_from_a_thread, until
 from tests.test_a_net_refuses_to_launch_while_an_abandoned_function_runs import LIMIT, Gate, abandon
 from tests.test_runner_owner import Harness, result
 
@@ -267,14 +267,14 @@ class TestHeldBackWhileInFlight:
             Transition("Low", keep, priority=1, inputs=[Arcs.take("x", "L")], outputs=[Arcs.output("y", "Out")]),
         ])
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 5)
         await asyncio.sleep(0.02)
         statuses = TransitionStatuses.of_net(net)
         assert statuses["High"].priority is None and Firable.in_flight(net) == [("High", 5.0)]
         assert statuses["Low"].enabling.enabled and not statuses["Low"].firable
         assert launched(net, "Low") == 0
         gate.set()
-        await asyncio.wait_for(run, 2)
+        await asyncio.wait_for(run, 5)
         assert net.place("Out").tokens == [5, 1, 0], "then Low, of 1, before High's 0"
 
     @pytest.mark.asyncio
@@ -316,7 +316,7 @@ class TestHeldBackWhileInFlight:
             Transition("Other", keep, inputs=[Arcs.take("x", "Spare")], outputs=[Arcs.output("y", "Done")]),
         ], exposed=True)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-        await asyncio.wait_for(looking.wait(), 2)
+        await asyncio.wait_for(looking.wait(), 5)
         NestedNets.put(net, "Orders", ["now"])
         NestedNets.put(net, "Spare", [7])
         statuses = TransitionStatuses.of_net(net)
@@ -324,14 +324,15 @@ class TestHeldBackWhileInFlight:
         assert handed[-1] == "box", "asked of the box in use"
         assert statuses["Other"].enabling.enabled and not statuses["Other"].firable
         quick_gate.set()
+        await until(lambda: FiringCounts.of_transition(net, "Quick").landed == 1)
         await asyncio.sleep(0.05)
-        assert FiringCounts.of_transition(net, "Quick").landed == 1
         assert launched(net, "Take") == launched(net, "Other") == 0, "the top level only waits: nothing launches"
         look_gate.set()
+        await until(lambda: launched(net, "Take") == 1)
         await asyncio.sleep(0.05)
         assert launched(net, "Take") == 1 and launched(net, "Other") == 0, "held back while Take is in flight"
         take_gate.set()
-        await asyncio.wait_for(run, 2)
+        await asyncio.wait_for(run, 5)
         assert launched(net, "Other") == 1
 
 
@@ -415,13 +416,14 @@ class TestAStep:
         """``Take``'s function waits for ``Watch``'s, which its own launch enables: in
         one run and in a run that never stops alike."""
         release = asyncio.Event()
+        let_go = set_from_a_thread(release)
 
         async def take(call: str, unit: str) -> str:
-            await asyncio.wait_for(release.wait(), 2)
+            await asyncio.wait_for(release.wait(), 5)
             return unit
 
         def watch(watcher: str) -> str:
-            release.set()
+            let_go()
             return watcher
 
         net = construct([
@@ -434,13 +436,10 @@ class TestAStep:
         ])
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=asyncio.Event())
         running = asyncio.ensure_future(run(ctx))
-        await asyncio.wait_for(release.wait(), 1)
-        for _ in range(50):
-            if len(net.place("Out").tokens) == 2:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(release.wait(), 5)
+        await until(lambda: len(net.place("Out").tokens) == 2)
         ctx.stop.set()
-        await asyncio.wait_for(running, 2)
+        await asyncio.wait_for(running, 5)
         assert sorted(net.place("Out").tokens) == ["unit", "watcher"]
 
     @pytest.mark.asyncio
@@ -462,11 +461,11 @@ class TestAStep:
             Transition("Low", keep, priority=1, inputs=[Arcs.take("x", "L")], outputs=[Arcs.output("y", "Out")]),
         ])
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 5)
         await asyncio.sleep(0.02)
         assert launched(net, "Sized") == 1 and launched(net, "Low") == 0
         gate.set()
-        await asyncio.wait_for(run, 2)
+        await asyncio.wait_for(run, 5)
         assert net.place("Out").tokens == [5, 1, 0]
 
 
@@ -519,12 +518,12 @@ class TestFiringByName:
         ])
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue(), strict=True)
         run = asyncio.ensure_future(Runner.run(ctx))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), 5)
         ctx.inbox.put_nowait(Fire("Low"))
         with pytest.raises(OutrankedError, match="since a firing of transition 'High', of priority 3, is in flight"):
             Runner.drain_inbox(ctx)
         gate.set()
-        await asyncio.wait_for(run, 2)
+        await asyncio.wait_for(run, 5)
         assert net.place("Out").tokens == [1, 2]
 
 
@@ -690,19 +689,19 @@ class TestHoldingANetStill:
         gate, filing = asyncio.Event(), asyncio.Event()
         outer, post, clerk = self.nets(inside, gate, filing)
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
-        await asyncio.wait_for(filing.wait(), 2)
+        await asyncio.wait_for(filing.wait(), 5)
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
         assert await NetOperations.fire(outer) is None and TransitionStatuses.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
             f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )
         gate.set()
-        assert await asyncio.wait_for(stepping, 2) == 1
+        assert await asyncio.wait_for(stepping, 5) == 1
         await assert_held(clerk, outer)
         assert clerk.place("Inbox").tokens == ["y"], "the clerk launched nothing new"
-        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 2)
+        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 5)
         assert outer.place("Grabbed").tokens == [post] and Firable.holder(clerk) is None
-        fired = await asyncio.wait_for(fire_and_land(clerk, times=None), 2)
+        fired = await asyncio.wait_for(fire_and_land(clerk, times=None), 5)
         assert fired == 1 and clerk.place("Ledger").tokens == ["x", "y"]
 
     @staticmethod
@@ -733,17 +732,17 @@ class TestHoldingANetStill:
         gate, filing = asyncio.Event(), asyncio.Event()
         outer, [clerk] = self.reader(kind, gate, filing)
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
-        await asyncio.wait_for(filing.wait(), 2)
+        await asyncio.wait_for(filing.wait(), 5)
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
         assert await NetOperations.fire(outer) is None and TransitionStatuses.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
             f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )
         gate.set()
-        assert await asyncio.wait_for(stepping, 2) == 1
+        assert await asyncio.wait_for(stepping, 5) == 1
         await assert_held(clerk, outer)
         assert clerk.place("Inbox").tokens == ["y"], "the clerk launched nothing new"
-        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 2)
+        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 5)
         assert outer.place("Seen").tokens == [1] and Firable.holder(clerk) is None
 
     @pytest.mark.asyncio
@@ -753,14 +752,14 @@ class TestHoldingANetStill:
         gate, filing = asyncio.Event(), asyncio.Event()
         outer, [busy, idle] = self.reader("survey", gate, filing, posts=2)
         stepping = asyncio.ensure_future(fire_and_land(busy, times=1))
-        await asyncio.wait_for(filing.wait(), 2)
+        await asyncio.wait_for(filing.wait(), 5)
         assert await NetOperations.fire(outer) is None
         assert Firable.holder(busy) is not None and Firable.holder(idle) is not None
         await assert_held(idle, outer)
         assert idle.place("Inbox").tokens == ["x", "y"], "the idle clerk is held still"
         gate.set()
-        await asyncio.wait_for(stepping, 2)
-        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 2)
+        await asyncio.wait_for(stepping, 5)
+        await asyncio.wait_for(Runner.run(RunContext(net=outer)), 5)
         assert outer.place("Seen").tokens == [1] and Firable.holder(idle) is None
 
     @pytest.mark.asyncio
@@ -796,14 +795,14 @@ class TestHoldingANetStill:
 
         NetOperations.observe(outer, at_note, inside=False)
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
-        await asyncio.wait_for(filing.wait(), 2)
+        await asyncio.wait_for(filing.wait(), 5)
         ctx = RunContext(net=outer, mode=ExecutionMode.CONCURRENT, threads=1, inbox=asyncio.Queue())
         run = asyncio.ensure_future(Runner.run(ctx))
         try:
             await turns_until(lambda: "Busy" in outer.in_flight)
             assert Firable.holder(clerk) is not None, "Grab waits for the busy clerk's token"
             gate.set()
-            await asyncio.wait_for(stepping, 2)
+            await asyncio.wait_for(stepping, 5)
             assert not clerk.in_flight and clerk.place("Inbox").tokens == ["y"]
             assert ctx.inbox is not None
             ctx.inbox.put_nowait(Extend("Pokes", [1]))
@@ -823,14 +822,14 @@ class TestHoldingANetStill:
         gate, filing = asyncio.Event(), asyncio.Event()
         outer, _post, clerk = self.nets("token", gate, filing)
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
-        await asyncio.wait_for(filing.wait(), 2)
+        await asyncio.wait_for(filing.wait(), 5)
         assert await NetOperations.fire(outer) is None
         assert Firable.holder(clerk) is not None
         gate.set()
-        await asyncio.wait_for(stepping, 2)
+        await asyncio.wait_for(stepping, 5)
         ctx = RunContext(net=outer, inbox=asyncio.Queue())
         ctx.inbox.put_nowait(SwitchOff("Grab"))
-        await asyncio.wait_for(Runner.run(ctx), 2)
+        await asyncio.wait_for(Runner.run(ctx), 5)
         assert Firable.holder(clerk) is None
-        fired = await asyncio.wait_for(fire_and_land(clerk, times=None), 2)
+        fired = await asyncio.wait_for(fire_and_land(clerk, times=None), 5)
         assert fired == 1 and clerk.place("Ledger").tokens == ["x", "y"]

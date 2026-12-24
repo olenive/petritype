@@ -64,8 +64,10 @@ class Yard:
 
     def __init__(self, holds: str, what: str, *, rate: float = 0, real_time_limit: float = 600) -> None:
         self.gate, self.till, self.what, self.source = threading.Event(), till(what), what, ManualTime(NINE)
+        self.moving = threading.Event()
 
         def move(**_handed: Any) -> Any:
+            self.moving.set()
             assert self.gate.wait(5), "the test never opened the gate"
             return PassOn(_handed["till"]) if holds.startswith("takes") else None
 
@@ -85,8 +87,9 @@ class Yard:
         ], exposed=True, clock=Clock.simulated(NINE, rate=rate, source=self.source))
 
     async def held(self, how: str, *, switched_off: bool = False, advanced: bool = True) -> Any:
-        """The till begun, then held, the clock at what is due there, unless not
-        ``advanced``; its firing between tries, if any, ``Charge`` then ``switched_off``."""
+        """The till begun, then held, by a function that has begun where ``in flight``, the
+        clock at what is due there, unless not ``advanced``; its firing between tries, if
+        any, ``Charge`` then ``switched_off``."""
         firing = None
         if self.what in ("a try", "a deadline"):
             firing = await NetOperations.fire(self.till, "Charge")
@@ -98,6 +101,7 @@ class Yard:
         await NetOperations.fire(self.net, "Move")
         if how == "in flight":
             await NetOperations.launch(self.net, "Move")
+            assert await asyncio.to_thread(self.moving.wait, 5), "Move never began"
         if advanced:
             assert NetOperations.advance(self.net) == NINE + MINUTE
         return firing

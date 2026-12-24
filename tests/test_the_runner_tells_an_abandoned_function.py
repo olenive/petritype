@@ -115,7 +115,7 @@ class Runner:
         return await self._follow(await self.owner.handle(request))
 
     async def returned(self) -> list[dict]:
-        returned = await asyncio.wait_for(self.returning.pop(0), 2.0)
+        returned = await asyncio.wait_for(self.returning.pop(0), 5)
         assert isinstance(returned, Returned)
         return await self._follow(await self.owner.function_returned(returned))
 
@@ -134,7 +134,7 @@ async def runner():
     yield runner
     GATE.set()
     for waiting in runner.returning:
-        await asyncio.wait_for(waiting, 2.0)
+        await asyncio.wait_for(waiting, 5)
 
 
 async def timed_out(runner: Runner) -> list[dict]:

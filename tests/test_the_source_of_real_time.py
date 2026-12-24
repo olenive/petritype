@@ -31,11 +31,12 @@ async def turns(n: int = 50) -> None:
 
 class Gate:
     """A transition function on a thread that notes the real time left at its start,
-    then waits until the test opens the gate, and notes it again."""
+    then waits until the test opens the gate, and notes it again, ``noted`` set."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
+        self.noted = threading.Event()
         self.left: list[float] = []
 
     def function(self, x: int, firing: FiringInfo) -> int:
@@ -43,6 +44,7 @@ class Gate:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         self.left.append(firing.real_time_left)
+        self.noted.set()
         return x
 
 
@@ -109,6 +111,7 @@ def test_the_real_time_limit_and_the_time_left_of_it_are_read_from_the_source(cl
         source.move_on(7 * SECOND)
         [ended] = await NetOperations.catch_up(net)
         gate.open.set()
+        assert await asyncio.to_thread(gate.noted.wait, 5), "the abandoned function never went on"
         return ended
 
     ended = asyncio.run(go())

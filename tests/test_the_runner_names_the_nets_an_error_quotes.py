@@ -107,13 +107,13 @@ def put_at(place: str) -> Act:
 
 class Yard:
     """The net ``yard``: a shed, a net of its own, stands in ``Sheds``, and ``Park``
-    takes it and does what the test gives, held at ``gate`` where that waits there."""
+    takes it and does what the test gives, held at ``gate`` where that waits there,
+    ``begun`` set as it comes to it."""
 
     def __init__(self, does: Callable[["Yard", Net], None], template: Optional[str] = None):
         self.gate, self.begun = threading.Event(), threading.Event()
 
         def park(shed: Net) -> PassOn[Net]:
-            self.begun.set()
             does(self, shed)
             return PassOn(shed)
 
@@ -129,6 +129,7 @@ class Yard:
         self.factory = yard
 
     def wait(self) -> None:
+        self.begun.set()
         assert self.gate.wait(5), "the gate opened"
 
 
@@ -179,7 +180,7 @@ def spells_no_library_id(lines: list[dict]) -> None:
 
 
 async def abandoned(yard: Yard, by: str = "limit") -> tuple[str, str]:
-    """Fire ``Park``, abandon its function once it has begun, past its limit or by a
+    """Fire ``Park``, abandon its function once it waits at the gate, past its limit or by a
     ``reset``, open the gate, and give the ``error`` its return tells and the shed's
     ``nested_id``."""
     wire = Wire(yard.factory)

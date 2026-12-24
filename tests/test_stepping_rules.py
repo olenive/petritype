@@ -35,7 +35,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.serialisation import NetJson, Templates
 from petritype.runtime import ExecutionMode, RunContext, Runner, TooManyFiringsError
-from firing_helpers import fire_one
+from firing_helpers import fire_one, set_from_a_thread
 
 
 def run(coroutine):
@@ -451,17 +451,19 @@ class TestATransitionFunctionInFlight:
     def test_the_concurrent_runtime_fires_a_take_turns_net_beside_a_transition_function_and_outer_first_waits(self):
         """``Slow``'s function waits for a gate that only the ring's worker opens, so
         the run ends only if that worker fires while ``Slow`` is in flight; it then
-        stays in flight a moment longer, while nothing else has work but the late
-        worker, which, outer first, fires only after ``Slow`` has landed."""
+        stays in flight until ``Fast`` and that worker's firing have landed and the run
+        has had more rounds, while nothing else has work but the late worker, which, outer first, fires only after ``Slow`` has landed."""
         gate = {}
 
         async def slow(n: int) -> int:
             await gate["open"].wait()
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(gate["both landed"].wait(), 5)
+            for _ in range(50):  # rounds enough for a run that did not wait for it to fire the late worker
+                await asyncio.sleep(0)
             return n
 
         def opening(n: int) -> int:
-            gate["open"].set()
+            gate["opens"]()
             return n
 
         opener = NetOperations.build([
@@ -480,7 +482,16 @@ class TestATransitionFunctionInFlight:
         ], record_events=True)
 
         async def go():
-            gate["open"] = asyncio.Event()
+            gate["open"], landed = asyncio.Event(), []
+            gate["opens"], gate["both landed"] = set_from_a_thread(gate["open"]), asyncio.Event()
+
+            def observer(event, _path, _net) -> None:
+                if isinstance(event, Landed) and event.transition in {"Fast", "Open"}:
+                    landed.append(event.transition)
+                    if len(landed) == 2:
+                        gate["both landed"].set()
+
+            NetOperations.observe(net, observer)
             return await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), 5)
 
         summary = run(go())
@@ -505,7 +516,7 @@ class TestATransitionFunctionInFlight:
             return Results(out=ticket, box=PassOn(box))
 
         def opening(n: int) -> int:
-            gate["open"].set()
+            gate["opens"]()
             return n
 
         opener = NetOperations.build([
@@ -530,15 +541,16 @@ class TestATransitionFunctionInFlight:
 
         async def go():
             gate["open"] = asyncio.Event()
+            gate["opens"] = set_from_a_thread(gate["open"])
             return await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), 5)
 
         summary = run(go())
         assert summary.quiesced
         log = [transition for _inside, transition in landings(net.drain_events())]
-        # Tick's transition function and Open's are on threads, and a round does not wait
-        # for a transition function, so the first three land in an order their timing gives;
-        # the counter after.
-        assert sorted(log[:3]) == ["Inspect", "Open", "Tick"] and log[3:] == ["Work", "Work"]
+        # Tick's transition function and Open's are on threads, so they land in an order their
+        # timing gives, Tick's at any point; the counter fires only once Inspect has landed.
+        assert sorted(log) == ["Inspect", "Open", "Tick", "Work", "Work"]
+        assert log.index("Inspect") < log.index("Work"), log
         [shelved] = net.place_named("Shelf").tokens
         assert shelved is box and todo(box) == 0, "passed on back to the shelf, and worked there"
 

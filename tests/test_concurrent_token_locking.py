@@ -6,13 +6,15 @@ token, shared, until its firing lands, and a taker passes over it for the oldest
 token."""
 
 import asyncio
+import datetime
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Union
 
 import pytest
 
 from petritype import (
-    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, Results, TokensBeingReadError, TransitionStatuses,
+    CarrierBusyError, Clock, ExternalState, Firing, FreeTokenWaiting, ManualTime, Results, TokensBeingReadError,
+    TransitionStatuses,
 )
 from petritype.core.net_components import (
     Key,
@@ -32,7 +34,7 @@ from petritype.core.net_components import (
 from petritype.core.filters import Filters, Guards
 from petritype.core.priorities import Selectors
 from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, TooManyFiringsError
-from firing_helpers import fire_and_land, land_in_flight, run_one, until
+from firing_helpers import fire_and_land, land_in_flight, run_one, set_from_a_thread, until
 
 
 @dataclass
@@ -150,12 +152,12 @@ async def test_read_and_read_on_same_token_run_in_parallel():
 
     async def r1(box: Box, _g: int) -> int:
         r1_entered.set()
-        await asyncio.wait_for(r2_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(r2_entered.wait(), timeout=5.0)
         return box.value
 
     async def r2(box: Box, _g: int) -> int:
         r2_entered.set()
-        await asyncio.wait_for(r1_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(r1_entered.wait(), timeout=5.0)
         return box.value
 
     net = NetOperations.build(
@@ -190,12 +192,12 @@ async def test_takes_of_different_tokens_of_one_place_run_in_parallel():
 
     async def decline_deer(deer: Box, _g: int) -> Results:
         deer_entered.set()
-        await asyncio.wait_for(bird_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(bird_entered.wait(), timeout=5.0)
         return Results(log=deer.value - 1, deer=Box(deer.kind, deer.value - 1))
 
     async def migrate_bird(bird: Box) -> Box:
         bird_entered.set()
-        await asyncio.wait_for(deer_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(deer_entered.wait(), timeout=5.0)
         return bird
 
     net = NetOperations.build(
@@ -267,7 +269,7 @@ async def test_a_taker_passes_over_a_read_token_for_the_oldest_free_one():
             ),
         ]
     )
-    summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=1.0)
+    summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=5.0)
     assert summary.quiesced is True
     assert consumed == [(2, False), (1, True)], "tok2 while tok1 was read, then tok1"
     assert net.place_named("Log").tokens == [1]
@@ -317,12 +319,12 @@ async def test_a_reset_arc_waits_for_a_read_of_one_of_its_tokens():
 
     async def first_survey(boxes: list[Box], _g: int) -> int:
         first_entered.set()
-        await asyncio.wait_for(second_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(second_entered.wait(), timeout=5.0)
         return len(boxes)
 
     async def second_survey(boxes: list[Box], _g: int) -> int:
         second_entered.set()
-        await asyncio.wait_for(first_entered.wait(), timeout=1.0)
+        await asyncio.wait_for(first_entered.wait(), timeout=5.0)
         return len(boxes)
 
     net2 = NetOperations.build(
@@ -391,7 +393,7 @@ async def test_atomic_multi_token_acquisition_avoids_deadlock():
         ]
     )
     summary = await asyncio.wait_for(
-        Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=2.0
+        Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=5.0
     )
     assert summary.quiesced is True
     assert summary.counts == Counts(reserved=2, launched=2, landed=2)
@@ -514,7 +516,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_transiti
         started += 1
         if started == 2:
             both_started.set()
-        await asyncio.wait_for(both_started.wait(), timeout=1.0)
+        await asyncio.wait_for(both_started.wait(), timeout=5.0)
         # Wait slightly so Bad's violation happens while Good is still holding `net`.
         await asyncio.sleep(0.02)
         good_done.set()
@@ -525,14 +527,14 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_transiti
         started += 1
         if started == 2:
             both_started.set()
-        await asyncio.wait_for(both_started.wait(), timeout=1.0)
+        await asyncio.wait_for(both_started.wait(), timeout=5.0)
         try:
             NestedNets.put(net, "Private", [999])
         except HeldByFiringError:
             pass
         # Wait until Good has finished and settled before Bad settles, so Good runs
         # its settle() AFTER Bad triggered EncapsulatedNets.note!
-        await asyncio.wait_for(good_done.wait(), timeout=1.0)
+        await asyncio.wait_for(good_done.wait(), timeout=5.0)
         await asyncio.sleep(0.02)
         return "bad_returned"
 
@@ -621,18 +623,18 @@ async def through_the_loops_drain(inbox: WatchedInbox, command) -> None:
     applied it."""
     inbox.drained.clear()
     inbox.put_nowait(command)
-    await asyncio.wait_for(inbox.drained.wait(), timeout=1.0)
+    await asyncio.wait_for(inbox.drained.wait(), timeout=5.0)
 
 
 def reader_and_taker(
     look, *more, take_guard=None, params=None, boxes=None, gates=1, take=lambda box: box, exposed=False,
-    look_limit=None,
+    look_limit=None, clock=None,
 ) -> Net:
     """``Look`` (``look``, first declared, with the real-time limit ``look_limit`` if
     one is given) reads the front token of ``P``, ``boxes`` or one box, once for each
     of its ``gates``; ``Take`` (``take``, guarded by ``take_guard``) consumes a token
-    into ``Gone``. ``more`` are further nodes and arcs, and ``params`` the net's
-    parameters."""
+    into ``Gone``. ``more`` are further nodes and arcs, ``params`` the net's
+    parameters and ``clock`` its clock."""
     return NetOperations.build(
         [
             Place("P", Box, tokens=list(boxes) if boxes is not None else [Box("a", 1)]),
@@ -654,6 +656,7 @@ def reader_and_taker(
         ],
         params=params,
         exposed=exposed,
+        clock=clock,
     )
 
 
@@ -683,7 +686,7 @@ async def test_fire_of_a_taker_is_refused_naming_the_reader_while_its_token_is_r
     )
     # The cap stops the sweep after Look, so only the Fire could take the token.
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     ctx.inbox.put_nowait(Fire("Take"))
     if strict:
@@ -703,7 +706,7 @@ async def test_fire_of_a_taker_is_refused_naming_the_reader_while_its_token_is_r
     assert net.in_flight == {"Look"}
 
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     assert summary.transition_counts == {"Look": Counts(reserved=1, launched=1, landed=1)}
     assert net.place_named("P").tokens == [Box("a", 1)]
 
@@ -737,7 +740,7 @@ async def test_fire_from_the_loops_inbox_waits_for_the_reader_to_land_then_fires
     stop = asyncio.Event()
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=inbox, stop=stop)
     run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     NetParams.set(net, "take", True)
     await through_the_loops_drain(inbox, Fire("Take"))
@@ -747,18 +750,18 @@ async def test_fire_from_the_loops_inbox_waits_for_the_reader_to_land_then_fires
     assert FiringCounts.of_transition(net, "Take") == Counts(), "the Fire launched nothing"
 
     release.set()
-    await asyncio.wait_for(landed.wait(), timeout=1.0)
+    await asyncio.wait_for(landed.wait(), timeout=5.0)
     NetParams.set(net, "take", True)
     await through_the_loops_drain(inbox, Fire("Take"))
     NetParams.set(net, "take", False)
     # Launched by the Fire, in the input step, while its guard passes: the sweep never takes.
     assert FiringCounts.of_transition(net, "Take").launched == 1
     assert net.place_named("P").tokens == []
-    await asyncio.wait_for(gone.wait(), timeout=1.0)  # it lands with the round's firings
+    await asyncio.wait_for(gone.wait(), timeout=5.0)  # it lands with the round's firings
     assert net.place_named("Gone").tokens == [Box("a", 1)]
 
     stop.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
 
 
 @pytest.mark.asyncio
@@ -794,7 +797,7 @@ async def test_fire_of_a_reader_runs_beside_a_reader_of_the_same_token_in_flight
     )
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     ctx.inbox.put_nowait(Fire("Glance"))
     assert Runner.drain_inbox(ctx) == 1
@@ -802,7 +805,7 @@ async def test_fire_of_a_reader_runs_beside_a_reader_of_the_same_token_in_flight
     assert net.place_named("Out").tokens == [], "nothing lands in the input step"
 
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     assert net.place_named("Out").tokens == [7, 70], "the run lands both, in the order launched"
 
 
@@ -846,7 +849,7 @@ async def test_fire_takes_another_token_of_a_place_while_one_of_its_tokens_is_re
     )
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     ctx.inbox.put_nowait(Fire("Clear"))
     ctx.inbox.put_nowait(Fire("Migrate"))
@@ -857,7 +860,7 @@ async def test_fire_takes_another_token_of_a_place_while_one_of_its_tokens_is_re
     assert net.place_named("Forest").tokens == [Box("Deer", 10)], "the bird taken"
 
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     assert FiringCounts.by_transition(net) == {
         "Count": Counts(reserved=1, launched=1, landed=1), "Migrate": Counts(reserved=1, launched=1, landed=1), "Clear": Counts(),
     }
@@ -927,7 +930,7 @@ async def test_fire_leaves_the_loops_firings_in_flight():
     )
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     ctx.inbox.put_nowait(Fire("Quick"))
     ctx.inbox.put_nowait(Fire("Slow"))
@@ -936,7 +939,7 @@ async def test_fire_leaves_the_loops_firings_in_flight():
     assert net.place_named("In").tokens == [2], "Slow, in flight, not fired again"
 
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     assert net.place_named("Out").tokens == [1, 7], "the run lands both, in the order launched"
 
 
@@ -964,11 +967,14 @@ async def test_what_the_loops_firings_hold_goes_with_the_loop_however_it_ends(en
     )
     # Boom's failure lets Look land until its own real-time limit,
     # and Look never lands, so it is cancelled then, timed out, as a cancelled run
-    # cancels it at once.
-    net = reader_and_taker(look, *(boom_nodes if ending == "failed" else ()), look_limit=0.05)
+    # cancels it at once. Real time is moved by hand, once Boom has failed.
+    source = ManualTime(datetime.datetime(2026, 12, 24, 9, tzinfo=datetime.timezone.utc))
+    net = reader_and_taker(
+        look, *(boom_nodes if ending == "failed" else ()), look_limit=5.0, clock=Clock.real(source),
+    )
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=2 if ending == "failed" else 1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
 
     if ending == "cancelled":
         ctx.inbox.put_nowait(Fire("Take"))
@@ -977,8 +983,10 @@ async def test_what_the_loops_firings_hold_goes_with_the_loop_however_it_ends(en
         with pytest.raises(asyncio.CancelledError):
             await run
     else:
+        await until(lambda: FiringCounts.of_transition(net, "Boom").failed == 1)
+        source.move_on(datetime.timedelta(seconds=5))
         with pytest.raises(TransitionFailedError):
-            await asyncio.wait_for(run, timeout=1.0)
+            await asyncio.wait_for(run, timeout=5.0)
 
     ctx.inbox.put_nowait(Fire("Take"))
     assert Runner.drain_inbox(ctx) == 1, "a hold of a firing the loop abandoned outlived the loop"
@@ -1041,6 +1049,7 @@ async def test_a_taker_bound_before_a_read_launches_takes_the_next_free_token_in
     launches first and reads that token, so the sweep binds ``Take`` again, passing over
     it: ``Take`` launches in the same sweep with the token behind."""
     release, took = asyncio.Event(), asyncio.Event()
+    has_taken = set_from_a_thread(took)
     taken: list[int] = []
 
     async def look(box: Box, _g: int) -> int:
@@ -1049,17 +1058,17 @@ async def test_a_taker_bound_before_a_read_launches_takes_the_next_free_token_in
 
     def take(box: Box) -> Box:
         taken.append(box.value)
-        took.set()
+        has_taken()
         return box
 
     net = reader_and_taker(look, boxes=(Box("a", 1), Box("b", 2)), take=take)
     sweeps = watch_sweeps(monkeypatch)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-    await asyncio.wait_for(took.wait(), timeout=1.0)
+    await asyncio.wait_for(took.wait(), timeout=5.0)
     assert sweeps[0] == ["Look", "Take"] and taken == [2]
     assert net.place_named("P").tokens == [Box("a", 1)], "the token being read stays in its place"
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     assert summary.transition_counts == {"Look": Counts(reserved=1, launched=1, landed=1), "Take": Counts(reserved=2, launched=2, landed=2)}
     assert taken == [2, 1]
 
@@ -1101,13 +1110,13 @@ async def test_a_taker_that_fits_only_read_tokens_is_enabled_holds_nothing_and_l
     NetOperations.observe(net, watch)
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
     run = asyncio.ensure_future(Runner.run(ctx))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
-    await asyncio.wait_for(other_landed.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
+    await asyncio.wait_for(other_landed.wait(), timeout=5.0)
     assert is_enabled(net, "Take") and net.place_named("Gone").tokens == []
     assert net.place_named("Done").tokens == [7], "Other took the token Both could not launch with"
     assert entered == 1 and net.in_flight == {"Look"}
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     once = Counts(reserved=1, launched=1, landed=1)
     assert summary.quiesced is True
     assert summary.transition_counts == {"Look": Counts(reserved=2, launched=2, landed=2), "Other": once, "Take": once}
@@ -1164,11 +1173,11 @@ async def test_the_light_does_not_change_while_cars_go_and_both_drivers_fire_in_
     run = asyncio.ensure_future(
         Runner.run(RunContext(net=concurrent, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=2),
     )
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
     assert is_enabled(concurrent, "Change") and concurrent.place_named("Light").tokens == ["green"]
     assert concurrent.in_flight == {"Go"}
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
 
     one_at_a_time = traffic_light(go)
     await fire_and_land(one_at_a_time, times=2)
@@ -1195,7 +1204,7 @@ async def test_a_take_with_a_count_takes_the_oldest_free_tokens_and_a_reset_arc_
         def function(boxes: list[Box]) -> int:
             handed[name] = [box.value for box in boxes]
             if then is not None:
-                then.set()
+                then()
             return len(boxes)
         return function
 
@@ -1205,14 +1214,14 @@ async def test_a_take_with_a_count_takes_the_oldest_free_tokens_and_a_reset_arc_
         Place("Log", int),
         Transition("Look", look, inputs=[Arcs.read("box", "P"), Arcs.take("_g", "G")],
                    outputs=[Arcs.output("log", "Log")]),
-        Transition("Pair", keeper("Pair", paired), inputs=[Arcs.take("boxes", "P", list_of=2)],
+        Transition("Pair", keeper("Pair", set_from_a_thread(paired)), inputs=[Arcs.take("boxes", "P", list_of=2)],
                    outputs=[Arcs.output("log", "Log")]),
     ])
     run = asyncio.ensure_future(Runner.run(RunContext(net=pair_net, mode=ExecutionMode.CONCURRENT)))
-    await asyncio.wait_for(paired.wait(), timeout=1.0)
+    await asyncio.wait_for(paired.wait(), timeout=5.0)
     assert handed["Pair"] == [2, 3]
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
 
     paired.clear(), release.clear()
     cleared = asyncio.Event()
@@ -1226,14 +1235,14 @@ async def test_a_take_with_a_count_takes_the_oldest_free_tokens_and_a_reset_arc_
         ),
         Transition("ClearA", keeper("ClearA"), outputs=[Arcs.output("log", "Log")],
                    inputs=[Arcs.take("boxes", "P", list_of="all", at_least=1, filter=Filters.equal("kind", "a"))]),
-        Transition("ClearB", keeper("ClearB", cleared), outputs=[Arcs.output("log", "Log")],
+        Transition("ClearB", keeper("ClearB", set_from_a_thread(cleared)), outputs=[Arcs.output("log", "Log")],
                    inputs=[Arcs.take("boxes", "P", list_of="all", at_least=1, filter=Filters.equal("kind", "b"))]),
     ])
     run = asyncio.ensure_future(Runner.run(RunContext(net=reset_net, mode=ExecutionMode.CONCURRENT)))
-    await asyncio.wait_for(cleared.wait(), timeout=1.0)
+    await asyncio.wait_for(cleared.wait(), timeout=5.0)
     assert handed["ClearB"] == [2] and "ClearA" not in handed
     paired.set(), release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     assert handed["ClearA"] == [1, 3] and reset_net.place_named("P").tokens == []
 
 
@@ -1242,6 +1251,7 @@ async def test_a_survey_holds_the_tokens_it_was_handed_not_its_place():
     """A survey with no filter holds the tokens it was handed: a token that arrives while
     it is in flight is free, and ``Take`` takes it then."""
     took = asyncio.Event()
+    has_taken = set_from_a_thread(took)
     surveyed: list[list[int]] = []
 
     async def survey(boxes: list[Box], _g: int) -> int:
@@ -1250,7 +1260,7 @@ async def test_a_survey_holds_the_tokens_it_was_handed_not_its_place():
         return len(boxes)
 
     def take(box: Box) -> Box:
-        took.set()
+        has_taken()
         return box
 
     keys = {"kind": Key(lambda b: b.kind, kind=str)}
@@ -1264,7 +1274,7 @@ async def test_a_survey_holds_the_tokens_it_was_handed_not_its_place():
         Transition("Take", take, inputs=[Arcs.take("box", "P", filter=Filters.equal("kind", "b"))],
                    outputs=[Arcs.output("gone", "Gone")]),
     ])
-    summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=1.0)
+    summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=5.0)
     once = Counts(reserved=1, launched=1, landed=1)
     assert summary.transition_counts == {"Survey": once, "Feed": once, "Take": once}
     assert surveyed == [[1]] and net.place_named("Gone").tokens == [Box("b", 2)]
@@ -1277,7 +1287,7 @@ async def test_a_survey_is_not_handed_a_token_out_with_a_taker_and_its_list_stan
 
     async def grab(box: Box) -> Box:
         taken.set()
-        await asyncio.wait_for(failing.wait(), timeout=1.0)
+        await asyncio.wait_for(failing.wait(), timeout=5.0)
         raise RuntimeError("dropped it")
 
     async def survey(boxes: list[Box], _g: int) -> int:
@@ -1294,7 +1304,7 @@ async def test_a_survey_is_not_handed_a_token_out_with_a_taker_and_its_list_stan
                    outputs=[Arcs.output("log", "Log")]),
     ])
     with pytest.raises(TransitionFailedError):
-        await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=1.0)
+        await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=5.0)
     assert surveyed == [[2]] and net.place_named("Log").tokens == [1]
     assert net.place_named("P").tokens == [Box("a", 1), Box("b", 2)], "the taken token is back where it was"
 
@@ -1317,7 +1327,7 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
     NetOperations.switch_off(net, "Take")
     ctx = RunContext(net=net, mode=mode, inbox=asyncio.Queue(), strict=True)
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
     with pytest.raises(HeldByFiringError) as take:
         NestedNets.take(net, "P")
     ctx.inbox.put_nowait(SetTokens("P", []))
@@ -1329,7 +1339,7 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
     assert Runner.drain_inbox(ctx) == 1
     assert net.place_named("P").tokens == [Box("a", 1), Box("b", 2)]
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     assert NestedNets.take(net, "P") == [Box("a", 1)], "once the firing has landed"
 
 
@@ -1365,7 +1375,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
         Transition("Look", look, inputs=[arc, Arcs.take("_g", "G")], outputs=[Arcs.output("out", "Out")]),
     ], exposed=True)
     run = asyncio.ensure_future(Runner.run(RunContext(net=outer, mode=mode), stop_after_n_firings=1))
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
     verb = "reads" if does == "read" else "has"
 
     async def put():
@@ -1384,7 +1394,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
             refused.value)
     assert inner.place_named("Inbox").tokens == ["x"] and inner.place_named("Ledger").tokens == []
     release.set()
-    await asyncio.wait_for(run, timeout=1.0)
+    await asyncio.wait_for(run, timeout=5.0)
     if does == "read":
         NestedNets.put(inner, "Inbox", ["y"])
         await fire_and_land(inner, times=1)
@@ -1435,7 +1445,7 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
     free = outer.place_named("Posts").tokens[1]
     filed = await NetOperations.fire(busy, "File")
     assert filed is not None
-    await asyncio.wait_for(filing.wait(), timeout=1.0)
+    await asyncio.wait_for(filing.wait(), timeout=5.0)
     run = asyncio.ensure_future(Runner.run(RunContext(net=outer, mode=mode)))
     await until(lambda: bool(outer.place_named("Out").tokens and outer.place_named("Grabbed").tokens))
     for _ in range(20):
@@ -1451,7 +1461,7 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
         f"firing of the net around it has. Fire it again once that firing has landed"
     )
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     assert filed.outcome is not None and filed.outcome.landed and busy.place_named("Ledger").tokens == ["x"]
     assert summary.quiesced is True and summary.waiting is None
     assert summary.transition_counts == {
@@ -1478,14 +1488,14 @@ async def test_a_run_takes_over_a_firing_that_reads_and_lands_it_before_the_take
     NetOperations.switch_off(net, "Take")
     looking = await NetOperations.fire(net, "Look")
     assert looking is not None
-    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
     NetOperations.switch_on(net, "Take")
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
     for _ in range(5):
         await asyncio.sleep(0)
     assert not run.done() and net.place_named("P").tokens == [Box("a", 1)], "the run waits for Look to land"
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     assert looking.outcome is not None and looking.outcome.landed, "the run landed the firing it took over"
     assert summary.quiesced is True and summary.counts == Counts(reserved=1, launched=1, landed=2), (
         "Take, the run's own launch, and the landings of Take and of Look, which it took over (since 2026-12-07)"
@@ -1498,7 +1508,7 @@ async def test_a_run_takes_over_a_firing_that_reads_and_lands_it_before_the_take
 async def test_fire_of_a_transition_that_fits_only_a_busy_carrier_is_refused_naming_the_firing(strict, caplog):
     outer, busy, _seen, filing, release = posts_and_a_busy_one(post_count=1)
     stepping = asyncio.ensure_future(fire_and_land(busy, times=1))
-    await asyncio.wait_for(filing.wait(), timeout=1.0)
+    await asyncio.wait_for(filing.wait(), timeout=5.0)
     ctx = RunContext(net=outer, inbox=asyncio.Queue(), strict=strict)
     ctx.inbox.put_nowait(Fire("Grab"))
     if strict:
@@ -1514,7 +1524,7 @@ async def test_fire_of_a_transition_that_fits_only_a_busy_carrier_is_refused_nam
     assert f"a firing of transition 'File' is in flight in net '#{busy.net_id}'" in message
     assert outer.place_named("Posts").tokens == [busy] and FiringCounts.of_net(outer) == Counts()
     release.set()
-    await asyncio.wait_for(stepping, timeout=1.0)
+    await asyncio.wait_for(stepping, timeout=5.0)
     ctx.inbox.put_nowait(Fire("Grab"))
     assert Runner.drain_inbox(ctx) == 1
     await land_in_flight(outer)
@@ -1606,7 +1616,7 @@ def a_busy_post_and_others(
     async def filed() -> Firing:
         firing = await NetOperations.fire(posts[0], "File")
         assert firing is not None
-        await asyncio.wait_for(filing.wait(), timeout=1.0)
+        await asyncio.wait_for(filing.wait(), timeout=5.0)
         return firing
 
     return outer, posts[0], filed, release
@@ -1803,7 +1813,7 @@ async def test_a_survey_that_passes_over_a_busy_post_is_enabled_wherever_it_can_
     waits for the busy post's firing and lands it (since 2026-12-14)."""
     outer, busy, filing, release = counted_posts()
     filed = await NetOperations.fire(busy, "File")
-    await asyncio.wait_for(filing.wait(), timeout=1.0)
+    await asyncio.wait_for(filing.wait(), timeout=5.0)
     assert is_enabled(outer, "Count"), "it can launch"
     fused = asyncio.ensure_future(Runner.run(RunContext(net=outer, error_after_n_firings=0)))
     for _ in range(20):
@@ -1811,20 +1821,20 @@ async def test_a_survey_that_passes_over_a_busy_post_is_enabled_wherever_it_can_
     assert not fused.done() and FiringCounts.of_net(outer) == Counts()
     release.set()
     with pytest.raises(TooManyFiringsError):
-        await asyncio.wait_for(fused, timeout=1.0)
+        await asyncio.wait_for(fused, timeout=5.0)
     assert filed is not None and filed.outcome is not None and filed.outcome.landed
     assert FiringCounts.of_net(outer) == Counts()
 
     outer, busy, filing, release = counted_posts()
     filed = await NetOperations.fire(busy, "File")
-    await asyncio.wait_for(filing.wait(), timeout=1.0)
+    await asyncio.wait_for(filing.wait(), timeout=5.0)
     run = asyncio.ensure_future(Runner.run(RunContext(net=outer)))
     await until(lambda: bool(outer.place_named("Out").tokens))
     for _ in range(20):
         await asyncio.sleep(0)
     assert outer.place_named("Out").tokens == [1] and not run.done(), "Count fired, and the run waits for File"
     release.set()
-    summary = await asyncio.wait_for(run, timeout=1.0)
+    summary = await asyncio.wait_for(run, timeout=5.0)
     assert summary.transition_counts == {"Count": Counts(reserved=1, launched=1, landed=1)}
     assert filed is not None and filed.outcome is not None and filed.outcome.landed
     NestedNets.put(outer, "G", [1])

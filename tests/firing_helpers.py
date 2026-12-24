@@ -107,6 +107,18 @@ async def run_one(ctx: RunContext) -> int:
     return (await Runner.run(ctx, stop_after_n_firings=1)).counts.launched
 
 
+def set_from_a_thread(event: asyncio.Event) -> Callable[[], None]:
+    """What a transition function on a thread calls to set ``event``, an event of the
+    running loop: an ``asyncio.Event`` is its loop's alone, and set from another thread
+    it can miss a wait that is just beginning, or fail as one ends."""
+    loop = asyncio.get_running_loop()
+
+    def set_it() -> None:
+        loop.call_soon_threadsafe(event.set)
+
+    return set_it
+
+
 async def until(condition: Callable[[], bool], within: float = 5.0) -> None:
     """Until ``condition`` holds; ``AssertionError`` if it has not within ``within``
     seconds. For what waits on a transition function on a thread: it returns once the

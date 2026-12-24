@@ -81,7 +81,7 @@ def one_step(function, *, net_limit: float | None = None, clock: Clock | None = 
     ], record_events=True, exposed=True, clock=clock, **settings)
 
 
-async def until(condition, timeout: float = 2.0) -> None:
+async def until(condition, timeout: float = 5.0) -> None:
     async def wait():
         while not condition():
             await asyncio.sleep(0.002)
@@ -176,16 +176,18 @@ class TestAFiringThatRunsOutOfTime:
 
     def test_an_async_transition_function_is_cancelled_and_not_abandoned(self):
         cancelled = []
+        source = ManualTime(NINE)
 
         async def function(x: int) -> int:
+            asyncio.get_running_loop().call_soon(source.move_on, datetime.timedelta(seconds=LIMIT))
             try:
-                await asyncio.sleep(5)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancelled.append(x)
                 raise
             return x
 
-        net = one_step(function, real_time_limit=LIMIT)
+        net = one_step(function, clock=Clock.real(source), real_time_limit=LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
             asyncio.run(fire_and_land(net))
         cause = raised.value.__cause__
@@ -224,7 +226,7 @@ class TestAFiringThatRunsOutOfTime:
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]
 
     def test_a_transition_function_within_its_limit_lands(self):
-        net = one_step(lambda x: x + 1, real_time_limit=1.0)
+        net = one_step(lambda x: x + 1, clock=Clock.real(ManualTime(NINE)), real_time_limit=LIMIT)
         asyncio.run(fire_and_land(net))
         assert net.place("Out").tokens == [8]
 

@@ -15,11 +15,12 @@ abandoned: what it returns goes nowhere, a change it tries to a net is refused, 
 """
 
 import asyncio
+import datetime
 import threading
 
 import pytest
 
-from petritype import Counts, FiringCounts, NestedNets, PassOn, ReadOnlyError
+from petritype import Clock, Counts, FiringCounts, ManualTime, NestedNets, PassOn, ReadOnlyError
 from petritype.core.events import ArcToken, Failed, FunctionReturned, Launched
 from petritype.core.net_components import (
     AbandonedFunctions,
@@ -31,6 +32,15 @@ from petritype.core.net_components import (
     TransitionFailedError,
 )
 from petritype.runtime import ExecutionMode, RunContext, Runner
+from firing_helpers import until
+
+
+LIMIT = datetime.timedelta(seconds=5)
+
+
+def _real_time() -> ManualTime:
+    """Real time the test moves by hand, so that no limit passes before it is moved."""
+    return ManualTime(datetime.datetime(2026, 12, 24, 9, tzinfo=datetime.timezone.utc))
 
 
 def _slow_net(started: asyncio.Event, function_state: dict):
@@ -107,7 +117,7 @@ class TestConcurrentCancellation:
         # When one lane's transition function raises, the other lane's transition function
         # may land, by its own real-time limit. Still running then, it fails as timed out,
         # cancelled, and named.
-        started = asyncio.Event()
+        started, source = asyncio.Event(), _real_time()
         function_state = {'cancelled': False}
 
         async def slow(x: int) -> int:
@@ -130,10 +140,14 @@ class TestConcurrentCancellation:
             Place('B', int, [1]),
             Transition('Boom', boom, inputs=[Arcs.take('x', 'B')], outputs=[Arcs.output("b_out", 'B Out')]),
             Place('B Out', int),
-        ], real_time_limit=0.05, record_events=True)
+        ], real_time_limit=LIMIT.total_seconds(), record_events=True, clock=Clock.real(source))
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
+        run = asyncio.ensure_future(Runner.run_to_completion(ctx))
+        await until(lambda: FiringCounts.of_transition(net, 'Boom').failed == 1)
+        assert not run.done(), "it lets Slow land, by its limit"
+        source.move_on(LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
-            await Runner.run_to_completion(ctx)
+            await asyncio.wait_for(run, 5)
         await _settle()
         assert function_state['cancelled'] is True
         assert net.in_flight == set()
@@ -215,14 +229,17 @@ class TestACancelledFiringIsAFailedFiring:
     async def test_a_stop_of_a_concurrent_run_waits_for_its_firings_in_flight_to_their_limit(self):
         """A stop is no cancellation: the firings in flight land or
         reach their own limits, and the first that failed is raised."""
-        started = asyncio.Event()
-        net = _two_slow_lanes(started, real_time_limit=0.05)
+        started, source = asyncio.Event(), _real_time()
+        net = _two_slow_lanes(started, real_time_limit=LIMIT.total_seconds(), clock=Clock.real(source))
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=asyncio.Event())
         run = asyncio.ensure_future(Runner.run_indefinitely(ctx, pace=0.01))
         await started.wait()
         ctx.stop.set()
+        await _settle()
+        assert not run.done(), "a stop waits for the firings in flight"
+        source.move_on(LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
-            await run
+            await asyncio.wait_for(run, 5)
         assert raised.value.transition_name == 'First' and 'Second' in raised.value.__notes__[0]
         assert net.place_named('In').tokens == [1, 2, 3]
         assert FiringCounts.of_net(net) == Counts(reserved=2, launched=2, failed=2)

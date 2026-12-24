@@ -58,14 +58,16 @@ NINE = datetime.datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 
 class Gates:
     """Transition functions on threads, each call waiting at the gate of the token it
-    is handed, opened by the test; ``fails`` names the tokens whose first call
-    raises once let through."""
+    is handed, opened by the test, ``begun`` set as it comes to it; ``fails`` names the
+    tokens whose first call raises once let through."""
 
     def __init__(self, *tokens: int, fails: tuple[int, ...] = ()) -> None:
         self.open = {token: threading.Event() for token in tokens}
+        self.begun = {token: threading.Event() for token in tokens}
         self.fails = set(fails)
 
     def function(self, x: int) -> int:
+        self.begun[x].set()
         if not self.open[x].wait(5):
             raise TimeoutError(f"the gate of {x} never opened")
         if x in self.fails:

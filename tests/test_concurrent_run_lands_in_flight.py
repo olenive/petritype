@@ -325,7 +325,7 @@ def test_a_cancellation_while_a_failure_waits_for_its_peer_cancels_the_peer():
 
         net = a_failure_beside(("Long", long))
         running = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=5.0)
         await asyncio.sleep(0.02)  # Boom has failed, and the run waits for Long to land
         assert firings(net) == [("Launched", 1, "Boom"), ("Launched", 2, "Long"), ("Failed", 1, "Boom")]
         assert not running.done()

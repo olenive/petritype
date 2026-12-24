@@ -20,13 +20,14 @@ no timer is needed for, so that it does not depend on the machine's speed; the f
 that wait on real time say so, and their bounds are generous."""
 
 import asyncio
+import datetime
 import threading
-import time
 
 import pytest
 
 from petritype import (
     Arcs,
+    Clock,
     Counts,
     ExecutionMode,
     Extend,
@@ -34,6 +35,7 @@ from petritype import (
     Guards,
     Landed,
     Launched,
+    ManualTime,
     Nested,
     Net,
     NetOperations,
@@ -425,28 +427,30 @@ async def test_a_stop_wakes_a_run_that_waits(mode):
 async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
     """A transition function on a thread that will not return: the run waits, looking
     nowhere, until the firing's limit passes, and the round that wakes it fails the
-    firing first, before it looks at its input (real time: a limit of 0.5 s; the bound
-    on the whole run is 10 s)."""
-    release = threading.Event()
+    firing first, before it looks at its input. Real time is moved by hand, to the
+    limit once the run waits."""
+    release, source = threading.Event(), ManualTime(datetime.datetime(2026, 12, 24, 9, tzinfo=datetime.timezone.utc))
 
     def stuck(x: int) -> int:
-        release.wait(10)
+        release.wait(5)
         return x
 
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Transition("Stuck", stuck, real_time_limit=0.5, inputs=[Arcs.take("x", "In")],
+        Transition("Stuck", stuck, real_time_limit=5, inputs=[Arcs.take("x", "In")],
                    outputs=[Arcs.output("y", "Out")]),
-    ])
+    ], clock=Clock.real(source))
     inbox = LookedAtQueue()
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, inbox=inbox, stop=asyncio.Event(), threads=2)
-    started = time.monotonic()
+    run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
     try:
+        await turns()
+        assert inbox.looks == 2 and not run.done(), "it waits for the limit"
+        source.move_on(datetime.timedelta(seconds=5))
         with pytest.raises(TransitionFailedError) as failed:
-            await asyncio.wait_for(Runner.run_indefinitely(ctx), 10)
+            await asyncio.wait_for(run, 5)
     finally:
         release.set()
-    assert time.monotonic() - started >= 0.5
     assert isinstance(failed.value.__cause__, TimedOutError)
     assert inbox.looks == 2, "the round that launched and the one that found nothing; the one the limit woke ends first"
     assert net.place("In").tokens == [1] and net.place("Out").tokens == []

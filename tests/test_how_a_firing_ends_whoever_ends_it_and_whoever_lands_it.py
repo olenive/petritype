@@ -20,8 +20,8 @@ built, or keeps running, to do all three once the end has been noticed. Who land
 notices it: the call that launched it, a catch-up of its net, a catch-up of a net
 inside the tree, a sequential or a concurrent run's round, or the runner's wake. A
 cancel's own turn is filled by the test (``Flights.stop`` wrapped), and a call that
-would notice a limit waits until the function that passed it has returned
-(``Flights.notice`` wrapped), so that every interleaving is the test's choice.
+finds a limit passed waits until the function that passed it has returned
+(``Flights._overdue`` wrapped), so that every interleaving is the test's choice.
 
 A combination that cannot occur is left out by ``cannot_occur``, which says why. A
 cancel asks the cancel of every firing in the tree before it ends any, so ``Park``, in
@@ -125,8 +125,9 @@ class Case:
 
     @property
     def gated(self) -> bool:
-        """Whether a call that would notice the limit waits for the function's return."""
-        return self.end in {"real_time_limit", "deadline"} and self.runs != "inline" and not self.abandoned
+        """Whether a call that finds the limit passed waits for the function's return: one
+        on a thread, since an async one passes it and ends within one turn of the loop."""
+        return self.end in {"real_time_limit", "deadline"} and self.runs == "thread" and not self.abandoned
 
 
 class Yard:
@@ -313,22 +314,26 @@ class Yard:
 
 
 def patched(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Know when ``Park``'s function has returned; have a call that would notice its
-    limit wait until it has; and note when a run waits."""
-    returned, notice = Flights._returned, Flights.notice
+    """Know when ``Park``'s function has returned; have a call that finds its limit
+    passed wait until it has, and so find it ended; and note when a run waits. The wait
+    is where the call has read the time, so that the function cannot pass the limit
+    after the test has looked and before the call has."""
+    returned, overdue = Flights._returned, Flights._overdue
 
     def watched(flight: Any, *args: Any, **kwargs: Any) -> None:
         returned(flight, *args, **kwargs)
         if flight.transition.name == "Park" and flight.done is not None:
             yard.returned.set()
 
-    async def noticed(net: Net, *args: Any, **kwargs: Any) -> list[Any]:
-        if yard.case.gated and yard.past.is_set() and not yard.returned.is_set():
-            await yard.until_returned()
-        return await notice(net, *args, **kwargs)
+    def looked(flight: Any) -> Any:
+        kind = overdue(flight)
+        if kind is None or not yard.case.gated or flight.transition.name != "Park" or yard.returned.is_set():
+            return kind
+        assert yard.returned.wait(5), "Park never returned"
+        return None  # it ended before the call could end its firing: the call lands what it came to
 
     monkeypatch.setattr(Flights, "_returned", staticmethod(watched))
-    monkeypatch.setattr(Flights, "notice", staticmethod(noticed))
+    monkeypatch.setattr(Flights, "_overdue", staticmethod(looked))
     waits = Flights.until_any_returns_or_starts
 
     async def run_waits(*args: Any, **kwargs: Any) -> None:

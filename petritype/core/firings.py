@@ -994,7 +994,10 @@ class Flights:
     @staticmethod
     async def _end_overdue(flight: _Flight, kind: Literal["timed_out", "deadline_passed"]) -> None:
         """End a firing whose limit ``kind`` has passed, its function abandoned or, async,
-        cancelled; it lands, failed, with what has returned. A failure its function came
+        cancelled; it lands, failed, with what has returned. Where a function on a thread
+        ended after the call found it running, before it read the time, say, the firing is
+        left to land as one whose function has ended does (``_land``): in time where it
+        ended before the limit (``rules/time.md`` 17). A failure its function came
         to meanwhile, an async one's as it stopped or one on a thread that ended before
         it could be abandoned, what no firing catches (``SystemExit``, say) among them
         (``_function_failed``), is told after the limit (``later``) and is the limit
@@ -1011,7 +1014,11 @@ class Flights:
         call ended, or whose try it failed, while its task was given its turn is left as
         that call left it."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
-        task = flight.task
+        task, running = flight.task, firing_ids.running
+        if task is None and running is not None:
+            with running.lock:
+                if flight.done is not None:
+                    return  # it ended first, in time or late: the caller lands what it came to
         if task is not None and task.done() and flight.done is None:
             Flights._task_ended(flight, task)
             if flight.done is not None:
@@ -1044,7 +1051,6 @@ class Flights:
             NetOperations._timed_out(transition, firing_ids, net, cancelled=cancelled) if kind == "timed_out"
             else NetOperations._deadline_passed(transition, firing_ids, net, cancelled=cancelled)
         )
-        running = firing_ids.running
         ended = RealTimeLimits.elapsed(firing_ids)
         duration_ms = (ended - flight.started_at) * 1000.0
         if running is None:

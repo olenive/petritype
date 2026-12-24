@@ -35,7 +35,7 @@ class City:
     at a gate that no cancel opens."""
 
     def __init__(self, move: str, waits: str, where: str = "Depot") -> None:
-        self.gate, self.open = threading.Event(), asyncio.Event()
+        self.gate, self.open, self.moving = threading.Event(), asyncio.Event(), threading.Event()
         self.move, self.waits, self.where, self.tried = move, waits, where, 0
         self.told: list[Any] = []
 
@@ -66,6 +66,7 @@ class City:
         self.at = self.inner or self.depot
 
         def on_a_thread(van: Net) -> Any:
+            self.moving.set()
             assert self.gate.wait(5), "the test never opened the gate"
             return PassOn(van) if move.endswith("takes") else None
 
@@ -94,13 +95,17 @@ class City:
         self.told.append(event.event if isinstance(event, Nested) else event)
 
     async def begun(self) -> tuple[Firing, Firing]:
-        """``Move`` in flight, its function begun, and ``Charge`` waiting."""
+        """``Move`` in flight, its function begun, since one whose firing ends before its
+        thread has called it never waits at the gate, and ``Charge`` waiting."""
         charge = await fired(self.at, "Charge")
         assert charge.reserved if self.waits == "reserved" else charge.between_tries
         if self.where == "a net whose token Tow has":
             await fired(self.depot, "Tow")
         move = await fired(self.net, "Move")
-        await asyncio.sleep(0)  # an async one begins
+        if self.move.startswith("async"):
+            await asyncio.sleep(0)
+        else:
+            assert await asyncio.to_thread(self.moving.wait, 5), "Move never began"
         return move, charge
 
     async def returns(self) -> None:

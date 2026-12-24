@@ -20,6 +20,11 @@ test:
     uv run --extra dev --extra examples pytest -q
     uv run --extra dev --extra examples pytest -q --check-kept-answers
 
+# The unit suite twice more, transition functions on threads held back, then the calls that look at them: finds a test that races (slow)
+test-races:
+    uv run --extra dev --extra examples pytest -q --hold-back=functions --deselect tests/test_a_small_net_runs_within_a_budget_of_python_calls.py
+    uv run --extra dev --extra examples pytest -q --hold-back=calls --deselect tests/test_a_small_net_runs_within_a_budget_of_python_calls.py
+
 # Property-based tests alone, using the default deterministic ci profile
 test-properties:
     uv run --extra dev --extra examples pytest -m property -q

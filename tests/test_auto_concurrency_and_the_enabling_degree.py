@@ -86,7 +86,7 @@ def standing(net: Net, name: str = "Work") -> Enabling:
     return TransitionStatuses.of(net, name).enabling
 
 
-async def until(condition, timeout: float = 2.0) -> None:
+async def until(condition, timeout: float = 5.0) -> None:
     async def poll():
         while not condition():
             await asyncio.sleep(0.001)
@@ -237,7 +237,7 @@ class TestFiringsInFlight:
         assert net.in_flight == {"Work"}, "in flight while any firing of it is"
         assert standing(net) == NOT_ENABLED, "as many in flight as its auto-concurrency allows"
         gate.set()
-        summary = await asyncio.wait_for(run, 2.0)
+        summary = await asyncio.wait_for(run, 5)
         assert summary.quiesced and peak[0] == auto_concurrency
         assert sorted(net.place_named("Out").tokens) == [1, 2, 3, 4, 5]
         assert FiringCounts.of_transition(net, "Work") == Counts(reserved=5, launched=5, landed=5)
@@ -255,10 +255,10 @@ class TestFiringsInFlight:
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
-        await asyncio.wait_for(started.wait(), 2.0)
+        await asyncio.wait_for(started.wait(), 5)
         assert standing(net) == degree(2), "one of three in flight, four tokens left"
         gate.set()
-        await asyncio.wait_for(run, 2.0)
+        await asyncio.wait_for(run, 5)
         assert standing(net) == degree(3)
 
     @pytest.mark.asyncio
@@ -281,7 +281,7 @@ class TestFiringsInFlight:
         await until(lambda: len(squads) == 2)
         assert squads == ["only", "only"] and len(net._reading) == 2
         gate.set()
-        await asyncio.wait_for(run, 2.0)
+        await asyncio.wait_for(run, 5)
         assert sorted(net.place_named("Roll").tokens) == ["o1 only", "o2 only"]
         assert net.place_named("Squads").tokens == ["only"]
 
@@ -296,7 +296,7 @@ class TestFiringsInFlight:
         def work(x: int) -> int:
             if x == 1:
                 started.set()
-                hold.wait(2.0)
+                hold.wait(5)
             return x
 
         net = worker(auto_concurrency, function=work)
@@ -317,11 +317,11 @@ class TestFiringsInFlight:
         # The loop is held until every call has returned, so the run's next round lands them
         # all, in launch order. Let go at once, the run could land the second call, which
         # returns first, before the system has given the first call's thread its turn.
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 5.0
         while any(flight.done is None for flight in net._live.values()):
             assert time.monotonic() < deadline, "a transition function never returned"
             time.sleep(0.001)
-        await asyncio.wait_for(run, 2.0)
+        await asyncio.wait_for(run, 5)
         assert net.place_named("Out").tokens == [1, 2][:auto_concurrency]
 
 
@@ -359,7 +359,7 @@ class TestWaitingForAFreeToken:
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
-        await asyncio.wait_for(started.wait(), 2.0)
+        await asyncio.wait_for(started.wait(), 5)
         assert standing(net, "Take") == WAITING
         place_nodes, incoming, read = NetOperations.maps(net)
         take = net.transitions[1]
@@ -367,7 +367,7 @@ class TestWaitingForAFreeToken:
         NestedNets.put(net, "P", ["b"])
         assert standing(net, "Take") == degree(1), "a free token counts, the one being read does not"
         gate.set()
-        await asyncio.wait_for(run, 2.0)
+        await asyncio.wait_for(run, 5)
         assert standing(net, "Take") == degree(2)
 
     @pytest.mark.asyncio
@@ -381,11 +381,11 @@ class TestWaitingForAFreeToken:
 
         net = reader_and_taker(look)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-        await asyncio.wait_for(started.wait(), 2.0)
+        await asyncio.wait_for(started.wait(), 5)
         await asyncio.sleep(0.01)
         assert FiringCounts.of_transition(net, "Take") == Counts() and standing(net, "Take") == WAITING
         gate.set()
-        await asyncio.wait_for(run, 2.0)
+        await asyncio.wait_for(run, 5)
         assert net.place_named("Gone").tokens == ["a"], "once the reader landed"
 
     @pytest.mark.asyncio
@@ -420,7 +420,7 @@ class TestWaitingForAFreeToken:
         ], exposed=True)
         assert standing(outer, "Grab") == degree(1)
         filed = await NetOperations.fire(clerk, "File")
-        await asyncio.wait_for(filing.wait(), 2.0)
+        await asyncio.wait_for(filing.wait(), 5)
         assert standing(outer, "Grab") == WAITING
         assert await NetOperations.fire(outer) is None, "nothing launches it"
         found = NetOperations.waiting(outer)
@@ -441,7 +441,7 @@ class TestWaitingForAFreeToken:
             await asyncio.sleep(0)
         assert not run.done() and outer.place_named("Posts").tokens == [post], "the run waits for File"
         release.set()
-        summary = await asyncio.wait_for(run, 2.0)
+        summary = await asyncio.wait_for(run, 5)
         assert filed is not None and filed.outcome is not None and filed.outcome.landed
         assert summary.quiesced is True and summary.counts == Counts(reserved=1, launched=1, landed=2)
         assert outer.place_named("Grabbed").tokens == [post]

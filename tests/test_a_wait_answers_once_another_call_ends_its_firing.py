@@ -44,6 +44,7 @@ async def test_a_wait_answers_at_once_when_another_call_cancels_its_firing(how):
     ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=source))
     firing = await NetOperations.fire(net, "Work")
     assert firing is not None
+    assert await asyncio.to_thread(gates.begun[token].wait, 5), "its function never began"
     if token == 2:
         await NetOperations.until_returned(net)
         await NetOperations.catch_up(net)

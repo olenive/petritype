@@ -41,13 +41,13 @@ class Kiln:
         def dry(pot: str) -> str:
             self.calls += 1
             if runs == "thread":
-                assert self.gate.wait(1), "the test never opened the gate"
+                assert self.gate.wait(5), "the test never opened the gate"
             if fails or tries > 1 and self.calls == 1:
                 raise ValueError("declined")
             return pot
 
         async def dry_async(pot: str) -> str:
-            await asyncio.wait_for(self.gate_of_the_loop.wait(), 1)
+            await asyncio.wait_for(self.gate_of_the_loop.wait(), 5)
             return pot
 
         more: dict[str, Any] = {} if tries == 1 else {

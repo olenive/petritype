@@ -317,6 +317,7 @@ def test_a_net_inside_where_an_abandoned_function_holds_up_every_launch_waits_fo
         ThreadLimits.set(outer, 1)
         try:
             assert isinstance(NetOperations.waiting(inner), ThreadWaiting)
+            assert await asyncio.to_thread(abandoned.begun.wait, 5), "Work never began"
             source.move_on(6 * SECOND)
             await NetOperations.catch_up(outer)
             assert work.outcome is not None and work.outcome.kind == "timed_out"

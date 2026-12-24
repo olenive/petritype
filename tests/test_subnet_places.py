@@ -1189,9 +1189,12 @@ def test_the_concurrent_runtime_runs_a_world_with_a_subnet():
 
 def test_the_concurrent_runtime_holds_a_subnet_still_while_a_transition_function_on_its_port_runs():
     inside = level(walk=True)
+    quick_landed = asyncio.Event()
 
     async def slow_enter(hero: Hero) -> Hero:
-        await asyncio.sleep(0.02)
+        await asyncio.wait_for(quick_landed.wait(), 5)
+        for _ in range(50):  # rounds enough for a run that did not hold the level still to fire in it
+            await asyncio.sleep(0)
         return hero
 
     w = world(
@@ -1208,9 +1211,13 @@ def test_the_concurrent_runtime_holds_a_subnet_still_while_a_transition_function
     )
     # The program watches the world: a transition function reads no net of its tree.
     told: list[tuple[str, str, bool]] = []
-    NetOperations.observe(w, lambda event, path, _net: told.append(
-        (type(event).__name__, getattr(event, "transition", ""), bool(path)),
-    ))
+
+    def observer(event, path, _net) -> None:
+        told.append((type(event).__name__, getattr(event, "transition", ""), bool(path)))
+        if told[-1] == ("Landed", "Quick", False):
+            quick_landed.set()
+
+    NetOperations.observe(w, observer)
     run(Runner.run(RunContext(net=w, mode=ExecutionMode.CONCURRENT)))
     # Quick lands while Enter is still in flight, so the level has work, Cy in its
     # lobby, and is held still until Enter lands: it launches nothing meanwhile.

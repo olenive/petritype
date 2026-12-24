@@ -122,7 +122,8 @@ async def landed(net: Net, name: str) -> None:
 @pytest.mark.parametrize("depth", [0, 1], ids=["in the carried net", "one level deeper"])
 @pytest.mark.parametrize("taker", [eat, sweep], ids=["a take", "a reset arc"])
 async def test_an_arc_that_consumes_a_carrier_waits_until_its_reservation_is_settled(taker, depth, settled):
-    work = worker(fails=settled == "fails")
+    gate = threading.Event()
+    work = worker(gate, fails=settled == "fails")
     carried = carrying(work, depth)
     net = around(carried, taker())
     reservation = await NetOperations.fire(work, "Work")
@@ -148,6 +149,7 @@ async def test_an_arc_that_consumes_a_carrier_waits_until_its_reservation_is_set
         launched = await NetOperations.launch(work, "Work")
         with pytest.raises(CarrierBusyError, match="is in flight in net 'Worker'"):
             await NetOperations.fire(net, "Eat")
+        gate.set()
         await NetOperations.wait(work, [launched])
         assert launched.outcome is not None and launched.outcome.landed is (settled == "lands")
         break
