@@ -481,7 +481,8 @@ async def test_a_fire_a_controls_write_and_a_press_in_a_net_inside_a_net_a_firin
             with pytest.raises((HeldByFiringError, NoSuchTokenError)) as refusal:
                 drain(work, command)
             [held] = [each for each in (refusal.value, *refusal.value.also) if isinstance(each, HeldByFiringError)]
-            assert (held is refusal.value) is not ("99" in str(refusal.value)), "a token the place does not hold leads"
+            lead = NoSuchTokenError if isinstance(command, (Remove, Replace)) else HeldByFiringError
+            assert type(refusal.value) is lead, "a token the place does not hold leads"
             assert str(held).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "
                 f"'#{net.net_id}' {verb} the token that carries a net it is inside, until it lands"
