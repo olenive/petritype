@@ -299,6 +299,24 @@ class QuantityComparing:
         )
 
     @staticmethod
+    def nothing(tolerance: Optional[Quantity], amount: Quantity) -> bool:
+        """Whether ``amount``, 0 or more, is the same amount as 0 where the ``tolerance`` is
+        declared: no more than it. Such an amount always fits, and what it moves may be undone
+        by a landing at a limit, so it is not moved alone. With no tolerance 0 alone is
+        nothing."""
+        return QuantityComparing.no_more(tolerance, amount, 0)
+
+    @staticmethod
+    def nothing_words(place: str, amount: Quantity, tolerance: Quantity) -> str:
+        """Why ``amount`` is refused at the place named ``place``, of this ``tolerance``, where
+        it is ``nothing``."""
+        text = QuantityKinds.text
+        return (
+            f"the amount {text('real', amount)} is no more than the tolerance {text('real', tolerance)} of quantitative "
+            f"place {place!r}, and so is nothing there"
+        )
+
+    @staticmethod
     def fails_by_rounding(limits: QuantityLimits, asked: Quantity, had: Quantity) -> bool:
         """Whether ``asked``, which did not fit against ``had``, missed it by no more than
         rounding leaves between two sums of the same amounts: ``math.isclose`` with its own
@@ -613,6 +631,31 @@ class QuantityJudging:
         return () if enables else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
 
 
+class ArcAmounts:
+    """Functions of the amounts that arcs on quantitative places carry."""
+
+    @staticmethod
+    def contradiction(place: str, limits: QuantityLimits, amount: Quantity) -> Optional[str]:
+        """Why no arc on the place named ``place``, of ``limits``, may declare the fixed
+        ``amount``, a number of its kind above 0, in words, or ``None`` where one may: at a
+        place with a tolerance it is more than that, one time's amount on a batch transition
+        too, since a smaller one is nothing there (``QuantityComparing.nothing``)."""
+        tolerance = limits.tolerance
+        if tolerance is None or not QuantityComparing.nothing(tolerance, amount):
+            return None
+        return QuantityComparing.nothing_words(place, amount, tolerance)
+
+    @staticmethod
+    def move_nothing(moved: Iterable[tuple[QuantityLimits, Quantity]]) -> bool:
+        """Whether a firing that takes and puts the amounts ``moved``, each with the limits of
+        its place, moves no amount: each is nothing at its own place
+        (``QuantityComparing.nothing``), 0 where that declares no tolerance. One that is more
+        moves, and the others then move with it as given. What a firing reads it does not
+        move. Whoever asks looks at the firing's tokens, and at what is left to its
+        transition function."""
+        return all(QuantityComparing.nothing(limits.tolerance, amount) for limits, amount in moved)
+
+
 class BatchAmountsAt(BaseModel):
     """What the arcs of a batch transition move at one place: its ``standing`` before any arc
     of the firing; the fixed amounts one time ``take``s and ``put``s there; and what acts
@@ -756,7 +799,7 @@ class QuantityRefusal(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    reason: Literal["place_full", "below_minimum", "amount_being_read"]
+    reason: Literal["within_tolerance", "place_full", "below_minimum", "amount_being_read"]
     asked: Quantity
     had: Quantity
     rounding: bool = False
@@ -839,7 +882,10 @@ class QuantityWrites:
     def added(
         limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], amount: Quantity,
     ) -> QuantityWrite:
-        """Adds ``amount``: ``place_full`` where it is more than the room."""
+        """Adds ``amount``: ``within_tolerance`` where it is no more than the place's tolerance,
+        and ``place_full`` where it is more than the room."""
+        if limits.tolerance is not None and QuantityComparing.nothing(limits.tolerance, amount):
+            return QuantityWrites._within_the_tolerance(limits.tolerance, amount)
         room = QuantityLevels.room(QuantityLevels.standing(limits, number, holds))
         if not QuantityComparing.no_more(limits.tolerance, amount, room):
             rounding = QuantityComparing.fails_by_rounding(limits, amount, room)
@@ -852,9 +898,12 @@ class QuantityWrites:
     def removed(
         limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], amount: Quantity,
     ) -> QuantityWrite:
-        """Removes ``amount``: ``below_minimum`` where it is more than what is present above the
-        minimum, and ``amount_being_read`` where it is more than what is present above the
-        most that is being read."""
+        """Removes ``amount``: ``within_tolerance`` where it is no more than the place's
+        tolerance, ``below_minimum`` where it is more than what is present above the minimum,
+        and ``amount_being_read`` where it is more than what is present above the most that is
+        being read."""
+        if limits.tolerance is not None and QuantityComparing.nothing(limits.tolerance, amount):
+            return QuantityWrites._within_the_tolerance(limits.tolerance, amount)
         reasons: dict[str, Any] = {"minimum": "below_minimum", "read": "amount_being_read"}
         held_back = QuantityJudging.take(QuantityLevels.standing(limits, number, holds), amount)
         if held_back:
@@ -873,7 +922,9 @@ class QuantityWrites:
         out beside it (``QuantityHolds.as_a_set_leaves``). ``place_full`` where
         ``value``, plus what is out, plus what is coming, added in that order, passes the
         capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present
-        and less than the minimum. ``amount_being_read`` while any firing reads the place."""
+        and less than the minimum. ``amount_being_read`` while any firing reads the place. A
+        ``value`` within the tolerance of what is present is set like any other: it says what
+        is there, and is no amount moved."""
         kind, tolerance = limits.kind, limits.tolerance
         standing = QuantityLevels.standing(limits, number, holds)
         top = QuantityLevels.top(limits)
@@ -894,6 +945,13 @@ class QuantityWrites:
         if refused:
             return QuantityWrites._refused(refused)
         return QuantityWrite(number=QuantityNumbers.at_rest(limits, value))
+
+    @staticmethod
+    def _within_the_tolerance(tolerance: Quantity, amount: Quantity) -> QuantityWrite:
+        """The refusal of an ``amount`` added or removed that is nothing at its place, whatever
+        stands there. It has no other reason: such an amount fits every limit. Its sentence is
+        ``QuantityComparing.nothing_words``."""
+        return QuantityWrites._refused([QuantityRefusal(reason="within_tolerance", asked=amount, had=tolerance)])
 
     @staticmethod
     def _refused(reasons: list[QuantityRefusal]) -> QuantityWrite:

@@ -12,8 +12,8 @@ from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from petritype.core.quantities import (
-    BatchAmounts, BatchAmountsAt, QuantityComparing, QuantityHold, QuantityHolds, QuantityJudging, QuantityLevels,
-    QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
+    ArcAmounts, BatchAmounts, BatchAmountsAt, QuantityComparing, QuantityHold, QuantityHolds, QuantityJudging,
+    QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
 )
 
 pytestmark = pytest.mark.property
@@ -134,6 +134,26 @@ def test_no_number_is_within_a_tolerance_of_both_limits(data, minimum, span):
     if fits:
         near = [QuantityComparing.same(tolerance, middle, limit) for limit in (minimum, capacity)]
         assert near != [True, True]
+
+
+@given(st.data(), places())
+def test_an_amount_added_or_removed_is_refused_as_nothing_up_to_the_tolerance_and_never_above_it(data, place):
+    """And then for that alone, whatever stands at the place; so is a fixed amount of an arc."""
+    limits, number = place
+    tolerance: Any = limits.tolerance
+    amount = data.draw(st.sampled_from([0.5, 1.0, 1.0, 2.0])) * tolerance
+    for _ in range(data.draw(st.integers(0, 3))):
+        amount = math.nextafter(amount, data.draw(st.sampled_from([0.0, math.inf])))
+    some = st.none() | st.integers(1, 20).map(lambda n: n / 10)
+    holds = [QuantityHolds.of_firing("real", data.draw(some), data.draw(some), data.draw(some))]
+    nothing = Fraction(amount) <= Fraction(tolerance)
+    for write in (QuantityWrites.added, QuantityWrites.removed):
+        told = [refusal.reason for refusal in write(limits, number, holds, amount).refused]
+        assert (told == ["within_tolerance"]) == ("within_tolerance" in told) == nothing
+        plain = write(limits.model_copy(update={"tolerance": None}), number, holds, amount)
+        assert "within_tolerance" not in [refusal.reason for refusal in plain.refused]
+    assert (ArcAmounts.contradiction("Syrup", limits, amount) is not None) == nothing
+    assert ArcAmounts.move_nothing([(limits, amount), (limits, 0.0)]) == nothing
 
 
 @given(st.data(), places())
