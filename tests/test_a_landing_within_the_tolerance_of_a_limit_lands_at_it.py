@@ -119,3 +119,13 @@ def test_without_a_capacity_the_end_of_the_range_is_no_limit_to_land_at():
     largest = 1.7976931348623157e308
     assert landed(place(tolerance=1e300), 1.7e308, of_firing("real", put=1.0), 1.0) == 1.7e308
     assert landed(place(tolerance=1e300), largest, of_firing("real", put=1e299), 1e299) == largest
+
+
+def test_a_firing_that_takes_and_puts_lands_at_the_capacity_and_not_a_step_past_it():
+    """With no tolerance too: 0.4 less 0.3 plus the room that leaves comes to
+    0.9000000000000001."""
+    room = 0.9 - (0.4 - 0.3)
+    assert (0.4 - 0.3) + room == 0.9000000000000001
+    for tolerance in (None, 1e-9):
+        firing = of_firing("real", take=0.3, put=room)
+        assert landed(place(capacity=0.9, tolerance=tolerance), 0.4, firing, room) == 0.9
