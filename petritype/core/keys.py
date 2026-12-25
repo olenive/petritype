@@ -46,7 +46,7 @@ from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
-    MapPlaceNames, Questions,
+    MapPlaceNames, Questions, _QuantitativePlaces, _place_words,
     _Asked, _Change, _Keyless, _KeptKeys, _KeyFailure, _KIND_WORDS, _named, _Refusals,
 )
 
@@ -594,7 +594,14 @@ class Query:
     no meaning in a query and is refused (``ValueError``), and so is a filter a
     place it covers, declaring the keys it names, cannot ask (``Filtering.unfit``):
     such a place is not skipped, since the answer would be wrong. A place that
-    does not declare a key the filter names contributes nothing."""
+    does not declare a key the filter names contributes nothing. A quantitative place,
+    which holds no tokens, is refused where ``places`` names it, and passed by otherwise."""
+
+    @staticmethod
+    def _ensure_of_tokens(net: Net, places: Optional[Sequence[PlaceKey]]) -> None:
+        """Refuse a query of ``net`` limited to ``places`` that names a quantitative one."""
+        for key in places or ():
+            _QuantitativePlaces.ensure_none(net, key, f"asking for the tokens of {_place_words(key)}")
 
     @staticmethod
     def covers(key: PlaceKey, places: Optional[Sequence[PlaceKey]] = None, prefix: Optional[str] = None) -> bool:
@@ -638,6 +645,7 @@ class Query:
         (``MapPlaceNames``), within ``places`` and the places whose name begins
         with ``prefix`` when given."""
         EncapsulatedNets.ensure_may_read(net, "reading the tokens a filter keeps")
+        Query._ensure_of_tokens(net, places)
         found: list[Match] = []
         for key, place in MapPlaceNames.to_places(net).items():
             if not Query.covers(key, places, prefix) or not Query.ensure_askable(filter, place, net.params, key):
@@ -656,6 +664,7 @@ class Query:
         ports included; a token without a value for it adds none, and a key no
         place declares gives ``[]``."""
         EncapsulatedNets.ensure_may_read(net, "reading the values of a key")
+        Query._ensure_of_tokens(net, places)
         seen: list[KeyValue] = []
         seen_typed: set[tuple[type, KeyValue]] = set()
         for place_key, place in MapPlaceNames.to_places(net).items():

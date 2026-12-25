@@ -106,6 +106,7 @@ from petritype.core.net_components import (
     _Writers,
     _declared_kind,
     _of_param_kind,
+    _QuantitativePlaces,
 )
 from petritype.core.outside_writes import OutsideWrites
 
@@ -690,6 +691,7 @@ class NetJson:
     def _marking(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict[str, list]:
         """``export_marking`` of ``net``, the subnet of the places ``within``, with why it
         cannot be saved, if it cannot, added to ``refusals``."""
+        _QuantitativePlaces.ensure_built_for(net, "saving the marking")
         taken: dict[int, list[tuple[int, Optional[int], Any]]] = {}
         for place, token_id, stamp, token, _keys in NetOperations._out_with_firings(net):
             taken.setdefault(id(place), []).append((stamp, token_id, token))
@@ -809,6 +811,7 @@ class NetJson:
         turn. ``act`` names the load of the net as a whole, and ``needed`` are the keys its
         form must give, none for a marking alone."""
         EncapsulatedNets.ensure_whole_state(net, act)
+        _QuantitativePlaces.ensure_built_for(net, act)
         NetJson._ensure_named(net, saved, needed)
         found = _Found()
         plan = NetJson._load_plan(net, saved, (), found)
@@ -1140,6 +1143,7 @@ class NetJson:
     def _saved(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict:
         """``save`` of ``net``, the subnet of the places ``within``, with why it cannot be
         saved, if it cannot, added to ``refusals``."""
+        _QuantitativePlaces.ensure_built_for(net, "saving")
         try:
             params = {name: JsonForm.param(value) for name, value in net.params.items()}
         except (TypeError, ValueError) as error:

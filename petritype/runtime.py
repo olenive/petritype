@@ -160,6 +160,7 @@ from petritype.core.net_components import (
     _Kept,
     _KeptKeys,
     _Next,
+    _QuantitativePlaceError,
     _REPLACED_BY_PASS_ON,
     _Refusals,
     RemovedAlreadyError,
@@ -1047,7 +1048,7 @@ def _apply(ctx: RunContext, cmd: Command) -> None:
             firing = _writer(ctx, cmd, name)
         except HeldByFiringError as refusal:
             _refuse(refusal)
-        place = _token_place(ctx, cmd.place)
+        place = _token_place(ctx, cmd.place, name)
         if not isinstance(cmd.tokens, list):
             _reject(
                 ctx, f"{type(cmd).__name__}.tokens must be a list, got {type(cmd.tokens).__name__}", write=True,
@@ -1119,15 +1120,21 @@ def _land_tokens(net: Net, cmd: Union[Extend, SetTokens], place: Place, keys: Se
     TokenIds._put_told(net, cmd.place, place, list(cmd.tokens), list(keys))
 
 
-def _token_place(ctx: RunContext, key: PlaceKey) -> Place:
+def _token_place(ctx: RunContext, key: PlaceKey, act: str) -> Place:
     """The place of ``ctx.net`` that holds tokens under ``key``: the command is
     rejected (``_reject``) for a place the net does not have and a subnet place named
-    alone, which holds no tokens of its own."""
+    alone, which holds no tokens of its own. At a quantitative place, which holds none at
+    all, ``act``, the command in a few words, is refused, and raised in every context, as at a
+    place that is no port (``_refuse_write``)."""
     place = ctx.net.place_named(key)
     if place is None:
         _reject(ctx, f"unknown place {key!r}", write=True)
     if isinstance(place, SubnetPlace):
         _reject(ctx, f"{key!r} is a subnet place, which holds no tokens of its own; name one of its ports", write=True)
+    if not isinstance(place, Place):
+        refusal = _QuantitativePlaceError(key, f"{act} at {_place_words(key)}")
+        EncapsulatedNets.keep_refused_write(ctx.net, refusal)
+        _refuse(refusal, always=True)
     return place
 
 
@@ -1135,9 +1142,9 @@ def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Place:
     """The place a ``Remove`` or a ``Replace`` names: the command is rejected
     (``_reject``) for an unknown place, a subnet place named alone and a token id that is no
     whole number."""
-    place = _token_place(ctx, cmd.place)
+    name = type(cmd).__name__
+    place = _token_place(ctx, cmd.place, f"a {name}")
     if isinstance(cmd.token, bool) or not isinstance(cmd.token, int):
-        name = type(cmd).__name__
         _reject(ctx, f"a {name} names its token by its id, a whole number, not {cmd.token!r}", write=True)
     return place
 

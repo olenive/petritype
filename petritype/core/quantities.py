@@ -1,7 +1,7 @@
 """The arithmetic of a quantitative place, which holds one number in place of tokens.
 
-Pure functions of numbers: no net, place or arc is read here, and nothing in the engine
-calls them yet. A number is of its place's kind, ``"whole"`` or ``"real"``, and of the
+Pure functions of numbers: no net, place or arc is read here
+(``petritype.core.net_components.QuantitativePlace`` is the place). A number is of its place's kind, ``"whole"`` or ``"real"``, and of the
 type that kind keeps, as ``QuantityKinds.settled`` gives it.
 
 A second library works out the same figures and agrees with these to the bit, so the
@@ -19,6 +19,8 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
+
+from petritype.core.filters import Parameter
 
 if TYPE_CHECKING:
     from petritype.core.binding_functions import Level
@@ -155,34 +157,70 @@ class QuantityPlaces:
     """Functions of what a quantitative place declares."""
 
     @staticmethod
+    def contradictions(kind: Any, amount: Any = 0, minimum: Any = 0, capacity: Any = None) -> tuple[str, ...]:
+        """Everything that contradicts itself in what a place declares, each in words, none
+        for a place that may be built: its limits' (``limits_contradiction``), then its
+        initial number's (``amount_contradiction``). A kind that is none is told alone, since
+        no number can be judged without one, and a figure that is no number is compared with
+        no other."""
+        limits = QuantityPlaces._of_the_limits(kind, minimum, capacity)
+        if kind not in get_args(QuantityKind):
+            return limits
+        if capacity is not None and QuantityPlaces._no_number(kind, capacity, "the capacity") is not None:
+            capacity = None
+        found = QuantityPlaces._of_the_amount(kind, capacity, amount)
+        return limits if found is None else (*limits, found)
+
+    @staticmethod
     def limits_contradiction(kind: Any, minimum: Any = 0, capacity: Any = None) -> Optional[str]:
         """The first contradiction among a place's kind, minimum and capacity, in words, or
         ``None`` for limits a place may have: each is a number of the place's kind, and the
         minimum is no more than the capacity, where one is declared."""
-        if kind not in get_args(QuantityKind):
-            return f"the kind of a quantitative place is \"whole\" or \"real\", not {kind!r}"
-        found = QuantityKinds.contradiction(kind, minimum, "the minimum")
-        if found is None and capacity is not None:
-            found = QuantityKinds.contradiction(kind, capacity, "the capacity")
-            if found is None and minimum > capacity:
-                found = (
-                    f"the minimum {QuantityKinds.text(kind, minimum)} is above the capacity "
-                    f"{QuantityKinds.text(kind, capacity)}"
-                )
-        return found
+        return next(iter(QuantityPlaces._of_the_limits(kind, minimum, capacity)), None)
 
     @staticmethod
     def amount_contradiction(limits: QuantityLimits, amount: Any) -> Optional[str]:
         """Why ``amount`` is no initial number of a place of ``limits``, in words, or
         ``None`` where it is one: a number of the place's kind within its capacity. It may be
         below the minimum."""
-        found = QuantityKinds.contradiction(limits.kind, amount, "the initial number")
-        if found is None and limits.capacity is not None and amount > limits.capacity:
-            found = (
-                f"the initial number {QuantityKinds.text(limits.kind, amount)} is above the capacity "
-                f"{QuantityKinds.text(limits.kind, limits.capacity)}"
+        return QuantityPlaces._of_the_amount(limits.kind, limits.capacity, amount)
+
+    @staticmethod
+    def _of_the_limits(kind: Any, minimum: Any, capacity: Any) -> tuple[str, ...]:
+        """Every contradiction of ``limits_contradiction``, in its order."""
+        if kind not in get_args(QuantityKind):
+            return (f"the kind of a quantitative place is \"whole\" or \"real\", not {kind!r}",)
+        given = [("the minimum", minimum), *([] if capacity is None else [("the capacity", capacity)])]
+        found = tuple(
+            words for words in (QuantityPlaces._no_number(kind, value, what) for what, value in given)
+            if words is not None
+        )
+        if not found and capacity is not None and minimum > capacity:
+            return (
+                f"the minimum {QuantityKinds.text(kind, minimum)} is above the capacity "
+                f"{QuantityKinds.text(kind, capacity)}",
             )
         return found
+
+    @staticmethod
+    def _of_the_amount(kind: QuantityKind, capacity: Optional[Quantity], amount: Any) -> Optional[str]:
+        """``amount_contradiction`` at a place of ``kind`` and ``capacity``."""
+        found = QuantityPlaces._no_number(kind, amount, "the initial number")
+        if found is None and capacity is not None and amount > capacity:
+            found = (
+                f"the initial number {QuantityKinds.text(kind, amount)} is above the capacity "
+                f"{QuantityKinds.text(kind, capacity)}"
+            )
+        return found
+
+    @staticmethod
+    def _no_number(kind: QuantityKind, value: Any, what: str) -> Optional[str]:
+        """Why ``value`` is no number a place of ``kind`` may declare, in words that call it
+        ``what``, or ``None``: it is none of its kind (``QuantityKinds.contradiction``), a net
+        parameter among them."""
+        if isinstance(value, Parameter):
+            return f"{what} is the net parameter {value.name!r}: a quantitative place declares a number of its own there"
+        return QuantityKinds.contradiction(kind, value, what)
 
 
 class QuantityHold(BaseModel):

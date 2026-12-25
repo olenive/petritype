@@ -28,7 +28,7 @@ from petritype.core.binding_functions import BindingFunction, BindingFunctions
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
-    Transition, _Refusals,
+    Transition, _QuantitativePlaces, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
@@ -711,6 +711,14 @@ class Topologies:
         topology.controls = controls or None
 
     @staticmethod
+    def ensure_each_is_sent(net: Net) -> None:
+        """Refuse ``net`` where it, or a net inside it at any depth, is one the wire does not
+        send yet (``of``)."""
+        _QuantitativePlaces.ensure_built_for(net, "sending over the wire")
+        for _step, inner in NestedNets.walk(net):
+            Topologies.ensure_each_is_sent(inner)
+
+    @staticmethod
     def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
         """How ``transition``'s transition function runs, as the topology says: ``"inline"``
         on the engine's own thread, ``"async"`` as a task of the event loop
@@ -885,6 +893,7 @@ class Topologies:
         ``wait_between_tries`` (``Retries``); a batch transition its bounds (``batch``). A net whose definition declares it exposed carries ``exposed``, ``true``,
         and any other net none. Every net carries its ``tie_break``, and its
         ``selector``'s name when it has one."""
+        _QuantitativePlaces.ensure_built_for(net, "sending over the wire")
         arcs: list[wire.Arc] = []
 
         def arc_on(arc, transition: str, direction: str, **rest) -> wire.Arc:

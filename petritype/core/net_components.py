@@ -49,6 +49,9 @@ from petritype.core.events import (
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
+from petritype.core.quantities import (
+    Quantity, QuantityHold, QuantityKind, QuantityKinds, QuantityLevels, QuantityLimits, QuantityPlaces, QuantityStanding,
+)
 from petritype.core.timings import Timing, Timings
 from petritype.core.pass_on import PassOn
 from petritype.core.results import Placement, PlacementFunction, Placements, Results
@@ -2744,6 +2747,7 @@ def _tokens_words(place: Optional[str], act: str) -> str:
 # (``Place.__setattr__``, ``SubnetPlace.__setattr__``).
 _PLACE_FIXED = frozenset({"name", "type", "nested", "keys", "port", "capacity", "minimum", "group"})
 _SUBNET_PLACE_FIXED = frozenset({"name", "subnet", "group"})
+_QUANTITATIVE_PLACE_FIXED = frozenset({"name", "kind", "amount", "capacity", "minimum", "port", "group"})
 
 
 def _place_fixed_words(kind: str, place: Any, attribute: str, act: str) -> str:
@@ -3235,6 +3239,203 @@ class Place(PositionalArgsBaseModel):
     def key_kinds(self) -> dict[str, builtins.type]:
         """Each key's kind, by name: ``str``, ``int``, ``bool`` or ``float``."""
         return {name: key.kind for name, key in (self.keys or {}).items()}
+
+
+class QuantitativePlace(BaseModel):
+    """A quantitative place: a place that holds one number in place of tokens, a stock, a
+    level or a balance: ``QuantitativePlace("Water", "real", 1.5, capacity=2.0)``. It has no
+    token type, ids, keys or stepping rule, and holds no net.
+
+    ``kind`` is ``"whole"``, a whole number of 64 bits, signed, or ``"real"``, a finite
+    64-bit float; an ``int`` serves for a real where a float holds it exactly. ``amount``
+    is the number it is built with, 0 unless given; what it holds now is read by
+    ``NestedNets.level``.
+
+    ``capacity``, the most it may hold, ``None`` for no limit, and ``minimum``, what a take
+    must leave, 0 unless given, are its limits: numbers of its kind, fixed with its
+    definition and never net parameters. Either may be below 0, the minimum no more than
+    the capacity. Its number as built is within the capacity, and may be below the minimum.
+    ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
+    are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
+
+    No arc may stand on one yet, and a net that holds one is not saved, loaded, copied or
+    sent by the protocol runner: each is refused, saying so."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: PlaceNodeName
+    kind: QuantityKind
+    amount: Quantity = 0
+    capacity: Optional[Quantity] = None
+    minimum: Quantity = 0
+    port: bool = False
+    group: Optional[str] = None
+    # The ``net_id`` of the net it belongs to (``Place._net``).
+    _net: Optional[int] = PrivateAttr(default=None)
+    # The number it keeps: landed work, which writes leave. What firings took stays in it
+    # until they land.
+    _number: Quantity = PrivateAttr(default=0)
+    # What each firing reserved, in flight or between tries holds here, by the firing: 0 for
+    # one of the net it belongs to and 1 for one of the net around, at a port, then its id,
+    # so that sorted they are in the order they are added up in (``QuantityHolds``). Kept in
+    # memory only: a copy and a pickle hold no firing.
+    _holds: dict[tuple[int, int], QuantityHold] = PrivateAttr(default_factory=dict)
+    # Its limits as the arithmetic takes them.
+    _limits: QuantityLimits = PrivateAttr()
+
+    def __init__(
+        self,
+        name: PlaceNodeName,
+        kind: QuantityKind,
+        amount: Quantity = 0,
+        *,
+        capacity: Optional[Quantity] = None,
+        minimum: Quantity = 0,
+        port: bool = False,
+        group: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            name=name, kind=kind, amount=amount, capacity=capacity, minimum=minimum, port=port, group=group,
+        )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _declares_what_it_may(cls, values: Any) -> Any:
+        """Refuses a declaration that contradicts itself, every reason at once
+        (``QuantityPlaces.contradictions``), then an unfit name of its own or its group's,
+        and settles its numbers as its kind keeps them."""
+        if not isinstance(values, dict):
+            return values
+        name, kind = values.get("name"), values.get("kind")
+        numbers = {"amount": values.get("amount", 0), "minimum": values.get("minimum", 0),
+                   "capacity": values.get("capacity")}
+        found = list(QuantityPlaces.contradictions(kind, **numbers))
+        for given, what in ((name, "it"), (values.get("group"), "its group")):
+            why = Characters.unfit_name(given, what)
+            if why is not None:
+                found.append(why)
+        if found:
+            raise ValueError(f"quantitative place {name!r}: {'; also, '.join(found)}")
+        settled = {
+            each: value if value is None else QuantityKinds.settled(typing.cast(QuantityKind, kind), value)
+            for each, value in numbers.items()
+        }
+        return {**values, **settled}
+
+    def model_post_init(self, context: Any, /) -> None:
+        self._number = self.amount
+        self._limits = QuantityLimits(kind=self.kind, minimum=self.minimum, capacity=self.capacity)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """What it declares is fixed when it is built: assigning any of it raises
+        ``AttributeError``."""
+        if name in _QUANTITATIVE_PLACE_FIXED:
+            raise AttributeError(_place_fixed_words("quantitative place", self, name, "set on it"))
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name in _QUANTITATIVE_PLACE_FIXED:
+            raise AttributeError(_place_fixed_words("quantitative place", self, name, "deleted from it"))
+        super().__delattr__(name)
+
+    def __copy__(self) -> Self:
+        """A copy belongs to no net (``Place.__copy__``) and holds the number this one does."""
+        copy = super().__copy__()
+        copy._net, copy._holds = None, {}
+        return copy
+
+    def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> Self:
+        copy = super().__deepcopy__(memo)
+        copy._net, copy._holds = None, {}
+        return copy
+
+    def __setstate__(self, state: Any) -> None:
+        super().__setstate__(state)
+        self._net, self._holds = None, {}
+
+    def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> Self:
+        """A copy of the place, with the number it holds now; with ``update``, a new place
+        built with that number and the changes, through every check."""
+        if not update:
+            return super().model_copy(deep=deep)
+        fields = {name: self.__dict__[name] for name in type(self).model_fields}
+        return type(self)(**{**fields, "amount": self._number, **update})
+
+    @property
+    def tokens(self) -> tuple[()]:
+        """A quantitative place holds no tokens: always empty, as a subnet place's are, so
+        that a program may go over the tokens of every place of a net."""
+        return ()
+
+
+class _QuantitativePlaceError(PetritypeError, ValueError):
+    """An act on tokens at a quantitative place, which holds a number and no tokens.
+    Nothing changed.
+
+    Attributes:
+        place: The place, as the act named it (a ``Port`` pair for a port).
+        act: What was refused, in a few words.
+        reason: ``"quantitative_place"``.
+    """
+
+    reason = "quantitative_place"
+
+    def __init__(self, place: Any, act: str):
+        self.place = place
+        self.act = act
+        self._reason = f"{_place_words(place)} is a quantitative place, which holds a number and no tokens"
+        super().__init__(_Refusals.refused_words(act, self._reason))
+
+
+class _QuantitativePlaces:
+    """Functions of the quantitative places a net holds."""
+
+    @staticmethod
+    def standing(place: QuantitativePlace) -> QuantityStanding:
+        """What stands at ``place``, its firings' holds added up in their order."""
+        return QuantityLevels.standing(place._limits, place._number, [hold for _, hold in sorted(place._holds.items())])
+
+    @staticmethod
+    def ensure_none(net: "Net", key: PlaceKey, act: str) -> None:
+        """Refuse ``act``, on tokens at ``key`` of ``net``, where that is a quantitative place."""
+        if isinstance(net.place_named(key), QuantitativePlace):
+            raise _QuantitativePlaceError(key, act)
+
+    @staticmethod
+    def of(net: "Net", within: tuple[str, ...] = ()) -> Iterator[str]:
+        """Each quantitative place of ``net`` and of its subnets, at any depth, in words:
+        ``'Keg'``, or ``'Keg' of subnet place 'Cellar'``."""
+        for place in net.places:
+            if isinstance(place, QuantitativePlace):
+                yield repr(place.name) + "".join(f" of subnet place {name!r}" for name in reversed(within))
+            elif isinstance(place, SubnetPlace):
+                yield from _QuantitativePlaces.of(place.subnet, (*within, place.name))
+
+    @staticmethod
+    def ensure_built_for(net: "Net", act: str) -> None:
+        """Refuse ``act`` on ``net`` as a whole, which would leave out what its quantitative
+        places hold, with ``NotImplementedError``: it is not built for them yet."""
+        found = list(_QuantitativePlaces.of(net))
+        if found:
+            raise NotImplementedError(
+                f"{act} is not built yet for a net with a quantitative place, whose number would be left out: this "
+                f"one has {', '.join(found)}"
+            )
+
+    @staticmethod
+    def ensure_no_arcs(net: "Net") -> None:
+        """Refuse with ``ValueError`` every arc of ``net`` that stands on a quantitative
+        place: none is built yet."""
+        found = []
+        for transition in net.transitions:
+            for arc in (*transition.inputs, *transition.outputs):
+                if isinstance(net.place_named(arc.place), QuantitativePlace):
+                    way = "input" if isinstance(arc, InputArc) else "output"
+                    found.append(
+                        f"{way} arc {arc.name!r} of transition {transition.name!r} is on {_place_words(arc.place)}"
+                    )
+        if found:
+            raise ValueError(f"arcs on quantitative places are not built yet: {'; also, '.join(found)}")
 
 
 def _attribute(name: str) -> Callable[[Any], Any]:
@@ -5034,6 +5235,9 @@ class Net(BaseModel):
     ``Port(subnet place, port)``; ``place_named`` takes such a pair too, and
     ``subnet`` gives the net a subnet place holds.
 
+    Quantitative places: ``places`` may hold ``QuantitativePlace`` entries too, each of
+    which holds a number in place of tokens (``NestedNets.level``).
+
     Groups: a place, a subnet place or a transition may name the group it is in
     (``group=``), and ``groups`` lists the net's groups in order. Only drawings
     read them.
@@ -5042,7 +5246,7 @@ class Net(BaseModel):
     outermost net is built and real unless said; every instant the net tells is read
     from it (``NetOperations.now``, ``NetClocks``).
     """
-    places: Sequence[Union[Place, "SubnetPlace"]]
+    places: Sequence[Union[Place, "SubnetPlace", QuantitativePlace]]
     transitions: Sequence[Transition]
     # The transition of this net whose firing landed most recently (``NetEvents._record_landed``),
     # or None before any landing, so a drawing can mark what just landed without inferring it
@@ -5190,7 +5394,7 @@ class Net(BaseModel):
     _frozen: dict[type, bool] = PrivateAttr(default_factory=dict)
     # Cached topology lookup maps, invalidated automatically if topology lists/lengths or instance id change.
     _cache_key: Optional[tuple] = PrivateAttr(default=None)
-    _places_by_name: dict[str, Union[Place, "SubnetPlace"]] = PrivateAttr(default_factory=dict)
+    _places_by_name: dict[str, Union[Place, "SubnetPlace", QuantitativePlace]] = PrivateAttr(default_factory=dict)
     _transitions_by_name: dict[str, Transition] = PrivateAttr(default_factory=dict)
     _maps_cache: Optional[tuple[dict, dict, dict]] = PrivateAttr(default=None)
     # What places' limits bear on in each transition's firings, by name, worked out
@@ -5319,6 +5523,7 @@ class Net(BaseModel):
         timed transition starts over in the copy, as in a net just made
         (``TimedTransitions``)."""
         EncapsulatedNets.ensure_may_read(self, "copying it")
+        _QuantitativePlaces.ensure_built_for(self, "copying")
         memo = {} if memo is None else memo
         memo.setdefault(id(self._holds), [])  # the holds are this net's, not the copy's
         memo.setdefault(id(self._reading), [])  # and so are the firings that read its tokens
@@ -5421,6 +5626,7 @@ class Net(BaseModel):
         is, that firing as if never made (``__deepcopy__``): the keys of a token that
         carries such a net are then worked out again."""
         EncapsulatedNets.ensure_may_read(self, "pickling it")
+        _QuantitativePlaces.ensure_built_for(self, "pickling")
         if KeptAnswers.has_firings(self):
             return deepcopy(self).__getstate__()
         state = super().__getstate__()
@@ -5636,7 +5842,8 @@ class Net(BaseModel):
         """The place of this net that holds tokens under ``name``: one of its own by
         name, or a port of one of its subnet places by its ``Port`` pair.
         ``KeyError`` naming it if there is none, a subnet place named alone
-        included, since it holds no tokens of its own. The way to read what a
+        included, since it holds no tokens of its own; a quantitative place is refused,
+        since it holds none at all (``NestedNets.level``). The way to read what a
         place holds, ``net.place("Output").tokens``: a misspelt name is told at
         once, where ``place_named`` gives ``None``."""
         if _ACTIVE_FIRING_IDS.get() is not None:
@@ -5649,10 +5856,12 @@ class Net(BaseModel):
             )
         if node is None:
             raise KeyError(f"the net has no place {name!r}")
+        if isinstance(node, QuantitativePlace):
+            raise _QuantitativePlaceError(name, f"reading the tokens of {_place_words(name)}")
         return node
 
-    def place_named(self, name: PlaceKey) -> Optional[Union[Place, "SubnetPlace"]]:
-        """The place of this net with this name, a subnet place included, or, for
+    def place_named(self, name: PlaceKey) -> Optional[Union[Place, "SubnetPlace", QuantitativePlace]]:
+        """The place of this net with this name, a subnet place and a quantitative place included, or, for
         a ``Port`` pair, the port place of that subnet place, which is a place of
         the subnet. ``None`` if there is none. A name alone never finds a port:
         ``place_named("Lobby")`` is this net's own ``Lobby`` or nothing. The lookup
@@ -5727,8 +5936,11 @@ class Net(BaseModel):
         seen: set[int] = set()  # the nets given so far, as subnets or carried by tokens, by identity
         subnets: set[int] = set()  # those given as subnets
         for place in values.get("places", ()):
-            if isinstance(place, (Place, SubnetPlace)) and place._net is not None:
-                kind = "subnet place" if isinstance(place, SubnetPlace) else "place"
+            if isinstance(place, (Place, SubnetPlace, QuantitativePlace)) and place._net is not None:
+                kind = (
+                    "subnet place" if isinstance(place, SubnetPlace)
+                    else "quantitative place" if isinstance(place, QuantitativePlace) else "place"
+                )
                 owner, holder = place._net, _NETS_BY_ID.get(place._net)
 
                 def owned(
@@ -5785,6 +5997,12 @@ class Net(BaseModel):
     def check_unique_names(cls, values):
         place_names = [place.name for place in values.get('places', [])]
         transition_names = [transition.name for transition in values.get('transitions', [])]
+        for place in values.get('places', []):
+            if isinstance(place, QuantitativePlace) and place_names.count(place.name) > 1:
+                raise ValueError(
+                    f"{place_names.count(place.name)} places of the net are named {place.name!r}, one of them a "
+                    f"quantitative place: a place's name is unique among all the places of its net"
+                )
         if len(place_names) != len(set(place_names)):
             raise ValueError("Place names must be unique.")
         if len(transition_names) != len(set(transition_names)):
@@ -5828,6 +6046,13 @@ class Net(BaseModel):
                         f"a net's {field_name} are {words}, not {reprlib.repr(node)}, given at position {position}"
                     )
         return values
+
+    @model_validator(mode="after")
+    def check_quantitative_places(self) -> "Net":
+        """No arc stands on a quantitative place, before anything else is asked of an arc's
+        place (``_QuantitativePlaces.ensure_no_arcs``)."""
+        _QuantitativePlaces.ensure_no_arcs(self)
+        return self
 
     @model_validator(mode="after")
     def check_output_arcs(self) -> "Net":
@@ -6152,11 +6377,14 @@ class SubnetPlace(PositionalArgsBaseModel):
         return ()
 
     @property
-    def ports(self) -> tuple[Place, ...]:
-        """The subnet's port places, in the subnet's declaration order."""
-        return tuple(place for place in self.subnet.places if isinstance(place, Place) and place.port)
+    def ports(self) -> tuple[Union[Place, QuantitativePlace], ...]:
+        """The subnet's port places, quantitative places among them, in the subnet's
+        declaration order."""
+        return tuple(
+            place for place in self.subnet.places if isinstance(place, (Place, QuantitativePlace)) and place.port
+        )
 
-    def port_named(self, name: str) -> Optional[Place]:
+    def port_named(self, name: str) -> Optional[Union[Place, QuantitativePlace]]:
         """The subnet's port place of that name, or ``None``: a place of the subnet
         that is not marked as a port cannot be reached from outside."""
         return next((place for place in self.ports if place.name == name), None)
@@ -11111,7 +11339,7 @@ class KeptAnswers:
                 ),
                 timings=frozenset(t.name for t in net.transitions if t.timing is not None),
                 timing_by_param={key: tuple(names) for key, names in timing_by_param.items()},
-                holds_nets=any([isinstance(place, SubnetPlace) or place.nested for place in net.places]),
+                holds_nets=any([isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested) for place in net.places]),
                 tries_again=any([Retries.tries_of(net, t) > 1 for t in net.transitions]),
                 by_level={key: tuple(names) for key, names in by_level.items()},
                 ends=ends,
@@ -12194,7 +12422,7 @@ class KeptAnswers:
             if isinstance(place, SubnetPlace):
                 yield PathStep(place.name), place.subnet
                 continue
-            if not place.nested:
+            if not (isinstance(place, Place) and place.nested):
                 continue
             resting = zip(list(place._token_ids), list(place.tokens))
             for token_id, token in (*resting, *taken.get(place.name, ())):
@@ -12999,7 +13227,7 @@ class NetClocks:
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 yield place.subnet
-            elif place.nested:
+            elif isinstance(place, Place) and place.nested:
                 for token in list(place.tokens):
                     yield from Containment.carried(token)
 
@@ -13326,7 +13554,7 @@ class Containment:
                 place.subnet._threads = None
                 place.subnet._thread_refused = False
                 NetClocks._give(place.subnet, net._clock)
-            elif place.nested:
+            elif isinstance(place, Place) and place.nested:
                 Containment._note(net, place, place.tokens)
 
     @staticmethod
@@ -14831,12 +15059,12 @@ class NetEvents:
 
     @staticmethod
     def resynced(net: Net) -> None:
-        """Tell ``Resynced`` for each place of ``net``, a subnet's in its subnet place's turn,
-        where the net it is in is observed: its marking was replaced wholesale."""
+        """Tell ``Resynced`` for each place of tokens of ``net``, a subnet's in its subnet
+        place's turn, where the net it is in is observed: its marking was replaced wholesale."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetEvents.resynced(place.subnet)
-            elif NetEvents.observed(net):
+            elif isinstance(place, Place) and NetEvents.observed(net):
                 NetEvents.tell(net, Resynced(place.name))
 
     @staticmethod
@@ -14973,6 +15201,8 @@ class NetEvents:
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetEvents.tell_contents(place.subnet)
+                continue
+            if not isinstance(place, Place):
                 continue
             for token_id, token in list(zip(place._token_ids, place.tokens)):
                 added = Added(place.name, token_id)
@@ -15738,7 +15968,7 @@ class EncapsulatedNets:
         for place in outer.places:
             if isinstance(place, SubnetPlace):
                 inner = [place.subnet]
-            elif place.nested:
+            elif isinstance(place, Place) and place.nested:
                 inner = []
                 for token in place.tokens:
                     if NestedNets.holds_nets(token):
@@ -16116,7 +16346,7 @@ class EncapsulatedNets:
 
                         yield EncapsulatedNets._under_a_load(net, act, state, firing, transition, words)
                     levels.append((named, place.subnet))
-                elif place.nested:
+                elif isinstance(place, Place) and place.nested:
                     yield from EncapsulatedNets._carried_under_a_load(net, act, current, place, within)
 
     @staticmethod
@@ -16565,13 +16795,13 @@ class NestedNets:
     def any_nested(net: Net) -> bool:
         """Whether a place of this net holds nets: a nested place or a subnet place."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
-        return any(isinstance(place, SubnetPlace) or place.nested for place in net.places)
+        return any(isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested) for place in net.places)
 
     @staticmethod
-    def holds_nets_in(place: Union[Place, "SubnetPlace"]) -> bool:
+    def holds_nets_in(place: Union[Place, "SubnetPlace", QuantitativePlace]) -> bool:
         """Whether ``place`` holds nets, so has a stepping rule: a subnet place, or
         a place whose tokens carry nets."""
-        return isinstance(place, SubnetPlace) or place.nested
+        return isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested)
 
     @staticmethod
     def walk(net: Net) -> Iterator[tuple[PathStep, Net]]:
@@ -16591,7 +16821,7 @@ class NestedNets:
             if isinstance(place, SubnetPlace):
                 yield PathStep(place.name), place.subnet
                 continue
-            if not place.nested:
+            if not (isinstance(place, Place) and place.nested):
                 continue
             for token_id, token in zip(list(place._token_ids), list(place.tokens)):
                 for name, inner in NestedNets.of(token).items():
@@ -17011,14 +17241,35 @@ class NestedNets:
         return net.place(place)
 
     @staticmethod
-    def _written_place(net: Net, place: PlaceKey) -> Place:
-        """The place of ``net`` a write names (``token_place``), whose caller may write there
-        (``OutsideWrites.writer``). A transition function's write into a net it took with its
-        token that names a place the net lacks is refused as its other refusals are: its
-        firing's try fails, though the function catches the ``KeyError``."""
+    def level(net: Net, place: PlaceKey) -> Level:
+        """The level of the quantitative place of ``net`` named ``place``, one of its own by
+        name or a port of one of its subnet places by the pair (``Level``): what is present,
+        what firings took and the room they reserved, those of both nets at a port, what is
+        being read, and its limits. No transition's own arcs are counted, as they are in
+        the level a binding function is handed. ``KeyError`` for a place the net does not
+        have, and for a subnet place named alone; ``ValueError`` for a place of tokens
+        (``PlaceLimits.holding``)."""
+        act = f"reading the level of {_place_words(place)}"
+        EncapsulatedNets.ensure_may_read(net, act)
+        node = net.place_named(place)
+        if isinstance(node, QuantitativePlace):
+            return QuantityLevels.level(_QuantitativePlaces.standing(node))
+        net.place(place)
+        raise ValueError(_Refusals.refused_words(
+            act, f"{_place_words(place)} holds tokens and is no quantitative place; PlaceLimits.holding says what it holds",
+        ))
+
+    @staticmethod
+    def _written_place(net: Net, place: PlaceKey, act: str) -> Place:
+        """The place of ``net`` that ``act``, a write, names (``token_place``), whose caller
+        may write there (``OutsideWrites.writer``); a quantitative place is refused. A
+        transition function's write into a net it took with its token that names one, or a
+        place the net lacks, is refused as its other refusals are: its firing's try fails,
+        though the function catches the refusal."""
         try:
+            _QuantitativePlaces.ensure_none(net, place, act)
             return NestedNets.token_place(net, place)
-        except KeyError as refusal:
+        except (KeyError, _QuantitativePlaceError) as refusal:
             EncapsulatedNets.keep_refused_write(net, refusal)
             raise
 
@@ -17052,9 +17303,10 @@ class NestedNets:
         function catches the refusal (``EncapsulatedNets.note``)."""
         from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
         firing = OutsideWrites.writer(inner, place_name, "a put")
-        place = NestedNets._written_place(inner, place_name)
+        act = f"a put into {_place_words(place_name)}"
+        place = NestedNets._written_place(inner, place_name, act)
         keys = OutsideWrites.ensure(OutsideWrite(
-            inner, place, place_name, "a put", f"a put into {_place_words(place_name)}",
+            inner, place, place_name, "a put", act,
             [token if firing is None and isinstance(token, PassOn) else PassingOn.bare(token) for token in tokens],
             pass_on=None if firing is not None else (
                 "a PassOn is no new token: a transition function passes a token its firing took into a port of "
@@ -17091,8 +17343,9 @@ class NestedNets:
         firing = OutsideWrites.writer(inner, place_name, "a take")
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError(f"count must be a non-negative integer, got {count!r}")
-        place = NestedNets._written_place(inner, place_name)
-        act, holds = f"a take from {_place_words(place_name)}", len(place.tokens)
+        act = f"a take from {_place_words(place_name)}"
+        place = NestedNets._written_place(inner, place_name, act)
+        holds = len(place.tokens)
         OutsideWrites.ensure(OutsideWrite(
             inner, place, place_name, "a take", act, token_ids=place._token_ids[:count],
             missing=TooFewTokensError(place_name, holds, count, act) if holds < count else None,
@@ -17120,8 +17373,9 @@ class NestedNets:
         (``CarriedWrites``), and a refused one fails its firing's try."""
         from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
         firing = OutsideWrites.writer(inner, place_name, "a removal")
-        place = NestedNets._written_place(inner, place_name)
-        act, there = f"a removal from {_place_words(place_name)}", token_id in place._token_ids
+        act = f"a removal from {_place_words(place_name)}"
+        place = NestedNets._written_place(inner, place_name, act)
+        there = token_id in place._token_ids
         OutsideWrites.ensure(OutsideWrite(
             inner, place, place_name, "a removal", act, token_ids=[token_id] if there else [],
             missing=None if there else NoSuchTokenError(place_name, token_id, act), removing=1, firing=firing,
@@ -17146,8 +17400,9 @@ class NestedNets:
         from petritype.core.outside_writes import OutsideWrite, OutsideWrites  # the module imports this one
         if OutsideWrites.writer(inner, place_name, "a replacement") is not None:
             raise OutsideWrites.no_replacement(inner, place_name, "a replacement")
-        place = NestedNets._written_place(inner, place_name)
-        act, there = f"a replacement at {_place_words(place_name)}", token_id in place._token_ids
+        act = f"a replacement at {_place_words(place_name)}"
+        place = NestedNets._written_place(inner, place_name, act)
+        there = token_id in place._token_ids
         keys = OutsideWrites.ensure(OutsideWrite(
             inner, place, place_name, "a replacement", act, [token], token_ids=[token_id] if there else [],
             missing=None if there else NoSuchTokenError(place_name, token_id, act), pass_on=_REPLACED_BY_PASS_ON,
@@ -17269,15 +17524,17 @@ class MapPlaceNames:
         ``Port(subnet place, port)``. A port's node is the subnet's own place, the
         one list of tokens both nets use; it keeps its own name, so it never
         collides with a place of this net that has the same one. A subnet place
-        itself is not listed: it holds no tokens."""
+        itself is not listed: it holds no tokens. Nor is a quantitative place, on which no
+        arc stands yet."""
         places: dict[PlaceKey, Place] = {}
         for node in net.places:
             if isinstance(node, Place):
                 places[node.name] = node
             elif isinstance(node, SubnetPlace):
                 for port in node.ports:
-                    places[Port(node.name, port.name)] = port
-            else:
+                    if isinstance(port, Place):
+                        places[Port(node.name, port.name)] = port
+            elif not isinstance(node, QuantitativePlace):
                 raise ValueError(f"Unexpected node type: {type(node)}")
         return places
 
@@ -23553,7 +23810,7 @@ class NetOperations:
 
     @staticmethod
     def build(
-        nodes: Iterable[Union[Place, SubnetPlace, Transition]],
+        nodes: Iterable[Union[Place, SubnetPlace, QuantitativePlace, Transition]],
         *,
         expect_acyclic: bool = False,
         tie_break: Literal["first_declared", "last_declared", "round_robin"] = "first_declared",
@@ -23568,7 +23825,7 @@ class NetOperations:
         wait_between_tries: Optional[Timing] = None,
         switched_off_when_failed: bool = False,
     ) -> Net:
-        """The net of the given places, subnet places among them, and
+        """The net of the given places, subnet places and quantitative places among them, and
         transitions, each transition with its arcs; the places in the order given,
         which is their declaration order, and the transitions likewise.
         ``exposed=True`` declares the net exposed (``Net.exposed``): it is then
@@ -23585,7 +23842,7 @@ class NetOperations:
         ``ParamNotSerializableError``."""
         places, transitions = [], []
         for node in nodes:
-            if isinstance(node, (Place, SubnetPlace)):
+            if isinstance(node, (Place, SubnetPlace, QuantitativePlace)):
                 places.append(node)
             elif isinstance(node, Transition):
                 transitions.append(node)

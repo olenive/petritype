@@ -1450,6 +1450,7 @@ class Owner:
         try:
             if threads is not None:
                 ThreadLimits.set(net, threads)
+            Topologies.ensure_each_is_sent(net)
             outer = self._new_net(net, self.marking_stamp)
             # What the entry declares beside the net: its controls and place styles (§5.1).
             controls = NetEntries.controls(entry)
