@@ -16,9 +16,12 @@ order of every sum and difference is part of what a function answers:
 
 import sys
 from collections.abc import Iterable
-from typing import Any, Literal, Optional, Union, get_args
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from petritype.core.binding_functions import Level
 
 
 QuantityKind = Literal["whole", "real"]
@@ -93,6 +96,20 @@ class QuantityKinds:
         as it is, and a real within the range, so that no later one meets an infinity
         less an infinity."""
         return figure if kind == "whole" else QuantityKinds.within(kind, figure)
+
+    @staticmethod
+    def above(kind: QuantityKind, amount: Quantity, floor: Quantity) -> Quantity:
+        """``amount`` less ``floor``, within the range, 0 where that is below 0."""
+        return max(QuantityKinds.within(kind, amount - floor), QuantityKinds.zero(kind))
+
+    @staticmethod
+    def room(kind: QuantityKind, top: Quantity, amount: Quantity, out: Quantity, coming: Quantity) -> Quantity:
+        """``top``, the most a place may hold, less what is present, less what is out, less
+        what is coming, in that order, within the range, 0 where that is below 0."""
+        room = QuantityKinds.step(kind, top - amount)
+        room = QuantityKinds.step(kind, room - out)
+        room = QuantityKinds.step(kind, room - coming)
+        return max(QuantityKinds.within(kind, room), QuantityKinds.zero(kind))
 
     @staticmethod
     def text(kind: QuantityKind, number: Quantity) -> str:
@@ -245,29 +262,6 @@ class QuantityStanding(BaseModel):
     reading: Optional[Quantity] = None
 
 
-class QuantityLevel(BaseModel):
-    """The figures of a quantitative place's level, each a number of its kind:
-    ``amount``, what is present; ``out``, what firings reserved, in flight or between
-    tries took; ``coming``, the room coming, 0 at a place without a capacity; its
-    ``minimum``; its ``capacity``; ``available``, ``amount`` less the larger of the
-    minimum and the most that is being read there; ``room``, the capacity less
-    ``amount``, ``out`` and ``coming``; and ``reading``, the most that is being read,
-    ``None`` where nothing is. ``capacity`` and ``room`` are ``None`` where no capacity
-    is declared. ``amount``, ``minimum`` and ``capacity`` may be below 0; no other may.
-    A figure that would pass the range is handed as its end. Frozen."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
-
-    amount: Quantity
-    out: Quantity
-    coming: Quantity
-    minimum: Quantity
-    capacity: Optional[Quantity]
-    available: Quantity
-    room: Optional[Quantity]
-    reading: Optional[Quantity]
-
-
 class QuantityLevels:
     """Functions of the level of a quantitative place."""
 
@@ -314,8 +308,7 @@ class QuantityLevels:
     @staticmethod
     def above(standing: QuantityStanding, floor: Quantity) -> Quantity:
         """What is present above ``floor``, 0 where that is below 0."""
-        kind = standing.limits.kind
-        return max(QuantityKinds.within(kind, standing.amount - floor), QuantityKinds.zero(kind))
+        return QuantityKinds.above(standing.limits.kind, standing.amount, floor)
 
     @staticmethod
     def available(standing: QuantityStanding) -> Quantity:
@@ -330,11 +323,10 @@ class QuantityLevels:
         """The capacity less what is present, less what is out, less what is coming, in that
         order, 0 where that is below 0: the most that may be put. Where no capacity is
         declared the upper end of the range bounds the place as a capacity does."""
-        kind = standing.limits.kind
-        room = QuantityKinds.step(kind, QuantityLevels.top(standing.limits) - standing.amount)
-        room = QuantityKinds.step(kind, room - standing.out)
-        room = QuantityKinds.step(kind, room - standing.coming)
-        return max(QuantityKinds.within(kind, room), QuantityKinds.zero(kind))
+        limits = standing.limits
+        return QuantityKinds.room(
+            limits.kind, QuantityLevels.top(limits), standing.amount, standing.out, standing.coming,
+        )
 
     @staticmethod
     def top(limits: QuantityLimits) -> Quantity:
@@ -343,11 +335,14 @@ class QuantityLevels:
         return QuantityKinds.highest(limits.kind) if limits.capacity is None else limits.capacity
 
     @staticmethod
-    def level(standing: QuantityStanding) -> QuantityLevel:
-        """The figures of ``standing`` as they are handed on."""
+    def level(standing: QuantityStanding) -> "Level":
+        """The figures of ``standing`` as they are handed on (``Level``). One that would pass
+        the range is handed as its end. They are not checked again as a hand-made level's are:
+        every place whose firings fitted has figures that check accepts."""
+        from petritype.core.binding_functions import Level  # the module imports this one
         limits = standing.limits
         kind, declared = limits.kind, limits.capacity is not None
-        return QuantityLevel(
+        return Level.model_construct(
             amount=QuantityKinds.within(kind, standing.amount),
             out=QuantityKinds.within(kind, standing.out),
             coming=QuantityKinds.within(kind, standing.coming) if declared else QuantityKinds.zero(kind),

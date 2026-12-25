@@ -26,10 +26,11 @@ import typing
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, Mapping, Optional, Union, overload
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 from petritype.core.characters import JsonWords
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
+from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds
 
 
 __all__ = ["BindingFunction", "BindingFunctions", "Candidates", "Level"]
@@ -38,36 +39,53 @@ __all__ = ["BindingFunction", "BindingFunctions", "Candidates", "Level"]
 # standard binding function, which has no function to call: none is made otherwise.
 _STANDARD = "petritype standard binding function"
 
+if typing.TYPE_CHECKING:
+    # A type checker cannot tell which kind of place a level is of, so it takes a figure
+    # for either kind: ``tokens[:level.room]`` at a token place and ``level.room / 2``.
+    type _Figure = Any
+else:
+    _Figure = Quantity
+
 
 class Level(BaseModel):
-    """The level of a place, as a binding function is handed it, in whole numbers of
-    tokens: ``amount``, the tokens present; ``out``, those firings reserved, in
-    flight or between tries took from it; ``coming``, the room firings reserved there
-    beyond their own tokens out of it; its ``minimum`` and its ``capacity``, ``None``
-    for none; ``available``, what is present above the minimum; and ``room``, the
-    capacity less what is present, out and coming, ``None`` without a capacity.
+    """The level of a place, in numbers of one kind: whole numbers of tokens at a token
+    place; at a quantitative place (``QuantitativePlace``) whole numbers or reals, as the
+    place's kind is. Its figures:
 
-    It is handed as the arcs the engine picks leave the place: what they take gone
-    from ``amount``, the room it held given back, and the room the transition's
-    output arcs of a fixed number reserve there counted as ``coming``. So
+    - ``amount``, what is present;
+    - ``out``, what firings reserved, in flight or between tries took from it;
+    - ``coming``, the room firings reserved there beyond what they took from it, 0 at a
+      place without a capacity;
+    - ``minimum`` and ``capacity``, the place's own, the capacity ``None`` for none;
+    - ``available``, what is present above the larger of the minimum and ``reading``;
+    - ``room``, the capacity less what is present, out and coming, in that order,
+      ``None`` without a capacity;
+    - ``reading``, the most that is being read there, ``None`` where nothing is, and
+      always at a token place, whose tokens in use are left out one by one.
+
+    ``amount``, ``minimum`` and ``capacity`` may be below 0, at a quantitative place; no
+    other figure may.
+
+    A binding function is handed it as the arcs the engine picks leave the place: what
+    they take gone from ``amount``, the room it held given back, and the room the
+    transition's output arcs of a fixed number reserve there counted as ``coming``. So
     ``available`` is the most the function may take there, and it may send there
-    ``room`` and as many more as it takes from there itself. Neither is below 0. A
-    frozen value.
+    ``room`` and as many more as it takes from there itself. A frozen value.
 
     A designer may make one to test a binding function without a net. Figures no
-    place could have together are refused, as any figure that is no whole number of 0
-    or more is, with pydantic's ``ValidationError``, a ``ValueError``, naming the
-    first contradiction (``_Levels.contradiction``)."""
+    place could have together are refused with pydantic's ``ValidationError``, a
+    ``ValueError``, naming the first contradiction (``_Levels.contradiction``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    amount: NonNegativeInt
-    out: NonNegativeInt
-    coming: NonNegativeInt
-    minimum: NonNegativeInt
-    capacity: Optional[NonNegativeInt]
-    available: NonNegativeInt
-    room: Optional[NonNegativeInt]
+    amount: _Figure
+    out: _Figure
+    coming: _Figure
+    minimum: _Figure
+    capacity: Optional[_Figure]
+    available: _Figure
+    room: Optional[_Figure]
+    reading: Optional[_Figure] = None
 
     @model_validator(mode="after")
     def _refuses_a_contradiction(self) -> "Level":
@@ -83,44 +101,87 @@ class _Levels:
     @staticmethod
     def contradiction(level: Level) -> Optional[str]:
         """The first of the level's figures that contradicts the others, in words, or
-        ``None`` for a level a place could have: a capacity of 0 or below the minimum;
-        more present and out than the capacity; anything coming without one;
-        ``available`` other than what is present above the minimum, 0 where that is
-        less; and ``room`` other than the capacity less what is present, out and
-        coming, 0 where that is less, ``None`` without a capacity. What is coming may
-        be more than there is room for: it counts the most the transition's own output
-        arcs may send there."""
+        ``None`` for a level a place could have: figures of two kinds, or one past the
+        range of its kind; one below 0 that may not be; a capacity below the minimum;
+        more present than the capacity, or, in whole numbers, more present and out;
+        anything coming without a capacity; ``available`` other than what is present
+        above the larger of the minimum and what is being read, 0 where that is less; and
+        ``room`` other than the capacity less what is present, out and coming, 0 where
+        that is less, ``None`` without a capacity. What is coming may be more than there
+        is room for: it counts the most the transition's own output arcs may send there.
+
+        In reals what is present and out may add up to a rounding step past the capacity,
+        so that sum is not judged."""
         amount, out, coming, minimum = level.amount, level.out, level.coming, level.minimum
-        capacity, available, room = level.capacity, level.available, level.room
-        if capacity is not None and (capacity == 0 or capacity < minimum):
-            return (
-                f"a level of capacity {capacity} and minimum {minimum}: a capacity is 1 or more, and no minimum is "
-                f"above it"
-            )
-        if capacity is not None and amount + out > capacity:
+        capacity, available, room, reading = level.capacity, level.available, level.room, level.reading
+        kind: QuantityKind = "whole" if isinstance(amount, int) else "real"
+        found = _Levels._no_figure(level, kind)
+        if found is not None:
+            return found
+        if capacity is not None and capacity < minimum:
+            return f"a level of capacity {capacity} and minimum {minimum}: no minimum is above the capacity"
+        if capacity is not None and amount > capacity:
+            return f"a level of {amount} present is over its capacity of {capacity}"
+        if capacity is not None and kind == "whole" and amount + out > capacity:
             return (
                 f"a level of {amount} present and {out} out is over its capacity of {capacity}: a place holds both "
                 f"within it"
             )
         if capacity is None and coming:
             return f"a level without a capacity has {coming} coming: room is reserved under a capacity alone"
-        left = max(amount - minimum, 0)
+        left = QuantityKinds.above(kind, amount, minimum if reading is None else max(minimum, reading))
         if available != left:
-            return (
-                f"a level of {amount} present and minimum {minimum} has {left} available, what is present above its "
-                f"minimum, not {available}"
-            )
+            if reading is None:
+                has, floor = f"{amount} present and minimum {minimum}", "minimum"
+            else:
+                has = f"{amount} present, minimum {minimum} and {reading} being read"
+                floor = "minimum and what is being read"
+            return f"a level of {has} has {left} available, what is present above its {floor}, not {available}"
         if capacity is None:
             return None if room is None else (
                 f"a level without a capacity has a room of {room}: room is under a capacity alone"
             )
-        left = max(capacity - amount - out - coming, 0)
-        if room != left:
+        left = QuantityKinds.room(kind, capacity, amount, out, coming)
+        # What is out or coming is handed as the end of the range where it is more, and the
+        # room is then less than these figures leave.
+        more = kind == "whole" and QuantityKinds.highest(kind) in (out, coming)
+        if room is None or (room > left if more else room != left):
             return (
                 f"a level has a room of {left}, its capacity less what is present, out and coming, not "
                 f"{'none' if room is None else room}"
             )
         return None
+
+    @staticmethod
+    def _no_figure(level: Level, kind: QuantityKind) -> Optional[str]:
+        """The first of the level's figures that is no figure of a level of ``kind``, which
+        is that of what is present, whatever the others are, in words, or ``None``."""
+        lowest, highest = QuantityKinds.lowest(kind), QuantityKinds.highest(kind)
+        for name, words in _FIGURES:
+            figure = getattr(level, name)
+            if figure is None:
+                continue
+            if isinstance(figure, int) != (kind == "whole"):
+                return (
+                    f"a level of {level.amount} present says that {words} is {figure}: its figures are of one kind, "
+                    f"all whole numbers, each an int, or all reals, each a float"
+                )
+            if not lowest <= figure <= highest:
+                return f"a level says that {QuantityKinds.contradiction(kind, figure, words)}"
+            if figure < 0 and name not in ("amount", "minimum", "capacity"):
+                return (
+                    f"a level says that {words} is {figure}: only what is present, the minimum and the capacity may "
+                    f"be below 0"
+                )
+        return None
+
+
+# Each figure of a level, and what a message calls it.
+_FIGURES = (
+    ("amount", "what is present"), ("out", "what is out"), ("coming", "what is coming"), ("minimum", "the minimum"),
+    ("capacity", "the capacity"), ("available", "what is available"), ("room", "the room"),
+    ("reading", "what is being read"),
+)
 
 
 class Candidates[T](Sequence[T]):

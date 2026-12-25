@@ -246,9 +246,10 @@ class TestCandidates:
 
 
 class TestLevel:
-    def test_it_holds_seven_figures_in_whole_numbers(self):
+    def test_it_holds_eight_figures_in_numbers_of_one_kind(self):
         assert LEVEL.model_dump() == {
             "amount": 3, "out": 0, "coming": 1, "minimum": 0, "capacity": 5, "available": 3, "room": 1,
+            "reading": None,
         }
         unlimited = Level(amount=2, out=1, coming=0, minimum=0, capacity=None, available=2, room=None)
         assert (unlimited.capacity, unlimited.room) == (None, None)
@@ -260,14 +261,12 @@ class TestLevel:
     @pytest.mark.parametrize("figures", [
         {"amount": -1}, {"room": -1}, {"amount": 1.5}, {"amount": True}, {"capacity": "5"},
     ])
-    def test_it_holds_no_negative_number_and_nothing_but_a_whole_number(self, figures):
+    def test_it_holds_no_figure_that_contradicts_the_others_and_nothing_of_another_kind(self, figures):
         with pytest.raises(ValidationError):
             Level(**{**LEVEL.model_dump(), **figures})
 
     @pytest.mark.parametrize(("figures", "words"), [
-        ({"minimum": 0, "capacity": 0, "amount": 0, "coming": 0, "available": 0, "room": 0},
-         "a level of capacity 0 and minimum 0: a capacity is 1 or more, and no minimum is above it"),
-        ({"minimum": 6}, "a level of capacity 5 and minimum 6: a capacity is 1 or more, and no minimum is above it"),
+        ({"minimum": 6}, "a level of capacity 5 and minimum 6: no minimum is above the capacity"),
         ({"amount": 4, "out": 2},
          "a level of 4 present and 2 out is over its capacity of 5: a place holds both within it"),
         ({"capacity": None}, "a level without a capacity has 1 coming: room is reserved under a capacity alone"),

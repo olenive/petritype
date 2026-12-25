@@ -11,9 +11,8 @@ import sys
 
 import pytest
 
-from petritype.core.quantities import (
-    QuantityHold, QuantityHolds, QuantityLevel, QuantityLevels, QuantityLimits, QuantityStanding,
-)
+from petritype.core.binding_functions import Level
+from petritype.core.quantities import QuantityHold, QuantityHolds, QuantityLevels, QuantityLimits, QuantityStanding
 
 TOP, BOTTOM = 2**63 - 1, -(2**63)
 LARGEST = sys.float_info.max
@@ -25,7 +24,7 @@ def limits(kind, minimum=0, capacity=None) -> QuantityLimits:
     return QuantityLimits(kind=kind, minimum=minimum, capacity=capacity)
 
 
-def level(place: QuantityLimits, number, holds=(), **own) -> QuantityLevel:
+def level(place: QuantityLimits, number, holds=(), **own) -> Level:
     standing = QuantityLevels.standing(place, number, holds)
     return QuantityLevels.level(QuantityLevels.as_own_arcs_leave(standing, **own) if own else standing)
 
@@ -60,13 +59,13 @@ def test_a_real_place_s_holds_are_floats_also_where_they_are_0():
 
 
 def test_a_level_has_every_figure_of_the_place():
-    assert level(limits("whole", 1, 20), 10, [of_firing("whole", 2, 5, 4), of_firing("whole", 1)]) == QuantityLevel(
+    assert level(limits("whole", 1, 20), 10, [of_firing("whole", 2, 5, 4), of_firing("whole", 1)]) == Level(
         amount=7, out=3, coming=3, minimum=1, capacity=20, available=3, room=7, reading=4,
     )
 
 
 def test_a_place_without_a_capacity_has_no_room_told_and_nothing_coming():
-    assert level(limits("real", 0.5), 2.0, [of_firing("real", put=1.0)]) == QuantityLevel(
+    assert level(limits("real", 0.5), 2.0, [of_firing("real", put=1.0)]) == Level(
         amount=2.0, out=0.0, coming=0.0, minimum=0.5, capacity=None, available=1.5, room=None, reading=None,
     )
 
@@ -105,7 +104,7 @@ def test_a_capacity_of_0_is_a_capacity():
 
 def test_a_transition_s_own_fixed_amounts_are_handed_as_gone():
     place = limits("whole", 1, 10)
-    assert level(place, 6, take=2, put=3, read=1) == QuantityLevel(
+    assert level(place, 6, take=2, put=3, read=1) == Level(
         amount=4, out=0, coming=1, minimum=1, capacity=10, available=3, room=5, reading=1,
     )
     assert level(place, 6, [of_firing("whole", read=4)], read=3).available == 2, "the larger read holds"
@@ -167,7 +166,7 @@ def test_every_figure_is_of_the_places_kind():
 def test_the_values_are_frozen():
     standing = QuantityLevels.standing(limits("whole"), 3)
     for value in (of_firing("whole", 1), standing, QuantityLevels.level(standing)):
-        assert isinstance(value, (QuantityHold, QuantityStanding, QuantityLevel))
+        assert isinstance(value, (QuantityHold, QuantityStanding, Level))
         assert hash(value) == hash(value.model_copy())
         with pytest.raises(ValueError):
             setattr(value, next(iter(type(value).model_fields)), 5)
