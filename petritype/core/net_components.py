@@ -3261,10 +3261,11 @@ class QuantitativePlace(BaseModel):
     every comparison is exact, and 0.1 + 0.2 does not fit where 0.3 does. It is above 0 and less
     than half of the capacity less the minimum. A tolerance is for what is measured. With one the
     number may be off by up to the tolerance for each firing, since a firing may be handed 0.1
-    where 0.09999999999999998 stood, so the quantity is conserved only to within it. Declare
-    one well below the smallest amount that moves there: an amount no more than the tolerance
-    always fits. Money, and anything counted, belong in whole units, cents or millilitres, at
-    a ``"whole"`` place, which is always exact.
+    where 0.09999999999999998 stood, so the quantity is conserved only to within it. An amount
+    no more than the tolerance is nothing there, and is refused where it is added, removed or
+    declared on an arc: declare one well below the smallest amount that moves. Money, and
+    anything counted, belong in whole units, cents or millilitres, at a ``"whole"`` place,
+    which is always exact.
 
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
