@@ -127,9 +127,9 @@ class QuantityLimits(BaseModel):
     declares none. The minimum may be below 0 and is no more than the capacity, which
     may then be 0 or below. ``tolerance``, of a real place alone and ``None`` where it
     declares none, is how far apart two amounts there may be and still be the same amount:
-    above 0, and less than the capacity less the minimum. Each number is settled as its kind keeps it. Limits that
-    contradict one another are refused with pydantic's ``ValidationError``, a
-    ``ValueError`` (``QuantityPlaces.limits_contradiction``)."""
+    above 0, and less than half of the capacity less the minimum. Each number is settled as
+    its kind keeps it. Limits that contradict one another are refused with pydantic's
+    ``ValidationError``, a ``ValueError`` (``QuantityPlaces.limits_contradiction``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True, validate_default=True)
 
@@ -195,8 +195,9 @@ class QuantityPlaces:
     ) -> Optional[str]:
         """Why ``tolerance`` is none a place of ``kind`` with these limits may declare, in
         words, or ``None`` where it is one: a whole place has none, and a real one's is a
-        real number above 0, less than the capacity less the minimum, where a capacity is
-        declared, so that the two limits are two amounts."""
+        real number above 0. Where a capacity is declared it is less than half of the
+        capacity less the minimum, so that no number is within it of both limits: twice the
+        tolerance, one addition, is compared with their difference, one subtraction."""
         if kind == "whole":
             return "a tolerance is declared, and whole numbers are compared exactly: only a real place may declare one"
         found = QuantityPlaces._no_number(kind, tolerance, "the tolerance")
@@ -205,10 +206,11 @@ class QuantityPlaces:
         text = QuantityKinds.text
         if tolerance <= 0:
             return f"the tolerance is {text(kind, tolerance)}: it is above 0"
-        if capacity is not None and tolerance >= capacity - minimum:
+        if capacity is not None and tolerance + tolerance >= capacity - minimum:
             return (
-                f"the tolerance {text(kind, tolerance)} is not less than the capacity {text(kind, capacity)} less the "
-                f"minimum {text(kind, minimum)}, so that the two limits would be the same amount"
+                f"the tolerance {text(kind, tolerance)} is not less than half the difference between the capacity "
+                f"{text(kind, capacity)} and the minimum {text(kind, minimum)}, so that one number could be within it of "
+                f"both limits"
             )
         return None
 
@@ -780,15 +782,14 @@ class QuantityNumbers:
         what rounding alone would carry past a limit is at the limit. It is lifted to the
         minimum only where an amount was ``taken_from`` the place, since a place may stand
         below its minimum. At a place with a tolerance what then ends within it of the
-        minimum or the capacity, on either side, is at that limit, the nearer of the two and
-        the minimum where they are as near; what ends elsewhere is not rounded."""
+        minimum or the capacity, on either side, is at that limit; what ends elsewhere is not
+        rounded. No number is within it of both (``QuantityPlaces.tolerance_contradiction``)."""
         capped = min(number, QuantityLevels.top(limits))
         kept = max(capped, limits.minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
         if limits.tolerance is None:
             return kept
         ends = (limits.minimum,) if limits.capacity is None else (limits.minimum, limits.capacity)
-        same = [limit for limit in ends if QuantityComparing.same(limits.tolerance, kept, limit)]
-        return min(same, key=lambda limit: abs(kept - limit), default=kept)
+        return next((limit for limit in ends if QuantityComparing.same(limits.tolerance, kept, limit)), kept)
 
     @staticmethod
     def landed(

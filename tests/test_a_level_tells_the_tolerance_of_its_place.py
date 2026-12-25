@@ -59,8 +59,8 @@ def test_a_hand_made_level_may_have_one_and_has_none_unless_said():
     (math.inf, "a level says that the tolerance is inf: a real number is finite"),
     (1, "a level of 1.5 present says that the tolerance is 1: its figures are of one kind, all whole numbers, each an "
         "int, or all reals, each a float"),
-    (3.5, "a level says that the tolerance 3.5 is not less than the capacity 4.0 less the minimum 0.5, so that the two "
-          "limits would be the same amount"),
+    (1.75, "a level says that the tolerance 1.75 is not less than half the difference between the capacity 4.0 and the "
+           "minimum 0.5, so that one number could be within it of both limits"),
 ])
 def test_a_tolerance_no_place_could_have_is_refused(tolerance, words):
     assert refusal(Level[float], {**KEG, "tolerance": tolerance}) == words

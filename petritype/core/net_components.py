@@ -3259,7 +3259,7 @@ class QuantitativePlace(BaseModel):
     ``tolerance``, of a real place alone and none unless declared, is a number of the place's
     own unit: two amounts no more than it apart are then the same amount there. Without one
     every comparison is exact, and 0.1 + 0.2 does not fit where 0.3 does. It is above 0 and less
-    than the capacity less the minimum. A tolerance is for what is measured. With one the
+    than half of the capacity less the minimum. A tolerance is for what is measured. With one the
     number may be off by up to the tolerance for each firing, since a firing may be handed 0.1
     where 0.09999999999999998 stood, so the quantity is conserved only to within it. Declare
     one well below the smallest amount that moves there: an amount no more than the tolerance

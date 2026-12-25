@@ -99,9 +99,12 @@ def test_what_comes_back_after_a_set_lands_at_a_limit_too_and_a_save_says_so():
     assert QuantityNumbers.saved(VAT, 2.9375, [of_firing("real", take=1.0)]) == 2.9375, "no set: the exact number"
 
 
-def test_a_number_within_the_tolerance_of_both_limits_lands_at_the_nearer():
-    narrow = place(capacity=1.0, tolerance=0.75)
-    assert [QuantityNumbers.at_rest(narrow, number) for number in (0.375, 0.5, 0.625)] == [0.0, 0.0, 1.0]
+def test_no_number_is_within_the_tolerance_of_both_limits():
+    """Not even with the largest tolerance the limits allow: the number half way between them
+    stays as it is, and one a step from it lands at the limit on its side."""
+    narrow = place(capacity=1.0, tolerance=math.nextafter(0.5, 0))
+    below, above = math.nextafter(0.5, 0), math.nextafter(0.5, 1)
+    assert [QuantityNumbers.at_rest(narrow, number) for number in (below, 0.5, above)] == [0.0, 0.5, 1.0]
 
 
 def test_limits_below_0_and_huge_ones():

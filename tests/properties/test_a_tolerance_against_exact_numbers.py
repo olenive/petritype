@@ -13,7 +13,7 @@ from hypothesis import strategies as st
 
 from petritype.core.quantities import (
     BatchAmounts, BatchAmountsAt, QuantityComparing, QuantityHold, QuantityHolds, QuantityJudging, QuantityLevels,
-    QuantityLimits, QuantityNumbers, QuantityWrites,
+    QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
 )
 
 pytestmark = pytest.mark.property
@@ -116,6 +116,24 @@ def test_an_amount_is_judged_otherwise_only_within_the_tolerance_of_its_figure(d
         assert not any(reason.rounding for reason in lenient)
     inhibits = bool(QuantityJudging.inhibitor(there, asked))
     assert inhibits == (asked - there.amount <= tolerance) != (QuantityJudging.read(there, asked) != ())
+
+
+@given(st.data(), NUMBERS | ANY, st.floats(5e-324, 1e7) | st.floats(5e-324, LARGEST))
+def test_no_number_is_within_a_tolerance_of_both_limits(data, minimum, span):
+    """Of the largest tolerances the limits allow, and the numbers about half way between them."""
+    capacity = min(minimum + span, LARGEST)
+    tolerance = min((capacity - minimum) / 2, LARGEST)
+    middle = minimum / 2 + capacity / 2
+    for _ in range(data.draw(st.integers(0, 3))):
+        tolerance = math.nextafter(tolerance, 0)
+    for _ in range(data.draw(st.integers(0, 3))):
+        middle = math.nextafter(middle, data.draw(st.sampled_from([-LARGEST, LARGEST])))
+    fits = QuantityPlaces.limits_contradiction("real", minimum, capacity, tolerance) is None
+    if capacity - minimum <= LARGEST:
+        assert fits == (tolerance > 0 and 2 * Fraction(tolerance) < Fraction(capacity - minimum))
+    if fits:
+        near = [QuantityComparing.same(tolerance, middle, limit) for limit in (minimum, capacity)]
+        assert near != [True, True]
 
 
 @given(st.data(), places())

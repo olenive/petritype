@@ -444,9 +444,6 @@ class Tolerances:
                    Asked.land(QuantityLimits(kind="real", capacity=0.9, tolerance=1e-9), 0.2, of("real", None, 0.7), 0.7),
                    Asked.land(huge, 1e16, of("real", 2.0)),
                    Asked.land(QuantityLimits(kind="real", tolerance=1e300), 1.7e308, of("real", None, 1.0), 1.0)),
-            *named("a tolerance: a landing within it of both limits", *(
-                Asked.land(QuantityLimits(kind="real", capacity=1.0, tolerance=0.75), 0.0, of("real", None, put), put)
-                for put in (0.375, 0.5, 0.625, 0.875))),
             *named("a tolerance: what comes back after a set",
                    *(ask for number in (1.9375, 2.0625, 1.5)
                      for ask in (Asked.fail(vat, number, taken), Asked.save((vat, number, (taken,))))),
