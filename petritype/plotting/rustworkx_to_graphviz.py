@@ -184,8 +184,8 @@ class NodeLabel:
     @staticmethod
     def quantity_lines(node: QuantitativePlace, limits: bool = True) -> list[str]:
         """What a quantitative place's label says under its name, a line each: its kind,
-        ``whole`` or ``real``; with ``limits``, ``capacity 2.0`` and ``keeps 0.5``, each only
-        where declared; and the number present, or, at a place with a capacity where firings
+        ``whole`` or ``real``; with ``limits``, ``capacity 2.0``, ``keeps 0.5`` and
+        ``tolerance 1e-06``, each only where declared; and the number present, or, at a place with a capacity where firings
         hold some out or have room coming, ``1.2 here, 0.5 out, 0.3 coming``, a part that is
         0 left out. A real is written as Python's ``repr`` writes it."""
         def text(number: Any) -> str:
@@ -197,6 +197,8 @@ class NodeLabel:
             lines.append(f"capacity {text(node.capacity)}")
         if limits and node.minimum:
             lines.append(f"keeps {text(node.minimum)}")
+        if limits and node.tolerance is not None:
+            lines.append(f"tolerance {text(node.tolerance)}")
         if node.capacity is not None and (level.out or level.coming):
             parts = [(level.amount, "here"), (level.out, "out"), (level.coming, "coming")]
             lines.append(", ".join(f"{text(number)} {word}" for number, word in parts if number))
