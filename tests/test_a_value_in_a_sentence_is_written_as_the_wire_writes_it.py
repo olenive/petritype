@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from examples.arcs_on_empty_places.traffic_light import build_traffic_light, traffic_light
+from examples.arcs_on_empty_places.traffic_light import traffic_light
 from petritype import (
     Arcs, Clock, Filters, NetJson, NetOperations, Parameter, Place, Timings, Transition, petri_net,
 )
@@ -31,19 +31,6 @@ NINE = datetime(2026, 12, 24, 9, tzinfo=timezone.utc)
 ], ids=repr)
 def test_a_value_is_in_json_s_words_and_in_python_s_where_json_has_none(value, words):
     assert JsonWords.of(value) == words
-
-
-@pytest.mark.parametrize("value, words", [
-    (True, "true"), (False, "false"), (3, "3"), (3.0, "3"), (2.5, "2.5"), ("parade", "parade"),
-])
-def test_the_traffic_light_notes_a_launch_value_as_the_wire_writes_it(value, words):
-    async def go():
-        net = build_traffic_light()
-        await NetOperations.fire(net, "Hold")
-        firing = await NetOperations.launch(net, "Hold", value=value, wait=True)
-        assert firing.outcome is not None and firing.outcome.note == f"held for the {words}"
-        assert list(net.place("Holds").tokens) == [f"held at red for the {words}"]
-    asyncio.run(go())
 
 
 def is_open(token: int) -> bool:

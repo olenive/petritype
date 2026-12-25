@@ -113,7 +113,6 @@ import asyncio
 import functools
 import inspect
 import logging
-import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -126,6 +125,7 @@ from petritype.core import events as core_events
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
+from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.firings import _OwnChange, Firing, Flights, Launching
 from petritype.core.net_components import (
     Containment,
@@ -2958,10 +2958,10 @@ class Owner:
         the call settles (``_settle``), as it does for a failure of its own inline
         firing. While a function abandoned in the tree runs, the run stops with
         ``function_still_running`` unless each such function's transition is switched
-        off when it fails, when it waits for their return. One that lands within the
-        turn (an inline transition function) has the next turn
-        handed out through the caller's queue (``Launch`` of a ``Landing`` with no
-        firing), so that requests are served between turns. A
+        off when it fails, when it waits for their return. One that ends within the
+        turn (an inline transition function), landed or failed in a way that ends no
+        run, has the next turn handed out through the caller's queue (``Launch`` of
+        a ``Landing`` with no firing), so that requests are served between turns. A
         turn that reserves a firing hands out the next turn likewise: no turn waits on
         a reservation. With nothing to fire it waits for a landing while anything is
         in flight; and otherwise it is at rest (``_at_rest``), unless a turn more would
@@ -3069,7 +3069,7 @@ class Owner:
         if outcome is None:
             return
         loaded.over = not at_until and self._until_passed()  # its inline function ran as until passed
-        if not outcome.landed:
+        if not outcome.landed and loaded.failures:  # else its failure switched it off, and ends no run
             loaded.run_firing = None  # told as it failed: the run stops as the call settles
             return
         loaded.turn_due = True
@@ -3516,7 +3516,7 @@ class Owner:
         if "by" in params:
             seconds = params["by"]
             # A negative length is the library's to refuse, after a real clock (``NetOperations.advance``).
-            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not FiniteNumbers.fits(seconds):
                 raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is a number of seconds, 0 or more, not {JsonWords.of(seconds)}")
             try:
                 by = timedelta(seconds=seconds)

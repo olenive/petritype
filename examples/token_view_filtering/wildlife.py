@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from petritype import Guards, Placement, Priorities, Results, petri_net
 from petritype.core.net_components import (
@@ -50,9 +50,8 @@ Diet = Literal["Herbivore", "Carnivore", "Insectivore", "Omnivore"]
 
 class Species(BaseModel):
     """One species in one habitat. ``class`` is a Python keyword, so the field is
-    ``class_`` and ``class`` on the wire (its alias); either name constructs it."""
-
-    model_config = ConfigDict(populate_by_name=True)
+    ``class_`` and its alias ``class``, the one name that constructs it, as on the wire:
+    ``Species(**{"class": "Bird"}, ...)``."""
 
     name: str
     class_: Class = Field(alias="class")
@@ -135,7 +134,7 @@ def crowding(species: Species, spread_threshold: int) -> float:
 
 def seed() -> dict[str, list[Species]]:
     def s(name, class_, diet, population):
-        return Species(name=name, class_=class_, diet=diet, population=population)
+        return Species(name=name, **{"class": class_}, diet=diet, population=population)
     return {
         "Forest": [
             s("Robin", "Bird", "Insectivore", 120), s("Fox", "Mammal", "Omnivore", 60),

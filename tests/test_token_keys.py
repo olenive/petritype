@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from examples.token_view_filtering.wildlife import KEYS, QUESTIONS, Species, answer, build_wildlife  # noqa: E402
+from examples.token_view_filtering.wildlife import KEYS, QUESTIONS, Species, answer, build_wildlife, wildlife  # noqa: E402
 from petritype.core.events import ArcToken, Landed, Launched, LaunchedToken  # noqa: E402
 from petritype.core.net_components import (  # noqa: E402
     NestedNets,
@@ -22,6 +22,8 @@ from petritype.core.net_components import (  # noqa: E402
 )
 from petritype.core.filters import Filters, Parameter  # noqa: E402
 from petritype.core.keys import Filtering, Key, Keys, Match, Query  # noqa: E402
+from petritype.runner.owner import Owner  # noqa: E402
+from petritype.runner.registry import Registry  # noqa: E402
 from firing_helpers import fire_and_land, landed  # noqa: E402
 
 
@@ -73,7 +75,7 @@ class TestKeys:
         assert Keys.of(forest, deer)["species"] == "Roe Deer"
 
     def test_keys_by_attribute_name(self):
-        place = Place("P", Species, [Species(name="Gecko", class_="Reptile", diet="Insectivore", population=1)],
+        place = Place("P", Species, [Species(name="Gecko", **{"class": "Reptile"}, diet="Insectivore", population=1)],
                               keys=("name", "diet"))
         assert tuple(place.keys) == ("name", "diet")
         assert Keys.of(place, place.tokens[0]) == {"name": "Gecko", "diet": "Insectivore"}
@@ -379,7 +381,7 @@ class TestQueries:
         net = build_wildlife()
         forest = net.place_named("Forest")
         species = NestedNets.take(net, "Forest", len(forest.tokens))
-        NestedNets.put(net, "Forest", [Species(name="Hare", class_="Mammal", diet="Herbivore", population=8), *species])
+        NestedNets.put(net, "Forest", [Species(name="Hare", **{"class": "Mammal"}, diet="Herbivore", population=8), *species])
         # The oldest herbivore is the hare, at its floor, which the filter does not accept;
         # the deer behind it is the oldest herbivore above ten, and declines.
         run(fire(net, "Decline Forest"))
@@ -444,3 +446,16 @@ class TestQueries:
             "name": "Robin", "class": "Bird", "diet": "Insectivore", "population": 120, "destination": None,
         }
         assert Species.model_validate_json('{"name": "Owl", "class": "Bird", "diet": "Carnivore", "population": 3}').class_ == "Bird"
+
+    @pytest.mark.parametrize("spelled, answered", [("class", None), ("class_", "invalid_token")])
+    def test_a_token_from_outside_spells_the_field_class_and_never_class_(self, spelled, answered):
+        """``class_`` is the field's name in Python alone, so a token that spells it so lacks its ``class``."""
+        async def injected() -> dict:
+            owner = Owner(Registry.from_factories([wildlife]))
+            await owner.handle({"id": "1", "method": "load", "params": {"net": "wildlife"}})
+            owl = {"name": "Owl", spelled: "Bird", "diet": "Carnivore", "population": 3}
+            out = await owner.handle({"id": "2", "method": "inject", "params": {"place": "Forest", "token": owl}})
+            [answer] = [line for line in out.lines if line.get("id") == "2"]
+            return answer
+
+        assert run(injected()).get("error", {}).get("code") == answered

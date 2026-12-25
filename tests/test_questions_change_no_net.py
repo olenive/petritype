@@ -130,7 +130,7 @@ WRITES = {
     "a put into its own net": lambda net, x: NestedNets.put(net, "Field", [unit()]),
     "a parameter of its own net": lambda net, x: NetParams.set(net, "speed", 9),
     "a parameter of a net inside": lambda net, x: NestedNets.set_param(x, "speed", 9),
-    "loading a marking": lambda net, x: NetJson.import_marking(net, NetJson.export_marking(net)),
+    "loading a marking": lambda net, x: NetJson.import_marking(net, {}),
 }
 
 

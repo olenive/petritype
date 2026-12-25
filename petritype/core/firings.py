@@ -2487,7 +2487,7 @@ class _OwnChange:
     """What a call that launches or cancels changes itself, beside what it finds to land
     and the tries it finds due (``Launching``), gathered as it goes, so that the caller
     has it where the call then fails: ``flights``, the firings it launched, reserved or
-    cancelled; and ``found``, the count of changes (``Net._gen``), as its own part began,
+    cancelled; and ``found``, the count of changes (``Net._changes``), as its own part began,
     of each net carried by a token with keys that what it found had changed, by the net's
     ``id`` (``Launching._own_begins``), ``None`` where the call failed before that. For the
     protocol runner, which answers a request by it."""
@@ -3207,7 +3207,7 @@ class Launching:
         for place, net in change.carriers.values():
             tokens = (Containment.carried(token) for token in place._tokens)
             carried.append(next((tuple(nets) for nets in tokens if any(each is net for each in nets)), (net,)))
-        own.found = {id(net): net._gen for nets in carried for net in nets}
+        own.found = {id(net): net._changes for nets in carried for net in nets}
 
     @staticmethod
     def found_key(own: _OwnChange, failure: _KeyFailure) -> bool:
@@ -3222,7 +3222,7 @@ class Launching:
         began (``_OwnChange.found``), or what it found had changed none."""
         if not Launching.found_key(own, failure):
             return True
-        return own.found is not None and any(own.found.get(id(net)) != net._gen for net in failure.carried)
+        return own.found is not None and any(own.found.get(id(net)) != net._changes for net in failure.carried)
 
     @staticmethod
     def thread_limit(net: Net, threads: Optional[int]) -> ThreadLimit:

@@ -21,7 +21,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictInt,
     ValidationError, ValidationInfo, field_validator, model_serializer, model_validator,
 )
-from pydantic_core import core_schema
+from pydantic_core import PydanticSerializationError, core_schema
 import asyncio
 import builtins
 import inspect
@@ -31,6 +31,7 @@ import math
 import numbers
 import queue
 import re
+import reprlib
 import sys
 import threading
 import weakref
@@ -45,6 +46,7 @@ from petritype.core.events import (
     LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
+from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
 from petritype.core.timings import Timing, Timings
@@ -83,7 +85,7 @@ _net_ids = itertools.count(1)
 # net refers to the one around it, and a net pickles and copies as before.
 _NETS_BY_ID: "weakref.WeakValueDictionary[int, Net]" = weakref.WeakValueDictionary()
 # What is kept of a token's keys (``_KeptKeys``): each net the token carries itself with its
-# count of changes (``Net._gen``) when the keys were worked out; the keys with those counts,
+# count of changes (``Net._changes``) when the keys were worked out; the keys with those counts,
 # or ``None`` for none kept; and an entry of ``Place._keys``, the token beside them.
 _Carried = tuple[tuple["Net", int], ...]
 _Kept = Optional[tuple[dict[str, KeyValue], _Carried]]
@@ -2046,18 +2048,25 @@ class _Refusals:
     ) -> str:
         """The message of ``error``, which tells other reasons (``PetritypeError.also``):
         ``own``, its own words, then each other's reason (``reason``), its nets named by
-        ``name``. Of the reasons of one kind (``kind``) the first three are said and how
-        many more there are. Each but the last ends without its full stop."""
-        refusals = (error, *error.also)
-        many = Counter(_Refusals.kind(refusal) for refusal in refusals)
-        told: Counter[tuple[type, Any]] = Counter()
+        ``name``; three of each kind (``kind``, ``three_of_each_kind``)."""
+        return _Refusals.three_of_each_kind([
+            (_Refusals.kind(each), lambda each=each: own if each is error else _Refusals.reason(each, name))
+            for each in (error, *error.also)
+        ])
+
+    @staticmethod
+    def three_of_each_kind(reasons: Sequence[tuple[Any, Callable[[], str]]]) -> str:
+        """``reasons``, each its kind and what gives its words, in one message: of one kind
+        the first three are said and how many more there are, whose words are not asked
+        for. Each but the last ends without its full stop."""
+        many = Counter(kind for kind, _words in reasons)
+        told: Counter[Any] = Counter()
         said: list[str] = []
-        for refusal in refusals:
-            kind = _Refusals.kind(refusal)
+        for kind, words_of in reasons:
             told[kind] += 1
             if told[kind] > 3:
                 continue
-            words = own if refusal is error else _Refusals.reason(refusal, name)
+            words = words_of()
             if told[kind] == 3 and many[kind] > 3:
                 words = f"{words.removesuffix('.')}, and {many[kind] - 3} more"
             said.append(words)
@@ -5189,9 +5198,11 @@ class Net(BaseModel):
     # copied nor pickled: per transition its answer, absent where marked; what a change
     # reaches, from its structure; what it keeps of itself and the nets inside it, and
     # whether a deep step of it launches nothing, ``None`` until worked out; the count of
-    # its choices and readings; a count moved by every change; whether it checks what it
-    # keeps; and whether a net inside it keeps events for the nets around. And what its
-    # designer's filters answered in the piece of work under way (``_Asks.once``).
+    # its choices and readings; a count moved by every change; one moved by every change
+    # but the room a firing reserves or gives back, for the keys of the token that carries
+    # it (``_KeptKeys``); whether it checks what it keeps; and whether a net inside it keeps
+    # events for the nets around. And what its designer's filters answered in the piece of
+    # work under way (``_Asks.once``).
     _kept: dict = PrivateAttr(default_factory=dict)
     # Per transition that reads external state and is asked again after a time, the
     # instant it is next asked at, on the net's clock in whole milliseconds since the
@@ -5202,6 +5213,7 @@ class Net(BaseModel):
     _quiet: Optional[bool] = PrivateAttr(default=None)
     _epoch: int = PrivateAttr(default=0)
     _gen: int = PrivateAttr(default=0)
+    _changes: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
     _lifting_below: bool = PrivateAttr(default=False)
     _asked: dict = PrivateAttr(default_factory=dict)
@@ -5220,12 +5232,13 @@ class Net(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _from_saved_form(cls, value, handler):
+    def _from_saved_form(cls, value, handler, info: ValidationInfo):
         """A saved form (``{template, marking, ...}``) validates to the net it
-        describes, rebuilt from its template; anything else validates as the
-        net's own fields."""
+        describes, rebuilt from its template, and so does whatever JSON gives, a net's
+        one JSON form, refused where it is none, as is what is no net and no dict;
+        anything else validates as the net's own fields."""
         from petritype.core.serialisation import NetJson  # the module imports this one
-        if NetJson.looks_saved(value):
+        if info.mode == "json" or NetJson.looks_saved(value) or not isinstance(value, (dict, cls)):
             try:
                 return NetJson.restore(value)
             except (LookupError, KeyError, TypeError, ValueError) as error:
@@ -5240,9 +5253,12 @@ class Net(BaseModel):
     def _as_saved_form(self, handler, info):
         """In JSON mode (``model_dump_json``, ``model_dump(mode="json")``, a
         pydantic token holding a net) the saved form; in Python mode the fields,
-        as before."""
+        as before. A net no template built is refused within a token that is saved
+        (``JsonForm.encode``): no restore could build it."""
         if info.mode == "json":
-            from petritype.core.serialisation import NetJson
+            from petritype.core.serialisation import IN_A_SAVE, NetJson
+            if self.template is None and info.context == IN_A_SAVE:
+                raise PydanticSerializationError("the net was not built from a template, so it cannot be rebuilt")
             return NetJson.save(self)
         return handler(self)
 
@@ -5400,11 +5416,12 @@ class Net(BaseModel):
         """What ``pickle`` saves: the net without the classes it has judged frozen,
         which it judges again (a class defined in a function cannot be pickled),
         without the firings that read its tokens and without its observers. A net with a
-        firing reserved or in flight, or a subnet whose port a firing of the net around
-        took from, is saved as its deep copy is, that firing as if never made
-        (``__deepcopy__``)."""
+        firing reserved or in flight, in it or in a net inside it at any depth, or a
+        subnet whose port a firing of the net around took from, is saved as its deep copy
+        is, that firing as if never made (``__deepcopy__``): the keys of a token that
+        carries such a net are then worked out again."""
         EncapsulatedNets.ensure_may_read(self, "pickling it")
-        if self._live or NetOperations._out_with_firings(self):
+        if KeptAnswers.has_firings(self):
             return deepcopy(self).__getstate__()
         state = super().__getstate__()
         private = state.get("__pydantic_private__")
@@ -5785,6 +5802,30 @@ class Net(BaseModel):
                 if first != place.name:
                     raise ValueError(
                         f"subnet places {first!r} and {place.name!r} are given the same net; each holds one of its own"
+                    )
+        return values
+
+    @model_validator(mode="before")
+    @classmethod
+    def _are_places_and_transitions(cls, values):
+        """The places are places and subnet places, and the transitions transitions, each in
+        a sequence: anything else is refused, naming what was given. The last of the checks
+        before the fields are, since pydantic runs the last declared first, so that the
+        others may ask each place and transition its name."""
+        if not isinstance(values, dict):
+            return values
+        for field_name, kinds, words in (
+            ("places", (Place, SubnetPlace), "places and subnet places"), ("transitions", (Transition,), "transitions"),
+        ):
+            if field_name not in values:
+                continue
+            given = values[field_name]
+            if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
+                raise ValueError(f"a net's {field_name} are a sequence of {words}, not {reprlib.repr(given)}")
+            for position, node in enumerate(given):
+                if not isinstance(node, kinds):
+                    raise ValueError(
+                        f"a net's {field_name} are {words}, not {reprlib.repr(node)}, given at position {position}"
                     )
         return values
 
@@ -9748,7 +9789,7 @@ class PlaceLimits:
         )
         firing_ids.left_behind = binding.left_behind
         for place, _out, _coming in firing_ids.holds:
-            KeptAnswers.place(place)
+            KeptAnswers.place(place, room=True)
 
     @staticmethod
     def _release(firing_ids: FiringTokenIds) -> None:
@@ -9763,7 +9804,7 @@ class PlaceLimits:
             place._out -= out
             place._coming -= coming
         for place, _out, _coming in holds:
-            KeptAnswers.place(place)
+            KeptAnswers.place(place, room=True)
 
     # --- writes from outside a firing ---
 
@@ -11102,11 +11143,12 @@ class KeptAnswers:
             TimedTransitions.reached(net, names)
 
     @staticmethod
-    def place(place: Place) -> None:
+    def place(place: Place, room: bool = False) -> None:
         """A token arrived in ``place``, left it or changed there, or was taken, read or
         freed there: mark the transitions on it, in the net it belongs to and, for a
         port, in the net around that net's subnet place, and tell the nets around
-        (``changed``). A place that belongs to no net marks nothing."""
+        (``changed``). A place that belongs to no net marks nothing. ``room``: only room
+        there was reserved or given back."""
         owner = None if place._net is None else _NETS_BY_ID.get(place._net)
         if owner is None:
             return
@@ -11115,7 +11157,7 @@ class KeptAnswers:
             around = KeptAnswers._around_the_port(owner)
             if around is not None:
                 KeptAnswers._mark_on(around, place)
-        KeptAnswers.changed(owner)
+        KeptAnswers.changed(owner, room)
 
     @staticmethod
     def _around_the_port(owner: Net) -> Optional[Net]:
@@ -11201,21 +11243,24 @@ class KeptAnswers:
         KeptAnswers.changed(net)
 
     @staticmethod
-    def changed(net: Net) -> None:
+    def changed(net: Net, room: bool = False) -> None:
         """Something in ``net`` changed: what it keeps of the nets inside it is worked
         out again, and so is, in each net around it at any depth, what it keeps of
         them, and the answers of the transitions on the place of the token that
         carries it, those of the net around a port included, since a guard, a filter or
         a key may read into the net it carries; what a function answered of the tokens of
-        that place is dropped too (``_Asks.drop``). Each net's count of changes (``_gen``) moves, which
-        marks stale the keys kept for a token that carries it (``_KeptKeys``), and the change being made notes
-        that token, to work its keys out again once it is whole (``_KeptKeys``).
+        that place is dropped too (``_Asks.drop``). Each net's counts of changes (``_gen``, ``_changes``)
+        move, which marks stale the keys kept for a token that carries it (``_KeptKeys``), and the change being made
+        notes that token, to work its keys out again once it is whole (``_KeptKeys``). Where only ``room`` in a
+        place was reserved or given back, the keys stay as they are: no token, parameter or switch changed.
         Follows the nets' notes outward (``Containment.noted_around``): a stale note
         marks too much, never too little. Each run asleep in the tree that would choose
         looks again (``wake_runs``)."""
         private = net.__pydantic_private__  # read once, since every change comes here
         assert private is not None
         net._gen = private["_gen"] + 1
+        if not room:
+            private["_changes"] += 1
         net._tree = None
         net._quiet = None
         inner = net
@@ -11237,11 +11282,13 @@ class KeptAnswers:
                     around = KeptAnswers._around_the_port(outer)
                     if around is not None:
                         reached.append((around, place))
-                if place.keys:
+                if place.keys and not room:
                     _KeptKeys.noted(place, inner)
             for carrier in carriers:
                 _Asks.drop(outer._asked, id(carrier))
             outer._gen += 1
+            if not room:
+                outer._changes += 1
             outer._tree = None
             outer._quiet = None
             inner = outer
@@ -11275,7 +11322,7 @@ class KeptAnswers:
     @staticmethod
     def forget(net: Net) -> None:
         """A copy, an unpickled net or a fresh build keeps nothing of the original's.
-        Its count of changes goes on from the original's, so that the keys kept for a
+        Its counts of changes go on from the original's, so that the keys kept for a
         token that carries it stay current in the copy (``_KeptKeys``)."""
         net._kept = {}
         net._rechecks = {}
@@ -13428,10 +13475,10 @@ class _KeptKeys:
     changes, at any depth, once the change is whole: a program's call's
     (``change``), each part of a run's (``settled``), or a request's or a wake's of
     the protocol runner (``collected``). Each kept entry notes the count of changes
-    (``Net._gen``) of each net its token carries itself, as it stood when the keys
-    were worked out; every change in a net moves its count and that of each net
-    around it (``KeptAnswers.changed``), so a moved count marks the keys stale until
-    the change works them out. A token that comes to rest with stale keys, its nets
+    (``Net._changes``) of each net its token carries itself, as it stood when the keys
+    were worked out; every change in a net, but room reserved there or given back,
+    moves its count and that of each net around it (``KeptAnswers.changed``), so a
+    moved count marks the keys stale until the change works them out. A token that comes to rest with stale keys, its nets
     changed as its firing landed, or while a firing held it, is noted for the change
     under way too (``rests``); one no place and no firing holds as the change is
     whole is asked nothing, nor is any token inside it (``gone``). A place that
@@ -13602,7 +13649,7 @@ class _KeptKeys:
         held it, is noted, to have them worked out again (``noted``)."""
         for own in kept:
             for inner, count in () if own is None else own[1]:
-                if inner._gen != count:
+                if inner._changes != count:
                     _KeptKeys.noted(place, inner)
 
     @staticmethod
@@ -13702,7 +13749,7 @@ class _KeptKeys:
         place that holds nets; ``()`` for any other."""
         if not place.nested:
             return ()
-        return tuple((inner, inner._gen) for inner in Containment.carried(token))
+        return tuple((inner, inner._changes) for inner in Containment.carried(token))
 
     @staticmethod
     def landed(place: Place, tokens: Sequence[Any], rested: Sequence[_Kept] = ()) -> list[_Kept]:
@@ -13782,7 +13829,7 @@ class _KeptKeys:
             return
         stale = [
             index for index, (_token, keys, carried) in enumerate(entries)
-            if keys is None or any(inner._gen != count for inner, count in carried)
+            if keys is None or any(inner._changes != count for inner, count in carried)
         ]
         if stale:
             landing = _KeptKeys.landed(place, [tokens[index] for index in stale])
@@ -13796,7 +13843,7 @@ class _KeptKeys:
         if kept is None:
             return None
         keys, carried = kept
-        return keys if all(inner._gen == count for inner, count in carried) else None
+        return keys if all(inner._changes == count for inner, count in carried) else None
 
     @staticmethod
     def resting(place: Place, indices: Iterable[int]) -> list[_Kept]:
@@ -14849,13 +14896,15 @@ class NetParams:
         kind, nothing = net._param_kinds[name]
         if _of_param_kind(value, kind, nothing):
             return value
-        if kind is float and type(value) is int:
+        whole_for_fraction = kind is float and type(value) is int
+        if whole_for_fraction and FiniteNumbers.fits(value):
             return float(value)
         has = _param_kind_words(kind) + (" or None" if nothing else "")
         raise ParamTypeMismatchError(
             name, kind, type(value),
-            f"parameter {name!r} is {has}, and was given {_param_kind_words(type(value))}: a parameter keeps the "
-            f"kind it was declared or built with", act,
+            f"parameter {name!r} is {has}, and was given {_param_kind_words(type(value))}"
+            f"{' too large for one' if whole_for_fraction else ''}: a parameter keeps the kind it was declared or "
+            f"built with", act,
         )
 
     @staticmethod

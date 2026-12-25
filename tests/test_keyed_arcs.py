@@ -81,9 +81,9 @@ class TestATakeWithAFilter:
         net = build_wildlife()
         species = NestedNets.take(net, "Forest", len(net.place_named("Forest").tokens))
         NestedNets.put(net, "Forest", [
-            Species(name="Boar", class_="Mammal", diet="Omnivore", population=9),
+            Species(name="Boar", **{"class": "Mammal"}, diet="Omnivore", population=9),
             *species,
-            Species(name="Owl", class_="Bird", diet="Carnivore", population=2),
+            Species(name="Owl", **{"class": "Bird"}, diet="Carnivore", population=2),
         ])
         run(fire_and_land(net, times=1))
         assert names(net, "Migrating") == ["Robin"]

@@ -18,9 +18,8 @@ cancelled as ``Scrap`` lands, so the transcript's second voyage, after a ``reset
 shows that cancel told before the ship's end. Every other transition function passes its
 token on (``PassOn``), and none fails.
 
-The ship's and the hold's nets are stamped with the template names ``Ship`` and
-``Hold`` by ``build(template=...)`` and not registered by those names: the
-transcript never rebuilds a net from its saved form (§12.5).
+The ship's and the hold's nets are built by the templates ``Ship`` and ``Hold``,
+registered by those names, so that a saved ship or hold is read (§12.5).
 """
 
 from petritype import PassOn, petri_net
@@ -33,6 +32,7 @@ from petritype.core.net_components import (
     Place,
     SubnetPlace,
 )
+from petritype.core.serialisation import Templates
 
 
 def moves(crate: str) -> PassOn[str]:
@@ -50,6 +50,7 @@ def scrap(ship: Net) -> None:
     return None
 
 
+@Templates.template("Hold")
 def hold() -> Net:
     """The ``Hold`` template: ``Hatch -Settle-> Bay``, with ``Hatch`` its port and
     ``Settle`` waiting for its launch. No parameters, no tokens."""
@@ -61,9 +62,10 @@ def hold() -> Net:
             outputs=[Arcs.output("crate", "Bay", passes_on="crate")],
             waits_for_launch=True,
         ),
-    ], template="Hold")
+    ])
 
 
+@Templates.template("Ship")
 def ship() -> Net:
     """The ``Ship`` template: ``Deck``, holding one crate, ``"Crate"``, and the
     subnet place ``Hold``, a ``Hold``, inner first, with ``Stow`` from the deck
@@ -76,7 +78,7 @@ def ship() -> Net:
             inputs=[Arcs.take("crate", "Deck")],
             outputs=[Arcs.output("crate", Port("Hold", "Hatch"), passes_on="crate")],
         ),
-    ], template="Ship")
+    ])
 
 
 @petri_net(name="harbour", description="A ship stows its crate in its hold, sails and is scrapped")

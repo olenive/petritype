@@ -861,6 +861,26 @@ class TestTheTrafficLightsHold:
         assert firing.outcome is not None and firing.outcome.landed
         assert firing.outcome.note is None, "a launch with no reason hands back no note"
 
+    @pytest.mark.parametrize("value, held, note", [
+        (7, "held at red", None),
+        (0, "held at red", None),
+        (2.5, "held at red", None),
+        (True, "held at red", None),
+        (False, "held at red", None),
+        ("7", "held at red for the 7", "held for the 7"),
+        ("", "held at red for the ", "held for the "),
+    ], ids=repr)
+    def test_only_a_text_is_a_reason_the_empty_one_too(self, value, held, note):
+        net = build_traffic_light()
+
+        async def hold_and_release():
+            await NetOperations.fire(net, "Hold")
+            return await NetOperations.launch(net, "Hold", value=value, wait=True)
+
+        firing = asyncio.run(hold_and_release())
+        assert net.place("Holds").tokens == [held]
+        assert firing.outcome is not None and firing.outcome.landed and firing.outcome.note == note
+
     def test_hold_reserves_and_release_launches_with_the_reason_chosen(self):
         assert ControlSpec.command(light_example.CONTROLS["hold"], None) == Fire("Hold")
         assert ControlSpec.command(light_example.CONTROLS["release"], "roadworks") == Launch("Hold", "roadworks")

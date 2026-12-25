@@ -773,7 +773,7 @@ class TestTheReachIsEnforced:
             asyncio.run(fire_and_land(net, times=10))
             inner = net.place_named("Field").tokens[0]
             return (
-                net.export_marking()["Orders"], net.place_named("Field").token_ids, FiringCounts.by_transition(net),
+                net.place_named("Orders").tokens, net.place_named("Field").token_ids, FiringCounts.by_transition(net),
                 inner.export_marking(), inner.place_named("Shots Out").token_ids,
                 FiringCounts.by_transition(inner),
                 [type(event).__name__ for event in net.drain_events()],

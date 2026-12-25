@@ -45,7 +45,8 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   saved form, ``"Level 1": [{"template": "Level", "marking": {...}, "params":
   {...}, "switched_on": {...}}]``, at any depth. A port's tokens are written once,
   in its subnet's marking. A subnet built without a template has no saved form,
-  so a net that holds one cannot be saved, and the error names the subnet place.
+  so a net that holds one cannot be saved, and the error names the subnet place; nor
+  can a net one of whose tokens carries such a net, and the error names the token.
   Loading fills the subnet the outer net already holds, which its own template
   built; a subnet place missing from a marking given alone (``import_marking``)
   loads its subnet's marking empty and leaves its parameters and switches as they
@@ -74,6 +75,7 @@ from pydantic import BaseModel, PydanticUserError, TypeAdapter
 from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
 from petritype.core.events import Resynced
+from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.net_components import (
     Containment,
     EncapsulatedNets,
@@ -106,6 +108,10 @@ from petritype.core.outside_writes import OutsideWrites
 JSON_SCALARS = (bool, int, float, str)
 # What pydantic writes in place of half a character in the key of a dict.
 REPLACED = "\ufffd"
+
+# What ``Net`` reads, as it is written within a token, as pydantic's context: the token is saved, so
+# the net must be one a restore can build.
+IN_A_SAVE = {"petritype_save": True}
 
 SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "counts")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
@@ -196,7 +202,7 @@ class WrittenTimes:
         """A length from its seconds: a number, finite, 0 or more, never a boolean.
         ``negative``: one below 0 is read too, as a save may hold it, which only what uses
         the parameter judges."""
-        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and FiniteNumbers.fits(value)
         if not fits or (value < 0 and not negative):
             raise ValueError(f"is a length, a number of seconds, 0 or more, not {JsonWords.of(value)}")
         try:
@@ -235,16 +241,18 @@ class JsonForm:
         return False
 
     @staticmethod
-    def encode(token: Any) -> Any:
+    def encode(token: Any, *, saving: bool = False) -> Any:
         """The token as plain JSON (for a serializable place). Raises if it has
         none. A pydantic model dumps by alias, so a field spelt differently in
         Python (``class_`` for ``class``) carries its JSON name, the one
         ``decode`` accepts. A model that holds a NaN or an infinity has no JSON
         form, as a bare float that is one has none: the dump keeps the float, and
         whatever wrote it out next would spell it ``null`` or ``NaN``, which says
-        something else or is not JSON."""
+        something else or is not JSON. ``saving``, for a save, a token that carries a
+        net no template built has none either, since no restore could build that net
+        (``Net._as_saved_form``)."""
         if isinstance(token, BaseModel):
-            dumped = token.model_dump(mode="json", by_alias=True)
+            dumped = token.model_dump(mode="json", by_alias=True, context=IN_A_SAVE if saving else None)
             found = _unwritable_float(dumped)
             if found is not None:
                 raise ValueError(f"Out of range float values are not JSON compliant: {found[1]!r} at {found[0]!r}")
@@ -259,12 +267,12 @@ class JsonForm:
         return json.loads(json.dumps(token, allow_nan=False))
 
     @staticmethod
-    def whole(token: Any) -> Any:
+    def whole(token: Any, *, saving: bool = False) -> Any:
         """``encode``, for what is written out: ``HalfCharacterError`` where the form holds
         half a character, which no landing judges and UTF-8 cannot write, or where a dict's key
         in a model does, for which pydantic writes other characters, or raises."""
         try:
-            written = JsonForm.encode(token)
+            written = JsonForm.encode(token, saving=saving)
         except UnicodeEncodeError as error:
             Characters.ensure_whole(token, "it", JsonForm.members)
             raise HalfCharacterError("it holds half a character") from error
@@ -419,6 +427,8 @@ class JsonForm:
         if half is not None:
             return f"{named} holds half a character" + (f" at {half}" if half else ""), None
         if type(value) is int and kind is float:
+            if not FiniteNumbers.fits(value):
+                return "a whole number too large for a number with a fraction has no saved form as one", None
             value = float(value)  # a whole number serves for a number with a fraction, and is read as one
         back, refusal = JsonForm._read_param(kind, nothing, written)
         lost = JsonForm._lost(value, back)
@@ -475,7 +485,9 @@ class JsonForm:
         ``str`` place only a string (never ``9``), a ``bool`` place only
         ``true``/``false`` (``bool("false")`` is ``True``), and a ``float``
         place a number, an integer included, as strict JSON mode does for a
-        model's float field. JSON's ``true`` is never ``1``.
+        model's float field. JSON's ``true`` is never ``1``. A NaN or an infinity, which
+        Python's ``json`` reads from ``NaN`` or ``1e999``, has no JSON form (``encode``), so it is refused, and
+        so is a whole number too large for a ``float`` place.
 
         A subclass of a scalar (``class Colour(str)``) takes its scalar's JSON
         type and is built by its own constructor, ``Colour("red")``, so a
@@ -502,6 +514,8 @@ class JsonForm:
             raise ValueError(f"expected an integer, got {JsonWords.of(payload)}")
         if scalar is float and not isinstance(payload, (int, float)):
             raise ValueError(f"expected a number, got {JsonWords.of(payload)}")
+        if scalar is float and not FiniteNumbers.fits(payload):
+            raise ValueError(f"expected a finite number, got {JsonWords.of(payload)}")
         if scalar is str and not isinstance(payload, str):
             raise ValueError(f"expected a string, got {payload!r}")
         try:
@@ -617,6 +631,19 @@ class _Found:
         among += [_Refusals.inside(reason, within) for reason in reasons]
 
 
+@dataclass(frozen=True)
+class _SaveRefusal:
+    """One reason a save is refused for: its kind, the subnet places whose subnet it is met
+    in, the outermost first, and the error that tells it there."""
+
+    kind: str
+    within: tuple[str, ...]
+    error: Exception
+
+    def words(self) -> str:
+        return f"{NetJson._within(self.within)}{self.error}"
+
+
 @dataclass(eq=False)
 class _NotThere:
     """What ``NetJson._ensure_named`` refuses, at every depth: in words, each form saved from
@@ -637,7 +664,9 @@ class NetJson:
         for a subnet place ``[its subnet's saved form]``. Raises ``TypeError``
         naming the place if one has no JSON form or a subnet place holds a net
         built without a template, and ``ValueError`` naming the token if one will not
-        encode, one that holds half a character included.
+        encode, one that holds half a character or carries a net built without a template
+        included. The error is the first, in the order of the places and their tokens, and its
+        message tells the others, three of each kind (``_ensure_saved``).
 
         A marking holds only landed work. A token a firing reserved or in flight took
         stays the engine's, so it is written in its place, where it was among the
@@ -648,27 +677,54 @@ class NetJson:
         once. The firing is not saved: after a restore its tokens are free and its
         transition may fire again."""
         EncapsulatedNets.ensure_may_read(net, "reading the marking")
+        refusals: list[_SaveRefusal] = []
+        marking = NetJson._marking(net, (), refusals)
+        NetJson._ensure_saved(refusals)
+        return marking
+
+    @staticmethod
+    def _marking(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict[str, list]:
+        """``export_marking`` of ``net``, the subnet of the places ``within``, with why it
+        cannot be saved, if it cannot, added to ``refusals``."""
         taken: dict[int, list[tuple[int, Optional[int], Any]]] = {}
         for place, token_id, stamp, token, _keys in NetOperations._out_with_firings(net):
             taken.setdefault(id(place), []).append((stamp, token_id, token))
         marking: dict[str, list] = {}
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                NetJson._ensure_stamped(place, "the net cannot be saved")
-                marking[place.name] = [NetJson.save(place.subnet)]
+                if place.subnet.template is None:
+                    error = TypeError(NetJson._unstamped(place, "the net cannot be saved"))
+                    refusals.append(_SaveRefusal("subnet", within, error))
+                    continue
+                marking[place.name] = [NetJson._saved(place.subnet, (*within, place.name), refusals)]
                 continue
             if not JsonForm.place_type(place.type):
-                raise TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
-            marking[place.name] = NetJson._written(place, NetJson._landed(place, taken.get(id(place), [])))
+                error = TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
+                refusals.append(_SaveRefusal("place", within, error))
+                continue
+            landed = NetJson._landed(place, taken.get(id(place), []))
+            marking[place.name] = NetJson._written(place, landed, within, refusals)
         return marking
 
     @staticmethod
-    def _written(place: Place, landed: list[tuple[Optional[int], Any]]) -> list:
+    def _ensure_saved(refusals: list["_SaveRefusal"]) -> None:
+        """Raise the first of ``refusals``, what refuses a save, if any, its message telling
+        the others as a refused load's does: three of each kind, at whatever depth, and how
+        many more, each in a subnet naming its subnet place."""
+        if refusals:
+            first = refusals[0].error
+            first.args = (_Refusals.three_of_each_kind([(each.kind, each.words) for each in refusals]),)
+            raise first
+
+    @staticmethod
+    def _written(
+        place: Place, landed: list[tuple[Optional[int], Any]], within: tuple[str, ...], refusals: list["_SaveRefusal"],
+    ) -> list:
         """The tokens of ``place``, each with its id, as JSON, looked through for half a
         character all at once, and one by one (``JsonForm.whole``) where one holds it or
-        will not encode, to name it."""
+        will not encode, to name each such token in ``refusals``."""
         try:
-            written = [JsonForm.encode(token) for _token_id, token in landed]
+            written = [JsonForm.encode(token, saving=True) for _token_id, token in landed]
             text = json.dumps(written, ensure_ascii=False)
             if not Characters.holds_half_a_character(text) and REPLACED not in text:
                 return written
@@ -677,12 +733,14 @@ class NetJson:
         written = []
         for token_id, token in landed:
             try:
-                written.append(JsonForm.whole(token))
+                written.append(JsonForm.whole(token, saving=True))
             except Exception as error:
-                raise ValueError(
+                refusal = ValueError(
                     f"{'a token' if token_id is None else f'token {token_id}'} of {place.name!r} will not encode as "
                     f"JSON: {error}"
-                ) from error
+                )
+                refusal.__cause__ = error
+                refusals.append(_SaveRefusal("token", within, refusal))
         return written
 
     @staticmethod
@@ -722,14 +780,9 @@ class NetJson:
             NetJson._apply_marking(net, plan)
 
     @staticmethod
-    def _ensure_stamped(place: SubnetPlace, consequence: str) -> None:
-        """``TypeError`` naming ``place`` if its subnet was built without a template:
-        it then has no saved form."""
-        if place.subnet.template is None:
-            raise TypeError(NetJson._unstamped(place, consequence))
-
-    @staticmethod
     def _unstamped(place: SubnetPlace, consequence: str) -> str:
+        """Why a net with ``place``, whose subnet was built without a template and so has no
+        saved form, is not saved or loaded into."""
         return f"subnet place {place.name!r} holds a net built without a template, so {consequence}"
 
     @staticmethod
@@ -1031,19 +1084,31 @@ class NetJson:
         is left out when the net records none (a top-level net built by a
         factory); ``restore`` then cannot rebuild it, but ``load_into`` can load
         it into a net built the same way. Each subnet is saved inside its subnet
-        place's entry of the marking, so it must have been built through a
-        template (``export_marking``). A save at any moment holds only landed work: a
+        place's entry of the marking, and each net a token carries inside the token, so
+        these must have been built through a template (``export_marking``). A save at any moment holds only landed work: a
         firing reserved or in flight has its tokens written where they were, and its
         counts are not yet landed or failed (``export_marking``)."""
         EncapsulatedNets.ensure_may_read(net, "saving it")
+        refusals: list[_SaveRefusal] = []
+        saved = NetJson._saved(net, (), refusals)
+        NetJson._ensure_saved(refusals)
+        return saved
+
+    @staticmethod
+    def _saved(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict:
+        """``save`` of ``net``, the subnet of the places ``within``, with why it cannot be
+        saved, if it cannot, added to ``refusals``."""
         try:
             params = {name: JsonForm.param(value) for name, value in net.params.items()}
         except (TypeError, ValueError) as error:
-            raise ValueError(f"a net parameter will not encode as JSON: {error}") from error
+            refusal = ValueError(f"a net parameter will not encode as JSON: {error}")
+            refusal.__cause__ = error
+            refusals.append(_SaveRefusal("params", within, refusal))
+            return {}
         saved: dict = {}
         if net.template is not None:
             saved["template"] = net.template
-        saved["marking"] = NetJson.export_marking(net)
+        saved["marking"] = NetJson._marking(net, within, refusals)
         saved["params"] = params
         if net.template is not None:
             built_with = {name: JsonForm.param(value) for name, value in net._built_with.items()}

@@ -82,7 +82,7 @@ import sys
 import threading
 import traceback
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Callable, Iterator, Optional, Union
+from typing import Any, BinaryIO, Callable, Iterator, NoReturn, Optional, Union
 
 from petritype.core.characters import Characters
 from petritype.core.events import PlaceKey, Port
@@ -257,12 +257,17 @@ class Reading:
         if not text.strip():
             return None
         try:
-            value = json.loads(text)
+            value = json.loads(text, parse_constant=Reading._no_constant)
         except ValueError as error:
             return Malformed("", f"a request line must be JSON: {error}")
         except RecursionError:
             return Malformed("", "a request line is nested too deep to be read")
         return Requests.parse(value)
+
+    @staticmethod
+    def _no_constant(word: str) -> NoReturn:
+        """``NaN``, ``Infinity`` or ``-Infinity``, which Python's ``json`` reads and JSON has not."""
+        raise ValueError(f"{word} is not JSON")
 
 
 # --- writing -------------------------------------------------------------------------------

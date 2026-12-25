@@ -36,13 +36,13 @@ its subnet's definition declares, and a port's token ids are its subnet's.
 
 from __future__ import annotations
 
-import math
 import typing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.events import PlaceKey, Port
+from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
@@ -91,14 +91,14 @@ class Keys:
         key and the token are named, ``"is str; the key is declared ..."``."""
         if value is None and key.optional:
             return None, None
-        if key.kind is float and type(value) is int:
+        if key.kind is float and type(value) in (int, float):
+            if not FiniteNumbers.fits(value):
+                return value, (ValueError, f"is {value}; a key with a fraction is a finite number")
             value = float(value)
         if type(value) is not key.kind:
             return value, (
                 TypeError, f"is {type(value).__name__}; the key is declared {_KIND_WORDS[key.kind]} ({key.kind.__name__})",
             )
-        if key.kind is float and not math.isfinite(value):
-            return value, (ValueError, f"is {value}; a key with a fraction is a finite number")
         half = Characters.shown_half(value)
         if half is not None:  # no state that lists its token could be written
             return value, (ValueError, f"is {half}")
@@ -178,7 +178,7 @@ class Keys:
         """The keys ``place`` keeps for ``token``, resting at ``index`` of it, as
         worked out when it landed or last worked out again, asking no key function;
         empty for a token that rests without keys (``_Keyless``). Where a net the token
-        carries has changed since (its count of changes, ``Net._gen``, has moved),
+        carries has changed since (its count of changes, ``Net._changes``, has moved),
         they are worked out again now: for the change being made on this thread, as
         that change works them out (``_worked_out_again``), and otherwise, a read on
         another thread in the middle of a change, as a read does (``again``), and
@@ -199,7 +199,7 @@ class Keys:
         resting, keys, carried = entry
         if resting is not token:
             return None
-        if keys is not None and (not carried or all(inner._gen == count for inner, count in carried)):
+        if keys is not None and (not carried or all(inner._changes == count for inner, count in carried)):
             return keys
         change = _KeptKeys.pending(token)
         if change is not None:
@@ -242,7 +242,7 @@ class Keys:
             if index < len(tokens) and tokens[index] is resting and any(
                 each is inner for each in Containment.carried(resting)
             ):
-                if (keys is None or not carried or any(net._gen != count for net, count in carried)) \
+                if (keys is None or not carried or any(net._changes != count for net, count in carried)) \
                         and not _KeptKeys.gone(place):
                     Keys._as_changed(place, index, resting, change)
                 return
