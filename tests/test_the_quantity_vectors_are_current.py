@@ -8,6 +8,10 @@ from collections import Counter
 from fractions import Fraction
 from typing import Any
 
+import pytest
+from pydantic import ValidationError
+
+from petritype import Level
 from petritype.core.quantities import QuantityHold, QuantityHolds, QuantityLevels, QuantityLimits
 
 from write_quantity_vectors import VECTORS, Vectors
@@ -52,6 +56,22 @@ def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
         }
         assert found == reasons, question
     assert None in [case["answer"] for case in cases if case["question"] == "as_much_as_fits"]
+    by_hand = [case["answer"] for case in cases if case["question"] == "level_by_hand"]
+    assert all((answer["level"] is None) == bool(answer["refused"]) for answer in by_hand)
+    assert {0, 1, 2, 3} <= {len(answer["refused"]) for answer in by_hand}
+
+
+def test_a_level_made_by_hand_is_refused_in_the_words_of_the_file():
+    refused = 0
+    for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
+        if case["question"] == "level_by_hand" and case["answer"]["refused"]:
+            with pytest.raises(ValidationError) as told:
+                (Level[float] if case["kind"] == "real" else Level)(**case["figures"])
+            assert [error["msg"] for error in told.value.errors()] == [
+                "Value error, " + "; also, ".join(case["answer"]["refused"]),
+            ]
+            refused += 1
+    assert refused >= 30
 
 
 def test_every_question_a_tolerance_bears_on_is_asked_with_one_and_answered_both_ways():

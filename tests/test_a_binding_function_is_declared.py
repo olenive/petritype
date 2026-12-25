@@ -266,10 +266,19 @@ class TestLevel:
             Level(**{**LEVEL.model_dump(), **figures})
 
     @pytest.mark.parametrize(("figures", "words"), [
-        ({"minimum": 6}, "a level of capacity 5 and minimum 6: no minimum is above the capacity"),
+        ({"minimum": 6, "available": 0}, "a level of capacity 5 and minimum 6: no minimum is above the capacity"),
+        ({"minimum": 6},
+         "a level of capacity 5 and minimum 6: no minimum is above the capacity; also, a level of 3 present and minimum "
+         "6 has 0 available, what is present above its minimum, not 3"),
         ({"amount": 4, "out": 2},
-         "a level of 4 present and 2 out is over its capacity of 5: a place holds both within it"),
-        ({"capacity": None}, "a level without a capacity has 1 coming: room is reserved under a capacity alone"),
+         "a level of 4 present and 2 out is over its capacity of 5: a place holds both within it; also, a level of 4 "
+         "present and minimum 0 has 4 available, what is present above its minimum, not 3; also, a level has a room of "
+         "0, its capacity less what is present, out and coming, not 1"),
+        ({"capacity": None, "room": None},
+         "a level without a capacity has 1 coming: room is reserved under a capacity alone"),
+        ({"capacity": None},
+         "a level without a capacity has 1 coming: room is reserved under a capacity alone; also, a level without a "
+         "capacity has a room of 1: room is under a capacity alone"),
         ({"available": 2},
          "a level of 3 present and minimum 0 has 3 available, what is present above its minimum, not 2"),
         ({"minimum": 4, "available": 1},
@@ -279,7 +288,7 @@ class TestLevel:
         ({"capacity": None, "coming": 0},
          "a level without a capacity has a room of 1: room is under a capacity alone"),
     ])
-    def test_figures_that_contradict_each_other_are_refused_naming_the_contradiction(self, figures, words):
+    def test_figures_that_contradict_each_other_are_refused_naming_each_contradiction(self, figures, words):
         with pytest.raises(ValidationError) as refused:
             Level(**{**LEVEL.model_dump(), **figures})
         [error] = refused.value.errors()

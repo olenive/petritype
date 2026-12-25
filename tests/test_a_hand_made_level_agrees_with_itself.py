@@ -85,10 +85,16 @@ def test_a_figure_that_is_no_number_is_refused(figure):
 
 
 @pytest.mark.parametrize("figures, words", [
-    ({**KEG, "minimum": 5.0}, "a level of capacity 4.0 and minimum 5.0: no minimum is above the capacity"),
-    ({**KEG, "amount": 4.5}, "a level of 4.5 present is over its capacity of 4.0"),
+    ({**KEG, "minimum": 5.0},
+     "a level of capacity 4.0 and minimum 5.0: no minimum is above the capacity; also, a level of 1.5 present and "
+     "minimum 5.0 has 0.0 available, what is present above its minimum, not 1.0"),
+    ({**KEG, "amount": 4.5},
+     "a level of 4.5 present is over its capacity of 4.0; also, a level of 4.5 present and minimum 0.5 has 4.0 "
+     "available, what is present above its minimum, not 1.0; also, a level has a room of 0.0, its capacity less what "
+     "is present, out and coming, not 1.75"),
     ({**OVERDRAFT, "out": 11},
-     "a level of -20 present and 11 out is over its capacity of -10: a place holds both within it"),
+     "a level of -20 present and 11 out is over its capacity of -10: a place holds both within it; also, a level has a "
+     "room of 0, its capacity less what is present, out and coming, not 6"),
     ({**KEG, "capacity": None, "room": None},
      "a level without a capacity has 0.25 coming: room is reserved under a capacity alone"),
     ({**KEG, "available": 1.5},
@@ -98,7 +104,7 @@ def test_a_figure_that_is_no_number_is_refused(figure):
     ({**KEG, "capacity": None, "coming": 0.0},
      "a level without a capacity has a room of 1.75: room is under a capacity alone"),
 ])
-def test_figures_that_contradict_each_other_are_refused_naming_the_first(figures, words):
+def test_figures_that_contradict_each_other_are_refused_naming_each(figures, words):
     assert refusal(figures) == words
 
 

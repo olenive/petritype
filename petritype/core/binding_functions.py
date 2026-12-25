@@ -26,7 +26,8 @@ import typing
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, ClassVar, Generic, Mapping, Optional, Self, Union, overload
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator
+from pydantic_core import InitErrorDetails
 
 from petritype.core.characters import JsonWords
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
@@ -91,8 +92,8 @@ class Level(BaseModel, Generic[_Q]):
         assert (syrup.available, syrup.room) == (1.0, 0.5)
 
     Figures of the other kind, or that no place could have together, are refused with
-    pydantic's ``ValidationError``, a ``ValueError``, naming the first contradiction
-    (``_Levels.contradiction``). One worked out is never refused."""
+    pydantic's ``ValidationError``, a ``ValueError``, telling every contradiction
+    (``_Levels.contradictions``). One worked out is never refused."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -111,17 +112,31 @@ class Level(BaseModel, Generic[_Q]):
     reading: Optional[_Q] = None
     tolerance: Optional[_Q] = None
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _fills_in_what_is_left_out(cls, stated: Any) -> Any:
-        return _Levels.filled_in(cls._kind, stated) if isinstance(stated, dict) else stated
-
-    @model_validator(mode="after")
-    def _refuses_a_contradiction(self) -> Self:
-        found = _Levels.contradiction(self)
-        if found is not None:
-            raise ValueError(found)
-        return self
+    def _fills_in_what_is_left_out_and_tells_every_contradiction(
+        cls, stated: Any, made: ModelWrapValidatorHandler[Self],
+    ) -> Self:
+        if not isinstance(stated, dict):  # a level already made, judged as it stands
+            level = made(stated)
+            found = _Levels.contradictions(level._kind, dict(level))
+            if found:
+                raise ValueError("; also, ".join(found))
+            return level
+        by_hand = {name: figure for name, figure in stated.items() if name != "room" or figure is not None}
+        found = _Levels.contradictions(cls._kind, by_hand)
+        refusal = ValueError("; also, ".join(found))
+        try:
+            level = made(_Levels.filled_in(cls._kind, by_hand))
+        except ValidationError as error:
+            if not found:
+                raise
+            told = InitErrorDetails(type="value_error", loc=(), input=stated, ctx={"error": refusal})
+            before = typing.cast(list[InitErrorDetails], error.errors(include_url=False))
+            raise ValidationError.from_exception_data(error.title, [*before, told]) from None
+        if found:
+            raise refusal
+        return level
 
     if not typing.TYPE_CHECKING:
         def __class_getitem__(cls, figure: Any) -> Any:
@@ -157,9 +172,8 @@ class _Levels:
     def filled_in(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, Any]:
         """The figures ``stated`` for a level of ``kind`` made by hand, with those left out:
         nothing out or coming, a minimum of 0, and no capacity, read or tolerance; then
-        ``available`` and ``room``, worked out from the others, a room of ``None`` being one
-        left out. Either stays left out where a figure it follows from is no number of
-        ``kind``, so that the level is refused for that figure alone."""
+        ``available`` and ``room``, worked out from the others. Either stays left out where a
+        figure it follows from is no number of ``kind``, for which the level is refused."""
         zero = QuantityKinds.zero(kind)
         figures = {"out": zero, "coming": zero, "minimum": zero, **stated}
         amount, out, coming, minimum = (
@@ -169,7 +183,7 @@ class _Levels:
         if "available" not in figures and None not in (amount, minimum, reading):
             figures["available"] = QuantityKinds.above(kind, amount, max(minimum, reading))
         capacity = _Levels._number(kind, figures.get("capacity"))
-        if figures.get("room") is None and None not in (capacity, amount, out, coming):
+        if "room" not in figures and None not in (capacity, amount, out, coming):
             figures["room"] = QuantityKinds.room(kind, capacity, amount, out, coming)
         return {**dict.fromkeys(("capacity", "room", "reading", "tolerance")), **figures}
 
@@ -183,97 +197,150 @@ class _Levels:
         return plain(figure) if QuantityKinds.lowest(kind) <= figure <= QuantityKinds.highest(kind) else None
 
     @staticmethod
-    def contradiction(level: Level[Any]) -> Optional[str]:
-        """The first of the level's figures that contradicts the others, in words, or
-        ``None`` for a level a place could have: figures of the kind its type does not
-        name, or of two kinds; one past the range of its kind; one below 0 that may not be; a capacity below the minimum;
-        more present than the capacity, or, in whole numbers, more present and out;
-        anything coming without a capacity; a tolerance no place could declare with these
-        limits; ``available`` other than what is present
-        above the larger of the minimum and what is being read, 0 where that is less; and
-        ``room`` other than the capacity less what is present, out and coming, 0 where
-        that is less, ``None`` without a capacity. What is coming may be more than there
-        is room for: it counts the most the transition's own output arcs may send there.
+    def contradictions(kind: QuantityKind, stated: Mapping[str, Any]) -> tuple[str, ...]:
+        """Everything that contradicts itself among the figures ``stated`` for a level of
+        ``kind``, each in words, none for a level a place could have. First the figures
+        refused for themselves (``_refused_alone``), then, in this order: a capacity below the
+        minimum; more present than the capacity, or else, in whole numbers, more present and
+        out; anything coming without a capacity; a tolerance no place could declare with
+        these limits; ``available`` other than what is present above the larger of the
+        minimum and what is being read, 0 where that is less; and ``room`` other than the
+        capacity less what is present, out and coming, 0 where that is less, ``None`` without
+        a capacity. What is coming may be more than there is room for: it counts the most the
+        transition's own output arcs may send there. In reals what is present and out may add
+        up to a rounding step past the capacity, so that sum is not judged.
 
-        In reals what is present and out may add up to a rounding step past the capacity,
-        so that sum is not judged."""
-        amount, out, coming, minimum = level.amount, level.out, level.coming, level.minimum
-        capacity, available, room, reading = level.capacity, level.available, level.room, level.reading
-        kind: QuantityKind = "whole" if isinstance(amount, int) else "real"
-        if kind != level._kind:
-            return (
+        A figure refused for itself, or that pydantic refuses, judges no other, and nor does
+        one left out beside a name no level has, which may be that figure's, mistyped. One
+        that only disagrees with another judges the rest. A reason that would follow from one
+        told is left out: that present and out are over a capacity the present alone is over,
+        and that a tolerance does not fit between limits that contradict each other."""
+        refused = _Levels._refused_alone(kind, stated)
+        found, fit = list(refused.values()), _Levels._fit_to_judge(kind, stated, refused)
+
+        def known(*names: str) -> bool:
+            return all(name in fit for name in names)
+
+        amount, out, coming, minimum, capacity, available, room, reading, tolerance = (
+            fit.get(name) for name, _ in _FIGURES
+        )
+        limits: dict[str, Any] = {}
+        if known("minimum", "capacity") and capacity is not None:
+            if capacity < minimum:
+                found.append(f"a level of capacity {capacity} and minimum {minimum}: no minimum is above the capacity")
+            else:
+                limits = {"minimum": minimum, "capacity": capacity}
+        if known("amount") and capacity is not None:
+            if amount > capacity:
+                found.append(f"a level of {amount} present is over its capacity of {capacity}")
+            elif kind == "whole" and known("out") and amount + out > capacity:
+                found.append(
+                    f"a level of {amount} present and {out} out is over its capacity of {capacity}: a place holds both "
+                    f"within it"
+                )
+        if known("capacity") and capacity is None and coming:
+            found.append(f"a level without a capacity has {coming} coming: room is reserved under a capacity alone")
+        if tolerance is not None:
+            why = QuantityPlaces.tolerance_contradiction(kind, tolerance, **limits)
+            if why is not None:
+                found.append(f"a level says that {why}")
+        if known("available", "amount", "minimum", "reading"):
+            left = QuantityKinds.above(kind, amount, minimum if reading is None else max(minimum, reading))
+            if available != left:
+                if reading is None:
+                    has, floor = f"{amount} present and minimum {minimum}", "minimum"
+                else:
+                    has = f"{amount} present, minimum {minimum} and {reading} being read"
+                    floor = "minimum and what is being read"
+                found.append(
+                    f"a level of {has} has {left} available, what is present above its {floor}, not {available}"
+                )
+        if known("room", "capacity") and capacity is None and room is not None:
+            found.append(f"a level without a capacity has a room of {room}: room is under a capacity alone")
+        if known("room", "amount", "out", "coming") and capacity is not None:
+            left = QuantityKinds.room(kind, capacity, amount, out, coming)
+            # What is out or coming is handed as the end of the range where it is more, and the
+            # room is then less than these figures leave.
+            more = kind == "whole" and QuantityKinds.highest(kind) in (out, coming)
+            if room is None or (room > left if more else room != left):
+                found.append(
+                    f"a level has a room of {left}, its capacity less what is present, out and coming, not "
+                    f"{'none' if room is None else room}"
+                )
+        return tuple(found)
+
+    @staticmethod
+    def _fit_to_judge(kind: QuantityKind, stated: Mapping[str, Any], refused: Mapping[str, str]) -> dict[str, Any]:
+        """The figures that others may be judged by, by name: those ``stated`` that are
+        numbers of ``kind`` and not ``refused``, or ``None`` where a level may have that; and
+        those left out, as ``filled_in`` gives them, but for ``available`` and ``room``, and
+        for all of them where a name stated is none of a level's."""
+        names = [name for name, _ in _FIGURES]
+        fit: dict[str, Any] = {}
+        if all(name in names for name in stated):
+            fit = {name: QuantityKinds.zero(kind) for name in ("out", "coming", "minimum")}
+            fit.update(capacity=None, reading=None, tolerance=None)
+        for name in names:
+            if name not in stated:
+                continue
+            number = _Levels._number(kind, stated[name])
+            none = stated[name] is None and name in ("capacity", "room", "reading", "tolerance")
+            if name not in refused and (number is not None or none):
+                fit[name] = number
+            else:
+                fit.pop(name, None)
+        return fit
+
+    @staticmethod
+    def _refused_alone(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, str]:
+        """The figures ``stated`` that are none of a level of ``kind``, whatever the others
+        are, by name, each with why, in words: what is present, of the other kind than the
+        level, which is then told of every other figure of that kind as well; a tolerance in
+        whole numbers; then, in the order of the figures, one of the other kind, one past the
+        range of its kind, or one below 0 that may not be. A figure that is no number at all
+        is left to pydantic, which refuses it."""
+        numbers = {
+            name: stated[name] for name, _ in _FIGURES
+            if isinstance(stated.get(name), (int, float)) and not isinstance(stated[name], bool)
+        }
+        other = {name for name, figure in numbers.items() if isinstance(figure, int) != (kind == "whole")}
+        refused: dict[str, str] = {}
+        if "amount" in other:
+            amount = _Levels._shown(numbers["amount"])
+            refused["amount"] = (
                 f"a Level[int], as a plain Level is, says that what is present is {amount}: its figures are all whole "
                 f"numbers, each an int; a level in reals is a Level[float]"
-                if level._kind == "whole" else
+                if kind == "whole" else
                 f"a Level[float] says that what is present is {amount}: its figures are all reals, each a float; a level "
                 f"in whole numbers is a Level[int]"
             )
-        tolerance = level.tolerance
-        if kind == "whole" and tolerance is not None:
-            return f"a level in whole numbers has a tolerance of {tolerance}: only one in reals may have one"
-        found = _Levels._no_figure(level, kind)
-        if found is not None:
-            return found
-        if capacity is not None and capacity < minimum:
-            return f"a level of capacity {capacity} and minimum {minimum}: no minimum is above the capacity"
-        if capacity is not None and amount > capacity:
-            return f"a level of {amount} present is over its capacity of {capacity}"
-        if capacity is not None and kind == "whole" and amount + out > capacity:
-            return (
-                f"a level of {amount} present and {out} out is over its capacity of {capacity}: a place holds both "
-                f"within it"
-            )
-        if capacity is None and coming:
-            return f"a level without a capacity has {coming} coming: room is reserved under a capacity alone"
-        if tolerance is not None:
-            found = QuantityPlaces.tolerance_contradiction(kind, tolerance, minimum, capacity)
-            if found is not None:
-                return f"a level says that {found}"
-        left = QuantityKinds.above(kind, amount, minimum if reading is None else max(minimum, reading))
-        if available != left:
-            if reading is None:
-                has, floor = f"{amount} present and minimum {minimum}", "minimum"
-            else:
-                has = f"{amount} present, minimum {minimum} and {reading} being read"
-                floor = "minimum and what is being read"
-            return f"a level of {has} has {left} available, what is present above its {floor}, not {available}"
-        if capacity is None:
-            return None if room is None else (
-                f"a level without a capacity has a room of {room}: room is under a capacity alone"
-            )
-        left = QuantityKinds.room(kind, capacity, amount, out, coming)
-        # What is out or coming is handed as the end of the range where it is more, and the
-        # room is then less than these figures leave.
-        more = kind == "whole" and QuantityKinds.highest(kind) in (out, coming)
-        if room is None or (room > left if more else room != left):
-            return (
-                f"a level has a room of {left}, its capacity less what is present, out and coming, not "
-                f"{'none' if room is None else room}"
-            )
-        return None
+            numbers = {name: figure for name, figure in numbers.items() if name not in other}
+        if kind == "whole" and "tolerance" in numbers:
+            tolerance = _Levels._shown(numbers.pop("tolerance"))
+            refused["tolerance"] = f"a level in whole numbers has a tolerance of {tolerance}: only one in reals may have one"
+        for name, words in _FIGURES:
+            if name not in numbers:
+                continue
+            figure = numbers[name]
+            if name in other:
+                of = "" if "amount" in refused or "amount" not in numbers else f" of {numbers['amount']} present"
+                refused[name] = (
+                    f"a level{of} says that {words} is {_Levels._shown(figure)}: its figures are of one kind, all whole "
+                    f"numbers, each an int, or all reals, each a float"
+                )
+            elif _Levels._number(kind, figure) is None:
+                refused[name] = f"a level says that {QuantityKinds.contradiction(kind, figure, words)}"
+            elif figure < 0 and name not in ("amount", "minimum", "capacity"):
+                refused[name] = (
+                    f"a level says that {words} is {figure}: only what is present, the minimum and the capacity may be "
+                    f"below 0"
+                )
+        return refused
 
     @staticmethod
-    def _no_figure(level: Level[Any], kind: QuantityKind) -> Optional[str]:
-        """The first of the level's figures that is no figure of a level of ``kind``, which
-        is that of what is present, whatever the others are, in words, or ``None``."""
-        lowest, highest = QuantityKinds.lowest(kind), QuantityKinds.highest(kind)
-        for name, words in _FIGURES:
-            figure = getattr(level, name)
-            if figure is None:
-                continue
-            if isinstance(figure, int) != (kind == "whole"):
-                return (
-                    f"a level of {level.amount} present says that {words} is {figure}: its figures are of one kind, "
-                    f"all whole numbers, each an int, or all reals, each a float"
-                )
-            if not lowest <= figure <= highest:
-                return f"a level says that {QuantityKinds.contradiction(kind, figure, words)}"
-            if figure < 0 and name not in ("amount", "minimum", "capacity"):
-                return (
-                    f"a level says that {words} is {figure}: only what is present, the minimum and the capacity may "
-                    f"be below 0"
-                )
-        return None
+    def _shown(figure: Quantity) -> str:
+        """``figure`` as a message writes it, an ``int`` too long to write out by its size."""
+        return QuantityKinds._shown(figure) if isinstance(figure, int) else str(figure)
 
 
 # Each figure of a level, and what a message calls it.

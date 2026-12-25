@@ -9,7 +9,7 @@ Usage, from the repository root::
 The file is the same at every run: the cases are the figures of worked examples, then random
 ones from a fixed seed, then those of a place's tolerance, made the same way with the next
 seed, then those of what a tolerance may be and of an amount no more than it, by hand, then
-those of a level made by hand. ``tests/test_the_quantity_vectors_are_current.py`` holds it
+those of a level made by hand, the last of them random ones with the seed after. ``tests/test_the_quantity_vectors_are_current.py`` holds it
 to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
@@ -55,7 +55,7 @@ the level it answers; where none is written there is none. The questions:
   first one's.
 - ``level_by_hand``: the level made by hand with the ``figures`` stated, any of the nine but
   what is present left out: ``{"level", "refused"}``, its nine figures, each worked out
-  where it was left out, and no reason.
+  where it was left out, and no reason; or ``null`` and every reason in words, in order.
 
 From the case named "a tolerance: two numbers" on, every reason also has ``"rounding"``, the
 answer to ``fails_by_rounding`` for its two figures; the cases before it leave it out.
@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from petritype import Level
+from petritype.core.binding_functions import _Levels
 from petritype.core.quantities import (
     ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, QuantityComparing, QuantityHold,
     QuantityHolds, QuantityJudging, QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces,
@@ -235,11 +236,12 @@ class Asked:
 
     @staticmethod
     def level_by_hand(kind: Any, **figures: Any) -> Case:
-        level = (Level[float] if kind == "real" else Level)(**figures)
+        found = _Levels.contradictions(kind, figures)
+        level = None if found else (Level[float] if kind == "real" else Level)(**figures)
         return {
             "question": "level_by_hand", "kind": kind,
             "figures": {name: Written.number(figure) for name, figure in figures.items()},
-            "answer": {"level": Written.fields(level), "refused": []},
+            "answer": {"level": None if level is None else Written.fields(level), "refused": list(found)},
         }
 
     @staticmethod
@@ -677,7 +679,55 @@ class ByHand:
                    by_hand("whole", amount=0, coming=top, capacity=top),
                    by_hand("real", amount=largest, minimum=-largest),
                    by_hand("real", amount=-largest, minimum=-largest, capacity=largest)),
+            *ByHand.refused(),
         ]
+
+    @staticmethod
+    def refused() -> list[Case]:
+        named, by_hand = Examples.named, Asked.level_by_hand
+        top, nan, inf = 2**63 - 1, math.nan, math.inf
+        return [
+            *named("by hand: one reason", by_hand("whole", amount=3, minimum=1, available=3),
+                   by_hand("whole", amount=3, minimum=1, reading=2, available=2),
+                   by_hand("whole", amount=3, capacity=5, room=1), by_hand("real", amount=1.5, capacity=2.0, room=0.25),
+                   by_hand("whole", amount=3, room=1), by_hand("whole", amount=3, coming=1),
+                   by_hand("whole", amount=4, out=2, capacity=5), by_hand("whole", amount=-10, capacity=-5),
+                   by_hand("real", amount=1.0, tolerance=0.0), by_hand("real", amount=1.0, tolerance=-0.5),
+                   by_hand("real", amount=1.0, capacity=2.0, tolerance=1.0),
+                   by_hand("whole", amount=-(2**63), out=top - 1, minimum=-(2**63), capacity=top, room=5)),
+            *named("by hand: every reason, in order", by_hand("whole", amount=6, minimum=7, capacity=5),
+                   by_hand("whole", amount=3, coming=1, minimum=1, available=3, room=1),
+                   by_hand("whole", amount=6, capacity=5, room=1),
+                   by_hand("real", amount=6.0, coming=-1.0, minimum=4.0, capacity=5.0, available=4.0, room=9.0,
+                           tolerance=1.0),
+                   by_hand("real", amount=1.5, out=-1.0, minimum=nan, available=-2.0, room=-0.5, reading=inf,
+                           tolerance=-0.5)),
+            *named("by hand: a figure refused for itself judges no other",
+                   by_hand("whole", amount=6, out=-1, capacity=5), by_hand("whole", amount=6, out=-1, capacity=5, room=1),
+                   by_hand("whole", amount=4, out=-1, capacity=5, room=1), by_hand("whole", amount=1, coming=-1, room=1),
+                   by_hand("whole", amount=1, coming=-1, capacity=5, room=1), by_hand("whole", amount=1, available=-1),
+                   by_hand("whole", amount=1, capacity=5, room=-1), by_hand("whole", amount=1, room=-1),
+                   by_hand("whole", amount=1, reading=-1, available=9),
+                   by_hand("real", amount=nan, capacity=5.0, available=1.0, room=1.0),
+                   by_hand("real", amount=nan, minimum=7.0, capacity=5.0),
+                   by_hand("real", amount=1.0, minimum=inf, capacity=5.0, tolerance=4.0, available=9.0),
+                   by_hand("real", amount=1.0, minimum=-inf, capacity=5.0, tolerance=0.0),
+                   by_hand("real", amount=1.0, coming=1.0, capacity=nan, room=1.0, tolerance=4.0)),
+            *named("by hand: a reason that follows from one told", by_hand("whole", amount=6, out=1, capacity=5),
+                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, tolerance=0.5),
+                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, tolerance=0.0)),
+        ]
+
+    @staticmethod
+    def drawn(chooser: random.Random, kind: Any) -> Case:
+        """A level with what is present and half of the other figures drawn, seldom below 0
+        where none may be, so that most have a reason or two."""
+        figures = {"amount": Drawn.number(chooser, kind, -1)}
+        names = ["out", "coming", "minimum", "capacity", "available", "room", "reading"]
+        for name in names + ["tolerance"] * (kind == "real"):
+            if chooser.random() < 0.5:
+                figures[name] = Drawn.number(chooser, kind, -1)
+        return Asked.level_by_hand(kind, **figures)
 
 
 class Drawn:
@@ -754,7 +804,9 @@ class Vectors:
         first = [Written.without_rounding(case) for case in (*Examples.every(), *drawn)]
         chooser = random.Random(SEED + 1)
         drawn = [case for _ in range(12) for case in Tolerances.round(chooser)]
-        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every()]
+        chooser = random.Random(SEED + 2)
+        by_hand = [ByHand.drawn(chooser, kind) for _ in range(15) for kind in ("real", "whole")]
+        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand]
 
     @staticmethod
     def text() -> str:
