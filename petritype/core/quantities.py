@@ -681,9 +681,16 @@ class QuantityNumbers:
         """``number``, a sum that ends at the place's number, within the place's limits:
         what rounding alone would carry past a limit is at the limit. It is lifted to the
         minimum only where an amount was ``taken_from`` the place, since a place may stand
-        below its minimum."""
+        below its minimum. At a place with a tolerance what then ends within it of the
+        minimum or the capacity, on either side, is at that limit, the nearer of the two and
+        the minimum where they are as near; what ends elsewhere is not rounded."""
         capped = min(number, QuantityLevels.top(limits))
-        return max(capped, limits.minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
+        kept = max(capped, limits.minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
+        if limits.tolerance is None:
+            return kept
+        ends = (limits.minimum,) if limits.capacity is None else (limits.minimum, limits.capacity)
+        same = [limit for limit in ends if QuantityComparing.same(limits.tolerance, kept, limit)]
+        return min(same, key=lambda limit: abs(kept - limit), default=kept)
 
     @staticmethod
     def landed(
@@ -691,10 +698,13 @@ class QuantityNumbers:
     ) -> Quantity:
         """The number once the firing of ``hold`` lands and gives ``put`` there: less its take
         and then plus the put. What it took before a set is no longer in the number, so it only
-        adds its put."""
+        adds its put. A firing that moves nothing in the number, one that only reads there
+        for one, does not touch it."""
         kind = limits.kind
         zero = QuantityKinds.zero(kind)
         take = zero if hold.before_set else hold.take
+        if not take and not put:
+            return number
         left = QuantityKinds.step(kind, number - take)
         return QuantityNumbers.at_rest(limits, left + (zero if put is None else put), taken_from=take > 0)
 
@@ -755,8 +765,9 @@ class QuantityWrites:
     def set_to(
         limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], value: Quantity,
     ) -> QuantityWrite:
-        """Makes what is present ``value``, the number the place then keeps, what firings had
-        taken staying out beside it (``QuantityHolds.as_a_set_leaves``). ``place_full`` where
+        """Makes what is present ``value``, the number the place then keeps, or the limit it is
+        within the tolerance of (``QuantityNumbers.at_rest``), what firings had taken staying
+        out beside it (``QuantityHolds.as_a_set_leaves``). ``place_full`` where
         ``value``, plus what is out, plus what is coming, added in that order, passes the
         capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present
         and less than the minimum. ``amount_being_read`` while any firing reads the place."""
@@ -772,7 +783,9 @@ class QuantityWrites:
             refused.append(QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum))
         if standing.reading is not None:
             refused.append(QuantityRefusal(reason="amount_being_read", asked=value, had=standing.reading))
-        return QuantityWrites._refused(refused) if refused else QuantityWrite(number=value)
+        if refused:
+            return QuantityWrites._refused(refused)
+        return QuantityWrite(number=QuantityNumbers.at_rest(limits, value))
 
     @staticmethod
     def _refused(reasons: list[QuantityRefusal]) -> QuantityWrite:
