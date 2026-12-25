@@ -167,6 +167,7 @@ class TestSavedForm:
             "built_with": {"seats": 2, "capacity": 6},
             "switched_on": {"Sit": True, "Stand": False, "Go To Door": True, "Go To Door From Standing": True,
                         "Close Doors": True, "Clear Announcement": True},
+            "stepping": {},
             "counts": {},
         }
         restored = NetJson.restore(json.loads(json.dumps(saved)))
@@ -200,7 +201,7 @@ class TestSavedForm:
             params={"tags": ["initial"], "config": {"nested": [1, 2]}},
         )
         saved_params = {"tags": ["loaded"], "config": {"nested": [3, 4]}}
-        saved = {"marking": {"In": [1]}, "params": saved_params, "switched_on": {}}
+        saved = {"marking": {"In": [1]}, "params": saved_params, "switched_on": {}, "stepping": {}}
         NetJson.load_into(net, saved)
 
         # Mutate the input dictionary and its nested containers after load_into.
@@ -225,6 +226,7 @@ class TestSavedForm:
                 "params": {"items": ["a"], "meta": {"k": "loaded"}},
                 "built_with": {"items": [], "meta": {"k": "v"}},
                 "switched_on": {},
+                "stepping": {},
             }
             restored = NetJson.restore(saved)
             saved["params"]["items"].append("b")
@@ -252,6 +254,7 @@ class TestSavedForm:
                 "params": {"seats": 2, "capacity": 6},
                 "switched_on": {"Sit": True, "Stand": True, "Go To Door": True, "Go To Door From Standing": True,
                             "Close Doors": True, "Clear Announcement": True},
+                "stepping": {},
                 "counts": {},
             },
         }

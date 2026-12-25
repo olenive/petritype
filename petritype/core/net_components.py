@@ -880,7 +880,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
     Attributes:
         what: The part: the place whose entry it is, or else ``"a saved form"``,
-            ``"marking"``, ``"params"``, ``"built_with"``, ``"switched_on"`` or ``"counts"``.
+            ``"marking"``, ``"params"``, ``"built_with"``, ``"switched_on"``, ``"stepping"`` or
+            ``"counts"``.
         act: What was refused, in a few words: the load, of the net or of a subnet place.
     """
 
@@ -893,8 +894,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
 class IncompleteSaveError(PetritypeError, KeyError):
     """A saved form that does not give its marking, every parameter its net declares, in
-    ``built_with`` too where it has one, the switch of every transition and an entry for every
-    subnet place, or such an entry with no template
+    ``built_with`` too where it has one, the switch of every transition, the stepping rule of
+    every place that has one and an entry for every subnet place, or such an entry with no template
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
     message also tells the names the form gives that are not there.
@@ -903,8 +904,9 @@ class IncompleteSaveError(PetritypeError, KeyError):
         missing: What is left out of each form, by the subnet places its net is inside, the
             outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
             form, under ``"params"`` the parameters, under ``"built_with"`` those it does not
-            say the value built with of, under ``"switched_on"`` the transitions
-            and under ``"marking"`` the subnet places, in the order declared, each where any is.
+            say the value built with of, under ``"switched_on"`` the transitions, under
+            ``"stepping"`` the places that have a stepping rule and under ``"marking"`` the subnet
+            places, in the order declared, each where any is.
         act: What was refused, in a few words: the load.
     """
 
@@ -2038,7 +2040,7 @@ class _Refusals:
             return type(refusal), refusal.token is None
         if isinstance(refusal, HeldByFiringError):
             return type(refusal), refusal.holder == "in_flight"
-        if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "counts"):
+        if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "stepping", "counts"):
             return type(refusal), refusal.what
         return type(refusal), None
 
@@ -2946,9 +2948,9 @@ class Place(PositionalArgsBaseModel):
     ``"outer_first"`` once the outer net has nothing to fire, and ``"passive"``
     never, so that only the program steps them. A place that
     holds no nets has no rule: its ``stepping`` is ``None``, and giving it one is
-    an error. The rule is part of the net's definition, not saved with it; it
-    may be changed by assigning ``stepping``, from the next deep step on, by whoever
-    may set a parameter of the net (``NetParams.set``).
+    an error. The rule may be changed by assigning ``stepping``, from the next deep
+    step on, by whoever may set a parameter of the net (``NetParams.set``); a save
+    keeps it.
 
     ``keys`` declares the keys the place works out from each token
     (``petritype.core.keys``): a sequence of field names of the token's type, each
@@ -5014,8 +5016,8 @@ class Net(BaseModel):
     the library's own functions, the runtime's commands and the runner.
 
     JSON form: a net dumps (in JSON mode) as, and validates from, its saved form
-    ``{template, marking, params, built_with?, switched_on, counts}`` (``petritype.core.serialisation``),
-    so a pydantic token type with a ``Net`` field has the JSON form
+    ``{template, marking, params, built_with?, switched_on, stepping, counts}``
+    (``petritype.core.serialisation``), so a pydantic token type with a ``Net`` field has the JSON form
     of a nested token (PROTOCOL.md §12.5) with no further work; validating one
     needs the template registered. A deep copy of a net is a new net with its
     own ``net_id``.
@@ -5270,8 +5272,8 @@ class Net(BaseModel):
             "title": cls.__name__,
             "description": "A net in its saved form: the template that rebuilds it, its marking by "
                            "place, its parameters, what it was built with where they differ, its "
-                           "transition switches and each transition's landed and "
-                           "failed firings (PROTOCOL.md §12.5).",
+                           "transition switches, the stepping rule of each place that holds nets "
+                           "and each transition's landed and failed firings (PROTOCOL.md §12.5).",
             "type": "object",
             "properties": {
                 "template": {"type": "string"},
@@ -5279,6 +5281,9 @@ class Net(BaseModel):
                 "params": {"type": "object"},
                 "built_with": {"type": "object"},
                 "switched_on": {"type": "object", "additionalProperties": {"type": "boolean"}},
+                "stepping": {
+                    "type": "object", "additionalProperties": {"type": "string", "enum": list(get_args(Stepping))},
+                },
                 "counts": {
                     "type": "object",
                     "additionalProperties": {
@@ -5291,7 +5296,7 @@ class Net(BaseModel):
                     },
                 },
             },
-            "required": ["marking", "params", "switched_on"],
+            "required": ["marking", "params", "switched_on", "stepping"],
         }
 
     def __deepcopy__(self, memo=None):
@@ -5303,7 +5308,7 @@ class Net(BaseModel):
         it and nothing observes it, no transition landed last and its record holds
         what a restore tells (``_told_as_loaded``), and it goes by a clock of its own
         that starts as a copy of the one the original goes by (``NetClocks``). It
-        keeps every parameter, switch and landed and failed count, and counts as
+        keeps every parameter, switch, stepping rule and landed and failed count, and counts as
         reserved and launched their sum (``FiringCounts``). A firing reserved or in
         flight, which a copy cannot carry, is as if never made, its tokens in their
         places in the copy, each where it was among the others (``_unmade``); so is a
@@ -6047,9 +6052,9 @@ class SubnetPlace(PositionalArgsBaseModel):
 
     ``stepping`` is the place's stepping rule (``Stepping``), as for a place
     whose tokens carry nets: a deep step of the outer net counts the subnet as
-    one net at this place's position. The rule is part of the definition, not
-    saved; it may be changed by assigning ``stepping``, as a place's is. A port's own stepping
-    rule, if it is a nested place, is the subnet's to give.
+    one net at this place's position. The rule may be changed by assigning ``stepping``,
+    and a save keeps it, as a place's. A port's own stepping rule, if it is a nested
+    place, is the subnet's to give.
 
     The subnet may be any built net. Built through a template (``Templates``)
     it carries the template's name, and the outer net can then be saved,
@@ -13982,6 +13987,15 @@ class _Writers:
         KeptAnswers.everything(net)
 
     @staticmethod
+    def set_stepping(net: Net, stepping: Mapping[str, Stepping]) -> None:
+        """Give each place of ``net`` named in ``stepping``, which has a stepping rule, the rule
+        given there. Which nets a deep step enters may then have changed (``KeptAnswers.unsettle``)."""
+        for place in net.places:
+            if place.name in stepping:
+                BaseModel.__setattr__(place, "stepping", stepping[place.name])
+        KeptAnswers.unsettle(net)
+
+    @staticmethod
     def field(net: Net, name: str, value: Any) -> None:
         """Set ``name``, a field of ``net`` only the library writes (``in_flight``,
         ``next_token_id``, ``last_landed``, ``net_id``, ``template``), to ``value``. A
@@ -16035,9 +16049,12 @@ class NestedNets:
     The ring's **cursor** is the member whose turn last fired something, the net's
     own ``net_id`` for its own turn: a ring turn moves it, a failed firing as well
     as one that landed, and a firing in the other two bands leaves it where it
-    is. With no cursor (a fresh net, a loaded one, a copy) or one naming a net no
-    longer in the ring (its token taken, or moved to a place with another rule),
-    the ring starts at the net itself. Each net keeps its own, in memory only.
+    is. So does what the program asks for itself, a ``fire`` that names a
+    transition or a ``step`` of the net; a launch step of a concurrent run's round
+    is the net's own turn. With no cursor (a fresh net, a loaded one, a copy) or
+    one naming a net no longer in the ring (its token taken, or moved to a place
+    with another rule), the ring starts at the net itself. Each net keeps its own,
+    in memory only.
 
     A net is quiescent deep when it and every net in its places whose rule is not
     passive are at rest, at every depth: a deep step finds nothing to fire.
@@ -16337,7 +16354,8 @@ class NestedNets:
     @staticmethod
     def took_own_turn(net: Net) -> None:
         """This net took its own turn in its ring: the next round starts after it.
-        Its own choice counts as the turn, whatever comes of the firing."""
+        Its own choice counts as the turn, whatever comes of the firing: a deep step's, or
+        a launch step's of a concurrent run, never a ``step`` the program asks for."""
         net._ring_cursor = net.net_id
 
     @staticmethod
@@ -16706,8 +16724,8 @@ class NestedNets:
     def duplicate(token: Any) -> Any:
         """A copy of a nested token whose inner nets are new nets: a deep copy,
         which gives every net in it its own ``net_id`` (same markings,
-        parameters and switches; nothing shared with the original). The clone of
-        a nested token the design asks for, done by copying rather than by
+        parameters, switches and stepping rules; nothing shared with the original). The
+        clone of a nested token the design asks for, done by copying rather than by
         rebuilding from the template and importing the marking."""
         return deepcopy(token)
 
@@ -24250,7 +24268,9 @@ class NetOperations:
         transitions firable as it starts at the priority level fixed then, chosen in
         turn by the net's selector or tie-break, each as many times as its
         auto-concurrency and its tokens allow, within the thread limit
-        (``threads``, as for ``fire``). Nothing in the nets inside it launches. Nothing
+        (``threads``, as for ``fire``). Nothing in the nets inside it launches, and whose
+        turn it is among the net and its take-turns nets stays as it was (``NestedNets``),
+        as for a ``fire`` that names a transition. Nothing
         lands while it launches; inline transition functions run as they launch and land in launch
         order before it returns. With ``wait`` it returns once every firing it launched
         has ended. Refused only while a function the engine abandoned has not returned or

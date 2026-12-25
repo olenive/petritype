@@ -1919,8 +1919,8 @@ enforces that by its own means (§13.4).
   a driving request may carry `viewer` and `request_number`, and is
   refused `overtaken` where a later one was applied first (§3, §6.7);
   the error of a write refused for several reasons tells the others in
-  `data` (§3); and a saved net may give `built_with` (§12.5). A reader of
-  version 4 does not read version 3.
+  `data` (§3); and a saved net gives `stepping` and may give
+  `built_with` (§12.5). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -2444,8 +2444,9 @@ the list counted from 0.
   `nets[]` and of a `subnet` are readings (§4).
 - **Stepping rules.** Every place that holds nets, a nested place or a
   subnet place, has one stepping rule. The net's definition gives it, the
-  topology shows it as the place's `stepping` (§5.1), and nothing on the
-  wire changes it. The rule says when the nets in the place fire, measured
+  program may change it, the topology shows it as the place's `stepping`
+  (§5.1), and no request changes it; a net injected has the rules its
+  saved form gives (§12.5). The rule says when the nets in the place fire, measured
   against the net around them:
 
   | `stepping` | the nets in this place |
@@ -2479,7 +2480,8 @@ the list counted from 0.
   subnet gives that place. **The ring's cursor** is kept by each net, in
   memory only: the member that fired last is the member whose turn last
   fired something. Only a turn in the ring moves the cursor, a turn whose
-  firing failed as well as one whose firing landed; a firing of a net in an
+  firing failed as well as one whose firing landed; a `step`, and a `fire`
+  that names its transition, are no turn; a firing of a net in an
   `inner_first` or `outer_first` place leaves it where it is. The cursor
   follows the net, not its token, in both runtimes: a net whose token is
   taken and put back into a take-turns place of `N` is still in the ring,
@@ -2638,6 +2640,7 @@ each inner net, that net's state:
            "params": {"seats": 2, "capacity": 6},
            "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                            "Go To Door From Standing": true, "Close Doors": true, "Clear Announcement": true},
+           "stepping": {},
            "counts": {"Sit": {"landed": 2, "failed": 0}, "Go To Door": {"landed": 3, "failed": 1}}}}
 ```
 
@@ -2647,9 +2650,11 @@ each inner net, that net's state:
   with a place that is not `serializable` has no JSON form, nor has a token
   that holds it. `params` are the inner net's parameters by name, a length
   as its seconds and an instant as its text, as `set_param` takes them,
-  `switched_on` its transition switches, and `counts` the landed and failed
-  firings of each transition that has any (§5.2); a loaded net's launched are
-  their sum. A loaded net numbers its tokens afresh.
+  `switched_on` its transition switches, `stepping` the stepping rule
+  (§12.3) of each subnet place and each place that holds nets, in the order
+  declared (since 2026-12-25), and `counts` the landed and failed firings of
+  each transition that has any (§5.2); a loaded net's launched are their
+  sum. A loaded net numbers its tokens afresh.
 - `built_with`, beside `params` where one has changed since the build,
   gives every parameter the value it was built with:
   `"params": {"pumps": 3}, "built_with": {"pumps": 2}` (since 2026-12-24).
@@ -2657,8 +2662,9 @@ each inner net, that net's state:
   set; a net or a subnet built otherwise refuses the form.
 - A place missing from `marking` loads empty, and without `counts` every count
   is zero; nothing else may be left out: `params`, and `built_with` where
-  given, give every parameter, `switched_on` every transition, `{}` where there
-  is none, and `marking` every subnet place (§12.7). A form that leaves one
+  given, give every parameter, `switched_on` every transition and `stepping`
+  every subnet place and place that holds nets, each `{}` where there is
+  none, and `marking` every subnet place (§12.7). A form that leaves one
   out, an unknown name, key or template, or a value that does not decode is
   `invalid_token`. The message tells every reason, in the order of §3; told
   alone are unknown names, those left out, and a form of another template
@@ -2671,8 +2677,9 @@ each inner net, that net's state:
   (§12.3).
 - An inner net may hold subnet places of its own (§12.7). In its `marking`,
   a subnet place's entry is a list of one: its subnet in this same form,
-  `{template, marking, params, built_with?, switched_on, counts}`. A port
-  place's tokens are written once, in the subnet's `marking`. A subnet built
+  `{template, marking, params, built_with?, switched_on, stepping, counts}`.
+  A port place's tokens are written once, in the subnet's `marking`. A
+  subnet built
   without a template has no such form, so neither has a net that holds one.
 
 ### 12.6 Lifetime

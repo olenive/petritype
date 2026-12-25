@@ -103,7 +103,7 @@ def bay_form(marking: Any, **parts: Any) -> dict:
 
 def bin_form(template: str = "Bin", marking: Any = None) -> dict:
     """The form of a bin, written out: building one is counted (``BUILT``)."""
-    return {"template": template, "marking": marking or {}, "params": {}, "switched_on": {"Work": True}}
+    return {"template": template, "marking": marking or {}, "params": {}, "switched_on": {"Work": True}, "stepping": {}}
 
 
 def yard_form(marking: Any, **parts: Any) -> dict:
@@ -130,6 +130,7 @@ def every_fault() -> dict:
         },
         "params": {"speed": "fast"},
         "switched_on": {"Pick": "yes", "Open": True, "Call": True},
+        "stepping": {"North": "inner_first", "Crates": "passive", "South": "inner_first"},
     }
 
 
@@ -250,7 +251,7 @@ def test_a_form_saved_from_another_template_is_told_alone_and_none_of_its_names(
 
 def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     net = yard()
-    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}  # it leaves out its parameters and switches too
+    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}  # it leaves out its parameters, switches and stepping rules too
     refusal = refused(lambda: Questions.ask("guard", "Pick", lambda: NetJson.load_into(net, wrong)))
     assert kinds(refusal) == ["ReadOnlyError"]
 
@@ -272,7 +273,7 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
 
 
 @pytest.mark.parametrize("saved, words", [
-    (7, "a saved net is an object with marking, params, switched_on and counts, not int"),
+    (7, "a saved net is an object with marking, params, switched_on, stepping and counts, not int"),
     ({"marking": []}, "a marking is an object of place name to list of tokens, not list"),
     ({"marking": {"Shelf": 5}}, "the tokens of 'Shelf' must be a list, not int"),
     ({"marking": {"North": {}}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
@@ -280,6 +281,8 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     ({"marking": {"North": [bay_form({"Rack": 5})]}}, "in subnet place 'North': the tokens of 'Rack' must be a list, not int"),
     ({"params": []}, "params must be an object"),
     ({"switched_on": []}, "switched_on must be an object of transition name to boolean"),
+    ({"stepping": []},
+     'stepping must be an object of place name to "inner_first", "take_turns", "outer_first" or "passive"'),
     ({"counts": []}, 'counts must be an object of transition name to {"landed": n, "failed": n}'),
     ({"counts": {"Pick": 3}}, 'counts must be an object of transition name to {"landed": n, "failed": n}, not 3 for \'Pick\''),
 ])
@@ -310,9 +313,12 @@ def test_a_failed_firing_names_a_malformed_form_s_error():
 
 def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
     refusal = refused(lambda: NetJson.load_into(yard(), {
-        "marking": with_subnets(yard(), {"Shelf": 5}), "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True}, "counts": {"Pick": {}, "Open": {}},
+        "marking": with_subnets(yard(), {"Shelf": 5}), "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True},
+        "stepping": {"North": "passive", "Crates": 0, "South": None}, "counts": {"Pick": {}, "Open": {}},
     }))
-    assert [each.what for each in told(refusal)] == ["Shelf", "params", "switched_on", "switched_on", "counts", "counts"]
+    assert [each.what for each in told(refusal)] == [
+        "Shelf", "params", "switched_on", "switched_on", "stepping", "stepping", "counts", "counts",
+    ]
 
 
 def test_the_error_that_a_token_or_a_key_met_is_its_reasons_cause():
@@ -321,15 +327,18 @@ def test_the_error_that_a_token_or_a_key_met_is_its_reasons_cause():
     assert refusal.expected is int and refusal.found is str
 
 
-def test_malformed_switches_and_counts_are_two_reasons_in_the_words_each_the_first_three_of_many():
+def test_malformed_switches_stepping_rules_and_counts_are_three_reasons_in_the_words_each_the_first_three_of_many():
     names = [f"Pick {number}" for number in range(4)]
     net = NetOperations.build([
         Place("In", int), *(Transition(name, lambda n: None, inputs=[Arcs.take("n", "In")]) for name in names),
+        *(Place(f"Bins {number}", Net, nested=True) for number in range(4)),
     ])
-    saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
+    stepping = {f"Bins {number}": "no" for number in range(4)}
+    saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "stepping": stepping, "counts": dict.fromkeys(names, 1)}
     said = str(refused(lambda: NetJson.load_into(net, saved))).split("; also, ")
-    assert ["counts must" in each for each in said] == [False] * 3 + [True] * 3
-    assert said[2].endswith("\"no\" for 'Pick 2', and 1 more") and said[5].endswith("1 for 'Pick 2', and 1 more")
+    assert [each.split(" must")[0].split()[-1] for each in said] == ["switched_on"] * 3 + ["stepping"] * 3 + ["counts"] * 3
+    assert said[2].endswith("\"no\" for 'Pick 2', and 1 more") and said[5].endswith("\"no\" for 'Bins 2', and 1 more")
+    assert said[8].endswith("1 for 'Pick 2', and 1 more")
 
 
 def test_a_net_given_twice_is_refused_and_a_net_inside_is_told_with_all_its_own_reasons():

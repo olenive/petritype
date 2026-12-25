@@ -302,7 +302,7 @@ def by_control(net: Net, name: str, value: Any) -> None:
 
 
 def by_load(net: Net, name: str, value: Any) -> None:
-    NetJson.load_into(net, {"marking": {"In": [1]}, "params": {name: value}, "switched_on": {}})
+    NetJson.load_into(net, {"marking": {"In": [1]}, "params": {name: value}, "switched_on": {}, "stepping": {}})
 
 
 @pytest.mark.parametrize("set_it", [NetParams.set, NestedNets.set_param, by_command, by_control, by_load])

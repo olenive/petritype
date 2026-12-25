@@ -78,7 +78,7 @@ def switches(count: int) -> dict[str, bool]:
 def form(pumps: int, transitions: int, **parts: Any) -> dict:
     return {
         "template": "Rack", "marking": {"In": []}, "params": {"pumps": pumps}, **parts,
-        "switched_on": switches(transitions), "counts": {},
+        "switched_on": switches(transitions), "stepping": {}, "counts": {},
     }
 
 
@@ -165,7 +165,7 @@ def test_a_save_says_what_the_net_was_built_with_only_where_a_value_differs():
     assert NetJson.save(net) == form(2, 2)
     NetParams.set(net, "pumps", 3)
     assert NetJson.save(net) == GROWN
-    assert list(NetJson.save(net)) == ["template", "marking", "params", "built_with", "switched_on", "counts"]
+    assert list(NetJson.save(net)) == ["template", "marking", "params", "built_with", "switched_on", "stepping", "counts"]
     NetParams.set(net, "pumps", 2)
     assert NetJson.save(net) == form(2, 2), "set back, there is nothing to say"
 
@@ -554,7 +554,7 @@ async def test_a_factory_that_fails_at_what_it_is_handed_refuses_the_token(templ
 
     owner = Owner(Registry.from_factories([works]))
     await owner.handle({"id": "1", "method": "load", "params": {"net": "works"}})
-    token = {"rack": {"template": "Rack", "marking": {}, "params": {"ways": 0, "share": 1}, "switched_on": {}}}
+    token = {"rack": {"template": "Rack", "marking": {}, "params": {"ways": 0, "share": 1}, "switched_on": {}, "stepping": {}}}
     answer = await owner.handle({"id": "2", "method": "inject", "params": {"place": "Crates", "token": token}})
     error = answer.lines[-1]["error"]
     assert error["code"] == "invalid_token" and "ZeroDivisionError" in error["message"]

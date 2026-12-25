@@ -94,7 +94,7 @@ WAYS_IN: dict[str, Callable[[Net, Any], Any]] = {
     "a call": lambda net, value: NetParams.set(net, "tags", value),
     "a command": lambda net, value: commanded(net, SetParam("tags", value)),
     "a load": lambda net, value: NetJson.load_into(
-        net, {"marking": {}, "params": {"tags": value}, "built_with": net.built_with, "switched_on": {}, "counts": {}},
+        net, {"marking": {}, "params": {"tags": value}, "built_with": net.built_with, "switched_on": {}, "stepping": {}, "counts": {}},
     ),
 }
 

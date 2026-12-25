@@ -69,7 +69,7 @@ def _reference_launchable(net, transition, maps, held, bindings=None):
 def _reference_sweep(
     net, thread_limit, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset(), begun=None,
     goes_on=None,
-    due_by=None,
+    due_by=None, in_a_run=False,
 ):
     """One maximal step: the transitions offered as it starts are its members; each time
     round every member is bound again, and those with a binding at the step's priority
@@ -113,7 +113,7 @@ def _reference_sweep(
         Flights.start(flight)  # an inline transition function runs as it launches
         if after_launch is not None:
             after_launch(flight)
-    if launched:
+    if launched and in_a_run:
         NestedNets.took_own_turn(net)
     return launched
 

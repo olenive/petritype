@@ -1183,7 +1183,7 @@ class TestSavedForms:
         assert value["value"]["template"] == "Runner Ship"
         [hold_form] = value["value"]["marking"]["Hold"]
         assert hold_form == {"template": "Runner Hold", "marking": {"Bay": [], "Deep": []}, "params": {},
-                             "switched_on": {"Stow": True}, "counts": {}}
+                             "switched_on": {"Stow": True}, "stepping": {}, "counts": {}}
         hold_form["marking"]["Bay"] = ["barrel"]
         lines = await h.send("inject", {"place": "Harbour", "token": value["value"]})
         new = result(lines)["id"]

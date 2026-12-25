@@ -1820,7 +1820,7 @@ def _launch_steps(
         step = Launching.maximal_step(
             net, thread_limit, limit=None if remaining_cap is None else remaining_cap - launched,
             before_launch=fuse, after_launch=after, timed_chosen=timed_chosen, begun=begun, goes_on=goes_on,
-            due_by=due_by,
+            due_by=due_by, in_a_run=True,
         )
         if not step:
             break

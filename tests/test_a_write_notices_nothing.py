@@ -295,7 +295,7 @@ def test_a_refused_write_changes_nothing_and_the_firing_out_of_time_stays_in_fli
 WHOLE: dict[str, Callable[[Net], Any]] = {
     "a load of a marking": lambda net: NetJson.import_marking(net, {"Orders": [5]}),
     "a load of a saved form": lambda net: NetJson.load_into(
-        net, {"marking": {"Orders": [5]}, "params": {"heat": 3}, "switched_on": {"Cook": True}},
+        net, {"marking": {"Orders": [5]}, "params": {"heat": 3}, "switched_on": {"Cook": True}, "stepping": {}},
     ),
     "a new clock": lambda net: NetOperations.set_clock(net, Clock.simulated(NINE + MINUTE)),
 }

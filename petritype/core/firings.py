@@ -3015,6 +3015,7 @@ class Launching:
         begun: Optional[list[Net]] = None,
         goes_on: Optional[Callable[[], bool]] = None,
         due_by: Optional[int] = None,
+        in_a_run: bool = False,
     ) -> list[_Flight]:
         """Launch one step of the net, the literature's maximal step, honouring
         priority, the net's selector or tie-break, its switches, auto-concurrency, its
@@ -3049,7 +3050,9 @@ class Launching:
         which it keeps and hands back. A net held still makes no step. ``net`` is noted
         in ``begun`` as its step begins (``KeptAnswers.begin``). ``goes_on``, given, is
         asked before each launch, and the step ends once it says no; ``due_by`` is as for
-        ``choice``."""
+        ``choice``. A step of a run's round, ``in_a_run``, that launches or reserves something
+        is the net's own turn in its ring; one the program asks for takes no turn, however it
+        ends (``NestedNets``)."""
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)
@@ -3115,12 +3118,12 @@ class Launching:
                 if timed:
                     Launching._keep_due_order(net, positions, candidates, launchable)
         except BaseException as error:
-            if launched and not isinstance(error, Exception):
+            if in_a_run and launched and not isinstance(error, Exception):
                 # What no firing catches, an inline function's once its firing has failed: the
-                # step was the net's turn, as where the function ran on a thread.
+                # run's step was the net's turn, as where the function ran on a thread.
                 NestedNets.took_own_turn(net)
             raise
-        if launched:
+        if in_a_run and launched:
             NestedNets.took_own_turn(net)
         return launched
 

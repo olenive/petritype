@@ -360,6 +360,22 @@ class TestTheRing:
         run(NetOperations.fire(net, "Spin", wait=True))
         assert story(net, 1, names) == ["b"], "the round goes on after a, Spin by name not being a turn"
 
+    @pytest.mark.parametrize("before, after", [
+        ([], ["outer", "a", "b"]),
+        (["outer"], ["a", "b", "outer"]),
+        (["outer", "a"], ["b", "outer", "a"]),
+        (["outer", "a", "b"], ["outer", "a", "b"]),
+    ], ids=["no turn yet", "after the net", "after the first member", "after the last member"])
+    def test_a_step_leaves_the_turns_where_they_are(self, before, after):
+        """Only a fire that names no transition takes a turn: a step the program asks for
+        launches ``Spin``, and the next such fire is whose it would have been."""
+        net, names = carousel()
+        assert story(net, len(before), names) == before
+        for _ in range(2):
+            [spun] = run(NetOperations.step(net, wait=True))
+            assert spun.transition == "Spin" and spun.outcome is not None and spun.outcome.landed
+        assert story(net, 3, names) == after
+
     def test_a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it(self):
         def fail(n: int) -> int:
             raise RuntimeError("boom")
@@ -416,12 +432,12 @@ class TestTheCursorIsNeitherSavedNorCopied:
         assert isinstance(fired, InnerFiring) and fired.transition == "Work"
         assert todo(nets_in(net, "Desk")[0]) == 2
 
-    def test_the_rule_is_the_definition_s_and_is_not_saved(self):
+    def test_a_rule_changed_since_the_build_is_saved(self):
         net = stamped_carousel()
         net.place_named("Desk").stepping = "passive"
         saved = NetJson.save(net)
-        assert "stepping" not in str(saved)
-        assert NetJson.restore(saved).place_named("Desk").stepping == "take_turns", "the template's"
+        assert saved["stepping"] == {"Desk": "passive"}
+        assert NetJson.restore(saved).place_named("Desk").stepping == "passive", "not the template's"
 
 
 # --- outer first and a transition function in flight -----------------------------------------

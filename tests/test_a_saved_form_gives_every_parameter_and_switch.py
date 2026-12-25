@@ -1,9 +1,10 @@
 """A saved form never takes a value from the template (``rules/from-outside.md`` 13): it gives
-every parameter its net declares and the switch of every transition, and a subnet place's entry
-its template and its marking too. One that leaves any out is refused with everything it leaves
-out, told alone with the other names that do not fit, and nothing changes. The same for a
-restore, a load into a net that lives, a subnet place's entry, a net a token carries, and over
-the runner. A place left out loads empty, and a transition left out of the counts has none."""
+every parameter its net declares, the switch of every transition and the stepping rule of every
+place that has one, and a subnet place's entry its template and its marking too. One that
+leaves any out is refused with everything it leaves out, told alone with the other names that
+do not fit, and nothing changes. The same for a restore, a load into a net that lives, a subnet
+place's entry, a net a token carries, and over the runner. A place left out loads empty, and a
+transition left out of the counts has none."""
 
 import copy
 from typing import Any, Callable, Iterator
@@ -134,13 +135,13 @@ def test_everything_left_out_at_every_depth_is_told_after_the_names_that_are_not
         "in subnet place 'Kiln': the net declares no parameter 'size'; "
         "the saved net leaves out 'params'; the saved net gives no parameter 'clay'; "
         "the saved net gives no switch for transition 'Glaze'; "
-        "in subnet place 'Kiln': the saved net leaves out 'template', 'marking', 'switched_on'; "
+        "in subnet place 'Kiln': the saved net leaves out 'template', 'marking', 'switched_on', 'stepping'; "
         "in subnet place 'Kiln': the saved net gives no parameter 'hours'; "
         "in subnet place 'Kiln': the saved net gives no switch for transition 'Fire', 'Cool'",
     )
     assert refusal.missing == {
         (): {"keys": ("params",), "params": ("clay",), "switched_on": ("Glaze",)},
-        ("Kiln",): {"keys": ("template", "marking", "switched_on"), "params": ("hours",), "switched_on": ("Fire", "Cool")},
+        ("Kiln",): {"keys": ("template", "marking", "switched_on", "stepping"), "params": ("hours",), "switched_on": ("Fire", "Cool")},
     }
 
 
@@ -151,7 +152,7 @@ def test_a_form_of_another_template_is_told_with_what_is_left_out_elsewhere_and_
     told(
         lambda: NetJson.load_into(pottery(), form),
         "in subnet place 'Kiln': the saved net is a 'Oven', this net a 'Kiln'; the saved net gives no parameter 'clay'; "
-        "in subnet place 'Kiln': the saved net leaves out 'switched_on'",
+        "in subnet place 'Kiln': the saved net leaves out 'switched_on', 'stepping'",
     )
 
 
@@ -159,7 +160,7 @@ def test_many_left_out_are_three_in_the_words_and_all_in_the_fields():
     names = tuple(f"Pump {number}" for number in range(5))
     net = NetOperations.build([Place("In", int), *map(pump, names)], params=dict.fromkeys("abcd", 1))
     refusal = told(
-        lambda: NetJson.load_into(net, {"marking": {}, "params": {}, "switched_on": {}}),
+        lambda: NetJson.load_into(net, {"marking": {}, "params": {}, "switched_on": {}, "stepping": {}}),
         "the saved net gives no parameter 'a', 'b', 'c', and 1 more; "
         "the saved net gives no switch for transition 'Pump 0', 'Pump 1', 'Pump 2', and 2 more",
     )
@@ -167,13 +168,13 @@ def test_many_left_out_are_three_in_the_words_and_all_in_the_fields():
 
 
 def test_a_net_that_declares_nothing_still_gives_every_key():
-    told(lambda: NetJson.load_into(bare(), {}), "the saved net leaves out 'marking', 'params', 'switched_on'")
-    told(lambda: NetJson.load_into(bare(), {"marking": {}}), "the saved net leaves out 'params', 'switched_on'")
-    NetJson.load_into(bare(), {"marking": {}, "params": {}, "switched_on": {}})
+    told(lambda: NetJson.load_into(bare(), {}), "the saved net leaves out 'marking', 'params', 'switched_on', 'stepping'")
+    told(lambda: NetJson.load_into(bare(), {"marking": {}}), "the saved net leaves out 'params', 'switched_on', 'stepping'")
+    NetJson.load_into(bare(), {"marking": {}, "params": {}, "switched_on": {}, "stepping": {}})
 
 
 def test_a_part_that_is_malformed_is_told_as_malformed_and_not_as_left_out():
-    for part in ("params", "switched_on"):
+    for part in ("params", "switched_on", "stepping"):
         with pytest.raises(MalformedSaveError, match=f"{part} must be an object"):
             NetJson.load_into(pottery(), {**whole(), part: None})
 
@@ -262,9 +263,9 @@ async def test_an_inject_of_a_token_whose_net_leaves_something_out_is_invalid_to
         "the saved net gives no switch for transition 'Cool'"
     ) in refused["message"]
     refused = (await send("inject", place="Crates", token={"kiln": {"template": "Kiln", "marking": {}}}))["error"]
-    assert refused["code"] == "invalid_token" and "leaves out 'params', 'switched_on'" in refused["message"]
+    assert refused["code"] == "invalid_token" and "leaves out 'params', 'switched_on', 'stepping'" in refused["message"]
     assert (await send("inject", place="Crates", token={"kiln": form}))["result"]["status"] == "injected"
 
 
 def test_the_schema_of_a_net_asks_for_what_a_load_does():
-    assert Net.model_json_schema()["required"] == ["marking", "params", "switched_on"]
+    assert Net.model_json_schema()["required"] == ["marking", "params", "switched_on", "stepping"]

@@ -94,7 +94,7 @@ NOT_PASSENGERS = ("Announcements", "Doors Open", "Doors Closed")
 class Vehicle(BaseModel):
     """A vehicle token: its cabin is an inner net, named ``cabin`` whatever the kind.
     Its JSON form is its fields with the cabin in its saved form (template,
-    marking, params, switched_on), so a vehicle can be saved, injected and restored.
+    marking, params, switched_on, stepping), so a vehicle can be saved, injected and restored.
     ``destination`` is set only while the vehicle is in transit."""
 
     name: str

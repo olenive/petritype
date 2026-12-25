@@ -776,7 +776,7 @@ class TestANetThatArrivesWithNoRoomDeclared:
         h = Harness(hall)
         await h.loaded("hall")
         unit = {"template": "Unit", "marking": {"Orders In": [], "Shots Out": []}, "params": {},
-                "switched_on": {"Fire": True}}
+                "switched_on": {"Fire": True}, "stepping": {}}
         refused = error(await h.send("inject", {"place": "Field", "token": unit}))
         assert refused["code"] == "invalid_token" and "declares no most" in refused["message"]
         assert result(await h.send("get_state"))["marking"]["places"]["Field"]["count"] == 0

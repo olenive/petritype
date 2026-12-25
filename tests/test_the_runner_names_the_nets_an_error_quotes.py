@@ -559,7 +559,7 @@ async def test_an_injected_net_whose_template_is_refused_a_write_names_the_net()
     try:
         wire = Wire(yard)
         await wire.send("load", {"net": "yard"})
-        saved = {"template": "Refused Shed", "marking": {}, "params": {}, "switched_on": {}}
+        saved = {"template": "Refused Shed", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}}
         refused = (await wire.send("inject", {"place": "Sheds", "token": saved}))[-1]["error"]
         assert refused["code"] == "invalid_token"
         assert f"a put at place 'Loft' of a net that is not loaded is refused: {ENCAPSULATED}" in refused["message"]

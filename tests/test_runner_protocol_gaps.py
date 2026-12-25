@@ -29,6 +29,7 @@ from petritype.core.serialisation import JsonForm, Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 from saved_form_helpers import saved_form  # noqa: E402
+from tests.protocol_nets.stepping_rules import stepping_rules  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -489,6 +490,29 @@ class TestSteppingThroughTheRunner:
         assert await fired_in_turn(harness, 1) == [f"{a} Up"]
         harness.owner._loaded.outer.net.place_named("Shelf").stepping = "take_turns"
         assert await fired_in_turn(harness, 3) == [f"{a} Up", f"{b} Up", f"{b} Up"]
+
+    @pytest.mark.parametrize("asked", [("step", {}), ("fire", {"transition": "Forward"})], ids=["a step", "a fire by name"])
+    async def test_what_a_request_names_leaves_the_turns_where_they_are(self, asked):
+        """On the conformance net ``stepping-rules``: only a ``fire`` that names no transition
+        takes a turn among the net and the net in its take-turns ``Ring``."""
+        harness = Harness(stepping_rules)
+        await harness.send("load", {"net": "stepping-rules"})
+
+        async def fires(count: int) -> list[tuple[list[str], str]]:
+            entries = [fired(await harness.send("fire", {"wait": True})) for _ in range(count)]
+            return [([step["place"] for step in entry.get("path", [])], entry["transition"]) for entry in entries]
+
+        async def forwards() -> None:
+            method, params = asked
+            entry = fired(await harness.send(method, {**params, "wait": True}))
+            assert (entry["transition"], entry["status"]) == ("Forward", "landed") and "path" not in entry
+
+        own, ring = ([], "Forward"), (["Ring"], "Work")
+        assert await fires(3) == [(["Early"], "Plan"), (["Early", "Helpers"], "Work"), (["Early", "Helpers"], "Work")]
+        await forwards()
+        assert await fires(2) == [own, ring], "none had had a turn: the net itself, then the ring's"
+        await forwards()
+        assert await fires(2) == [ring, (["Late"], "Work")], "Inbox is empty, so the ring's worker, then Late's"
 
     async def test_a_running_net_follows_each_rule(self):
         harness = Harness(clockwork)

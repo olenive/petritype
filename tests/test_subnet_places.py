@@ -1063,6 +1063,7 @@ def test_saving_and_restoring_a_net_with_a_subnet():
         "marking": {"Lobby": [], "Arena": [hero("Ada").model_dump()], "Exit Hall": []},
         "params": {},
         "switched_on": {"Walk": True, "Out": True},
+        "stepping": {},
         "counts": {"Walk": {"landed": 1, "failed": 0}},
     }], "a list of one, the subnet in its saved form, and nothing of the ports outside it"
     assert saved["counts"] == {"Enter": {"landed": 1, "failed": 0}}, "the level's Walk is the level's"
@@ -1070,7 +1071,7 @@ def test_saving_and_restoring_a_net_with_a_subnet():
     again = NetJson.restore(json.loads(json.dumps(saved)))
     assert NetJson.save(again) == saved
     assert again.subnet("Level 3").net_id != w.subnet("Level 3").net_id
-    assert again.place_named("Level 3").stepping == "inner_first", "the rule is the definition's"
+    assert saved["stepping"] == {"Level 3": "inner_first"} and again.place_named("Level 3").stepping == "inner_first"
     until_rest(again)
     assert names(again, "Gone") == ["Ada", "Bo"]
     assert w.model_dump(mode="json") == saved, "a net dumps as its saved form"

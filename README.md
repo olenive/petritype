@@ -522,7 +522,7 @@ replaces all. To save a net, register its factory with
 parameters the net was built with. Data must have a JSON form. A save
 puts unfinished firings' inputs back; the live net runs on. A restored
 net's firing numbers follow those ended. A save without a new
-parameter, transition or subnet place, or of a net built otherwise, is refused.
+parameter, transition or place that holds nets, or of a net built otherwise, is refused.
 See [writes, events and saves](https://github.com/olenive/petritype/blob/main/rules/from-outside.md).
 
 ### Visualisation

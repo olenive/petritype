@@ -2,14 +2,15 @@
 has had its turn, as one whose function on a thread raised the same: the firing fails,
 the error leaves the call, and the ring's cursor moves to the member, so the next turn
 is the next member's. Before, the cursor stayed where it was, and the next call gave the
-same member its turn again."""
+same member its turn again. A run's own step left so was the net's turn as well; a step the
+program asks for never is one."""
 
 import asyncio
 from typing import Any, Callable
 
 import pytest
 
-from petritype import Arcs, ExecutionMode, Net, NetOperations, Place, RunContext, Runner, Transition
+from petritype import Arcs, ExecutionMode, FiringCounts, Net, NetOperations, Place, RunContext, Runner, Transition
 from petritype.core.net_components import NestedNets
 
 
@@ -75,30 +76,49 @@ def ringed(*, inline: bool) -> tuple[Net, Net]:
     return outer, inner
 
 
-STEPS: dict[str, Callable[[Net], Any]] = {
-    "step": lambda net: NetOperations.step(net),
-    "concurrent run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT)),
-}
-
-
 @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
-@pytest.mark.parametrize("call", list(STEPS))
-def test_a_nets_own_step_left_by_what_no_firing_catches_was_its_turn_so_its_member_goes_next(call: str, inline: bool):
-    """The net's own step launched ``A`` and ``B``, ``B``'s function raising what no
-    firing catches: the step was the net's own turn in its ring, so the next deep step
-    gives ``M`` its turn first, as where ``B`` ran on a thread. Before, an inline ``B``
-    left the ring's cursor where it was, and the net took its own turn again."""
+def test_a_runs_own_step_left_by_what_no_firing_catches_was_its_turn_so_its_member_goes_next(inline: bool):
+    """A concurrent run's step of the net launched ``A`` and ``B``, ``B``'s function
+    raising what no firing catches: the step was the net's own turn in its ring, so the
+    next deep step gives ``M`` its turn first, as where ``B`` ran on a thread. Before, an
+    inline ``B`` left the ring's cursor where it was, and the net took its own turn again."""
     outer, inner = ringed(inline=inline)
 
     async def go() -> None:
         try:
-            fired = await STEPS[call](outer)
-            if call == "step" and not inline:
-                assert await NetOperations.wait(outer, fired), "B fails on its thread"
-        except BaseException as error:  # SystemExit inline, B's failure on a thread in a run
+            await Runner.run(RunContext(outer, mode=ExecutionMode.CONCURRENT))
+        except BaseException as error:  # SystemExit inline, B's failure on a thread
             assert isinstance(error, SystemExit) == inline
         NestedNets.put(inner, "In", [1])
         await NetOperations.fire(outer)
         assert list(inner.place("Out").tokens) == [1], "M had the next turn"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+def test_a_step_the_program_asked_for_is_no_turn_though_what_no_firing_catches_left_it(inline: bool):
+    """The program's step launched ``A`` and ``B``, ``B``'s function raising what no firing
+    catches. A step is no turn, however it ends: none has had one yet, so the next fire
+    that names no transition is the net's own, ``B`` again, and the one after it is ``M``'s."""
+    outer, inner = ringed(inline=inline)
+
+    async def unwinding(call: Callable[[], Any]) -> None:
+        """``call``, which launches ``B``: inline, what ``B`` raises leaves the call."""
+        if inline:
+            with pytest.raises(SystemExit):
+                await call()
+        else:
+            await call()
+
+    async def go() -> None:
+        await unwinding(lambda: NetOperations.step(outer, wait=True))
+        assert (list(outer.place("OutA").tokens), list(outer.place("InB").tokens)) == ([1], [2]), "A landed, B failed"
+        NestedNets.put(inner, "In", [1])
+        await unwinding(lambda: NetOperations.fire(outer, wait=True))
+        assert FiringCounts.of_transition(outer, "B").failed == 2, "the net's own turn: B again"
+        assert list(inner.place("Out").tokens) == []
+        await NetOperations.fire(outer)
+        assert list(inner.place("Out").tokens) == [1], "then M's turn"
 
     asyncio.run(go())
