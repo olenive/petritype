@@ -1,6 +1,7 @@
 import io
 import subprocess
 import json
+from fractions import Fraction
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 from petritype._optional import require
 
@@ -15,11 +16,12 @@ from petritype.core.characters import Characters, HalfCharacterError
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
-    PlaceLimits, Reach, Retries, Transition, Place, NestedNets, SubnetPlace,
+    PlaceLimits, QuantitativePlace, Reach, Retries, Transition, Place, NestedNets, SubnetPlace, _QuantitativePlaces,
 )
 from petritype.core.filters import Filter, Guard, Parameter
 from petritype.core.timings import Timing
 from petritype.core.priorities import Priority
+from petritype.core.quantities import QuantityKinds, QuantityLevels
 from petritype.core.keys import Filtering, Keys
 from petritype.core.relationship_graph_components import (
     FunctionToTypeEdges, TypeToFunctionEdges, TypeToTypeEdges
@@ -158,6 +160,67 @@ class NodeLabel:
                 parts = [(holding.present, "here"), (holding.out, "out"), (holding.coming, "coming")]
                 lines.append(", ".join(f"{number} {word}" for number, word in parts if number))
         return lines
+
+    @staticmethod
+    def quantitative_place(node: QuantitativePlace, exposed: bool = False) -> dict[str, str]:
+        """The Graphviz attributes of a quantitative place, of a net declared ``exposed`` or
+        not: a circle labelled with its lines (``quantity_lines``). Where it declares a
+        capacity it fills from the bottom as a level, by the part of the way from its minimum
+        to its capacity that is present (``level_fill``), and it stays white where it declares
+        none, its number alone telling. A port is dotted and any other place of an exposed
+        net dashed, as a token place is."""
+        attrs = {
+            "label": NodeLabel.escape_quoted("\n".join([node.name, *NodeLabel.quantity_lines(node)])),
+            "style": "filled",
+            "shape": "circle",
+            **NodeLabel.level_fill(node),
+        }
+        if node.port:
+            NodeLabel.add_style(attrs, "dotted")
+        elif exposed:
+            NodeLabel.add_style(attrs, "dashed")
+        return attrs
+
+    @staticmethod
+    def quantity_lines(node: QuantitativePlace, limits: bool = True) -> list[str]:
+        """What a quantitative place's label says under its name, a line each: its kind,
+        ``whole`` or ``real``; with ``limits``, ``capacity 2.0`` and ``keeps 0.5``, each only
+        where declared; and the number present, or, at a place with a capacity where firings
+        hold some out or have room coming, ``1.2 here, 0.5 out, 0.3 coming``, a part that is
+        0 left out. A real is written as Python's ``repr`` writes it."""
+        def text(number: Any) -> str:
+            return QuantityKinds.text(node.kind, number)
+
+        level = QuantityLevels.level(_QuantitativePlaces.standing(node))
+        lines: list[str] = [node.kind]
+        if limits and node.capacity is not None:
+            lines.append(f"capacity {text(node.capacity)}")
+        if limits and node.minimum:
+            lines.append(f"keeps {text(node.minimum)}")
+        if node.capacity is not None and (level.out or level.coming):
+            parts = [(level.amount, "here"), (level.out, "out"), (level.coming, "coming")]
+            lines.append(", ".join(f"{text(number)} {word}" for number, word in parts if number))
+        else:
+            lines.append(text(level.amount))
+        return lines
+
+    @staticmethod
+    def level_fill(node: QuantitativePlace) -> dict[str, str]:
+        """How full a quantitative place is drawn: what is present less the minimum, over the
+        capacity less the minimum, within 0 and 1, and full where the two limits are one.
+        Two colours split at that part, the blue below; one colour where it is empty or
+        full, and white without a capacity. A part too small to see, or too near full, is
+        drawn a thousandth from the end, so that only an empty place is drawn empty."""
+        if node.capacity is None:
+            return {"fillcolor": "white"}
+        present = QuantityLevels.level(_QuantitativePlaces.standing(node)).amount
+        if present >= node.capacity or node.capacity == node.minimum:
+            return {"fillcolor": "deepskyblue"}
+        if present <= node.minimum:
+            return {"fillcolor": "white"}
+        floor = Fraction(node.minimum)  # exact, since two reals may be further apart than a float holds
+        part = min(max(round(float((Fraction(present) - floor) / (Fraction(node.capacity) - floor)), 3), 0.001), 0.999)
+        return {"fillcolor": f'"deepskyblue;{part}:white"', "gradientangle": "90"}
 
     @staticmethod
     def default_transition(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> str:
@@ -444,7 +507,8 @@ class NodeLabel:
         rounded corners): its name as the title, the template that built its
         subnet below it when there is one, as a place shows its type, and the
         subnet's caption line below that when it has one (``net_caption``), then one
-        cell per port, in the subnet's order, with the port's name and its count. An
+        cell per port, in the subnet's order, with the port's name and its count, or, of a
+        quantitative place, its kind and its number (``quantity_lines``). An
         arc ends at a port's cell through the cell's field (``port_cells``). A port
         whose tokens carry nets that a reach names (``reached``, as
         ``reached_places`` gives it) holds a cell for each of those places under
@@ -455,7 +519,8 @@ class NodeLabel:
             title = f"{title}\n{caption}"
         each = []
         for index, port in enumerate(node.ports):
-            words = NodeLabel.record_text(port.name + "\n" + str(len(port.tokens)))
+            held = [str(len(port.tokens))] if isinstance(port, Place) else NodeLabel.quantity_lines(port, limits=False)
+            words = NodeLabel.record_text("\n".join([port.name, *held]))
             inner = (reached or {}).get(Port(node.name, port.name), ())
             if inner:
                 row = "|".join(
@@ -835,6 +900,10 @@ class RustworkxToGraphviz:
         With a ``filter`` every place lists only the tokens it keeps and says how many it hides
         (``NodeLabel.default_place``).
 
+        A quantitative place is a circle that fills as a level where it declares a capacity,
+        and shows its number alone where it declares none
+        (``NodeLabel.quantitative_place``); a ``filter`` hides no number.
+
         A subnet place is drawn closed, as one box with rounded corners holding a cell per
         port with the port's name and count (``NodeLabel.subnet_place``); an arc on a port
         ends at the port's cell, and the box is outlined when the last firing touched one of
@@ -927,6 +996,8 @@ class RustworkxToGraphviz:
                     attrs['color'] = 'magenta'
                     attrs['penwidth'] = '2'
                 return attrs
+            elif isinstance(node, QuantitativePlace):
+                return {**NodeLabel.quantitative_place(node, net.exposed), "color": "black", "penwidth": "1"}
             elif isinstance(node, SubnetPlace):
                 attrs = {
                     "label": NodeLabel.subnet_place(node, reached),

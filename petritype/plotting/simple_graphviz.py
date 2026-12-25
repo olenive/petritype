@@ -10,7 +10,7 @@ from petritype._optional import require
 require("rustworkx", "viz")
 
 from petritype.core.net_components import (
-    Place, Transition, Net, NetOperations, SubnetPlace,
+    Place, QuantitativePlace, Transition, Net, NetOperations, SubnetPlace,
 )
 from petritype.core.events import PlaceKey
 from petritype.core.timings import Timing
@@ -85,6 +85,9 @@ class SimpleGraphvizVisualization:
             elif exposed:
                 NodeLabel.add_style(attrs, 'dashed')  # an exposed net: written from outside at any place
             return attrs
+        elif isinstance(node, QuantitativePlace):
+            # A circle that fills as a level where it declares a capacity.
+            return {**NodeLabel.quantitative_place(node, exposed), "color": "deepskyblue"}
         elif isinstance(node, SubnetPlace):
             # Closed: a box with rounded corners, a cell per port (NodeLabel.subnet_place).
             return {
