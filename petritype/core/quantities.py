@@ -124,7 +124,9 @@ class QuantityLimits(BaseModel):
     """What bounds the number of a quantitative place, as the place declares it: its
     ``kind``, its ``minimum``, 0 unless declared, and its ``capacity``, ``None`` where it
     declares none. The minimum may be below 0 and is no more than the capacity, which
-    may then be 0 or below. Each number is settled as its kind keeps it. Limits that
+    may then be 0 or below. ``tolerance``, of a real place alone and ``None`` where it
+    declares none, is how far apart two amounts there may be and still be the same amount:
+    above 0, and less than the capacity less the minimum. Each number is settled as its kind keeps it. Limits that
     contradict one another are refused with pydantic's ``ValidationError``, a
     ``ValueError`` (``QuantityPlaces.limits_contradiction``)."""
 
@@ -133,21 +135,24 @@ class QuantityLimits(BaseModel):
     kind: QuantityKind
     minimum: Quantity = 0
     capacity: Optional[Quantity] = None
+    tolerance: Optional[Quantity] = None
 
-    @field_validator("minimum", "capacity", mode="before")
+    @field_validator("minimum", "capacity", "tolerance", mode="before")
     @classmethod
     def _settles_the_number(cls, value: Any, info: ValidationInfo) -> Any:
         kind = info.data.get("kind")
-        if kind is None or (value is None and info.field_name == "capacity"):
+        if kind is None or (value is None and info.field_name != "minimum"):
             return value
         found = QuantityKinds.contradiction(kind, value, f"the {info.field_name}")
+        if info.field_name == "tolerance":
+            found = QuantityPlaces.tolerance_contradiction(kind, value)
         if found is not None:
             raise ValueError(found)
         return QuantityKinds.settled(kind, value)
 
     @model_validator(mode="after")
     def _refuses_a_contradiction(self) -> "QuantityLimits":
-        found = QuantityPlaces.limits_contradiction(self.kind, self.minimum, self.capacity)
+        found = QuantityPlaces.limits_contradiction(self.kind, self.minimum, self.capacity, self.tolerance)
         if found is not None:
             raise ValueError(found)
         return self
@@ -157,13 +162,15 @@ class QuantityPlaces:
     """Functions of what a quantitative place declares."""
 
     @staticmethod
-    def contradictions(kind: Any, amount: Any = 0, minimum: Any = 0, capacity: Any = None) -> tuple[str, ...]:
+    def contradictions(
+        kind: Any, amount: Any = 0, minimum: Any = 0, capacity: Any = None, tolerance: Any = None,
+    ) -> tuple[str, ...]:
         """Everything that contradicts itself in what a place declares, each in words, none
         for a place that may be built: its limits' (``limits_contradiction``), then its
         initial number's (``amount_contradiction``). A kind that is none is told alone, since
         no number can be judged without one, and a figure that is no number is compared with
-        no other."""
-        limits = QuantityPlaces._of_the_limits(kind, minimum, capacity)
+        no other. The figures declared are compared exactly, whatever the tolerance."""
+        limits = QuantityPlaces._of_the_limits(kind, minimum, capacity, tolerance)
         if kind not in get_args(QuantityKind):
             return limits
         if capacity is not None and QuantityPlaces._no_number(kind, capacity, "the capacity") is not None:
@@ -172,11 +179,37 @@ class QuantityPlaces:
         return limits if found is None else (*limits, found)
 
     @staticmethod
-    def limits_contradiction(kind: Any, minimum: Any = 0, capacity: Any = None) -> Optional[str]:
-        """The first contradiction among a place's kind, minimum and capacity, in words, or
-        ``None`` for limits a place may have: each is a number of the place's kind, and the
-        minimum is no more than the capacity, where one is declared."""
-        return next(iter(QuantityPlaces._of_the_limits(kind, minimum, capacity)), None)
+    def limits_contradiction(
+        kind: Any, minimum: Any = 0, capacity: Any = None, tolerance: Any = None,
+    ) -> Optional[str]:
+        """The first contradiction among a place's kind, minimum, capacity and tolerance, in
+        words, or ``None`` for limits a place may have: each is a number of the place's kind,
+        the minimum is no more than the capacity, where one is declared, and the tolerance is
+        one the place may declare (``tolerance_contradiction``)."""
+        return next(iter(QuantityPlaces._of_the_limits(kind, minimum, capacity, tolerance)), None)
+
+    @staticmethod
+    def tolerance_contradiction(
+        kind: QuantityKind, tolerance: Any, minimum: Quantity = 0, capacity: Optional[Quantity] = None,
+    ) -> Optional[str]:
+        """Why ``tolerance`` is none a place of ``kind`` with these limits may declare, in
+        words, or ``None`` where it is one: a whole place has none, and a real one's is a
+        real number above 0, less than the capacity less the minimum, where a capacity is
+        declared, so that the two limits are two amounts."""
+        if kind == "whole":
+            return "a tolerance is declared, and whole numbers are compared exactly: only a real place may declare one"
+        found = QuantityPlaces._no_number(kind, tolerance, "the tolerance")
+        if found is not None:
+            return found
+        text = QuantityKinds.text
+        if tolerance <= 0:
+            return f"the tolerance is {text(kind, tolerance)}: it is above 0"
+        if capacity is not None and tolerance >= capacity - minimum:
+            return (
+                f"the tolerance {text(kind, tolerance)} is not less than the capacity {text(kind, capacity)} less the "
+                f"minimum {text(kind, minimum)}, so that the two limits would be the same amount"
+            )
+        return None
 
     @staticmethod
     def amount_contradiction(limits: QuantityLimits, amount: Any) -> Optional[str]:
@@ -186,7 +219,7 @@ class QuantityPlaces:
         return QuantityPlaces._of_the_amount(limits.kind, limits.capacity, amount)
 
     @staticmethod
-    def _of_the_limits(kind: Any, minimum: Any, capacity: Any) -> tuple[str, ...]:
+    def _of_the_limits(kind: Any, minimum: Any, capacity: Any, tolerance: Any) -> tuple[str, ...]:
         """Every contradiction of ``limits_contradiction``, in its order."""
         if kind not in get_args(QuantityKind):
             return (f"the kind of a quantitative place is \"whole\" or \"real\", not {kind!r}",)
@@ -196,11 +229,16 @@ class QuantityPlaces:
             if words is not None
         )
         if not found and capacity is not None and minimum > capacity:
-            return (
+            found = (
                 f"the minimum {QuantityKinds.text(kind, minimum)} is above the capacity "
                 f"{QuantityKinds.text(kind, capacity)}",
             )
-        return found
+        if tolerance is None:
+            return found
+        # Compared with the limits only where these agree with each other.
+        limits = {} if found else {"minimum": minimum, "capacity": capacity}
+        told = QuantityPlaces.tolerance_contradiction(kind, tolerance, **limits)
+        return found if told is None else (*found, told)
 
     @staticmethod
     def _of_the_amount(kind: QuantityKind, capacity: Optional[Quantity], amount: Any) -> Optional[str]:

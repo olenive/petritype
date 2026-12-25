@@ -23,6 +23,9 @@ def share_by_room(acid: Level[float], water: Level[float]) -> Optional[dict[str,
     return {"extent": extent, "into_water": into_water, "into_air": extent - into_water}
 
 
+syrup = QuantitativePlace("Syrup", "real", 0.7, tolerance=0.000001)
+assert_type(syrup.tolerance, Optional[Union[int, float]])
+
 building = NetOperations.build([SubnetPlace("Lab", lab())])
 read = NestedNets.level(building, Port("Lab", "Water"))
 assert_type(read, Union[Level[int], Level[float]])
@@ -34,3 +37,4 @@ share_by_room(water, water)
 plain: Level = read  # pyright: ignore[reportAssignmentType]
 QuantitativePlace("Acid", "liquid")  # pyright: ignore[reportArgumentType]
 QuantitativePlace("Acid", "real", 1.0, 2.0)  # pyright: ignore[reportCallIssue]
+QuantitativePlace("Syrup", "real", tolerance="a little")  # pyright: ignore[reportArgumentType]

@@ -2747,7 +2747,7 @@ def _tokens_words(place: Optional[str], act: str) -> str:
 # (``Place.__setattr__``, ``SubnetPlace.__setattr__``).
 _PLACE_FIXED = frozenset({"name", "type", "nested", "keys", "port", "capacity", "minimum", "group"})
 _SUBNET_PLACE_FIXED = frozenset({"name", "subnet", "group"})
-_QUANTITATIVE_PLACE_FIXED = frozenset({"name", "kind", "amount", "capacity", "minimum", "port", "group"})
+_QUANTITATIVE_PLACE_FIXED = frozenset({"name", "kind", "amount", "capacity", "minimum", "tolerance", "port", "group"})
 
 
 def _place_fixed_words(kind: str, place: Any, attribute: str, act: str) -> str:
@@ -3255,6 +3255,11 @@ class QuantitativePlace(BaseModel):
     must leave, 0 unless given, are its limits: numbers of its kind, fixed with its
     definition and never net parameters. Either may be below 0, the minimum no more than
     the capacity. Its number as built is within the capacity, and may be below the minimum.
+
+    ``tolerance``, of a real place alone and none unless declared, is a number of the place's
+    own unit: two amounts no more than it apart are then the same amount there. Without one
+    every comparison is exact. It is above 0 and less than the capacity less the minimum.
+
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
 
@@ -3268,6 +3273,7 @@ class QuantitativePlace(BaseModel):
     amount: Quantity = 0
     capacity: Optional[Quantity] = None
     minimum: Quantity = 0
+    tolerance: Optional[Quantity] = None
     port: bool = False
     group: Optional[str] = None
     # The ``net_id`` of the net it belongs to (``Place._net``).
@@ -3291,11 +3297,13 @@ class QuantitativePlace(BaseModel):
         *,
         capacity: Optional[Quantity] = None,
         minimum: Quantity = 0,
+        tolerance: Optional[Quantity] = None,
         port: bool = False,
         group: Optional[str] = None,
     ) -> None:
         super().__init__(
-            name=name, kind=kind, amount=amount, capacity=capacity, minimum=minimum, port=port, group=group,
+            name=name, kind=kind, amount=amount, capacity=capacity, minimum=minimum, tolerance=tolerance, port=port,
+            group=group,
         )
 
     @model_validator(mode="before")
@@ -3308,7 +3316,7 @@ class QuantitativePlace(BaseModel):
             return values
         name, kind = values.get("name"), values.get("kind")
         numbers = {"amount": values.get("amount", 0), "minimum": values.get("minimum", 0),
-                   "capacity": values.get("capacity")}
+                   "capacity": values.get("capacity"), "tolerance": values.get("tolerance")}
         found = list(QuantityPlaces.contradictions(kind, **numbers))
         for given, what in ((name, "it"), (values.get("group"), "its group")):
             why = Characters.unfit_name(given, what)
@@ -3324,7 +3332,9 @@ class QuantitativePlace(BaseModel):
 
     def model_post_init(self, context: Any, /) -> None:
         self._number = self.amount
-        self._limits = QuantityLimits(kind=self.kind, minimum=self.minimum, capacity=self.capacity)
+        self._limits = QuantityLimits(
+            kind=self.kind, minimum=self.minimum, capacity=self.capacity, tolerance=self.tolerance,
+        )
 
     def __setattr__(self, name: str, value: Any) -> None:
         """What it declares is fixed when it is built: assigning any of it raises
