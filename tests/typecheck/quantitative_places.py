@@ -1,7 +1,7 @@
 """Quantitative places as a user declares them and reads their level, checked by pyright
 beside ``user_code.py``."""
 
-from typing import Optional
+from typing import Optional, Union, assert_type
 
 from petritype import Level, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, SubnetPlace
 
@@ -15,17 +15,22 @@ def lab() -> Net:
     ])
 
 
-def share_by_room(acid: Level, water: Level) -> Optional[dict[str, float]]:
+def share_by_room(acid: Level[float], water: Level[float]) -> Optional[dict[str, float]]:
     extent = min(acid.available, 1.0)
-    if extent <= 0:
+    if extent <= 0 or water.room is None or not water.capacity:
         return None
     into_water = min(extent * water.room / water.capacity, water.room)
     return {"extent": extent, "into_water": into_water, "into_air": extent - into_water}
 
 
 building = NetOperations.build([SubnetPlace("Lab", lab())])
-water: Level = NestedNets.level(building, Port("Lab", "Water"))
+read = NestedNets.level(building, Port("Lab", "Water"))
+assert_type(read, Union[Level[int], Level[float]])
+assert_type(read.amount, Union[int, float])
+water: Level[float] = read
 half_full = water.capacity is not None and water.amount < water.capacity / 2
+share_by_room(water, water)
 
+plain: Level = read  # pyright: ignore[reportAssignmentType]
 QuantitativePlace("Acid", "liquid")  # pyright: ignore[reportArgumentType]
 QuantitativePlace("Acid", "real", 1.0, 2.0)  # pyright: ignore[reportCallIssue]

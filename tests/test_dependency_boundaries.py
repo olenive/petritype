@@ -24,7 +24,9 @@ EXTRA_DEPENDENCIES = {
 }
 # pydantic_core is pydantic's own core, which pydantic installs and pins; a type of the
 # library's own that pydantic validates (``Shared``) writes its schema in it.
-BASE_DEPENDENCIES = {"pydantic", "pydantic_core"}
+# typing_extensions is what pydantic itself requires on every Python; only a type checker
+# reads it here, for the default of ``Level``'s type parameter.
+BASE_DEPENDENCIES = {"pydantic", "pydantic_core", "typing_extensions"}
 
 
 def _third_party_roots(path: Path) -> set[str]:

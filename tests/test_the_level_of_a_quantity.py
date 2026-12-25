@@ -8,6 +8,7 @@ exactly (``QuantityHolds``, ``QuantityLevels``)."""
 import itertools
 import math
 import sys
+from typing import Union
 
 import pytest
 
@@ -24,7 +25,7 @@ def limits(kind, minimum=0, capacity=None) -> QuantityLimits:
     return QuantityLimits(kind=kind, minimum=minimum, capacity=capacity)
 
 
-def level(place: QuantityLimits, number, holds=(), **own) -> Level:
+def level(place: QuantityLimits, number, holds=(), **own) -> Union[Level[int], Level[float]]:
     standing = QuantityLevels.standing(place, number, holds)
     return QuantityLevels.level(QuantityLevels.as_own_arcs_leave(standing, **own) if own else standing)
 
@@ -65,7 +66,7 @@ def test_a_level_has_every_figure_of_the_place():
 
 
 def test_a_place_without_a_capacity_has_no_room_told_and_nothing_coming():
-    assert level(limits("real", 0.5), 2.0, [of_firing("real", put=1.0)]) == Level(
+    assert level(limits("real", 0.5), 2.0, [of_firing("real", put=1.0)]) == Level[float](
         amount=2.0, out=0.0, coming=0.0, minimum=0.5, capacity=None, available=1.5, room=None, reading=None,
     )
 

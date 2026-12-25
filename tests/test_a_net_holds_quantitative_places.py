@@ -70,7 +70,7 @@ def test_a_level_is_read_by_the_place_s_name():
         amount=20, out=0, coming=0, minimum=0, capacity=None, available=20, room=None, reading=None,
     )
     level = NestedNets.level(cellar(), "Keg")
-    assert level == Level(
+    assert level == Level[float](
         amount=1.5, out=0.0, coming=0.0, minimum=0.5, capacity=2.0, available=1.0, room=0.5, reading=None,
     )
     assert {type(figure) for _, figure in level if figure is not None} == {float}

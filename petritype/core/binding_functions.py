@@ -24,7 +24,7 @@ What a net may declare is checked when it is built
 import inspect
 import typing
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any, Callable, Mapping, Optional, Union, overload
+from typing import Any, Callable, ClassVar, Generic, Mapping, Optional, Self, Union, overload
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
@@ -40,17 +40,19 @@ __all__ = ["BindingFunction", "BindingFunctions", "Candidates", "Level"]
 _STANDARD = "petritype standard binding function"
 
 if typing.TYPE_CHECKING:
-    # A type checker cannot tell which kind of place a level is of, so it takes a figure
-    # for either kind: ``tokens[:level.room]`` at a token place and ``level.room / 2``.
-    type _Figure = Any
+    # The default is for a type checker, and from typing_extensions, which pydantic
+    # requires: Python's typing has one from 3.13 on. When run, ``Level.__class_getitem__`` gives it.
+    from typing_extensions import TypeVar
+    _Q = TypeVar("_Q", bound=Quantity, default=int, covariant=True)
 else:
-    _Figure = Quantity
+    _Q = typing.TypeVar("_Q", bound=Quantity, covariant=True)
 
 
-class Level(BaseModel):
-    """The level of a place, in numbers of one kind: whole numbers of tokens at a token
-    place; at a quantitative place (``QuantitativePlace``) whole numbers or reals, as the
-    place's kind is. Its figures:
+class Level(BaseModel, Generic[_Q]):
+    """The level of a place, in numbers of one kind: ``Level[int]``, which plain ``Level``
+    is too, in whole numbers, those of tokens at a token place; at a quantitative place
+    (``QuantitativePlace``) that or ``Level[float]``, in reals, as the place's kind is. Its
+    figures:
 
     - ``amount``, what is present;
     - ``out``, what firings reserved, in flight or between tries took from it;
@@ -72,37 +74,67 @@ class Level(BaseModel):
     ``available`` is the most the function may take there, and it may send there
     ``room`` and as many more as it takes from there itself. A frozen value.
 
-    A designer may make one to test a binding function without a net. Figures no
-    place could have together are refused with pydantic's ``ValidationError``, a
+    A designer may make one to test a binding function without a net, ``Level(...)`` in
+    whole numbers and ``Level[float](...)`` in reals. Figures of the other kind, or that no
+    place could have together, are refused with pydantic's ``ValidationError``, a
     ``ValueError``, naming the first contradiction (``_Levels.contradiction``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    amount: _Figure
-    out: _Figure
-    coming: _Figure
-    minimum: _Figure
-    capacity: Optional[_Figure]
-    available: _Figure
-    room: Optional[_Figure]
-    reading: Optional[_Figure] = None
+    # The kind of its figures.
+    _kind: ClassVar[QuantityKind] = "whole"
+
+    amount: _Q
+    out: _Q
+    coming: _Q
+    minimum: _Q
+    capacity: Optional[_Q]
+    available: _Q
+    room: Optional[_Q]
+    reading: Optional[_Q] = None
 
     @model_validator(mode="after")
-    def _refuses_a_contradiction(self) -> "Level":
+    def _refuses_a_contradiction(self) -> Self:
         found = _Levels.contradiction(self)
         if found is not None:
             raise ValueError(found)
         return self
+
+    if not typing.TYPE_CHECKING:
+        def __class_getitem__(cls, figure: Any) -> Any:
+            """``Level[int]`` is ``Level`` itself, and ``Level[float]`` its one subclass of
+            reals. A type variable, ``Any`` or ``int | float`` gives a class to annotate a
+            helper for either with; any other class is refused with ``TypeError``."""
+            if figure is int:
+                return Level
+            if figure is float:
+                return _RealLevel
+            if isinstance(figure, type) and figure is not Any:
+                raise TypeError(
+                    f"there is no Level[{figure.__name__}]: a level is in whole numbers, Level[int] or plain Level, or "
+                    f"in reals, Level[float]"
+                )
+            return super().__class_getitem__(figure)
+
+
+class _RealLevel(Level):
+    """What ``Level[float]`` is when run: a level in reals."""
+
+    model_config = ConfigDict(title="Level[float]")
+    _kind: ClassVar[QuantityKind] = "real"
+
+    def __repr_name__(self) -> str:
+        return "Level[float]"
 
 
 class _Levels:
     """Functions of a place's level (``Level``)."""
 
     @staticmethod
-    def contradiction(level: Level) -> Optional[str]:
+    def contradiction(level: Level[Any]) -> Optional[str]:
         """The first of the level's figures that contradicts the others, in words, or
-        ``None`` for a level a place could have: figures of two kinds, or one past the
-        range of its kind; one below 0 that may not be; a capacity below the minimum;
+        ``None`` for a level a place could have: figures of the kind its type does not
+        name, or of two kinds; one past the range of its kind; one below 0 that may not be; a capacity below the minimum;
         more present than the capacity, or, in whole numbers, more present and out;
         anything coming without a capacity; ``available`` other than what is present
         above the larger of the minimum and what is being read, 0 where that is less; and
@@ -115,6 +147,14 @@ class _Levels:
         amount, out, coming, minimum = level.amount, level.out, level.coming, level.minimum
         capacity, available, room, reading = level.capacity, level.available, level.room, level.reading
         kind: QuantityKind = "whole" if isinstance(amount, int) else "real"
+        if kind != level._kind:
+            return (
+                f"a Level[int], as a plain Level is, says that what is present is {amount}: its figures are all whole "
+                f"numbers, each an int; a level in reals is a Level[float]"
+                if level._kind == "whole" else
+                f"a Level[float] says that what is present is {amount}: its figures are all reals, each a float; a level "
+                f"in whole numbers is a Level[int]"
+            )
         found = _Levels._no_figure(level, kind)
         if found is not None:
             return found
@@ -153,7 +193,7 @@ class _Levels:
         return None
 
     @staticmethod
-    def _no_figure(level: Level, kind: QuantityKind) -> Optional[str]:
+    def _no_figure(level: Level[Any], kind: QuantityKind) -> Optional[str]:
         """The first of the level's figures that is no figure of a level of ``kind``, which
         is that of what is present, whatever the others are, in words, or ``None``."""
         lowest, highest = QuantityKinds.lowest(kind), QuantityKinds.highest(kind)
@@ -257,9 +297,11 @@ class BindingFunction(BaseModel):
     most: Optional[Union[int, Parameter]] = None
 
     # The arguments it asks for, read once; and those it asks for as candidates, read
-    # from its type hints when a net is first built with it (``BindingFunctions._decides``).
+    # from its type hints when a net is first built with it (``BindingFunctions._decides``),
+    # with the kind of each level it asks for, by argument.
     _asks: tuple[str, ...] = PrivateAttr(default=())
     _decides: Optional[frozenset[str]] = PrivateAttr(default=None)
+    _level_kinds: dict[str, QuantityKind] = PrivateAttr(default_factory=dict)
 
     def model_post_init(self, context: Any) -> None:
         if self.call is None:
@@ -510,18 +552,31 @@ class BindingFunctions:
         return {name: hints[name] for name in binding_function.asks}
 
     @staticmethod
-    def _asks_for_candidates(hint: Any) -> bool:
-        """Whether ``hint``, an argument's type hint, is ``Candidates``, given its
-        type or not, ``Annotated`` and a type alias looked through."""
+    def _looked_through(hint: Any) -> Any:
+        """``hint``, an argument's type hint, without the type aliases and ``Annotated``
+        around it."""
         while True:
             if isinstance(hint, typing.TypeAliasType):
                 hint = hint.__value__
-                continue
-            origin = typing.get_origin(hint)
-            if origin is typing.Annotated:
+            elif typing.get_origin(hint) is typing.Annotated:
                 hint = typing.get_args(hint)[0]
-                continue
-            return hint is Candidates or origin is Candidates
+            else:
+                return hint
+
+    @staticmethod
+    def _asks_for_candidates(hint: Any) -> bool:
+        """Whether ``hint``, an argument's type hint, is ``Candidates``, given its
+        type or not (``_looked_through``)."""
+        hint = BindingFunctions._looked_through(hint)
+        return hint is Candidates or typing.get_origin(hint) is Candidates
+
+    @staticmethod
+    def _level_kind(hint: Any) -> Optional[QuantityKind]:
+        """The kind of level ``hint``, an argument's type hint, asks for: ``"whole"`` for
+        ``Level`` and ``Level[int]``, ``"real"`` for ``Level[float]`` (``_looked_through``);
+        ``None`` for any other hint, one for a level of either kind among them."""
+        hint = BindingFunctions._looked_through(hint)
+        return hint._kind if hint is Level or hint is _RealLevel else None
 
     @staticmethod
     def arcs_of(transition: Any) -> tuple[str, ...]:
@@ -549,11 +604,14 @@ class BindingFunctions:
     def _decides(binding_function: BindingFunction, said: str) -> frozenset[str]:
         """The arguments of ``binding_function`` annotated ``Candidates``: the arcs it
         decides, by name. Read from its type hints once (``_hints``), when a net is
-        first built with it, and kept with it; ``said`` names it in a refusal."""
+        first built with it, and kept with it, as the kinds of the levels it asks for are
+        (``_level_kinds``); ``said`` names it in a refusal."""
         assert binding_function.call is not None, "a standard binding function's arcs are its transition's"
         found = binding_function._decides
         if found is None:
             hints = BindingFunctions._hints(binding_function, said)
             found = frozenset(name for name, hint in hints.items() if BindingFunctions._asks_for_candidates(hint))
+            kinds = {name: BindingFunctions._level_kind(hint) for name, hint in hints.items()}
+            binding_function._level_kinds = {name: kind for name, kind in kinds.items() if kind is not None}
             binding_function._decides = found
         return found

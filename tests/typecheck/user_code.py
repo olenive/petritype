@@ -514,6 +514,36 @@ def fill_from_waste(waste: Candidates[str], receipts: Level, most_parcels: int) 
     return {"waste": chosen} if chosen else None
 
 
+def half_empty(tank: Level[float]) -> bool:
+    """A guard's question of a real quantitative place: whether it holds less than half
+    of its capacity, which a place without one never does."""
+    return tank.capacity is not None and tank.amount < tank.capacity / 2
+
+
+def levels_of_both_kinds() -> None:
+    """Plain ``Level`` is ``Level[int]``, whose figures are ``int``; those of a
+    ``Level[float]`` are ``float``."""
+    shelf: Level[int] = Level(amount=1, out=0, coming=0, minimum=0, capacity=3, available=1, room=2)
+    plain: Level = shelf
+    assert_type(plain.amount, int)
+    assert_type(plain.room, Optional[int])
+    boxes = ["Box 1", "Box 2", "Box 3"]
+    assert list(boxes)[:plain.room] == ["Box 1", "Box 2"]
+    tank = Level[float](amount=0.5, out=0.0, coming=0.0, minimum=0.0, capacity=2.0, available=0.5, room=1.5)
+    assert_type(tank.amount, float)
+    assert_type(tank.room, Optional[float])
+    assert_type(tank.reading, Optional[float])
+    assert half_empty(tank)
+    # What a checker refuses: a slice by a real, a level in reals as a plain one, and a
+    # capacity used without asking whether there is one.
+    try:
+        print(list(boxes)[:tank.room])  # pyright: ignore[reportCallIssue, reportArgumentType]
+    except TypeError as error:
+        print("a list is sliced by whole numbers", error)
+    plain = tank  # pyright: ignore[reportAssignmentType]
+    assert tank.amount < tank.capacity / 2  # pyright: ignore[reportOptionalOperand]
+
+
 def every_binding_function() -> list[object]:
     """A binding function, named by its own name or by the name given, declared by
     keyword on a transition; and what it is handed."""
@@ -1384,6 +1414,7 @@ async def main() -> None:
     await run_the_quickstart()
     every_arc_by_keyword()
     every_guard()
+    levels_of_both_kinds()
     every_binding_function()
     await query_the_depot()
     await run_the_world()

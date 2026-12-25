@@ -17241,9 +17241,10 @@ class NestedNets:
         return net.place(place)
 
     @staticmethod
-    def level(net: Net, place: PlaceKey) -> Level:
+    def level(net: Net, place: PlaceKey) -> Union[Level[int], Level[float]]:
         """The level of the quantitative place of ``net`` named ``place``, one of its own by
-        name or a port of one of its subnet places by the pair (``Level``): what is present,
+        name or a port of one of its subnet places by the pair, a ``Level[int]`` or a
+        ``Level[float]`` as the place's kind is: what is present,
         what firings took and the room they reserved, those of both nets at a port, what is
         being read, and its limits. No transition's own arcs are counted, as they are in
         the level a binding function is handed. ``KeyError`` for a place the net does not
@@ -17953,6 +17954,8 @@ class NetCheck:
             NetCheck._ensure_binding_asks(
                 transition, inputs.get(name), outputs.get(name), name, decides, params, said,
             )
+            if name in outputs and name not in inputs:
+                NetCheck._ensure_level_of_the_place_s_kind(outputs[name], binding_function._level_kinds.get(name), said)
         for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
             if part.function != "same_key":
                 continue
@@ -17965,6 +17968,18 @@ class NetCheck:
                         f"picks is paired by no same_key: pair the tokens in the binding function, or leave the "
                         f"arc to the engine"
                     )
+
+    @staticmethod
+    def _ensure_level_of_the_place_s_kind(output: OutputArc, kind: Optional[QuantityKind], said: str) -> None:
+        """Raise ``ValueError`` where the binding function named by ``said`` asks for the
+        level of the place of ``output`` in the other kind of number than the place has;
+        ``kind`` is that of the level it asks for, ``None`` where its hint names none. Every
+        place an arc may stand on holds tokens, whose level is in whole numbers."""
+        if kind == "real":
+            raise ValueError(
+                f"{said} asks for {output.name!r}, output arc {output.name!r} into {_place_words(output.place)}, as "
+                f"Level[float]; a place of tokens has a level in whole numbers: annotate it Level"
+            )
 
     @staticmethod
     def _ensure_binding_asks(

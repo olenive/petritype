@@ -19,7 +19,8 @@ pytestmark = pytest.mark.property
 
 def assert_accepted(standing: QuantityStanding) -> None:
     level = QuantityLevels.level(standing)
-    assert Level(**level.model_dump()) == level
+    made = Level[float] if standing.limits.kind == "real" else Level
+    assert made(**level.model_dump()) == level
 
 
 def numbers(kind: Any) -> st.SearchStrategy[Any]:

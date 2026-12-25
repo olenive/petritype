@@ -373,14 +373,16 @@ class QuantityLevels:
         return QuantityKinds.highest(limits.kind) if limits.capacity is None else limits.capacity
 
     @staticmethod
-    def level(standing: QuantityStanding) -> "Level":
-        """The figures of ``standing`` as they are handed on (``Level``). One that would pass
-        the range is handed as its end. They are not checked again as a hand-made level's are:
-        every place whose firings fitted has figures that check accepts."""
+    def level(standing: QuantityStanding) -> "Union[Level[int], Level[float]]":
+        """The figures of ``standing`` as they are handed on, a ``Level`` of its place's kind.
+        One that would pass the range is handed as its end. They are not checked again as a
+        hand-made level's are: every place whose firings fitted has figures that check
+        accepts."""
         from petritype.core.binding_functions import Level  # the module imports this one
         limits = standing.limits
         kind, declared = limits.kind, limits.capacity is not None
-        return Level.model_construct(
+        made = Level[float] if kind == "real" else Level[int]
+        return made.model_construct(
             amount=QuantityKinds.within(kind, standing.amount),
             out=QuantityKinds.within(kind, standing.out),
             coming=QuantityKinds.within(kind, standing.coming) if declared else QuantityKinds.zero(kind),

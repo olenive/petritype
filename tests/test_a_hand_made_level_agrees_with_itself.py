@@ -3,6 +3,7 @@ kind, whole numbers or reals, and agree with one another as those of a place do,
 place's or a quantitative place's (``Level``)."""
 
 import math
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -19,15 +20,20 @@ OVERDRAFT = {
 }
 
 
+def level_of(figures) -> Any:
+    """The level with ``figures``, in reals where what is present is a float."""
+    return (Level[float] if isinstance(figures["amount"], float) else Level)(**figures)
+
+
 def refusal(figures) -> str:
     with pytest.raises(ValidationError) as refused:
-        Level(**figures)
+        level_of(figures)
     [error] = refused.value.errors()
     return error["msg"].removeprefix("Value error, ")
 
 
 def test_a_level_in_reals_is_taken_and_keeps_floats():
-    level = Level(**KEG)
+    level = Level[float](**KEG)
     assert level.model_dump() == KEG
     assert {type(figure) for _, figure in level if figure is not None} == {float}
 
@@ -74,7 +80,7 @@ def test_a_figure_past_the_range_of_its_kind_is_refused(figures, words):
 @pytest.mark.parametrize("figure", [True, "1.5"])
 def test_a_figure_that_is_no_number_is_refused(figure):
     with pytest.raises(ValidationError):
-        Level(**{**KEG, "amount": figure})
+        Level[float](**{**KEG, "amount": figure})
 
 
 @pytest.mark.parametrize("figures, words", [
@@ -98,9 +104,9 @@ def test_figures_that_contradict_each_other_are_refused_naming_the_first(figures
 
 
 def test_what_is_read_leaves_less_available_where_it_is_above_the_minimum():
-    assert Level(**{**KEG, "reading": 1.25, "available": 0.25}).reading == 1.25
-    assert Level(**{**KEG, "reading": 0.25}).available == 1.0, "the minimum is the larger"
-    assert Level(**{**KEG, "reading": 2.0, "available": 0.0}).available == 0.0
+    assert Level[float](**{**KEG, "reading": 1.25, "available": 0.25}).reading == 1.25
+    assert Level[float](**{**KEG, "reading": 0.25}).available == 1.0, "the minimum is the larger"
+    assert Level[float](**{**KEG, "reading": 2.0, "available": 0.0}).available == 0.0
     assert refusal({**KEG, "reading": 1.25}) == (
         "a level of 1.5 present, minimum 0.5 and 1.25 being read has 0.25 available, what is present above its "
         "minimum and what is being read, not 1.0"
@@ -117,14 +123,14 @@ def test_nothing_read_and_0_read_differ_at_a_minimum_below_0():
 
 def test_the_room_of_a_level_in_reals_is_reckoned_in_its_stated_order():
     figures = {"amount": 0.1, "out": 0.1, "coming": 0.1, "minimum": 0.0, "capacity": 0.5, "available": 0.1}
-    assert Level(**figures, room=((0.5 - 0.1) - 0.1) - 0.1).room == 0.20000000000000004
+    assert Level[float](**figures, room=((0.5 - 0.1) - 0.1) - 0.1).room == 0.20000000000000004
     assert "has a room of 0.20000000000000004" in refusal({**figures, "room": 0.2})
 
 
 def test_what_is_present_and_out_may_pass_the_capacity_in_reals_as_rounding_makes_it():
     """0.3 out of a full 0.9 leaves 0.6000000000000001, and both add up to a step past 0.9."""
     assert (0.9 - 0.3) + 0.3 > 0.9
-    Level(amount=0.9 - 0.3, out=0.3, coming=0.0, minimum=0.0, capacity=0.9, available=0.9 - 0.3, room=0.0)
+    Level[float](amount=0.9 - 0.3, out=0.3, coming=0.0, minimum=0.0, capacity=0.9, available=0.9 - 0.3, room=0.0)
 
 
 def test_a_count_handed_as_the_end_of_the_range_may_leave_less_room_than_it_shows():
