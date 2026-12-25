@@ -35,14 +35,15 @@ def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
         "as_much_as_fits", "land", "fail", "save", "add", "remove", "set", "compare", "fails_by_rounding", "times",
+        "fixed_amount", "moves_nothing",
     }
     assert set(asked) == {(question, kind) for question in questions for kind in ("whole", "real")}
-    for question in ("take", "put", "read", "inhibitor"):
+    for question in ("take", "put", "read", "inhibitor", "fixed_amount", "moves_nothing"):
         fits = {bool(case["answer"]) for case in cases if case["question"] == question}
         assert fits == {True, False}, f"{question} only ever fits, or never does"
     for question, reasons in (
-        ("take", {"minimum", "own_read", "read"}), ("add", {"place_full"}),
-        ("remove", {"below_minimum", "amount_being_read"}), ("set", {"place_full", "below_minimum", "amount_being_read"}),
+        ("take", {"minimum", "own_read", "read"}), ("add", {"within_tolerance", "place_full"}),
+        ("remove", {"within_tolerance", "below_minimum", "amount_being_read"}), ("set", {"place_full", "below_minimum", "amount_being_read"}),
     ):
         told = [case["answer"] for case in cases if case["question"] == question]
         found = {
@@ -81,6 +82,28 @@ def test_two_numbers_are_compared_as_exact_ones_are_but_for_one_rounding():
         assert case["answer"] == {"no_more": no_more, "less": -apart > tolerance, "same": abs(apart) <= tolerance}
         compared += 1
     assert compared >= 25
+
+
+def test_an_amount_is_nothing_up_to_its_places_tolerance_as_exact_numbers_are_compared():
+    """As a second library may check itself, with exact fractions, in every question that asks it."""
+    asked = Counter()
+    for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
+        question, answer = case["question"], case["answer"]
+        if question in ("add", "remove"):
+            tolerance = case["place"].get("tolerance")
+            told = [reason["reason"] for reason in answer["refused"]]
+            answer, moved = told == ["within_tolerance"], [(tolerance, case["asked"])]
+            assert answer == ("within_tolerance" in told)
+        elif question == "fixed_amount":
+            answer, moved = not answer, [(case["tolerance"], case["asked"])]
+        elif question == "moves_nothing":
+            moved = [(each["tolerance"], each["amount"]) for each in case["amounts"]]
+        else:
+            continue
+        assert answer == all(Fraction(amount) <= Fraction(tolerance or 0) for tolerance, amount in moved)
+        asked[question, answer] += 1
+    assert min(asked[question, answer] for question in ("add", "remove", "fixed_amount", "moves_nothing")
+               for answer in (True, False)) >= 5
 
 
 def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():

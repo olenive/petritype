@@ -8,7 +8,7 @@ Usage, from the repository root::
 
 The file is the same at every run: the cases are the figures of worked examples, then random
 ones from a fixed seed, then those of a place's tolerance, made the same way with the next
-seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+seed, then those of what a tolerance may be and of an amount no more than it, by hand. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -46,6 +46,11 @@ the level it answers; where none is written there is none. The questions:
   and ``had``, at a place with ``tolerance`` or ``null``.
 - ``times``: the most times, up to ``limit``, for which a batch firing fits at every one of
   ``places``, each ``{"place", "take", "put", "read", "at_least"}``, one time's amounts.
+- ``fixed_amount``: may an arc declare the fixed amount ``asked``, above 0, at a place with
+  ``tolerance`` or ``null``?
+- ``moves_nothing``: does a firing that takes and puts ``amounts`` move no amount? Each is
+  ``{"kind", "tolerance", "amount"}``, the first two those of its place, and ``kind`` is the
+  first one's.
 
 From the case named "a tolerance: two numbers" on, every reason also has ``"rounding"``, the
 answer to ``fails_by_rounding`` for its two figures; the cases before it leave it out.
@@ -61,8 +66,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from petritype.core.quantities import (
-    BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, QuantityComparing, QuantityHold, QuantityHolds,
-    QuantityJudging, QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
+    ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, QuantityComparing, QuantityHold,
+    QuantityHolds, QuantityJudging, QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces,
+    QuantityWrites,
 )
 
 SEED = 20261224
@@ -168,6 +174,25 @@ class Asked:
         return {
             "question": "times", "kind": places[0][0][0].kind, "places": each, "limit": limit,
             "answer": BatchAmounts.most_times(at, limit),
+        }
+
+    @staticmethod
+    def fixed_amount(kind: Any, tolerance: Any, asked: Any) -> Case:
+        limits = QuantityLimits(kind=kind, tolerance=tolerance)
+        return {
+            "question": "fixed_amount", "kind": kind, "tolerance": Written.number(tolerance),
+            "asked": Written.number(asked), "answer": ArcAmounts.contradiction("Syrup", limits, asked) is None,
+        }
+
+    @staticmethod
+    def moves_nothing(*amounts: tuple[Any, Any, Any]) -> Case:
+        moved = [(QuantityLimits(kind=kind, tolerance=tolerance), amount) for kind, tolerance, amount in amounts]
+        each = [
+            {"kind": kind, "tolerance": Written.number(tolerance), "amount": Written.number(amount)}
+            for kind, tolerance, amount in amounts
+        ]
+        return {
+            "question": "moves_nothing", "kind": amounts[0][0], "amounts": each, "answer": ArcAmounts.move_nothing(moved),
         }
 
     @staticmethod
@@ -547,6 +572,60 @@ class Tolerances:
         yield Asked.times(100, (there, {chooser.choice(["take", "put"]): each}))
 
 
+class WithinTolerance:
+    """Functions that give the cases of what a tolerance may be, and of an amount that is no
+    more than one and so is nothing."""
+
+    @staticmethod
+    def about(figure: float) -> tuple[float, float, float]:
+        """``figure``, and a step of a float to each side of it."""
+        return math.nextafter(figure, -math.inf), figure, math.nextafter(figure, math.inf)
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, at, about, of = Examples.named, Examples.place, WithinTolerance.about, QuantityHolds.of_firing
+        largest = sys.float_info.max
+        spans = [(0.0, 2.0, 1.0), (0.5, 2.0, 0.75), (-3.0, -1.0, 1.0), (-1.0, 1.0, 1.0), (0.1, 0.4, (0.4 - 0.1) / 2),
+                 (0.0, 1e300, 5e299), (0.0, 1e-300, 5e-301), (-largest, largest, largest / 2)]
+        half = QuantityLimits(kind="real", capacity=1.0, tolerance=math.nextafter(0.5, 0))
+        reading, busy = of("real", None, None, 2.0), of("real", 1.0, 3.0)
+        places = [
+            at("real", 2.0, capacity=4.0, tolerance=0.25), at("real", 0.0, capacity=4.0, tolerance=0.25),
+            at("real", 4.0, capacity=4.0, tolerance=0.25), at("real", 2.0, minimum=5.0, tolerance=0.25),
+            at("real", -2.0, minimum=-3.0, capacity=-1.0, tolerance=0.25), at("real", 2.0, reading, tolerance=0.25),
+            at("real", 2.0, busy, capacity=4.0, tolerance=0.25), at("real", 0.3, tolerance=0.1),
+            at("real", 1e300, tolerance=1e290),
+        ]
+        tolerances = (0.25, 0.1, 1e-6, 1e300)
+        fine, coarse = ("real", 0.01), ("real", 0.25)
+        return [
+            *named("a tolerance: half of what lies between the limits", *(
+                Asked.declaration("real", minimum, capacity, minimum, t)
+                for minimum, capacity, figure in spans for t in about(figure)),
+                   *(Asked.land(half, 0.0, of("real", None, put), put) for put in about(0.5))),
+            *named("a tolerance: an amount that is nothing, added or removed", *(
+                Asked.write(question, place, asked) for place in places for question in ("add", "remove")
+                for asked in about(place[0].tolerance or 0.0)),
+                   *(Asked.write(question, at("real", 0.0, tolerance=0.1), 0.05) for question in ("add", "remove")),
+                   *(Asked.write(question, at("real", 1.0), 5e-324) for question in ("add", "remove"))),
+            *named("a tolerance: a set to about what is present", *(
+                Asked.write("set", places[0], value) for value in (2.0, 2.25, 2.125, 1.75))),
+            *named("a tolerance: a fixed amount of an arc", *(
+                Asked.fixed_amount("real", t, asked) for t in tolerances for asked in about(t)),
+                   Asked.fixed_amount("real", 5e-324, 5e-324), Asked.fixed_amount("real", 5e-324, 1e-323),
+                   Asked.fixed_amount("real", None, 5e-324), Asked.fixed_amount("whole", None, 1)),
+            *named("a tolerance: a firing that moves nothing", *(
+                Asked.moves_nothing(("real", t, amount)) for t in tolerances for amount in about(t)),
+                   Asked.moves_nothing(("real", None, 0.0)), Asked.moves_nothing(("real", None, 5e-324)),
+                   Asked.moves_nothing(("whole", None, 0)), Asked.moves_nothing(("whole", None, 1)),
+                   Asked.moves_nothing((*coarse, 0.25), (*fine, 0.01)),
+                   Asked.moves_nothing((*coarse, 0.05), (*fine, 0.05)),
+                   Asked.moves_nothing((*fine, 0.05), (*coarse, 0.05)),
+                   Asked.moves_nothing((*coarse, 0.25), ("whole", None, 0), ("real", None, 0.0)),
+                   Asked.moves_nothing(("whole", None, 1), (*coarse, 0.25))),
+        ]
+
+
 class Drawn:
     """Functions that draw random cases by ``chooser``."""
 
@@ -620,7 +699,8 @@ class Vectors:
         drawn = [case for _ in range(7) for kind in ("real", "real", "whole") for case in Drawn.round(chooser, kind)]
         first = [Written.without_rounding(case) for case in (*Examples.every(), *drawn)]
         chooser = random.Random(SEED + 1)
-        return [*first, *Tolerances.every(), *(case for _ in range(12) for case in Tolerances.round(chooser))]
+        drawn = [case for _ in range(12) for case in Tolerances.round(chooser)]
+        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every()]
 
     @staticmethod
     def text() -> str:
