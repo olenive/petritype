@@ -9628,7 +9628,9 @@ class PlaceLimits:
         are out, and the room they reserve (``reserved``) is coming. Out is what
         firings reserved, in flight or between tries took from the place, kept at a
         place with a capacity (``PlaceLimits``) and counted at any other
-        (``_taken_from``), where no room is reserved and none is coming."""
+        (``_taken_from``), where no room is reserved and none is coming. The figures are
+        not checked again as a hand-made level's are: those of every place whose firings
+        fitted agree."""
         gone = len(aside.get(id(place)) or ()) if aside else 0
         took = sum(
             len(engine[arc.name]) for arc in transition.inputs
@@ -9642,10 +9644,11 @@ class PlaceLimits:
             before = reserved.get(id(place), 0) if reserved else 0
             out = place._out + gone
             coming = place._coming + max(before - gone, 0) + PlaceLimits._fixed_mosts(transition, place, place_nodes)
-        return Level(
+        return Level.model_construct(
             amount=amount, out=out, coming=coming, minimum=place.minimum, capacity=capacity,
             available=max(amount - place.minimum, 0),
             room=None if capacity is None else max(capacity - amount - out - coming, 0),
+            reading=None, tolerance=None,
         )
 
     @staticmethod
