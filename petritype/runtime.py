@@ -147,6 +147,7 @@ from petritype.core.net_components import (
     OutrankedError,
     PetritypeError,
     Place,
+    QuantitativePlaceError,
     Questions,
     SubnetPlace,
     ThreadLimit,
@@ -160,7 +161,6 @@ from petritype.core.net_components import (
     _Kept,
     _KeptKeys,
     _Next,
-    _QuantitativePlaceError,
     _REPLACED_BY_PASS_ON,
     _Refusals,
     RemovedAlreadyError,
@@ -1132,7 +1132,7 @@ def _token_place(ctx: RunContext, key: PlaceKey, act: str) -> Place:
     if isinstance(place, SubnetPlace):
         _reject(ctx, f"{key!r} is a subnet place, which holds no tokens of its own; name one of its ports", write=True)
     if not isinstance(place, Place):
-        refusal = _QuantitativePlaceError(key, f"{act} at {_place_words(key)}")
+        refusal = QuantitativePlaceError(key, f"{act} at {_place_words(key)}")
         EncapsulatedNets.keep_refused_write(ctx.net, refusal)
         _refuse(refusal, always=True)
     return place

@@ -3368,7 +3368,7 @@ class QuantitativePlace(BaseModel):
         return ()
 
 
-class _QuantitativePlaceError(PetritypeError, ValueError):
+class QuantitativePlaceError(PetritypeError, ValueError):
     """An act on tokens at a quantitative place, which holds a number and no tokens.
     Nothing changed.
 
@@ -3399,7 +3399,7 @@ class _QuantitativePlaces:
     def ensure_none(net: "Net", key: PlaceKey, act: str) -> None:
         """Refuse ``act``, on tokens at ``key`` of ``net``, where that is a quantitative place."""
         if isinstance(net.place_named(key), QuantitativePlace):
-            raise _QuantitativePlaceError(key, act)
+            raise QuantitativePlaceError(key, act)
 
     @staticmethod
     def of(net: "Net", within: tuple[str, ...] = ()) -> Iterator[str]:
@@ -5857,7 +5857,7 @@ class Net(BaseModel):
         if node is None:
             raise KeyError(f"the net has no place {name!r}")
         if isinstance(node, QuantitativePlace):
-            raise _QuantitativePlaceError(name, f"reading the tokens of {_place_words(name)}")
+            raise QuantitativePlaceError(name, f"reading the tokens of {_place_words(name)}")
         return node
 
     def place_named(self, name: PlaceKey) -> Optional[Union[Place, "SubnetPlace", QuantitativePlace]]:
@@ -17269,7 +17269,7 @@ class NestedNets:
         try:
             _QuantitativePlaces.ensure_none(net, place, act)
             return NestedNets.token_place(net, place)
-        except (KeyError, _QuantitativePlaceError) as refusal:
+        except (KeyError, QuantitativePlaceError) as refusal:
             EncapsulatedNets.keep_refused_write(net, refusal)
             raise
 

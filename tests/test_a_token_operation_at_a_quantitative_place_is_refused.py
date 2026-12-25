@@ -8,8 +8,8 @@ import asyncio
 import pytest
 
 from petritype import (
-    Arcs, ControlSpec, Extend, NestedNets, Net, NetOperations, PetritypeError, Place, PlaceLimits, Port,
-    QuantitativePlace, Query, Reach, Remove, Replace, RunContext, Runner, SetTokens, SubnetPlace,
+    Arcs, ControlSpec, Extend, NestedNets, Net, NetOperations, Place, PlaceLimits, Port,
+    QuantitativePlace, QuantitativePlaceError, Query, Reach, Remove, Replace, RunContext, Runner, SetTokens, SubnetPlace,
     Transition, apply_control,
 )
 
@@ -28,7 +28,7 @@ def levels(net: Net) -> tuple:
 
 
 def ensure_refused(refusal: Exception, act: str, place, said: str) -> None:
-    assert isinstance(refusal, PetritypeError) and isinstance(refusal, ValueError)
+    assert isinstance(refusal, QuantitativePlaceError)
     assert (refusal.reason, refusal.place) == ("quantitative_place", place)
     assert str(refusal) == f"{act} is refused: {said} is a quantitative place, which holds a number and no tokens"
 
@@ -51,7 +51,7 @@ def ensure_refused(refusal: Exception, act: str, place, said: str) -> None:
 def test_a_call_of_the_program_s_is_refused(call, act, place, said):
     net = tavern()
     before = levels(net)
-    with pytest.raises(PetritypeError) as refused:
+    with pytest.raises(QuantitativePlaceError) as refused:
         call(net, place)
     ensure_refused(refused.value, act.format(said), place, said)
     assert levels(net) == before
@@ -72,7 +72,7 @@ def test_a_command_is_refused_and_never_dropped(command, name, strict):
     before = levels(net)
     ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=strict)
     ctx.inbox.put_nowait(command)
-    with pytest.raises(PetritypeError) as refused:
+    with pytest.raises(QuantitativePlaceError) as refused:
         Runner.drain_inbox(ctx)
     ensure_refused(refused.value, f"{name} at place 'Till'", "Till", "place 'Till'")
     assert [each for each in levels(net)[:3]] == list(before[:3])
@@ -81,7 +81,7 @@ def test_a_command_is_refused_and_never_dropped(command, name, strict):
 def test_a_control_s_command_is_refused():
     net = tavern()
     ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
-    with pytest.raises(PetritypeError) as refused:
+    with pytest.raises(QuantitativePlaceError) as refused:
         apply_control(ctx, ControlSpec.inject("Till", lambda _: 3, "Pay"), None)
         Runner.drain_inbox(ctx)
     ensure_refused(refused.value, "an Extend at place 'Till'", "Till", "place 'Till'")
@@ -111,7 +111,7 @@ def test_a_transition_function_s_write_fails_its_try_though_it_catches_the_refus
     def pay(tavern: Net) -> Net:
         try:
             write(tavern)
-        except PetritypeError as refusal:
+        except QuantitativePlaceError as refusal:
             met.append(refusal)
         return tavern
 
