@@ -5,6 +5,7 @@ answers of today; and a reader can read them: every real's bits and text agree."
 import json
 import struct
 from collections import Counter
+from fractions import Fraction
 from typing import Any
 
 from petritype.core.quantities import QuantityHold, QuantityHolds, QuantityLevels, QuantityLimits
@@ -33,7 +34,7 @@ def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     asked = Counter((case["question"], case["kind"]) for case in cases)
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
-        "as_much_as_fits", "land", "fail", "save", "add", "remove", "set",
+        "as_much_as_fits", "land", "fail", "save", "add", "remove", "set", "compare", "fails_by_rounding", "times",
     }
     assert set(asked) == {(question, kind) for question in questions for kind in ("whole", "real")}
     for question in ("take", "put", "read", "inhibitor"):
@@ -50,6 +51,36 @@ def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
         }
         assert found == reasons, question
     assert None in [case["answer"] for case in cases if case["question"] == "as_much_as_fits"]
+
+
+def test_every_question_a_tolerance_bears_on_is_asked_with_one_and_answered_both_ways():
+    asked: dict[str, set[bool]] = {}
+    for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
+        place = case.get("place", case)
+        if place.get("tolerance") is None:
+            continue
+        answer = case["answer"]
+        if case["question"] in ("add", "remove", "set", "survey"):
+            answer = answer["refused" if "refused" in answer else "held_back"]
+        if case["question"] == "land":
+            answer = answer in (case["minimum"], case["capacity"])
+        asked.setdefault(case["question"], set()).add(bool(answer))
+    for question in ("take", "put", "read", "survey", "inhibitor", "land", "add", "remove", "set", "declaration"):
+        assert asked[question] == {True, False}, question
+    assert {"level", "fail", "save", "compare"} <= set(asked)
+
+
+def test_two_numbers_are_compared_as_exact_ones_are_but_for_one_rounding():
+    """As a second library may check itself, with exact fractions."""
+    compared = 0
+    for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
+        if case["question"] != "compare" or max(abs(case["first"]), abs(case["second"])) > 1e300:
+            continue
+        apart, tolerance = Fraction(case["first"]) - Fraction(case["second"]), Fraction(case["tolerance"] or 0)
+        no_more = apart <= tolerance
+        assert case["answer"] == {"no_more": no_more, "less": -apart > tolerance, "same": abs(apart) <= tolerance}
+        compared += 1
+    assert compared >= 25
 
 
 def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():
