@@ -581,6 +581,70 @@ class QuantityJudging:
         return () if enables else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
 
 
+class BatchAmountsAt(BaseModel):
+    """What the arcs of a batch transition move at one place: its ``standing`` before any arc
+    of the firing; the fixed amounts one time ``take``s and ``put``s there; and what acts
+    once for the whole firing, its ``read`` and a survey's ``at_least``. Each is ``None``
+    where there is no such arc. Frozen."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    standing: QuantityStanding
+    take: Optional[Quantity] = None
+    put: Optional[Quantity] = None
+    read: Optional[Quantity] = None
+    at_least: Optional[Quantity] = None
+
+
+class BatchAmounts:
+    """Functions of the amounts of a batch firing, which moves ``times`` times what its arcs
+    declare."""
+
+    @staticmethod
+    def of_times(times: int, amount: Quantity) -> Quantity:
+        """What ``times`` times ``amount`` comes to, one multiplication: a whole number exactly,
+        whatever its size, and a real rounded once, so not what as many additions give."""
+        return times * amount
+
+    @staticmethod
+    def fits(place: BatchAmountsAt, times: int) -> bool:
+        """Whether a firing of ``times`` times fits at ``place``. Its whole take is judged as one
+        take and its whole put as one put, beside what that take leaves; its read is made
+        once, and its survey is handed what every time leaves."""
+        def whole(amount: Optional[Quantity]) -> Optional[Quantity]:
+            return None if amount is None else BatchAmounts.of_times(times, amount)
+
+        standing, take, put = place.standing, whole(place.take), whole(place.put)
+        if take is not None and QuantityJudging.take(standing, take, place.read):
+            return False
+        if place.read is not None and QuantityJudging.read(standing, place.read):
+            return False
+        if QuantityJudging.survey(standing, place.at_least, take, place.read):
+            return False
+        return put is None or not QuantityJudging.put(QuantityLevels.as_own_arcs_leave(standing, take=take), put)
+
+    @staticmethod
+    def most_times(places: tuple[BatchAmountsAt, ...], limit: int) -> int:
+        """The most times, up to ``limit``, what the transition's other arcs and its own bounds
+        allow, for which the whole firing fits at every one of ``places``, 0 where not even
+        once does. The range from 0 to ``limit`` is halved until one number is left: the
+        middle, the higher of two, is kept where it fits, and it and all above it are dropped
+        where it does not. So a large batch is not asked for one time after another, and a
+        second library comes to the same number.
+
+        The answer always fits. It may be less than the most at a full real place that is
+        given back as much as is taken: rounding may make one number of times miss there and
+        a larger one fit, unless a tolerance takes both as fitting."""
+        low, high = 0, limit
+        while low < high:
+            middle = high - (high - low) // 2
+            if all(BatchAmounts.fits(place, middle) for place in places):
+                low = middle
+            else:
+                high = middle - 1
+        return low
+
+
 class NamedAmountAt(BaseModel):
     """A place at which arcs of one transition name one amount: its ``standing`` as the
     transition's own fixed amounts there leave it (``QuantityLevels.as_own_arcs_leave``),
