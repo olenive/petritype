@@ -59,10 +59,12 @@ def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():
         if case["question"] != "level":
             continue
         place = case["place"]
-        limits = QuantityLimits(kind=case["kind"], minimum=place["minimum"], capacity=place["capacity"])
+        limits = QuantityLimits(
+            kind=case["kind"], minimum=place["minimum"], capacity=place["capacity"], tolerance=place.get("tolerance"),
+        )
         standing = QuantityLevels.standing(limits, place["number"], [QuantityHold(**hold) for hold in place["holds"]])
         left = QuantityLevels.as_own_arcs_leave(standing, **case["own"])
-        assert QuantityLevels.level(left).model_dump() == case["answer"]
+        assert QuantityLevels.level(left).model_dump() == {"tolerance": None, **case["answer"]}
         assert case["answer"]["out"] == min(
             QuantityHolds.total(case["kind"], [hold["take"] for hold in place["holds"]]),
             1.7976931348623157e308 if case["kind"] == "real" else 2**63 - 1,

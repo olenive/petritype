@@ -13,10 +13,11 @@ from petritype import Level
 TOP = 2**63 - 1
 KEG = {
     "amount": 1.5, "out": 0.5, "coming": 0.25, "minimum": 0.5, "capacity": 4.0, "available": 1.0, "room": 1.75,
-    "reading": None,
+    "reading": None, "tolerance": None,
 }
 OVERDRAFT = {
     "amount": -20, "out": 3, "coming": 1, "minimum": -30, "capacity": -10, "available": 10, "room": 6, "reading": None,
+    "tolerance": None,
 }
 
 

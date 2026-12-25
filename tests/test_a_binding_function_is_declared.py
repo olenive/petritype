@@ -246,10 +246,10 @@ class TestCandidates:
 
 
 class TestLevel:
-    def test_it_holds_eight_figures_in_numbers_of_one_kind(self):
+    def test_it_holds_nine_figures_in_numbers_of_one_kind(self):
         assert LEVEL.model_dump() == {
             "amount": 3, "out": 0, "coming": 1, "minimum": 0, "capacity": 5, "available": 3, "room": 1,
-            "reading": None,
+            "reading": None, "tolerance": None,
         }
         unlimited = Level(amount=2, out=1, coming=0, minimum=0, capacity=None, available=2, room=None)
         assert (unlimited.capacity, unlimited.room) == (None, None)

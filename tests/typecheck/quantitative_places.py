@@ -30,6 +30,7 @@ building = NetOperations.build([SubnetPlace("Lab", lab())])
 read = NestedNets.level(building, Port("Lab", "Water"))
 assert_type(read, Union[Level[int], Level[float]])
 assert_type(read.amount, Union[int, float])
+assert_type(read.tolerance, Union[int, float, None])
 water: Level[float] = read
 half_full = water.capacity is not None and water.amount < water.capacity / 2
 share_by_room(water, water)

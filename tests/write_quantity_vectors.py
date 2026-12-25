@@ -75,11 +75,16 @@ class Written:
         return {name: Written.number(field) for name, field in value}
 
     @staticmethod
+    def limits(limits: QuantityLimits) -> dict[str, Any]:
+        """A place's limits, with its tolerance only where it declares one."""
+        written = {"minimum": Written.number(limits.minimum), "capacity": Written.number(limits.capacity)}
+        return written if limits.tolerance is None else {**written, "tolerance": Written.number(limits.tolerance)}
+
+    @staticmethod
     def place(place: Place) -> dict[str, Any]:
         limits, number, holds = place
         return {
-            "minimum": Written.number(limits.minimum), "capacity": Written.number(limits.capacity),
-            "number": Written.number(number), "holds": [Written.fields(hold) for hold in holds],
+            **Written.limits(limits), "number": Written.number(number), "holds": [Written.fields(hold) for hold in holds],
         }
 
     @staticmethod
@@ -133,8 +138,11 @@ class Asked:
     @staticmethod
     def level(place: Place, take: Any = None, put: Any = None, read: Any = None) -> Case:
         left = QuantityLevels.as_own_arcs_leave(QuantityLevels.standing(*place), take, put, read)
+        figures = Written.fields(QuantityLevels.level(left))
+        if figures["tolerance"] is None:
+            del figures["tolerance"]
         return Asked._at(
-            "level", place, Written.fields(QuantityLevels.level(left)),
+            "level", place, figures,
             own={"take": Written.number(take), "put": Written.number(put), "read": Written.number(read)},
         )
 
@@ -222,8 +230,7 @@ class Asked:
     @staticmethod
     def _ending(question: str, limits: QuantityLimits, number: Any, hold: QuantityHold) -> Case:
         return {
-            "question": question, "kind": limits.kind, "minimum": Written.number(limits.minimum),
-            "capacity": Written.number(limits.capacity), "number": Written.number(number),
+            "question": question, "kind": limits.kind, **Written.limits(limits), "number": Written.number(number),
             "hold": Written.fields(hold),
         }
 

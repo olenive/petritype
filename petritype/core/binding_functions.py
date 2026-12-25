@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 from petritype.core.characters import JsonWords
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
-from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds
+from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds, QuantityPlaces
 
 
 __all__ = ["BindingFunction", "BindingFunctions", "Candidates", "Level"]
@@ -63,7 +63,10 @@ class Level(BaseModel, Generic[_Q]):
     - ``room``, the capacity less what is present, out and coming, in that order,
       ``None`` without a capacity;
     - ``reading``, the most that is being read there, ``None`` where nothing is, and
-      always at a token place, whose tokens in use are left out one by one.
+      always at a token place, whose tokens in use are left out one by one;
+    - ``tolerance``, how far apart two amounts may be there and still be the same amount
+      (``QuantityComparing``), ``None`` where the place declares none, and always in whole
+      numbers. The other figures are the exact ones, not widened by it.
 
     ``amount``, ``minimum`` and ``capacity`` may be below 0, at a quantitative place; no
     other figure may.
@@ -92,6 +95,7 @@ class Level(BaseModel, Generic[_Q]):
     available: _Q
     room: Optional[_Q]
     reading: Optional[_Q] = None
+    tolerance: Optional[_Q] = None
 
     @model_validator(mode="after")
     def _refuses_a_contradiction(self) -> Self:
@@ -136,7 +140,8 @@ class _Levels:
         ``None`` for a level a place could have: figures of the kind its type does not
         name, or of two kinds; one past the range of its kind; one below 0 that may not be; a capacity below the minimum;
         more present than the capacity, or, in whole numbers, more present and out;
-        anything coming without a capacity; ``available`` other than what is present
+        anything coming without a capacity; a tolerance no place could declare with these
+        limits; ``available`` other than what is present
         above the larger of the minimum and what is being read, 0 where that is less; and
         ``room`` other than the capacity less what is present, out and coming, 0 where
         that is less, ``None`` without a capacity. What is coming may be more than there
@@ -155,6 +160,9 @@ class _Levels:
                 f"a Level[float] says that what is present is {amount}: its figures are all reals, each a float; a level "
                 f"in whole numbers is a Level[int]"
             )
+        tolerance = level.tolerance
+        if kind == "whole" and tolerance is not None:
+            return f"a level in whole numbers has a tolerance of {tolerance}: only one in reals may have one"
         found = _Levels._no_figure(level, kind)
         if found is not None:
             return found
@@ -169,6 +177,10 @@ class _Levels:
             )
         if capacity is None and coming:
             return f"a level without a capacity has {coming} coming: room is reserved under a capacity alone"
+        if tolerance is not None:
+            found = QuantityPlaces.tolerance_contradiction(kind, tolerance, minimum, capacity)
+            if found is not None:
+                return f"a level says that {found}"
         left = QuantityKinds.above(kind, amount, minimum if reading is None else max(minimum, reading))
         if available != left:
             if reading is None:
@@ -220,7 +232,7 @@ class _Levels:
 _FIGURES = (
     ("amount", "what is present"), ("out", "what is out"), ("coming", "what is coming"), ("minimum", "the minimum"),
     ("capacity", "the capacity"), ("available", "what is available"), ("room", "the room"),
-    ("reading", "what is being read"),
+    ("reading", "what is being read"), ("tolerance", "the tolerance"),
 )
 
 

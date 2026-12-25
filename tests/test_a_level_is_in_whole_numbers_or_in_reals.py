@@ -17,7 +17,10 @@ from petritype import (
     SubnetPlace, Transition,
 )
 
-SHELF = {"amount": 3, "out": 0, "coming": 1, "minimum": 0, "capacity": 5, "available": 3, "room": 1, "reading": None}
+SHELF = {
+    "amount": 3, "out": 0, "coming": 1, "minimum": 0, "capacity": 5, "available": 3, "room": 1, "reading": None,
+    "tolerance": None,
+}
 KEG = {name: None if figure is None else float(figure) for name, figure in SHELF.items()}
 
 type Reals = Level[float]

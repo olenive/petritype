@@ -464,6 +464,7 @@ class QuantityLevels:
             available=QuantityLevels.available(standing),
             room=QuantityLevels.room(standing) if declared else None,
             reading=standing.reading,
+            tolerance=limits.tolerance,
         )
 
 
