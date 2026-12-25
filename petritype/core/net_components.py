@@ -5391,7 +5391,7 @@ class Net(BaseModel):
 
     @staticmethod
     def _told_as_loaded(net: "Net") -> None:
-        """Tell what a restore of the net's save tells (``NetJson._apply_marking``), in
+        """Tell what a restore of the net's save tells (``NetEvents.resynced``), in
         place of what the original had not drained: the net and its subnets, at any
         depth, drop their records, and each place, a subnet's in its turn, tells
         ``Resynced`` where the net is observed. A net a token carries tells its own as
@@ -5407,15 +5407,7 @@ class Net(BaseModel):
         walk(net)
         for current in tree:
             current._events, current._lifting, current._lifting_below = [], [], False
-
-        def tell(current: Net) -> None:
-            for place in current.places:
-                if isinstance(place, SubnetPlace):
-                    tell(place.subnet)
-                elif NetEvents.observed(current):
-                    NetEvents.tell(current, Resynced(place.name))
-
-        tell(net)
+        NetEvents.resynced(net)
 
     def __getstate__(self) -> dict[Any, Any]:
         """What ``pickle`` saves: the net without the classes it has judged frozen,
@@ -12337,7 +12329,8 @@ class TimedTransitions:
         external state is noted again, of those named in ``only`` alone where given.
         In the middle of a change (``event``) nothing is noted: what the change
         reached is noted once it is whole, so a reading then, an observer's as it is
-        told, tells what was last noted. With the check on
+        told, tells what was last noted; a load is noted before it is told
+        (``NetJson._carry_out``). With the check on
         (``NetOperations.check_kept_answers``), what is noted is checked against a
         fresh working out, but for a transition that reads external state and was
         not noted again."""
@@ -14379,6 +14372,16 @@ class NetEvents:
         (``call``). The caller makes the event only where ``observed`` says."""
         NetEvents.keep(net, event)
         NetEvents.call(net, event)
+
+    @staticmethod
+    def resynced(net: Net) -> None:
+        """Tell ``Resynced`` for each place of ``net``, a subnet's in its subnet place's turn,
+        where the net it is in is observed: its marking was replaced wholesale."""
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                NetEvents.resynced(place.subnet)
+            elif NetEvents.observed(net):
+                NetEvents.tell(net, Resynced(place.name))
 
     @staticmethod
     def keep(net: Net, event: Event) -> None:

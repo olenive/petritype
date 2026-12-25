@@ -77,7 +77,6 @@ from pydantic import BaseModel, PydanticUserError, TypeAdapter
 
 from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
-from petritype.core.events import Resynced
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.net_components import (
     Containment,
@@ -771,8 +770,8 @@ class NetJson:
         ``PlaceFullError``, a firing under way a ``HeldByFiringError``. Names that are no
         place of the net are told alone, in one ``KeyError``. A
         place given fewer than its minimum takes them (``PlaceLimits``). Tokens get
-        fresh ids; each place records ``Resynced``, since the
-        events cannot describe a marking replaced wholesale. A subnet place's
+        fresh ids; each place tells ``Resynced`` once the whole marking is set
+        (``_carry_out``), since the events cannot describe a marking replaced wholesale. A subnet place's
         entry, a list of one saved form, complete as ``load_into`` asks and with its
         template, is loaded into the subnet the place holds, by the subnet,
         and checked with the rest before anything changes; a subnet place not listed
@@ -781,8 +780,7 @@ class NetJson:
         an encapsulated net, which is loaded with the net around it
         (``EncapsulatedNets.ensure_whole_state``)."""
         plan = NetJson._judged(net, {"marking": marking}, "loading a marking", needed=())[0]
-        with _KeptKeys.change():
-            NetJson._apply_marking(net, plan)
+        NetJson._carry_out(net, (plan, None, None, None, None))
 
     @staticmethod
     def _unstamped(place: SubnetPlace, consequence: str) -> str:
@@ -1064,26 +1062,62 @@ class NetJson:
         return NetJson._load_plan(place.subnet, entry, inside, found)
 
     @staticmethod
-    def _apply_marking(net: Net, plan: dict[str, Any]) -> None:
-        """Carry out a checked marking: every place gets its tokens with fresh
-        ids and tells ``Resynced``, every subnet loads its own, in place order, as one
-        change (``NetEvents.one_change``)."""
-        NetEvents.changed(net)
-        with NetEvents.one_change():
-            NetJson._apply_marking_now(net, plan)
+    def _carry_out(net: Net, plan: tuple, restored: bool = False) -> None:
+        """Carry out a checked load (``_load_plan``): everything it sets, in ``net`` and in
+        every net inside it (``_set``), and only then anyone is told. What of a designer's
+        runs comes once the load is whole, in this order:
+
+        1. what timed transitions ask to be noted, their guards and timings, as one event
+           (``TimedTransitions.event``);
+        2. the observers, each told ``Resynced`` for each place (``NetEvents.resynced``), as
+           one change: what one attached with ``stop_on_failure`` raises goes on out of the
+           call once every observer is told (``NetEvents.one_change``);
+        3. the keys of a token that carries ``net`` (``_KeptKeys.change``), unless read before;
+        4. the finalizers of the tokens replaced, held until then (``replaced``).
+
+        ``restored``: ``net`` was built for this load, and starts as a new net does
+        (``_forget_setup``)."""
+        replaced: list[Any] = []
+        with _KeptKeys.change():
+            with TimedTransitions.event():
+                NetJson._set(net, plan, replaced)
+                if restored:
+                    NetJson._forget_setup(net)
+            with NetEvents.one_change():
+                NetEvents.resynced(net)
 
     @staticmethod
-    def _apply_marking_now(net: Net, plan: dict[str, Any]) -> None:
+    def _set(net: Net, plan: tuple, replaced: list[Any]) -> None:
+        """Set all that ``plan`` gives, telling nobody: every place its tokens with fresh ids,
+        a subnet's whole load in its place's turn, then the parameters, switches, stepping
+        rules and counts, and the cursors start afresh. Where the parameters are ``None``, of
+        a marking alone or a subnet place missing from one, all but the marking is left as it
+        is. The tokens that were there are added to ``replaced``."""
+        marking, params, switched_on, stepping, counts = plan
+        NetEvents.changed(net)
         KeptAnswers.everything(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                NetJson._apply_load(place.subnet, plan[place.name])
+                NetJson._set(place.subnet, marking[place.name], replaced)
                 continue
-            tokens, keys = plan[place.name]
-            Containment._left(place, _Writers.clear(place))
+            tokens, keys = marking[place.name]
+            left = _Writers.clear(place)
+            replaced += left
+            Containment._left(place, left)
             TokenIds._append(net, place, tokens, keys=keys)
-            if NetEvents.observed(net):
-                NetEvents.tell(net, Resynced(place.name))
+        if params is None:
+            return
+        for name, value in params.items():
+            _Writers.set_param(net, name, value)
+        _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
+        _Writers.set_stepping(net, stepping)
+        NetEvents.changed(net)
+        FiringCounts._load(net, counts)
+        FiringIds.loaded(net)
+        # A save does not keep which transition landed last, nor the tie-break's
+        # and the ring's cursors: a loaded net starts afresh.
+        _Writers.field(net, "last_landed", None)
+        net.forget_cursors()
 
     @staticmethod
     def save(net: Net) -> dict:
@@ -1144,13 +1178,18 @@ class NetJson:
         is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
         one more than the firings the loaded counts record, and so is each subnet's
-        (``FiringIds.loaded``). Returns the net. A whole-state act,
+        (``FiringIds.loaded``). Everything is set, at every depth, before anyone is told
+        (``_carry_out``). Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
-        plan = NetJson._judged(net, saved, "loading a saved form", needed=NEEDED_KEYS)
-        with _KeptKeys.change():
-            NetJson._apply_load(net, plan)
+        NetJson._load(net, saved)
         return net
+
+    @staticmethod
+    def _load(net: Net, saved: dict, restored: bool = False) -> None:
+        """``load_into``, and with ``restored`` a restore's into the net built for it."""
+        plan = NetJson._judged(net, saved, "loading a saved form", needed=NEEDED_KEYS)
+        NetJson._carry_out(net, plan, restored)
 
     @staticmethod
     def _load_plan(net: Net, saved: Any, within: tuple[str, ...], found: "_Found") -> tuple:
@@ -1230,45 +1269,17 @@ class NetJson:
         return plan
 
     @staticmethod
-    def _apply_load(net: Net, plan: tuple) -> None:
-        """Carry out a checked load. Parameters, switches and stepping rules given as
-        ``None`` are left as they are, and so are the cursors: that is a subnet place missing
-        from its outer net's marking."""
-        with TimedTransitions.event():
-            NetJson._apply_load_now(net, plan)
-
-    @staticmethod
-    def _apply_load_now(net: Net, plan: tuple) -> None:
-        """``_apply_load`` as one event (``TimedTransitions.event``)."""
-        marking, params, switched_on, stepping, counts = plan
-        NetJson._apply_marking(net, marking)
-        if params is None:
-            return
-        for name, value in params.items():
-            _Writers.set_param(net, name, value)
-        _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
-        _Writers.set_stepping(net, stepping)
-        NetEvents.changed(net)
-        FiringCounts._load(net, counts)
-        FiringIds.loaded(net)
-        # A save does not keep which transition landed last, nor the tie-break's
-        # and the ring's cursors: a loaded net starts afresh.
-        _Writers.field(net, "last_landed", None)
-        net.forget_cursors()
-
-    @staticmethod
     def restore(saved: dict) -> Net:
         """A net rebuilt from its saved form: by its template, handed what the saved net was
         built with, ``built_with``, or else its ``params`` (``Templates.build``), then
-        ``load_into``, a new net with nothing to tell, refused as that is, and so where the
+        loaded as ``load_into`` does, a new net with nothing to tell, refused as that is, and so where the
         template built it with other values than those. ``LookupError`` when the template is
         unknown or the form names none, told alone."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
             raise LookupError("a saved net names the template that rebuilds it")
         built_with = NetJson._said_built_with(saved)
         net = Templates.build(saved["template"], built_with if isinstance(built_with, dict) else None)
-        NetJson.load_into(net, saved)
-        NetJson._forget_setup(net)
+        NetJson._load(net, saved, restored=True)
         return net
 
     @staticmethod
