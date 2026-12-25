@@ -21,19 +21,22 @@ def drive() -> Transition:
     return Transition("Drive", lambda: None)
 
 
+KINDS = "places, quantitative places and subnet places"
+
+
 @pytest.mark.parametrize("given, said", [
-    (lambda: {"places": 5}, "a net's places are a sequence of places and subnet places, not 5"),
-    (lambda: {"places": None, "transitions": []}, "a net's places are a sequence of places and subnet places, not None"),
-    (lambda: {"places": "Seats", "transitions": []}, "a net's places are a sequence of places and subnet places, not 'Seats'"),
-    (lambda: {"places": {"Seats": seats()}, "transitions": []}, "a net's places are a sequence of places and subnet places, not {"),
+    (lambda: {"places": 5}, f"a net's places are a sequence of {KINDS}, not 5"),
+    (lambda: {"places": None, "transitions": []}, f"a net's places are a sequence of {KINDS}, not None"),
+    (lambda: {"places": "Seats", "transitions": []}, f"a net's places are a sequence of {KINDS}, not 'Seats'"),
+    (lambda: {"places": {"Seats": seats()}, "transitions": []}, f"a net's places are a sequence of {KINDS}, not {{"),
     (lambda: {"places": [], "transitions": 5}, "a net's transitions are a sequence of transitions, not 5"),
-    (lambda: {"places": [5], "transitions": []}, "a net's places are places and subnet places, not 5, given at position 0"),
+    (lambda: {"places": [5], "transitions": []}, f"a net's places are {KINDS}, not 5, given at position 0"),
     (lambda: {"places": [seats(), {"name": "A"}], "transitions": []},
-     "a net's places are places and subnet places, not {'name': 'A'}, given at position 1"),
-    (lambda: {"places": [Place], "transitions": []}, "a net's places are places and subnet places, not <class "),
+     f"a net's places are {KINDS}, not {{'name': 'A'}}, given at position 1"),
+    (lambda: {"places": [Place], "transitions": []}, f"a net's places are {KINDS}, not <class "),
     (lambda: {"places": [seats()], "transitions": ["Drive"]},
      "a net's transitions are transitions, not 'Drive', given at position 0"),
-    (lambda: {"places": [drive()], "transitions": []}, "a net's places are places and subnet places, not Transition("),
+    (lambda: {"places": [drive()], "transitions": []}, f"a net's places are {KINDS}, not Transition("),
     (lambda: {"places": [], "transitions": [seats()]}, "a net's transitions are transitions, not Place("),
 ], ids=[
     "a number", "None", "a text", "a dict", "a number for the transitions", "a number among them", "a dict among them",

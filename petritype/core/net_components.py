@@ -6026,14 +6026,15 @@ class Net(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _are_places_and_transitions(cls, values):
-        """The places are places and subnet places, and the transitions transitions, each in
-        a sequence: anything else is refused, naming what was given. The last of the checks
-        before the fields are, since pydantic runs the last declared first, so that the
-        others may ask each place and transition its name."""
+        """The places are places, quantitative places and subnet places, and the transitions
+        transitions, each in a sequence: anything else is refused, naming what was given. The
+        last of the checks before the fields are, since pydantic runs the last declared first,
+        so that the others may ask each place and transition its name."""
         if not isinstance(values, dict):
             return values
         for field_name, kinds, words in (
-            ("places", (Place, SubnetPlace), "places and subnet places"), ("transitions", (Transition,), "transitions"),
+            ("places", (Place, QuantitativePlace, SubnetPlace), "places, quantitative places and subnet places"),
+            ("transitions", (Transition,), "transitions"),
         ):
             if field_name not in values:
                 continue
