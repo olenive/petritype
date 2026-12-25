@@ -193,7 +193,9 @@ def test_a_set_adds_what_is_out_and_then_what_is_coming_to_the_number_set():
     place = limits("real", 0, 0.6)
     holds = [of_firing("real", take=0.2), of_firing("real", put=0.3)]
     assert (0.1 + 0.2) + 0.3 == 0.6000000000000001 and 0.1 + (0.2 + 0.3) == 0.6
-    assert QuantityWrites.set_to(place, 0.2, holds, 0.1) == refused(("place_full", 0.6000000000000001, 0.6))
+    assert QuantityWrites.set_to(place, 0.2, holds, 0.1) == QuantityWrite(number=None, refused=(
+        QuantityRefusal(reason="place_full", asked=0.6000000000000001, had=0.6, rounding=True),
+    ))
 
 
 def test_a_set_past_the_range_is_refused_where_no_capacity_is_declared():

@@ -88,6 +88,17 @@ class Written:
         }
 
     @staticmethod
+    def without_rounding(case: Case) -> Case:
+        """``case`` as it was written before a reason told of rounding."""
+        answer = case["answer"]
+        reasons = answer if isinstance(answer, list) else []
+        if isinstance(answer, dict):
+            reasons = answer.get("held_back") or answer.get("refused") or []
+        for reason in reasons:
+            del reason["rounding"]
+        return case
+
+    @staticmethod
     def offered(value: Any) -> dict[str, Any]:
         if isinstance(value, bool):
             return {"bool": value}
@@ -386,7 +397,7 @@ class Vectors:
     def cases() -> list[Case]:
         chooser = random.Random(SEED)
         drawn = [case for _ in range(7) for kind in ("real", "real", "whole") for case in Drawn.round(chooser, kind)]
-        return [*Examples.every(), *drawn]
+        return [Written.without_rounding(case) for case in (*Examples.every(), *drawn)]
 
     @staticmethod
     def text() -> str:

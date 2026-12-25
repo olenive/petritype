@@ -14,6 +14,7 @@ order of every sum and difference is part of what a function answers:
   the range is taken as its end before the next operation.
 """
 
+import math
 import sys
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, get_args
@@ -295,6 +296,25 @@ class QuantityComparing:
             tolerance, second, first,
         )
 
+    @staticmethod
+    def fails_by_rounding(limits: QuantityLimits, asked: Quantity, had: Quantity) -> bool:
+        """Whether ``asked``, which did not fit against ``had``, missed it by no more than
+        rounding leaves between two sums of the same amounts: ``math.isclose`` with its own
+        default, a relative tolerance of 1e-09. Only at a real place that
+        declares no tolerance: whole numbers are not rounded, and a tolerance declared says
+        what is close there. It explains a comparison and never changes one."""
+        return limits.kind == "real" and limits.tolerance is None and math.isclose(asked, had)
+
+    @staticmethod
+    def rounding_words(asked: Quantity, had: Quantity) -> str:
+        """What a message adds to a reason that ``fails_by_rounding``: that the two figures are
+        that close, and what a designer may do."""
+        text = QuantityKinds.text
+        return (
+            f"{text('real', asked)} and {text('real', had)} are as close as rounding leaves them, and this place "
+            f"compares them exactly: a tolerance declared on it would take them as the same amount"
+        )
+
 
 class QuantityHold(BaseModel):
     """What one firing, reserved, in flight or between tries, holds at one quantitative
@@ -481,13 +501,16 @@ class QuantityHeldBack(BaseModel):
     - ``"at_least"``: the least a survey arc asks for, against what it would hand;
     - ``"inhibitor"``: an inhibitor's amount, against what is present, as much or more.
 
-    Frozen."""
+    ``rounding`` is whether only rounding stands between the two figures
+    (``QuantityComparing.fails_by_rounding``), never at an inhibitor, which two equal figures
+    hold back too. Frozen."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     by: Literal["minimum", "own_read", "read", "room", "present", "at_least", "inhibitor"]
     asked: Quantity
     had: Quantity
+    rounding: bool = False
 
 
 class QuantityJudging:
@@ -513,8 +536,15 @@ class QuantityJudging:
         above = [(by, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
         no_more, tolerance = QuantityComparing.no_more, standing.limits.tolerance
         return tuple(
-            QuantityHeldBack(by=by, asked=asked, had=had) for by, had in above if not no_more(tolerance, asked, had)
+            QuantityJudging._held_back(standing, by, asked, had) for by, had in above
+            if not no_more(tolerance, asked, had)
         )
+
+    @staticmethod
+    def _held_back(standing: QuantityStanding, by: Any, asked: Quantity, had: Quantity) -> QuantityHeldBack:
+        """The reason of an amount ``asked`` that had to be no more than ``had``."""
+        rounding = QuantityComparing.fails_by_rounding(standing.limits, asked, had)
+        return QuantityHeldBack(by=by, asked=asked, had=had, rounding=rounding)
 
     @staticmethod
     def waits_for_a_read(held_back: tuple[QuantityHeldBack, ...]) -> bool:
@@ -536,7 +566,7 @@ class QuantityJudging:
         beyond = asked if named_take is None else QuantityKinds.step(kind, asked - named_take)
         room = QuantityLevels.room(standing)
         fits = QuantityComparing.no_more(standing.limits.tolerance, beyond, room)
-        return () if fits else (QuantityHeldBack(by="room", asked=beyond, had=room),)
+        return () if fits else (QuantityJudging._held_back(standing, "room", beyond, room),)
 
     @staticmethod
     def read(standing: QuantityStanding, asked: Quantity) -> tuple[QuantityHeldBack, ...]:
@@ -545,7 +575,7 @@ class QuantityJudging:
         ``take``."""
         present = QuantityKinds.within(standing.limits.kind, standing.amount)
         fits = QuantityComparing.no_more(standing.limits.tolerance, asked, present)
-        return () if fits else (QuantityHeldBack(by="present", asked=asked, had=present),)
+        return () if fits else (QuantityJudging._held_back(standing, "present", asked, present),)
 
     @staticmethod
     def surveyed(
@@ -569,7 +599,7 @@ class QuantityJudging:
         left = QuantityJudging.surveyed(standing, take, read)
         if at_least is None or QuantityComparing.no_more(standing.limits.tolerance, at_least, left):
             return ()
-        return (QuantityHeldBack(by="at_least", asked=at_least, had=left),)
+        return (QuantityJudging._held_back(standing, "at_least", at_least, left),)
 
     @staticmethod
     def inhibitor(standing: QuantityStanding, amount: Quantity) -> tuple[QuantityHeldBack, ...]:
@@ -717,14 +747,17 @@ class NamedAmounts:
 
 class QuantityRefusal(BaseModel):
     """One reason a write is refused: ``reason``, its code; ``asked``, the figure that
-    does not fit; and ``had``, the figure it was compared with, each as the function of
-    ``QuantityWrites`` that answers it says. Frozen."""
+    does not fit; ``had``, the figure it was compared with, each as the function of
+    ``QuantityWrites`` that answers it says; and ``rounding``, whether only rounding stands
+    between the two (``QuantityHeldBack``), never where a set is refused because the place is
+    read, which compares nothing. Frozen."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     reason: Literal["place_full", "below_minimum", "amount_being_read"]
     asked: Quantity
     had: Quantity
+    rounding: bool = False
 
 
 class QuantityWrite(BaseModel):
@@ -808,7 +841,10 @@ class QuantityWrites:
         """Adds ``amount``: ``place_full`` where it is more than the room."""
         room = QuantityLevels.room(QuantityLevels.standing(limits, number, holds))
         if not QuantityComparing.no_more(limits.tolerance, amount, room):
-            return QuantityWrites._refused([QuantityRefusal(reason="place_full", asked=amount, had=room)])
+            rounding = QuantityComparing.fails_by_rounding(limits, amount, room)
+            return QuantityWrites._refused(
+                [QuantityRefusal(reason="place_full", asked=amount, had=room, rounding=rounding)],
+            )
         return QuantityWrite(number=QuantityNumbers.at_rest(limits, number + amount))
 
     @staticmethod
@@ -822,7 +858,8 @@ class QuantityWrites:
         held_back = QuantityJudging.take(QuantityLevels.standing(limits, number, holds), amount)
         if held_back:
             return QuantityWrites._refused([
-                QuantityRefusal(reason=reasons[held.by], asked=held.asked, had=held.had) for held in held_back
+                QuantityRefusal(reason=reasons[held.by], asked=held.asked, had=held.had, rounding=held.rounding)
+                for held in held_back
             ])
         return QuantityWrite(number=QuantityNumbers.at_rest(limits, number - amount, taken_from=True))
 
@@ -842,10 +879,15 @@ class QuantityWrites:
         whole = value + standing.out + standing.coming
         refused = []
         if not QuantityComparing.no_more(tolerance, whole, top):
-            refused.append(QuantityRefusal(reason="place_full", asked=QuantityKinds.within(kind, whole), had=top))
+            rounding = QuantityComparing.fails_by_rounding(limits, whole, top)
+            asked = QuantityKinds.within(kind, whole)
+            refused.append(QuantityRefusal(reason="place_full", asked=asked, had=top, rounding=rounding))
         less = QuantityComparing.less
         if less(tolerance, value, standing.amount) and less(tolerance, value, limits.minimum):
-            refused.append(QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum))
+            rounding = QuantityComparing.fails_by_rounding(limits, value, limits.minimum)
+            refused.append(
+                QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum, rounding=rounding),
+            )
         if standing.reading is not None:
             refused.append(QuantityRefusal(reason="amount_being_read", asked=value, had=standing.reading))
         if refused:
