@@ -261,6 +261,41 @@ class QuantityPlaces:
         return QuantityKinds.contradiction(kind, value, what)
 
 
+class QuantityComparing:
+    """The one place where two numbers of a quantitative place are compared with the
+    ``tolerance`` it declares, ``None`` for none: whoever judges an amount there asks these.
+
+    With a tolerance, two numbers no more than it apart are the same amount. How far apart
+    they are is worked out as their difference, one subtraction, and that is compared with
+    the tolerance, rather than one number with the other moved by it: where the numbers are
+    huge, moving one by the tolerance may leave it as it was or move it a whole step, and
+    only an equal number is then within a tolerance smaller than their step. A difference
+    past the range is an infinity, which is more than any tolerance. Of any two numbers
+    exactly one is true: the first is less than the second, or the second is no more than
+    the first.
+
+    Without one the comparison is exact, as it always is of whole numbers, whose places
+    declare none. No number given is ``nan``, which is refused wherever a number enters."""
+
+    @staticmethod
+    def no_more(tolerance: Optional[Quantity], first: Quantity, second: Quantity) -> bool:
+        """Whether ``first`` is no more than ``second``, more by no more than the tolerance
+        included."""
+        return first <= second if tolerance is None else first - second <= tolerance
+
+    @staticmethod
+    def less(tolerance: Optional[Quantity], first: Quantity, second: Quantity) -> bool:
+        """Whether ``first`` is less than ``second``, by more than the tolerance."""
+        return not QuantityComparing.no_more(tolerance, second, first)
+
+    @staticmethod
+    def same(tolerance: Optional[Quantity], first: Quantity, second: Quantity) -> bool:
+        """Whether ``first`` and ``second`` are the same amount: neither is less."""
+        return QuantityComparing.no_more(tolerance, first, second) and QuantityComparing.no_more(
+            tolerance, second, first,
+        )
+
+
 class QuantityHold(BaseModel):
     """What one firing, reserved, in flight or between tries, holds at one quantitative
     place: its ``take``, which is out; ``coming``, the room it reserved beyond that; its
@@ -457,7 +492,8 @@ class QuantityHeldBack(BaseModel):
 class QuantityJudging:
     """Functions that judge an amount against what stands at its place. The engine judges
     every amount against every limit and never adjusts it. An amount is compared with the
-    figure handed, so an answer of exactly that figure fits. Each answers every reason the
+    figure handed, so an answer of exactly that figure fits, and at a place with a tolerance
+    one within it of that figure (``QuantityComparing``). Each answers every reason the
     amount does not fit, none where it fits."""
 
     @staticmethod
@@ -474,7 +510,10 @@ class QuantityJudging:
             ("minimum", standing.limits.minimum), ("own_read", own_read), ("read", standing.reading),
         ]
         above = [(by, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
-        return tuple(QuantityHeldBack(by=by, asked=asked, had=had) for by, had in above if asked > had)
+        no_more, tolerance = QuantityComparing.no_more, standing.limits.tolerance
+        return tuple(
+            QuantityHeldBack(by=by, asked=asked, had=had) for by, had in above if not no_more(tolerance, asked, had)
+        )
 
     @staticmethod
     def waits_for_a_read(held_back: tuple[QuantityHeldBack, ...]) -> bool:
@@ -495,7 +534,8 @@ class QuantityJudging:
         kind = standing.limits.kind
         beyond = asked if named_take is None else QuantityKinds.step(kind, asked - named_take)
         room = QuantityLevels.room(standing)
-        return (QuantityHeldBack(by="room", asked=beyond, had=room),) if beyond > room else ()
+        fits = QuantityComparing.no_more(standing.limits.tolerance, beyond, room)
+        return () if fits else (QuantityHeldBack(by="room", asked=beyond, had=room),)
 
     @staticmethod
     def read(standing: QuantityStanding, asked: Quantity) -> tuple[QuantityHeldBack, ...]:
@@ -503,7 +543,8 @@ class QuantityJudging:
         whatever the minimum. What its firing takes there as well is judged with it by
         ``take``."""
         present = QuantityKinds.within(standing.limits.kind, standing.amount)
-        return (QuantityHeldBack(by="present", asked=asked, had=present),) if asked > present else ()
+        fits = QuantityComparing.no_more(standing.limits.tolerance, asked, present)
+        return () if fits else (QuantityHeldBack(by="present", asked=asked, had=present),)
 
     @staticmethod
     def surveyed(
@@ -525,17 +566,18 @@ class QuantityJudging:
         its ``at_least``. One with none never holds its transition back, a number below 0
         included."""
         left = QuantityJudging.surveyed(standing, take, read)
-        if at_least is None or at_least <= left:
+        if at_least is None or QuantityComparing.no_more(standing.limits.tolerance, at_least, left):
             return ()
         return (QuantityHeldBack(by="at_least", asked=at_least, had=left),)
 
     @staticmethod
     def inhibitor(standing: QuantityStanding, amount: Quantity) -> tuple[QuantityHeldBack, ...]:
         """Judges an inhibitor arc by what stands before the firing: it enables only while
-        less than ``amount`` is present. What is out is not counted; what is read or would be
+        less than ``amount`` is present, by more than a tolerance. What is out is not counted; what is read or would be
         taken is."""
         present = QuantityKinds.within(standing.limits.kind, standing.amount)
-        return () if present < amount else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
+        enables = QuantityComparing.less(standing.limits.tolerance, present, amount)
+        return () if enables else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
 
 
 class NamedAmountAt(BaseModel):
@@ -690,7 +732,7 @@ class QuantityWrites:
     ) -> QuantityWrite:
         """Adds ``amount``: ``place_full`` where it is more than the room."""
         room = QuantityLevels.room(QuantityLevels.standing(limits, number, holds))
-        if amount > room:
+        if not QuantityComparing.no_more(limits.tolerance, amount, room):
             return QuantityWrites._refused([QuantityRefusal(reason="place_full", asked=amount, had=room)])
         return QuantityWrite(number=QuantityNumbers.at_rest(limits, number + amount))
 
@@ -718,14 +760,15 @@ class QuantityWrites:
         ``value``, plus what is out, plus what is coming, added in that order, passes the
         capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present
         and less than the minimum. ``amount_being_read`` while any firing reads the place."""
-        kind = limits.kind
+        kind, tolerance = limits.kind, limits.tolerance
         standing = QuantityLevels.standing(limits, number, holds)
         top = QuantityLevels.top(limits)
         whole = value + standing.out + standing.coming
         refused = []
-        if whole > top:
+        if not QuantityComparing.no_more(tolerance, whole, top):
             refused.append(QuantityRefusal(reason="place_full", asked=QuantityKinds.within(kind, whole), had=top))
-        if value < standing.amount and value < limits.minimum:
+        less = QuantityComparing.less
+        if less(tolerance, value, standing.amount) and less(tolerance, value, limits.minimum):
             refused.append(QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum))
         if standing.reading is not None:
             refused.append(QuantityRefusal(reason="amount_being_read", asked=value, had=standing.reading))
