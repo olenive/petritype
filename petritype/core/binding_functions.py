@@ -26,7 +26,7 @@ import typing
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, ClassVar, Generic, Mapping, Optional, Self, Union, overload
 
-from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from petritype.core.characters import JsonWords
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
@@ -46,6 +46,10 @@ if typing.TYPE_CHECKING:
     _Q = TypeVar("_Q", bound=Quantity, default=int, covariant=True)
 else:
     _Q = typing.TypeVar("_Q", bound=Quantity, covariant=True)
+
+
+# What stands for a figure of a level that is left out until it is filled in.
+_LEFT_OUT: Any = None
 
 
 class Level(BaseModel, Generic[_Q]):
@@ -78,24 +82,39 @@ class Level(BaseModel, Generic[_Q]):
     ``room`` and as many more as it takes from there itself. A frozen value.
 
     A designer may make one to test a binding function without a net, ``Level(...)`` in
-    whole numbers and ``Level[float](...)`` in reals. Figures of the other kind, or that no
-    place could have together, are refused with pydantic's ``ValidationError``, a
-    ``ValueError``, naming the first contradiction (``_Levels.contradiction``)."""
+    whole numbers and ``Level[float](...)`` in reals. Only ``amount`` is required. A figure
+    left out is as at a place that declares nothing and that no firing touches, and
+    ``available`` and ``room`` are then worked out from the others. A syrup tank that holds
+    1.5 litres of at most 2.0, keeps 0.5 and has a tolerance of 0.01::
+
+        syrup = Level[float](amount=1.5, minimum=0.5, capacity=2.0, tolerance=0.01)
+        assert (syrup.available, syrup.room) == (1.0, 0.5)
+
+    Figures of the other kind, or that no place could have together, are refused with
+    pydantic's ``ValidationError``, a ``ValueError``, naming the first contradiction
+    (``_Levels.contradiction``). One worked out is never refused."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     # The kind of its figures.
     _kind: ClassVar[QuantityKind] = "whole"
 
+    # A figure left out is filled in before any is validated (``_Levels.filled_in``): the
+    # defaults tell a type checker that it may be, and stand only in a level that is refused.
     amount: _Q
-    out: _Q
-    coming: _Q
-    minimum: _Q
-    capacity: Optional[_Q]
-    available: _Q
-    room: Optional[_Q]
+    out: _Q = Field(default=_LEFT_OUT)
+    coming: _Q = Field(default=_LEFT_OUT)
+    minimum: _Q = Field(default=_LEFT_OUT)
+    capacity: Optional[_Q] = None
+    available: _Q = Field(default=_LEFT_OUT)
+    room: Optional[_Q] = None
     reading: Optional[_Q] = None
     tolerance: Optional[_Q] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fills_in_what_is_left_out(cls, stated: Any) -> Any:
+        return _Levels.filled_in(cls._kind, stated) if isinstance(stated, dict) else stated
 
     @model_validator(mode="after")
     def _refuses_a_contradiction(self) -> Self:
@@ -133,6 +152,35 @@ class _RealLevel(Level):
 
 class _Levels:
     """Functions of a place's level (``Level``)."""
+
+    @staticmethod
+    def filled_in(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, Any]:
+        """The figures ``stated`` for a level of ``kind`` made by hand, with those left out:
+        nothing out or coming, a minimum of 0, and no capacity, read or tolerance; then
+        ``available`` and ``room``, worked out from the others, a room of ``None`` being one
+        left out. Either stays left out where a figure it follows from is no number of
+        ``kind``, so that the level is refused for that figure alone."""
+        zero = QuantityKinds.zero(kind)
+        figures = {"out": zero, "coming": zero, "minimum": zero, **stated}
+        amount, out, coming, minimum = (
+            _Levels._number(kind, figures.get(name)) for name in ("amount", "out", "coming", "minimum")
+        )
+        reading = minimum if figures.get("reading") is None else _Levels._number(kind, figures["reading"])
+        if "available" not in figures and None not in (amount, minimum, reading):
+            figures["available"] = QuantityKinds.above(kind, amount, max(minimum, reading))
+        capacity = _Levels._number(kind, figures.get("capacity"))
+        if figures.get("room") is None and None not in (capacity, amount, out, coming):
+            figures["room"] = QuantityKinds.room(kind, capacity, amount, out, coming)
+        return {**dict.fromkeys(("capacity", "room", "reading", "tolerance")), **figures}
+
+    @staticmethod
+    def _number(kind: QuantityKind, figure: Any) -> Optional[Quantity]:
+        """``figure`` as a plain number of ``kind``, or ``None`` where it is none, one past
+        the range among them."""
+        plain = int if kind == "whole" else float
+        if isinstance(figure, bool) or not isinstance(figure, plain):
+            return None
+        return plain(figure) if QuantityKinds.lowest(kind) <= figure <= QuantityKinds.highest(kind) else None
 
     @staticmethod
     def contradiction(level: Level[Any]) -> Optional[str]:

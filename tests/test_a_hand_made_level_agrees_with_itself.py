@@ -95,13 +95,20 @@ def test_a_figure_that_is_no_number_is_refused(figure):
      "a level of 1.5 present and minimum 0.5 has 1.0 available, what is present above its minimum, not 1.5"),
     ({**KEG, "room": 1.5},
      "a level has a room of 1.75, its capacity less what is present, out and coming, not 1.5"),
-    ({**KEG, "room": None},
-     "a level has a room of 1.75, its capacity less what is present, out and coming, not none"),
     ({**KEG, "capacity": None, "coming": 0.0},
      "a level without a capacity has a room of 1.75: room is under a capacity alone"),
 ])
 def test_figures_that_contradict_each_other_are_refused_naming_the_first(figures, words):
     assert refusal(figures) == words
+
+
+def test_a_level_of_no_room_under_a_capacity_is_refused_though_none_can_be_made_by_hand():
+    """Made by hand, a room of ``None`` is one left out; a level made otherwise is judged as
+    it stands."""
+    unchecked = Level[float].model_construct(**{**KEG, "room": None})
+    with pytest.raises(ValidationError, match="has a room of 1.75, its capacity less what is present, out and coming, "
+                                              "not none"):
+        Level[float].model_validate(unchecked)
 
 
 def test_what_is_read_leaves_less_available_where_it_is_above_the_minimum():

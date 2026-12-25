@@ -276,7 +276,6 @@ class TestLevel:
          "a level of 3 present and minimum 4 has 0 available, what is present above its minimum, not 1"),
         ({"room": 2}, "a level has a room of 1, its capacity less what is present, out and coming, not 2"),
         ({"coming": 4, "room": 1}, "a level has a room of 0, its capacity less what is present, out and coming, not 1"),
-        ({"room": None}, "a level has a room of 1, its capacity less what is present, out and coming, not none"),
         ({"capacity": None, "coming": 0},
          "a level without a capacity has a room of 1: room is under a capacity alone"),
     ])

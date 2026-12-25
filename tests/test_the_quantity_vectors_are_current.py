@@ -30,12 +30,12 @@ def test_the_script_writes_the_file_that_is_checked_in():
 
 def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
-    assert 300 <= len(cases) <= 900
+    assert 300 <= len(cases) <= 1000
     asked = Counter((case["question"], case["kind"]) for case in cases)
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
         "as_much_as_fits", "land", "fail", "save", "add", "remove", "set", "compare", "fails_by_rounding", "times",
-        "fixed_amount", "moves_nothing",
+        "fixed_amount", "moves_nothing", "level_by_hand",
     }
     assert set(asked) == {(question, kind) for question in questions for kind in ("whole", "real")}
     for question in ("take", "put", "read", "inhibitor", "fixed_amount", "moves_nothing"):
@@ -125,3 +125,26 @@ def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():
         )
         replayed += 1
     assert replayed >= 50
+
+
+def test_what_a_level_made_by_hand_leaves_out_is_what_a_plain_reckoning_gives():
+    """As a second library may check itself, a whole number at a time."""
+    ends, left_out = (-(2**63), 2**63 - 1), Counter()
+    for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]:
+        if case["question"] != "level_by_hand" or case["kind"] != "whole" or case["answer"]["refused"]:
+            continue
+        stated, level = case["figures"], case["answer"]["level"]
+        assert set(level) == {
+            "amount", "out", "coming", "minimum", "capacity", "available", "room", "reading", "tolerance",
+        }
+        assert stated.items() <= level.items()
+        for name in ("out", "coming", "minimum", "capacity", "reading", "tolerance"):
+            assert level[name] == stated.get(name, 0 if name in ("out", "coming", "minimum") else None)
+        floor = level["minimum"] if level["reading"] is None else max(level["minimum"], level["reading"])
+        assert level["available"] == min(max(level["amount"] - floor, 0), ends[1])
+        if "room" not in stated:
+            capacity = level["capacity"]
+            left = None if capacity is None else capacity - level["amount"] - level["out"] - level["coming"]
+            assert level["room"] == (left if left is None else min(max(left, 0), ends[1]))
+        left_out.update(set(level) - set(stated))
+    assert min(left_out[name] for name in ("out", "coming", "minimum", "capacity", "available", "room", "reading")) >= 2

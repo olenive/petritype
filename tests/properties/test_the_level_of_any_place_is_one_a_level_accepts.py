@@ -1,6 +1,7 @@
 """The level the arithmetic hands is not checked as it is made, so this holds it to the check
 a hand-made level meets (``Level``): whatever fitted at a place, over the whole range of its
-kind, its figures agree."""
+kind, its figures agree; and what is available and the room, left out, are worked out as
+the arithmetic does."""
 
 from typing import Any
 
@@ -20,7 +21,12 @@ pytestmark = pytest.mark.property
 def assert_accepted(standing: QuantityStanding) -> None:
     level = QuantityLevels.level(standing)
     made = Level[float] if standing.limits.kind == "real" else Level
-    assert made(**level.model_dump()) == level
+    figures = level.model_dump()
+    assert made(**figures) == level
+    worked_out = made(**{name: figure for name, figure in figures.items() if name not in ("available", "room")})
+    assert repr(worked_out.available) == repr(level.available)
+    if QuantityKinds.highest("whole") not in (level.out, level.coming):  # the end of the range stands for more
+        assert repr(worked_out) == repr(level)
 
 
 def numbers(kind: Any) -> st.SearchStrategy[Any]:

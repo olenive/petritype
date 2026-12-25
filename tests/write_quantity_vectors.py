@@ -8,7 +8,9 @@ Usage, from the repository root::
 
 The file is the same at every run: the cases are the figures of worked examples, then random
 ones from a fixed seed, then those of a place's tolerance, made the same way with the next
-seed, then those of what a tolerance may be and of an amount no more than it, by hand. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+seed, then those of what a tolerance may be and of an amount no more than it, by hand, then
+those of a level made by hand. ``tests/test_the_quantity_vectors_are_current.py`` holds it
+to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -51,6 +53,9 @@ the level it answers; where none is written there is none. The questions:
 - ``moves_nothing``: does a firing that takes and puts ``amounts`` move no amount? Each is
   ``{"kind", "tolerance", "amount"}``, the first two those of its place, and ``kind`` is the
   first one's.
+- ``level_by_hand``: the level made by hand with the ``figures`` stated, any of the nine but
+  what is present left out: ``{"level", "refused"}``, its nine figures, each worked out
+  where it was left out, and no reason.
 
 From the case named "a tolerance: two numbers" on, every reason also has ``"rounding"``, the
 answer to ``fails_by_rounding`` for its two figures; the cases before it leave it out.
@@ -65,6 +70,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+from petritype import Level
 from petritype.core.quantities import (
     ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, QuantityComparing, QuantityHold,
     QuantityHolds, QuantityJudging, QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces,
@@ -226,6 +232,15 @@ class Asked:
             "level", place, figures,
             own={"take": Written.number(take), "put": Written.number(put), "read": Written.number(read)},
         )
+
+    @staticmethod
+    def level_by_hand(kind: Any, **figures: Any) -> Case:
+        level = (Level[float] if kind == "real" else Level)(**figures)
+        return {
+            "question": "level_by_hand", "kind": kind,
+            "figures": {name: Written.number(figure) for name, figure in figures.items()},
+            "answer": {"level": Written.fields(level), "refused": []},
+        }
 
     @staticmethod
     def take(place: Place, asked: Any, own_read: Any = None) -> Case:
@@ -626,6 +641,45 @@ class WithinTolerance:
         ]
 
 
+class ByHand:
+    """Functions that give the cases of a level made by hand."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, by_hand = Examples.named, Asked.level_by_hand
+        low, top, largest = -(2**63), 2**63 - 1, sys.float_info.max
+        syrup = {"amount": 1.5, "minimum": 0.5, "capacity": 2.0, "tolerance": 0.01}
+        shelf = {"amount": 3, "out": 1, "coming": 2, "minimum": 1, "capacity": 8, "available": 1, "room": 2, "reading": 2}
+        keg = {name: float(figure) for name, figure in shelf.items()}
+        return [
+            *named("by hand: only what is present", by_hand("whole", amount=3), by_hand("real", amount=1.5),
+                   by_hand("whole", amount=-3), by_hand("real", amount=-1.5)),
+            *named("by hand: a syrup tank", by_hand("real", **syrup),
+                   by_hand("real", **syrup, out=0.0, coming=0.0, available=1.0, room=0.5)),
+            *named("by hand: every figure stated, then each left out alone", *(
+                by_hand(kind, **{name: figure for name, figure in {**figures, **changed}.items() if name != left_out})
+                for kind, figures in (("whole", shelf), ("real", keg)) for left_out, changed in (
+                    (None, {}), ("available", {}), ("room", {}), ("out", {"room": figures["amount"]}),
+                    ("coming", {"room": figures["minimum"] + figures["amount"]}), ("minimum", {}),
+                    ("reading", {"available": figures["coming"]})))),
+            *named("by hand: worked out as 0", by_hand("whole", amount=2, minimum=5, capacity=9),
+                   by_hand("whole", amount=4, coming=4, capacity=5), by_hand("real", amount=0.5, reading=0.75),
+                   by_hand("real", amount=0.9 - 0.3, out=0.3, capacity=0.9)),
+            *named("by hand: below 0", by_hand("whole", amount=-20, out=3, coming=1, minimum=-30, capacity=-10),
+                   by_hand("whole", amount=100, minimum=-500), by_hand("whole", amount=100, minimum=-500, reading=0),
+                   by_hand("real", amount=-2.0, minimum=-2.5, capacity=-1.0)),
+            *named("by hand: the order of the room", by_hand("real", amount=0.1, out=0.2, coming=0.3, capacity=0.9),
+                   by_hand("real", amount=0.1, out=0.1, coming=0.1, capacity=0.5)),
+            *named("by hand: the ends of the range", by_hand("whole", amount=top, minimum=low),
+                   by_hand("whole", amount=low, minimum=low, capacity=top),
+                   by_hand("whole", amount=low, out=top, minimum=low, capacity=top),
+                   by_hand("whole", amount=low, out=top, minimum=low, capacity=top, room=0),
+                   by_hand("whole", amount=0, coming=top, capacity=top),
+                   by_hand("real", amount=largest, minimum=-largest),
+                   by_hand("real", amount=-largest, minimum=-largest, capacity=largest)),
+        ]
+
+
 class Drawn:
     """Functions that draw random cases by ``chooser``."""
 
@@ -700,7 +754,7 @@ class Vectors:
         first = [Written.without_rounding(case) for case in (*Examples.every(), *drawn)]
         chooser = random.Random(SEED + 1)
         drawn = [case for _ in range(12) for case in Tolerances.round(chooser)]
-        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every()]
+        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every()]
 
     @staticmethod
     def text() -> str:
