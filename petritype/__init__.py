@@ -135,6 +135,7 @@ from petritype.core.waiting import (
 )
 from petritype.decorator import petri_net
 from petritype.runtime import (
+    AddAmount,
     Cancel,
     ControlSpec,
     ExecutionMode,
@@ -143,10 +144,12 @@ from petritype.runtime import (
     Launch,
     PlaceStyle,
     Remove,
+    RemoveAmount,
     Replace,
     RunContext,
     RunSummary,
     Runner,
+    SetAmount,
     SetParam,
     SetTokens,
     SwitchOff,
@@ -158,6 +161,7 @@ from petritype.runtime import (
 __all__ = [
     "AbandonedFunction",
     "AbandonedFunctions",
+    "AddAmount",
     "Added",
     "ArcToken",
     "Arcs",
@@ -275,6 +279,7 @@ __all__ = [
     "ReadOnlyTokens",
     "RealTime",
     "Remove",
+    "RemoveAmount",
     "RemovalBeyondReachError",
     "RemovedAlreadyError",
     "Removed",
@@ -286,6 +291,7 @@ __all__ = [
     "Runner",
     "Selector",
     "Selectors",
+    "SetAmount",
     "SetParam",
     "SetTokens",
     "Shared",

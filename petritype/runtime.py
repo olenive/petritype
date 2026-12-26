@@ -72,7 +72,8 @@ Design notes realised here:
   `NetOperations`); run-state lives in the `Net` (mutated in place)
   plus a passive `RunContext` the caller owns.
 - **Commands target places, transitions or the net.** Places: `Extend` (append a list of
-  tokens) / `SetTokens` (replace; `[]` clears) / `Remove` and `Replace` (one token by its id).
+  tokens) / `SetTokens` (replace; `[]` clears) / `Remove` and `Replace` (one token by its id), and at
+  a quantitative place `AddAmount`, `RemoveAmount` and `SetAmount`.
   Transitions: `SwitchOn` / `SwitchOff`, `Fire` (launch it now, or be refused with the reason),
   `Launch` / `Cancel` (a reservation); a transition's constants are fixed when the net is
   built. The net: `SetParam` (one of ``net.params``). Each is applied whole or refused whole.
@@ -147,6 +148,7 @@ from petritype.core.net_components import (
     OutrankedError,
     PetritypeError,
     Place,
+    QuantitativePlace,
     QuantitativePlaceError,
     Questions,
     SubnetPlace,
@@ -161,6 +163,7 @@ from petritype.core.net_components import (
     _Kept,
     _KeptKeys,
     _Next,
+    _QuantitativePlaces,
     _REPLACED_BY_PASS_ON,
     _Refusals,
     RemovedAlreadyError,
@@ -169,7 +172,7 @@ from petritype.core.net_components import (
     _place_words,
 )
 from petritype.core.events import CommandRefused, PlaceKey
-from petritype.core.outside_writes import OutsideWrite, OutsideWrites
+from petritype.core.outside_writes import AmountWrite, AmountWrites, OutsideWrite, OutsideWrites
 from petritype.core.waiting import Waiting, Waits
 
 _log = logging.getLogger(__name__)
@@ -290,6 +293,36 @@ class Replace:
 
 
 @dataclass
+class AddAmount:
+    """Add ``amount``, a number of the place's kind above 0, to a quantitative place, telling
+    ``Added``. ``place`` is a ``PlaceKey``, and an encapsulated net takes it at a port only, as
+    for ``Extend``. Refused as ``NestedNets.add_amount`` refuses."""
+
+    place: PlaceKey
+    amount: Union[int, float]
+
+
+@dataclass
+class RemoveAmount:
+    """Remove ``amount``, a number of the place's kind above 0, from a quantitative place,
+    telling ``Removed``. ``place`` is as for ``AddAmount``. Refused as
+    ``NestedNets.remove_amount`` refuses."""
+
+    place: PlaceKey
+    amount: Union[int, float]
+
+
+@dataclass
+class SetAmount:
+    """Make what is present at a quantitative place ``amount``, a number of the place's kind,
+    telling what was present ``Removed`` and the number ``Added``. ``place`` is as for
+    ``AddAmount``. Refused as ``NestedNets.set_amount`` refuses."""
+
+    place: PlaceKey
+    amount: Union[int, float]
+
+
+@dataclass
 class SwitchOn:
     """Switch a transition on: it may be selected to fire again."""
 
@@ -357,7 +390,10 @@ class Cancel:
     firing: Optional[int] = None
 
 
-Command = Union[Extend, SetTokens, Remove, Replace, SwitchOn, SwitchOff, SetParam, Fire, Launch, Cancel]
+Command = Union[
+    Extend, SetTokens, Remove, Replace, AddAmount, RemoveAmount, SetAmount, SwitchOn, SwitchOff, SetParam, Fire, Launch,
+    Cancel,
+]
 
 
 @dataclass
@@ -923,7 +959,9 @@ def _refuse_write(
     ))
 
 
-def _writer(ctx: RunContext, cmd: Union[Extend, SetTokens, Remove, Replace], name: str) -> Optional[FiringTokenIds]:
+def _writer(
+    ctx: RunContext, cmd: Union[Extend, SetTokens, Remove, Replace, AddAmount, RemoveAmount, SetAmount], name: str,
+) -> Optional[FiringTokenIds]:
     """The firing whose transition function gives ``cmd``, ``name`` in words, to a net it
     took, or ``None`` for one from outside a firing (``OutsideWrites.writer``). Whoever may
     change nothing there is refused first, whatever else is wrong with the command, and so is
@@ -994,7 +1032,8 @@ def _apply(ctx: RunContext, cmd: Command) -> None:
     gives each new token a fresh id (``Added``); ``SetTokens`` retires every old id
     (``Removed``), oldest first, and gives every new token a fresh one (``Added``), one
     token at a time, so the net is as each event left it; ``Remove`` retires one id
-    (``Removed``) and ``Replace`` keeps it (``Mutated``); ``SetParam`` tells
+    (``Removed``) and ``Replace`` keeps it (``Mutated``); ``AddAmount`` tells ``Added``,
+    ``RemoveAmount`` ``Removed`` and ``SetAmount`` both (``_amount_now``); ``SetParam`` tells
     ``ParamChanged``; ``SwitchOn``/``SwitchOff`` tell ``Switched`` only when the switch
     changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
     nothing when it does not, which is not a rejection (nothing logged).
@@ -1041,6 +1080,9 @@ def _apply(ctx: RunContext, cmd: Command) -> None:
 
     if isinstance(cmd, Replace):
         return _replace_now(ctx, cmd)
+
+    if isinstance(cmd, (AddAmount, RemoveAmount, SetAmount)):
+        return _amount_now(ctx, cmd)
 
     if isinstance(cmd, (Extend, SetTokens)):
         name = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
@@ -1136,6 +1178,38 @@ def _token_place(ctx: RunContext, key: PlaceKey, act: str) -> Place:
         EncapsulatedNets.keep_refused_write(ctx.net, refusal)
         _refuse(refusal, always=True)
     return place
+
+
+def _amount_now(ctx: RunContext, cmd: Union[AddAmount, RemoveAmount, SetAmount]) -> None:
+    """Apply an ``AddAmount``, a ``RemoveAmount`` or a ``SetAmount``, or refuse it as
+    ``NestedNets.add_amount``, ``remove_amount`` and ``set_amount`` are, every reason told
+    (``AmountWrites``). A place the net does not have and a subnet place named alone are
+    rejected (``_reject``). A place of tokens is refused, raised in every context, as a command
+    for tokens is at a quantitative place (``_token_place``). A transition function changes no
+    amount in a net its firing took, which is told alone, failing its firing's try."""
+    net, key, name = ctx.net, cmd.place, f"{'an' if isinstance(cmd, AddAmount) else 'a'} {type(cmd).__name__}"
+    try:
+        firing = _writer(ctx, cmd, name)
+    except HeldByFiringError as refusal:
+        _refuse(refusal)
+    if firing is not None:
+        _refuse(AmountWrites.by_a_function(net, key, name))
+    place, act = net.place_named(key), f"{name} at {_place_words(key)}"
+    if place is None:
+        _reject(ctx, f"unknown place {key!r}")
+    if isinstance(place, SubnetPlace):
+        _reject(ctx, f"{key!r} is a subnet place, which holds no number of its own; name one of its ports")
+    if not isinstance(place, QuantitativePlace):
+        _refuse(_QuantitativePlaces.of_tokens(key, act), always=True)
+    does: Literal["add", "remove", "set"] = (
+        "add" if isinstance(cmd, AddAmount) else "remove" if isinstance(cmd, RemoveAmount) else "set"
+    )
+    found, amount, number = AmountWrites.judged(
+        AmountWrite(net, place, key, name, act, does, cmd.amount, inside=_from_inside(cmd)),
+    )
+    if found:
+        _refuse_write(ctx, found)
+    _QuantitativePlaces.write_told(net, key, place, does, amount, number)
 
 
 def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Place:
