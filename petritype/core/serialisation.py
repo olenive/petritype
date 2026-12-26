@@ -27,7 +27,7 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   one that lives, must have been built with exactly what the form says.
   A saved form never takes a value from the template, which may have changed since: it
   gives its marking, every parameter, every switch, every stepping rule and an entry for every
-  subnet place, or is refused (``IncompleteSaveError``).
+  subnet place and every quantitative place, or is refused (``IncompleteSaveError``).
   ``stepping`` holds the stepping rule (``Stepping``) of each place that holds nets and each
   subnet place, in the order declared, ``{}`` where there is none.
   ``counts`` holds the landed and failed firings of each
@@ -43,6 +43,10 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   form; ``Net`` dumps and validates as it (a ``Vehicle`` model with a
   ``cabin: Net`` field therefore has the JSON form of §12.5 without
   further work), and restoring needs the template registered.
+
+  A quantitative place's entry in a marking is its number, ``"Water": 1.5``, a whole number
+  or a real as its place's kind is, and a marking given alone gives it too, since a number
+  has no empty.
 
   A subnet place's entry in a marking is a list of one: its subnet in this same
   saved form, ``"Level 1": [{"template": "Level", "marking": {...}, "params":
@@ -71,7 +75,7 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, get_args, get_origin
+from typing import Any, Callable, Optional, Union, get_args, get_origin
 
 from pydantic import BaseModel, PydanticUserError, TypeAdapter
 
@@ -94,6 +98,7 @@ from petritype.core.net_components import (
     Place,
     PetritypeError,
     PlaceLimits,
+    QuantitativePlace,
     Stepping,
     SubnetNotSavedError,
     SubnetPlace,
@@ -106,9 +111,11 @@ from petritype.core.net_components import (
     _Writers,
     _declared_kind,
     _of_param_kind,
+    _AmountRefusals,
     _QuantitativePlaces,
 )
 from petritype.core.outside_writes import OutsideWrites
+from petritype.core.quantities import QuantityKinds
 
 JSON_SCALARS = (bool, int, float, str)
 # What pydantic writes in place of half a character in the key of a dict.
@@ -653,10 +660,13 @@ class _SaveRefusal:
 class _NotThere:
     """What ``NetJson._ensure_named`` refuses, at every depth: in words, each form saved from
     ``others``, a template that did not build its net or a net built otherwise, and the names
-    each form gives that are ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it."""
+    each form gives that are ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it.
+    ``unfit`` are the words of each place whose entry is no list of tokens, or no number, as
+    the place is, a malformed part, told here only beside a number left out."""
 
     others: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
+    unfit: list[str] = field(default_factory=list)
     missing: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = field(default_factory=dict)
 
 
@@ -664,8 +674,9 @@ class NetJson:
     """Functions that save a net as JSON and load one back (the module docstring)."""
 
     @staticmethod
-    def export_marking(net: Net) -> dict[str, list]:
-        """``{place: [tokens as JSON]}`` for every place, oldest token first, and
+    def export_marking(net: Net) -> dict[str, Any]:
+        """``{place: [tokens as JSON]}`` for every place, oldest token first, for a
+        quantitative place its number, and
         for a subnet place ``[its subnet's saved form]``. Raises ``TypeError``
         naming the place if one has no JSON form or a subnet place holds a net
         built without a template, and ``ValueError`` naming the token if one will not
@@ -688,14 +699,13 @@ class NetJson:
         return marking
 
     @staticmethod
-    def _marking(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict[str, list]:
+    def _marking(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict[str, Any]:
         """``export_marking`` of ``net``, the subnet of the places ``within``, with why it
         cannot be saved, if it cannot, added to ``refusals``."""
-        _QuantitativePlaces.ensure_built_for(net, "saving the marking")
         taken: dict[int, list[tuple[int, Optional[int], Any]]] = {}
         for place, token_id, stamp, token, _keys in NetOperations._out_with_firings(net):
             taken.setdefault(id(place), []).append((stamp, token_id, token))
-        marking: dict[str, list] = {}
+        marking: dict[str, Any] = {}
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 if place.subnet.template is None:
@@ -703,6 +713,9 @@ class NetJson:
                     refusals.append(_SaveRefusal("subnet", within, error))
                     continue
                 marking[place.name] = [NetJson._saved(place.subnet, (*within, place.name), refusals)]
+                continue
+            if isinstance(place, QuantitativePlace):
+                marking[place.name] = _QuantitativePlaces.saved(place)
                 continue
             if not JsonForm.place_type(place.type):
                 error = TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
@@ -763,10 +776,12 @@ class NetJson:
         return tokens
 
     @staticmethod
-    def import_marking(net: Net, marking: dict[str, list]) -> None:
+    def import_marking(net: Net, marking: dict[str, Any]) -> None:
         """Replace the whole marking with ``marking``: every place listed gets
         the tokens given, decoded strictly to its type; a place not listed is
-        emptied. A refused load changes nothing and tells every reason it is refused for,
+        emptied. A quantitative place gets the number given, below its minimum or not and
+        never over its capacity; one not listed, in the net or in a subnet at any depth, is
+        an ``IncompleteSaveError``, since a number has no empty. A refused load changes nothing and tells every reason it is refused for,
         the first leading (``PetritypeError.also``, ``_judged``): a token that does not decode
         is a ``TypeMismatchError``, a place given more tokens than its capacity a
         ``PlaceFullError``, a firing under way a ``HeldByFiringError``. Names that are no
@@ -811,7 +826,6 @@ class NetJson:
         turn. ``act`` names the load of the net as a whole, and ``needed`` are the keys its
         form must give, none for a marking alone."""
         EncapsulatedNets.ensure_whole_state(net, act)
-        _QuantitativePlaces.ensure_built_for(net, act)
         NetJson._ensure_named(net, saved, needed)
         found = _Found()
         plan = NetJson._load_plan(net, saved, (), found)
@@ -835,6 +849,8 @@ class NetJson:
         NetJson._not_there(net, saved, (), needed, found)
         told = [*found.others, *found.unknown]
         if found.missing:
+            if any("numbers" in left_out for left_out in found.missing.values()):
+                told += found.unfit
             told += [words for within, left_out in found.missing.items() for words in NetJson._left_out(within, left_out)]
             raise IncompleteSaveError(found.missing, "; ".join(told), NetJson._act(()))
         if found.unknown:
@@ -850,12 +866,12 @@ class NetJson:
     @staticmethod
     def _left_out(within: tuple[str, ...], left_out: dict[str, tuple[str, ...]]) -> list[str]:
         """``left_out``, what one form of ``_NotThere.missing`` leaves out, in words: every key,
-        and of the parameters, the transitions, the places with a stepping rule and the subnet
-        places the first three and how many more."""
+        and of the parameters, the transitions, the places with a stepping rule, the subnet
+        places and the quantitative places the first three and how many more."""
         verbs = {
             "keys": "leaves out", "params": "gives no parameter", "built_with": "gives no parameter",
             "switched_on": "gives no switch for transition", "stepping": "gives no stepping rule for place",
-            "marking": "gives no entry for subnet place",
+            "marking": "gives no entry for subnet place", "numbers": "gives no number for quantitative place",
         }
         said = []
         for part, names in left_out.items():
@@ -877,7 +893,7 @@ class NetJson:
         in ``built_with`` are then looked at, the names it gives of what the net lacks,
         and what it leaves out: of ``needed``, the keys it must give, and of the net's
         parameters, transitions and stepping rules where those are among them, and of its subnet
-        places, but of a marking alone. A part of a form that is malformed names nothing and
+        places, but of a marking alone, and of its quantitative places. A part of a form that is malformed names nothing and
         leaves nothing out, and a subnet with no saved form is refused as that (``_load_plan``)."""
         if not isinstance(saved, dict):
             return
@@ -932,10 +948,30 @@ class NetJson:
         subnets = [each for each in net.places if isinstance(each, SubnetPlace) and each.subnet.template is not None]
         if needed and isinstance(marking, dict):
             leaves_out(marking=tuple(place.name for place in subnets if place.name not in marking))
+        if isinstance(marking, dict):
+            quantitative = [place.name for place in net.places if isinstance(place, QuantitativePlace)]
+            leaves_out(numbers=tuple(name for name in quantitative if name not in marking))
+            for place in net.places:
+                if not isinstance(place, SubnetPlace) and place.name in marking:
+                    unfit = NetJson._unfit_entry(place, marking[place.name])
+                    if unfit is not None:
+                        found.unfit.append(f"{NetJson._within(within)}{unfit}")
         for place in subnets:
+            if not needed and isinstance(marking, dict) and place.name not in marking:
+                NetJson._not_there(place.subnet, {}, (*within, place.name), (), found)  # its places are emptied
             if place.name in names(marking):
                 entry = NetJson._subnet_form(marking[place.name])
                 NetJson._not_there(place.subnet, entry, (*within, place.name), ENTRY_KEYS, found)
+
+    @staticmethod
+    def _unfit_entry(place: Union[Place, QuantitativePlace], entry: Any) -> Optional[str]:
+        """Why ``entry`` is none a marking gives ``place``, in words, or ``None`` where it is one:
+        a list of tokens, or at a quantitative place a number of its kind."""
+        if isinstance(place, QuantitativePlace):
+            return QuantityKinds.contradiction(place.kind, entry, f"the number of {place.name!r}")
+        return None if isinstance(entry, list) else (
+            f"the tokens of {place.name!r} must be a list, not {type(entry).__name__}"
+        )
 
     @staticmethod
     def _said_built_with(saved: dict) -> Any:
@@ -975,8 +1011,8 @@ class NetJson:
     @staticmethod
     def _marking_plan(net: Net, marking: Any, within: tuple[str, ...], found: "_Found") -> dict[str, Any]:
         """``marking``, whose names ``net`` has, decoded at every depth with nothing changed:
-        for each place its decoded tokens with their keys, worked out as they land, and for
-        each subnet place the plan of its subnet's load (``_load_plan``). What refuses it is
+        for each place its decoded tokens with their keys, worked out as they land, for each
+        quantitative place its number, and for each subnet place the plan of its subnet's load (``_load_plan``). What refuses it is
         added to ``found``."""
         act = NetJson._act(within)
         if not isinstance(marking, dict):
@@ -990,12 +1026,19 @@ class NetJson:
             if isinstance(place, SubnetPlace):
                 plan[name] = NetJson._subnet_plan(place, marking, within, found)
                 continue
-            tokens = marking.get(name, [])
-            if not isinstance(tokens, list):
-                found.add(found.tokens, within, MalformedSaveError(
-                    name, f"the tokens of {name!r} must be a list, not {type(tokens).__name__}", act,
-                ))
+            if name in marking:
+                unfit = NetJson._unfit_entry(place, marking[name])
+                if unfit is not None:
+                    found.add(found.tokens, within, MalformedSaveError(name, unfit, act))
+                    continue
+            if isinstance(place, QuantitativePlace):
+                if name in marking:  # else the marking is malformed, a reason of its own
+                    plan[name] = QuantityKinds.settled(place.kind, marking[name])
+                    past = _AmountRefusals.of_a_load(place, plan[name], act)
+                    if past is not None:
+                        found.add(found.limits, within, past)
                 continue
+            tokens = marking.get(name, [])
             decoded = []
             for token in tokens:
                 made, misfit = NetJson._token(place, token, act)
@@ -1091,7 +1134,7 @@ class NetJson:
 
     @staticmethod
     def _set(net: Net, plan: tuple, replaced: list[Any]) -> None:
-        """Set all that ``plan`` gives, telling nobody: every place its tokens with fresh ids,
+        """Set all that ``plan`` gives, telling nobody: every place its tokens with fresh ids, or its number,
         a subnet's whole load in its place's turn, then the parameters, switches, stepping
         rules and counts, and the cursors start afresh. Where the parameters are ``None``, of
         a marking alone or a subnet place missing from one, all but the marking is left as it
@@ -1102,6 +1145,9 @@ class NetJson:
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetJson._set(place.subnet, marking[place.name], replaced)
+                continue
+            if isinstance(place, QuantitativePlace):
+                _Writers.number(place, marking[place.name])
                 continue
             tokens, keys = marking[place.name]
             left = _Writers.clear(place)
@@ -1143,7 +1189,6 @@ class NetJson:
     def _saved(net: Net, within: tuple[str, ...], refusals: list["_SaveRefusal"]) -> dict:
         """``save`` of ``net``, the subnet of the places ``within``, with why it cannot be
         saved, if it cannot, added to ``refusals``."""
-        _QuantitativePlaces.ensure_built_for(net, "saving")
         try:
             params = {name: JsonForm.param(value) for name, value in net.params.items()}
         except (TypeError, ValueError) as error:
@@ -1175,7 +1220,7 @@ class NetJson:
         refused when not of it, ``JsonForm._as_param``), the switch of every transition,
         the stepping rule of every place that has one and its counts (each must name a
         transition), its subnets' saved forms included. One that leaves out its marking, a
-        parameter, a switch, a stepping rule or a subnet place is an ``IncompleteSaveError``,
+        parameter, a switch, a stepping rule, a subnet place or a quantitative place's number is an ``IncompleteSaveError``,
         and so is a ``built_with`` that leaves out a parameter. One whose ``built_with``,
         or, where it gives none, ``params``, is not what ``net`` was built with is refused as a form saved from another template is, with a ``ValueError``. Checked at every
         depth before anything is changed, and refused with every reason, as ``import_marking``

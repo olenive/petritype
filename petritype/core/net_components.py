@@ -51,7 +51,7 @@ from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
     Quantity, QuantityComparing, QuantityHold, QuantityHolds, QuantityKind, QuantityKinds, QuantityLevels, QuantityLimits,
-    QuantityPlaces, QuantityRefusal, QuantityStanding,
+    QuantityNumbers, QuantityPlaces, QuantityRefusal, QuantityStanding,
 )
 from petritype.core.timings import Timing, Timings
 from petritype.core.pass_on import PassOn
@@ -899,7 +899,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 class IncompleteSaveError(PetritypeError, KeyError):
     """A saved form that does not give its marking, every parameter its net declares, in
     ``built_with`` too where it has one, the switch of every transition, the stepping rule of
-    every place that has one and an entry for every subnet place, or such an entry with no template
+    every place that has one, an entry for every subnet place and the number of every
+    quantitative place, or a subnet place's entry with no template
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
     message also tells the names the form gives that are not there.
@@ -909,8 +910,9 @@ class IncompleteSaveError(PetritypeError, KeyError):
             outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
             form, under ``"params"`` the parameters, under ``"built_with"`` those it does not
             say the value built with of, under ``"switched_on"`` the transitions, under
-            ``"stepping"`` the places that have a stepping rule and under ``"marking"`` the subnet
-            places, in the order declared, each where any is.
+            ``"stepping"`` the places that have a stepping rule, under ``"marking"`` the subnet
+            places and under ``"numbers"`` the quantitative places, in the order declared, each
+            where any is.
         act: What was refused, in a few words: the load.
     """
 
@@ -3298,8 +3300,8 @@ class QuantitativePlace(BaseModel):
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
 
-    No arc may stand on one yet, and a net that holds one is not saved, loaded, copied or
-    sent by the protocol runner: each is refused, saying so."""
+    No arc may stand on one yet, and a net that holds one is not sent by the protocol runner:
+    each is refused, saying so."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -3384,19 +3386,16 @@ class QuantitativePlace(BaseModel):
         super().__delattr__(name)
 
     def __copy__(self) -> Self:
-        """A copy belongs to no net (``Place.__copy__``) and holds the number this one does."""
-        copy = super().__copy__()
-        copy._net, copy._holds = None, {}
-        return copy
+        """A copy belongs to no net (``Place.__copy__``), no firing holds anything there, and it
+        keeps the number a save of this one writes."""
+        return _QuantitativePlaces.as_restored(super().__copy__())
 
     def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> Self:
-        copy = super().__deepcopy__(memo)
-        copy._net, copy._holds = None, {}
-        return copy
+        return _QuantitativePlaces.as_restored(super().__deepcopy__(memo))
 
     def __setstate__(self, state: Any) -> None:
         super().__setstate__(state)
-        self._net, self._holds = None, {}
+        _QuantitativePlaces.as_restored(self)
 
     def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> Self:
         """A copy of the place, with the number it holds now; with ``update``, a new place
@@ -3404,7 +3403,7 @@ class QuantitativePlace(BaseModel):
         if not update:
             return super().model_copy(deep=deep)
         fields = {name: self.__dict__[name] for name in type(self).model_fields}
-        return type(self)(**{**fields, "amount": self._number, **update})
+        return type(self)(**{**fields, "amount": _QuantitativePlaces.saved(self), **update})
 
     @property
     def tokens(self) -> tuple[()]:
@@ -3556,6 +3555,21 @@ class _AmountRefusals:
         return _AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding)
 
     @staticmethod
+    def of_a_load(place: "QuantitativePlace", number: Quantity, act: str) -> Optional[PlaceFullError]:
+        """The refusal of ``act``, a load that gives ``place`` the ``number``, where that is over
+        its capacity, compared exactly as an initial number is; else ``None``. It may be below
+        the minimum. The marking is replaced whole, so nothing stays beside the number."""
+        limits, zero = place._limits, QuantityKinds.zero(place.kind)
+        if limits.capacity is None or number <= limits.capacity:
+            return None
+        why = (
+            f"{_AmountRefusals._most(_place_words(place.name), limits)}, and {QuantityKinds.text(place.kind, number)} is "
+            f"above it"
+        )
+        present = _QuantitativePlaces.level(place).amount
+        return PlaceFullError(act, place.name, limits.capacity, zero, present, number, _why=why)
+
+    @staticmethod
     def _most(named: str, limits: QuantityLimits) -> str:
         """What bounds the place ``named`` from above, in words."""
         top = QuantityKinds.text(limits.kind, QuantityLevels.top(limits))
@@ -3576,6 +3590,22 @@ class _QuantitativePlaces:
     def standing(place: QuantitativePlace) -> QuantityStanding:
         """What stands at ``place``, its firings' holds added up in their order."""
         return QuantityLevels.standing(place._limits, place._number, _QuantitativePlaces.holds(place))
+
+    @staticmethod
+    def saved(place: QuantitativePlace) -> Quantity:
+        """The number a save writes for ``place``: what is present with what each firing took
+        back in it, as if none had been made (``QuantityNumbers.saved``)."""
+        return QuantityNumbers.saved(place._limits, place._number, _QuantitativePlaces.holds(place))
+
+    @staticmethod
+    def as_restored(place: QuantitativePlace) -> QuantitativePlace:
+        """``place``, a copy just made with its number and its firings' holds, as a restore of a
+        save gives it: it keeps the number a save writes, no firing holds anything there and it
+        belongs to no net yet."""
+        place._number = _QuantitativePlaces.saved(place)
+        place._holds = {}
+        place._net = None
+        return place
 
     @staticmethod
     def level(place: QuantitativePlace) -> Union[Level[int], Level[float]]:
@@ -5740,7 +5770,6 @@ class Net(BaseModel):
         timed transition starts over in the copy, as in a net just made
         (``TimedTransitions``)."""
         EncapsulatedNets.ensure_may_read(self, "copying it")
-        _QuantitativePlaces.ensure_built_for(self, "copying")
         memo = {} if memo is None else memo
         memo.setdefault(id(self._holds), [])  # the holds are this net's, not the copy's
         memo.setdefault(id(self._reading), [])  # and so are the firings that read its tokens
@@ -5843,7 +5872,6 @@ class Net(BaseModel):
         is, that firing as if never made (``__deepcopy__``): the keys of a token that
         carries such a net are then worked out again."""
         EncapsulatedNets.ensure_may_read(self, "pickling it")
-        _QuantitativePlaces.ensure_built_for(self, "pickling")
         if KeptAnswers.has_firings(self):
             return deepcopy(self).__getstate__()
         state = super().__getstate__()
@@ -5975,15 +6003,17 @@ class Net(BaseModel):
         from that firing's launch until it lands or otherwise ends."""
         return bool(self._holds)
 
-    def export_marking(self) -> dict[str, list]:
-        """``{place: [tokens as JSON]}``, oldest first (``NetJson.export_marking``)."""
+    def export_marking(self) -> dict[str, Any]:
+        """``{place: [tokens as JSON]}``, oldest first, and a quantitative place's number
+        (``NetJson.export_marking``)."""
         EncapsulatedNets.ensure_may_read(self, "reading the marking")
         from petritype.core.serialisation import NetJson
         return NetJson.export_marking(self)
 
-    def import_marking(self, marking: dict[str, list]) -> None:
-        """Replace the marking from ``{place: [tokens as JSON]}``; a place not
-        listed loads empty, an unknown place is an error, ids are not preserved
+    def import_marking(self, marking: dict[str, Any]) -> None:
+        """Replace the marking from ``{place: [tokens as JSON]}``, a quantitative place's
+        number among them; a place not
+        listed loads empty, a quantitative place not listed or an unknown place is an error, ids are not preserved
         (``NetJson.import_marking``)."""
         from petritype.core.serialisation import NetJson
         NetJson.import_marking(self, marking)

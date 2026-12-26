@@ -27,8 +27,8 @@ from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
-    Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
-    Transition, _QuantitativePlaces, _Refusals,
+    Arcs, AsManyAs, Containment, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
+    SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
@@ -463,7 +463,15 @@ class Serializable:
 
     @staticmethod
     def decode(place_type: Any, payload: Any) -> Any:
-        return JsonForm.decode(place_type, payload)
+        """The token of ``place_type`` that ``payload`` decodes to; a ``ValueError`` too for one that
+        carries a net the wire does not send yet, so that it enters no net."""
+        token = JsonForm.decode(place_type, payload)
+        for inner in Containment.carried(token):
+            try:
+                Topologies.ensure_each_is_sent(inner)
+            except NotImplementedError as error:
+                raise ValueError(str(error)) from error
+        return token
 
 
 @dataclass(frozen=True)
