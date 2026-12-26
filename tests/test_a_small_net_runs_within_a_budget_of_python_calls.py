@@ -13,17 +13,26 @@ Each budget is the count, the same on Python 3.12, 3.13 and 3.14, so that a chan
 that makes the engine do more fails here, and one that makes it do less lowers the
 budget.
 
+A third case gives echo a binding function that picks the oldest token: it is asked at
+each firing and handed the level of Inputs each time, which the two other cases never
+make. It is handed every free token too, so its firing costs more the more tokens wait:
+its budget for a firing is the mean over the 100 firings, and so its run's is less than
+the others'.
+
 A function on a thread is left out: whether the thread has ended when the engine
 looks depends on the machine, so its count can change from run to run. The check of
 what a net keeps (``--check-kept-answers``) asks every function again, so it excuses
 this test (``counts_calls``)."""
 
 import asyncio
+from typing import Optional
 
 import pytest
 
 from counting_calls import library_calls
-from petritype import Arcs, Counts, Net, NetOperations, Place, RunContext, Runner, RunSummary, Transition
+from petritype import (
+    Arcs, BindingFunctions, Candidates, Counts, Net, NetOperations, Place, RunContext, Runner, RunSummary, Transition,
+)
 
 pytestmark = pytest.mark.counts_calls
 
@@ -32,6 +41,7 @@ pytestmark = pytest.mark.counts_calls
 BUDGETS = {
     "inline": {"firing": 459, "run": 410},
     "async": {"firing": 543, "run": 410},
+    "binding": {"firing": 826, "run": 120},
 }
 FEW, MANY = 1, 101
 
@@ -44,14 +54,19 @@ async def async_echo(value: int) -> list[int]:
     return [value]
 
 
+def oldest(value: Candidates[int]) -> Optional[dict[str, list[int]]]:
+    return {"value": [value[0]]} if value else None
+
+
 def echo_net(case: str, tokens: int) -> Net:
     return NetOperations.build([
         Place("Inputs", int, list(range(tokens))),
         Place("Outputs", int),
         Transition(
-            "echo", async_echo if case == "async" else echo, inline=case == "inline",
+            "echo", async_echo if case == "async" else echo, inline=case != "async",
             inputs=[Arcs.take("value", "Inputs")],
             outputs=[Arcs.output("result", "Outputs", at_most="any")],
+            binding_function=BindingFunctions.function(oldest) if case == "binding" else None,
         ),
     ], expect_acyclic=True)
 
@@ -76,7 +91,7 @@ def calls_of_a_run(case: str, tokens: int) -> int:
     return calls
 
 
-@pytest.mark.parametrize("case", ["inline", "async"])
+@pytest.mark.parametrize("case", ["inline", "async", "binding"])
 def test_a_firing_and_a_run_of_the_echo_net_make_no_more_python_calls_than_their_budget(case):
     calls_of_a_run(case, FEW)  # what a first run works out and keeps is not counted
     few, many = calls_of_a_run(case, FEW), calls_of_a_run(case, MANY)
