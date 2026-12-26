@@ -10,6 +10,9 @@ ends with them all in Outputs, in order, whichever way its function runs; each c
 times its runs at two sizes, checks every run, and works out what a run and a firing
 cost.
 
+The many-nets cases time one call on an outer net that holds few or many nets in one
+place; each checks what its call did, and leaves the net as it was.
+
 The script is not part of the package; it is loaded from its file.
 """
 
@@ -142,3 +145,25 @@ async def test_every_small_net_case_times_its_runs_and_works_out_what_a_run_and_
     assert [(each["case"], each["runs"], each["tokens"]) for each in written["small_nets"]] == [
         (case, 2, [1, 5]) for case in small
     ]
+
+
+async def test_every_many_nets_case_times_its_call_and_leaves_the_net_as_it_was(tmp_path, monkeypatch):
+    monkeypatch.setattr(firing_benchmark, "NETS", (2, 4))
+    many = tuple(case for case, _how in firing_benchmark.MANY_CASES)
+    owner, net, _elapsed = await firing_benchmark.ManyNets.loaded(4)
+    for case in many:
+        if case == "many-load":
+            continue
+        assert await firing_benchmark.ManyNets.call(case, net, owner, 3) > 0, case
+        assert sorted(vehicle.name for vehicle in net.place("Depot").tokens) == [0, 1, 2, 3], case
+        assert not net.place("Yard").tokens, case
+        assert not any(place.tokens for vehicle in net.place("Depot").tokens for place in vehicle.cabin.places), case
+    asked = firing_benchmark.Asked(cases=many, tokens=(2,), runs=1, repeats=1, json_path=tmp_path / "figures.json")
+
+    rows = await firing_benchmark.Benchmark.run(asked)
+
+    assert [(row.case, row.tokens) for row in rows] == [(case, nets) for case in many for nets in (2, 4)]
+    assert all(sample > 0 for row in rows for sample in row.samples)
+    written = json.loads(asked.json_path.read_text())
+    assert [(each["case"], each["nets"]) for each in written["many_nets"]] == [(row.case, row.tokens) for row in rows]
+    assert written["results"] == written["small_nets"] == []

@@ -196,6 +196,7 @@ from petritype.core.net_components import (
     _Refusals,
     _RunWatch,
     _place_words,
+    Within,
 )
 from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
@@ -597,6 +598,9 @@ class _Loaded:
     params: dict
     outer: _NetRecord
     inner: dict[int, _NetRecord] = field(default_factory=dict)
+    # The nets that left their place and are at rest in none, by ``net_id``: held by a firing, until it lets go of
+    # them (``Owner._know_moved``).
+    away: dict[int, Net] = field(default_factory=dict)
     # The controls of this generation, ``{name: ControlSpec}`` (the entry's, resolved at the build).
     controls: dict = field(default_factory=dict)
     # The thread limit ``load`` stated, which a ``reset`` states again; ``None`` where it stated none.
@@ -1490,8 +1494,9 @@ class Owner:
         built = self._threads_told()
         self._loaded.last_in_use, self._loaded.last_refused = built.in_use, built.refused is True
         # The inner nets the factory seeded, and every subnet, are known from the
-        # load: their baselines too.
+        # load: their baselines too. Those that come later are noted as they do.
         self._know_new()
+        Within.watch(net)
         out.lines.append(wire.Reloaded(
             generation=self.generation, reason=reason,
             marking_stamp=outer.marking_stamp, **self._run_told(),
@@ -1659,42 +1664,75 @@ class Owner:
         first ``nested`` ``enabled`` reports the first change from it. Every net,
         passive places' included."""
         loaded = self._loaded
-        if not NestedNets.any_nested(loaded.outer.net):
-            return
+        if NestedNets.any_nested(loaded.outer.net):
+            self._know_inside(loaded.outer.net, ())
 
-        def visit(net: Net, prefix: tuple[wire.PathStep, ...]) -> None:
-            for step, inner in NestedNets.walk(net):
-                path = (*prefix, Paths.of_step(step))
-                if inner.net_id not in loaded.inner:
-                    self._net_for(inner, path)
-                visit(inner, path)
+    def _know_inside(self, net: Net, path: tuple[wire.PathStep, ...]) -> None:
+        """Take the baseline of each net inside ``net``, at ``path``, not known yet, in
+        walk order."""
+        for step, inner in NestedNets.walk(net):
+            way = (*path, Paths.of_step(step))
+            if inner.net_id not in self._loaded.inner:
+                self._net_for(inner, way)
+            self._know_inside(inner, way)
 
-        visit(loaded.outer.net, ())
-
-    def _prune_inner(self, live: Optional[set[int]] = None) -> None:
-        """Evict records of inner nets that are no longer live in the loaded net
-        tree (``_live_inner``, or ``live`` where the caller worked it out already)."""
+    def _know_moved(self, lives: Callable[[Net], bool]) -> None:
+        """After a batch of events: know each net that came into the tree since the last
+        (``_know_new``), and forget the record of each that is no longer live there
+        (``lives``). Only the nets that came to rest or left their place since are looked
+        at (``Within.moved``), each with those inside it, and those that had left before
+        and lived on, held by a firing (``_Loaded.away``)."""
         loaded = self._loaded
-        if loaded is None or not loaded.inner:
-            return
-        live = self._live_inner() if live is None else live
-        for net_id in list(loaded.inner):
-            if net_id not in live:
-                del loaded.inner[net_id]
+        outer = loaded.outer.net
+        moved = Within.moved(outer)
+        if moved is not None:
+            for net in moved:
+                loaded.away[net.net_id] = net
+            came: list[tuple[tuple, tuple[wire.PathStep, ...], Net]] = []
+            for net in list(loaded.away.values()):
+                found = NestedNets.find(outer, net.net_id)
+                if found is not None:
+                    came.append((Within.order(outer, net), Paths.of_steps(found[0]), net))
+                    del loaded.away[net.net_id]
+            for _order, path, net in sorted(came, key=lambda entry: entry[0]):
+                if net.net_id not in loaded.inner:
+                    self._net_for(net, path)
+                self._know_inside(net, path)
+            for net in [each for left in loaded.away.values() for each in _tree_of(left)]:
+                if lives(net):
+                    loaded.away[net.net_id] = net
+                else:
+                    loaded.inner.pop(net.net_id, None)
+                    loaded.away.pop(net.net_id, None)
+        if moved is None or outer._check:
+            known = set(loaded.inner)
+            self._know_new()
+            for net_id, record in list(loaded.inner.items()):
+                if not lives(record.net):
+                    del loaded.inner[net_id]
+            if moved is not None:
+                KeptAnswers.agrees(outer, "the nets the runner knows", known, set(loaded.inner))
 
-    def _live_inner(self) -> set[int]:
-        """The ids of the nets live in the loaded net's tree, each net a firing
-        reserved, in flight or between tries is in or holds through a token it took among them
-        (``_held_nets``); a net gone with its token is not."""
+    def _lives(self) -> Callable[[Net], bool]:
+        """Whether a net is live in the loaded net's tree as it stands now: at rest there, at
+        any depth, or in it a firing reserved, in flight or between tries, or held
+        by one through a token it took (``_held_nets``); a net gone with its token is not.
+        The nets firings hold are worked out once, when first needed."""
         loaded = self._loaded
-        if loaded is None or not loaded.inner:
-            return set()
-        live = _nets_of(loaded.outer.net)
-        for flying in (*loaded.flying.values(), *loaded.reserved.values()):
-            if flying.net_id is not None:
-                live.add(flying.net_id)
-        live.update(self._held_nets())
-        return live
+        held: Optional[set[int]] = None
+
+        def lives(net: Net) -> bool:
+            nonlocal held
+            if NestedNets.find(loaded.outer.net, net.net_id) is not None:
+                return True
+            if held is None:
+                held = {
+                    flying.net_id for flying in (*loaded.flying.values(), *loaded.reserved.values())
+                    if flying.net_id is not None
+                } | set(self._held_nets())
+            return net.net_id in held
+
+        return lives
 
     def _held_nets(self) -> dict[int, Net]:
         """The nets that rest in no place because a firing reserved, in flight or
@@ -3630,8 +3668,8 @@ class Owner:
         ``held`` lines its moment has (``_observe``, ``_tell_held``); then ``enabled``
         for each net whose transitions' entries or, for the loaded net, the threads in
         use moved (``_report_enabled``, ``_reached``), but a net gone with its token
-        (``_live_inner``), and the baselines of the nets that came into the tree
-        (``_know_new``). A change of a port place raises the stamp
+        (``_lives``), and the baselines of the nets that came into the tree
+        (``_know_moved``). A change of a port place raises the stamp
         of the net across the port too (``_cross``); a net's ``enabled`` comes before
         those of the nets inside it (§12.4, §12.7). With no event, the loaded net's
         ``enabled`` is told where the system began or ended a refusal of a thread,
@@ -3691,8 +3729,8 @@ class Owner:
         if events:
             # Nothing is told of a net gone with its token (§12.6): a firing that consumed
             # it may have cancelled what was reserved there earlier in the batch.
-            live = self._live_inner()
-            touched = [record for record in touched if record.nested_id in live]
+            lives = self._lives()
+            touched = [record for record in touched if lives(record.net)]
             # Shallower nets first, so a net's lines precede those of the nets inside it.
             placed = sorted(((record, self._path_of(record)) for record in touched), key=lambda entry: len(entry[1]))
             for record in (outer, *(record for record, _path in placed)):
@@ -3703,8 +3741,7 @@ class Owner:
             for inner in reached:
                 self._report_enabled(inner, out)
             # The nets inside the tokens that arrived are known from here (§12.3).
-            self._know_new()
-            self._prune_inner(live)
+            self._know_moved(lives)
         elif self._refusal_moved():
             self._report_enabled(outer, out)
         return events
@@ -4615,11 +4652,11 @@ def _descend(net: Net, step: wire.PathStep) -> Net:
         raise LookupError(f"place {step.place!r} is a subnet place, whose step names the place alone")
     if not place.nested:
         raise LookupError(f"place {step.place!r} holds no nets")
-    ids = place.token_ids
     token_id = _token_id(step.token)
-    if token_id is None or token_id not in ids:
+    found = [] if token_id is None else list(Within.resting(place, (token_id,)))
+    if not found:
         raise LookupError(f"no token {step.token!r} in {step.place!r}")
-    nets = NestedNets.of(place.tokens[ids.index(token_id)])
+    nets = NestedNets.of(found[0][1])
     if step.net not in nets:
         raise LookupError(f"token {step.token!r} in {step.place!r} holds no net named {step.net!r}")
     return nets[step.net]
@@ -4725,29 +4762,17 @@ def _events_in(events: list, record: _NetRecord):
     return [e.event for e in events if isinstance(e, core_events.Nested) and e.nested_id == record.nested_id]
 
 
-def _nets_within(token: Any) -> set[int]:
-    """The ids of every net inside ``token``, at any depth."""
-    ids: set[int] = set()
-    try:
-        nets = NestedNets.of(token)
-    except TypeError:
-        return ids
-    for inner in nets.values():
-        ids |= _nets_of(inner)
-    return ids
-
-
-def _nets_of(net: Net) -> set[int]:
-    """The id of ``net`` and of every net inside it, at any depth: the nets of
-    its tokens and its subnets."""
-    ids = {net.net_id}
-    for place in net.places:
-        if isinstance(place, SubnetPlace):
-            ids |= _nets_of(place.subnet)
-        elif place.nested:
-            for held in place.tokens:
-                ids |= _nets_within(held)
-    return ids
+def _tree_of(net: Net) -> list[Net]:
+    """``net`` and every net inside it, at any depth, those a firing in it took with
+    their tokens among them (``KeptAnswers.inside``)."""
+    found = {id(net): net}
+    stack = [net]
+    while stack:
+        for _step, inner in KeptAnswers.inside(stack.pop()):
+            if id(inner) not in found:
+                found[id(inner)] = inner
+                stack.append(inner)
+    return list(found.values())
 
 
 def _repr(token: Any) -> str:

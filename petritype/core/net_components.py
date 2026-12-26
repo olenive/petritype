@@ -5218,6 +5218,9 @@ class Net(BaseModel):
     _changes: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
     _lifting_below: bool = PrivateAttr(default=False)
+    # The nets one level inside it and what they keep (``Within``), kept in memory only;
+    # ``None`` for a net no place of which holds nets.
+    _within: Optional["_Within"] = PrivateAttr(default=None)
     _asked: dict = PrivateAttr(default_factory=dict)
     # What the net notes of its timed transitions (``TimedTransitions``), in memory only:
     # per transition noted enabled, its start and due instant; and, until the event
@@ -7996,13 +7999,7 @@ class AbandonedFunctions:
                 AbandonedFunctions._sweep(current)
             found.extend(current._abandoned)
             found.extend(current._elsewhere)
-            for place in current.places:
-                if isinstance(place, SubnetPlace):
-                    stack.append(place.subnet)
-                elif place.nested:
-                    # A token whose nets cannot be read carries none here: the launch says so.
-                    for token in place.tokens:
-                        stack.extend(Containment.carried(token))
+            stack.extend(KeptAnswers.busy_inside(current))
         return found
 
     @staticmethod
@@ -10933,6 +10930,69 @@ class _Tree:
     between: bool = False
 
 
+# What a net that keeps nothing of itself adds to the net around it (``_Tree``).
+_BLANK = _Tree(False, False, False)
+
+
+@dataclass(eq=False)
+class _Carrier:
+    """One net one level inside a net, as the net around it knows it (``_Within``):
+    the net ``inner``; the place it rests in; the token that carries it there, ``None``
+    for the subnet of a subnet place; the ``step`` down to it; where it
+    comes in walk order (``order``): its place's position among the places, its token's
+    arrival stamp and its position in the token; and ``tree``, what the net around
+    counts of it (``KeptAnswers.tree``), as last read."""
+
+    inner: "Net"
+    place: Union["Place", "SubnetPlace"]
+    token: Any
+    step: PathStep
+    order: tuple[int, int, int]
+    tree: _Tree = _BLANK
+
+
+class _Within:
+    """What a net keeps of the nets one level inside it (``Within``, which alone reads
+    and changes it): each net at rest in a place of it that holds nets, a subnet
+    included, by its ``id`` (``carriers``), and by its token's id (``by_token``);
+    those that changed since the net last read what they keep (``stale``); of the
+    others, how many have each part of their ``_Tree`` true (``counts``), those with
+    any (``lively``), and of these the ones with a firing or an abandoned function
+    (``busy``); and those that keep events for the nets around (``lifting``). ``moved``
+    is, for the one who asked for it of an outermost net (``Within.watch``), the nets that
+    came to rest in its tree or left their place there since it was last read
+    (``Within.moved``), by their ``id``. ``known``
+    is off while it is not kept: until the net is built, and from a change of its
+    tokens it cannot follow on, and then each walk is made in full.
+
+    ``lock`` is held for each reading and each change of these, which are several steps
+    each: a net may be read on one thread while another changes a net inside it. The lock of a
+    net is only ever taken while holding those of nets around it, never the other way,
+    so no two threads wait for one another. In memory only: a copy and a pickle hold a
+    fresh one, which the copy fills as it is made."""
+
+    __slots__ = ("lock", "known", "places", "carriers", "by_token", "stale", "counts", "lively", "busy", "lifting", "moved")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.known = False
+        self.places: dict[int, int] = {}
+        self.carriers: dict[int, _Carrier] = {}
+        self.by_token: dict[int, tuple[_Carrier, ...]] = {}
+        self.stale: dict[int, _Carrier] = {}
+        self.counts = [0] * len(dataclasses.fields(_Tree))
+        self.lively: dict[int, _Carrier] = {}
+        self.busy: dict[int, _Carrier] = {}
+        self.lifting: dict[int, _Carrier] = {}
+        self.moved: Optional[dict[int, "Net"]] = None
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Within":
+        return _Within()
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _Within, ()
+
+
 class KeptAnswerError(PetritypeError, AssertionError):
     """What a net kept differs from what it works out afresh, found by the check a
     test asks for (``NetOperations.check_kept_answers``): a guard, a filter, a key, a
@@ -11283,6 +11343,7 @@ class KeptAnswers:
                     _KeptKeys.noted(place, inner)
             for carrier in carriers:
                 _Asks.drop(outer._asked, id(carrier))
+            Within.changed(outer, inner)  # first: a reading that began before it is not kept
             outer._gen += 1
             if not room:
                 outer._changes += 1
@@ -11756,8 +11817,8 @@ class KeptAnswers:
 
     @staticmethod
     def tree(net: Net) -> _Tree:
-        """``net``'s ``_Tree``, worked out again after a change there from the nets one
-        level inside, whose own are kept."""
+        """``net``'s ``_Tree``, worked out again after a change there from its own firings
+        and what it keeps of the nets one level inside (``Within.tree``)."""
         found = net._tree
         if found is not None and not net._check:
             return found
@@ -11770,8 +11831,8 @@ class KeptAnswers:
         index = KeptAnswers.index(net)
         external = bool(index.external)
         timed = bool(index.timings)
-        for _step, inner in NestedNets.walk(net):
-            below = KeptAnswers.tree(inner)
+        kept = Within.tree(net) if index.holds_nets else _BLANK
+        for below in (kept,) if kept is not None else KeptAnswers._trees_walked(net):
             in_flight = in_flight or below.in_flight
             abandoned = abandoned or below.abandoned
             external = external or below.external
@@ -11779,6 +11840,13 @@ class KeptAnswers:
             timed = timed or below.timed
             between = between or below.between
         fresh = _Tree(in_flight, abandoned, external, reserved, timed, between)
+        if kept is not None and net._check:
+            walked = KeptAnswers._trees_walked(net)
+            KeptAnswers.agrees(
+                net, "what the nets inside it keep", kept, _Tree(*[any(parts) for parts in zip(
+                    Within._parts(_BLANK), *[Within._parts(each) for each in walked],
+                )]),
+            )
         if found is not None and found != fresh:
             raise _Refusals.kept_answer(
                 net, lambda named: f"{named} kept {found} of itself and the nets inside it, and is {fresh}",
@@ -11786,6 +11854,11 @@ class KeptAnswers:
         if net._gen == before:  # nothing changed meanwhile, from another thread say
             net._tree = fresh
         return fresh
+
+    @staticmethod
+    def _trees_walked(net: Net) -> list[_Tree]:
+        """The ``_Tree`` of each net one level inside ``net``, by a walk over them."""
+        return [KeptAnswers.tree(inner) for _step, inner in NestedNets.walk(net)]
 
     # --- nets inside that need no look ---
 
@@ -11847,26 +11920,34 @@ class KeptAnswers:
         firing is in flight or reserved, or, with ``abandoned``, a function abandoned
         there has not been told returned, in the order the tree is walked
         (``depth_first``). A net with none of these, there or below, is not looked
-        into (``tree``). A net no place of which holds nets (``_Index.holds_nets``) is
+        at (``busy_inside``). A net no place of which holds nets (``_Index.holds_nets``) is
         its tree below alone, and is not walked."""
-        index = net._index
-        if not (KeptAnswers.index(net) if index is None else index).holds_nets:
-            if net._check:
-                KeptAnswers.agrees(
-                    net, "the nets of its tree below it", [net.net_id],
-                    [each.net_id for each in KeptAnswers._with_flights_walked(net, abandoned)],
-                )
-            return [net]
-        return KeptAnswers._with_flights_walked(net, abandoned)
-
-    @staticmethod
-    def _with_flights_walked(net: Net, abandoned: bool) -> list[Net]:
-        """``with_flights``, walking the tree below the net."""
         def enters(inner: Net) -> bool:
             tree = KeptAnswers.tree(inner)
             return tree.in_flight or tree.reserved or (abandoned and tree.abandoned)
 
-        return KeptAnswers.depth_first(net, lambda current: (inner for _step, inner in NestedNets.walk(current)), enters)
+        index = net._index
+        holds_nets = (KeptAnswers.index(net) if index is None else index).holds_nets
+        found = KeptAnswers.depth_first(net, KeptAnswers.busy_inside, enters) if holds_nets else [net]
+        if net._check:
+            walked = KeptAnswers.depth_first(
+                net, lambda current: (inner for _step, inner in NestedNets.walk(current)), enters,
+            )
+            KeptAnswers.agrees(
+                net, "the nets of its tree below it", [each.net_id for each in found], [each.net_id for each in walked],
+            )
+        return found
+
+    @staticmethod
+    def busy_inside(net: Net, also: Sequence[Net] = ()) -> Iterable[Net]:
+        """The nets one level inside ``net``, at rest, in walk order: those in which or
+        below which a firing is in flight or reserved, or a function abandoned there has
+        not been told returned (``Within.busy``), and those of ``also``; or every one where
+        that is not kept."""
+        busy = Within.busy(net, also)
+        if busy is None:
+            return [inner for _step, inner in NestedNets.walk(net)] if KeptAnswers.index(net).holds_nets else ()
+        return [carrier.inner for carrier in busy]
 
     @staticmethod
     def with_firings(net: Net) -> list[Net]:
@@ -11877,7 +11958,15 @@ class KeptAnswers:
         index = net._index
         if index is not None and not index.holds_nets:
             return [net]
-        return KeptAnswers.depth_first(net, KeptAnswers._inside, KeptAnswers.has_firings)
+        found = KeptAnswers.depth_first(
+            net, lambda current: KeptAnswers._inside_of(current, Within.busy(current)), KeptAnswers.has_firings,
+        )
+        if net._check:
+            walked = KeptAnswers.depth_first(net, KeptAnswers._inside, KeptAnswers.has_firings)
+            KeptAnswers.agrees(
+                net, "the nets inside it with firings", [each.net_id for each in found], [each.net_id for each in walked],
+            )
+        return found
 
     @staticmethod
     def depth_first(
@@ -11900,8 +11989,10 @@ class KeptAnswers:
         return found
 
     @staticmethod
-    def depth_first_afresh(net: Net, enters: Callable[[Net], bool]) -> Iterator[Net]:
-        """``net`` and the nets inside it ``enters`` lets in, at any depth, in the order
+    def depth_first_afresh(net: Net, enters: Callable[[Net], bool], also: Sequence[Net] = ()) -> Iterator[Net]:
+        """``net`` and the nets inside it ``enters`` lets in, at any depth, of those with a
+        firing or an abandoned function in or below them (``busy_inside``) and those of
+        ``also``, in the order
         ``depth_first`` gives with ``NestedNets.walk``, each yielded before the nets
         inside it are looked for: what the caller did to a net is seen when its nets are
         walked, so a token a firing there held, put back as the caller cancels that
@@ -11911,7 +12002,7 @@ class KeptAnswers:
         while stack:
             current = stack.pop()
             yield current
-            below = [inner for _step, inner in NestedNets.walk(current) if id(inner) not in seen and enters(inner)]
+            below = [inner for inner in KeptAnswers.busy_inside(current, also) if id(inner) not in seen and enters(inner)]
             seen.update(id(inner) for inner in below)
             stack.extend(reversed(below))
 
@@ -11967,7 +12058,9 @@ class KeptAnswers:
         not end over and over for it."""
         return KeptAnswers.depth_first(
             net,
-            lambda current: (member.net for member in NestedNets.members(current)) if NestedNets.any_nested(current) else (),
+            lambda current: (
+                (member.net for member in NestedNets.lively_members(current)) if NestedNets.any_nested(current) else ()
+            ),
             lambda inner: KeptAnswers.tree(inner).external,
         )
 
@@ -12030,7 +12123,15 @@ class KeptAnswers:
             tree = KeptAnswers.tree(inner)
             return tree.external or tree.timed or KeptAnswers.has_firings(inner)
 
-        for current in KeptAnswers.depth_first(net, KeptAnswers._inside, enters):
+        entered = KeptAnswers.depth_first(
+            net, lambda current: KeptAnswers._inside_of(current, Within.lively(current)), enters,
+        )
+        if net._check:
+            KeptAnswers.agrees(
+                net, "the nets something may be due in", [each.net_id for each in entered],
+                [each.net_id for each in KeptAnswers.depth_first(net, KeptAnswers._inside, enters)],
+            )
+        for current in entered:
             wanted = None if kinds is None else kinds(current)
             if wanted is not None and not wanted:
                 continue
@@ -12062,6 +12163,24 @@ class KeptAnswers:
     def _inside(net: Net) -> Iterator[Net]:
         """Every net one level inside ``net``, as ``inside`` gives them."""
         return (inner for _step, inner in KeptAnswers.inside(net))
+
+    @staticmethod
+    def _inside_of(net: Net, carriers: Optional[Sequence[_Carrier]]) -> Iterable[Net]:
+        """Of the nets ``inside`` gives, in its order, every subnet, those at rest that
+        ``carriers`` names and every one a firing took, since what ``net`` keeps of its
+        tree leaves out a firing at a subnet's port (``has_firings``) and the nets a firing
+        took; all of them where ``carriers`` is ``None``, what is inside not being kept."""
+        if carriers is None:
+            return KeptAnswers._inside(net)
+        taken = KeptAnswers._taken(net)
+        found: list[Net] = []
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                found.append(place.subnet)
+            elif place.nested:
+                found.extend(carrier.inner for carrier in carriers if carrier.place is place)
+                found.extend(inner for _id, token in taken.get(place.name, ()) for inner in Containment.carried(token))
+        return found
 
     @staticmethod
     def inside(net: Net) -> Iterator[tuple[PathStep, Net]]:
@@ -12129,6 +12248,304 @@ class KeptAnswers:
         from a net inside it, was taken by a firing there."""
         tree = KeptAnswers.tree(net)
         return tree.in_flight or tree.reserved or bool(KeptAnswers._taken_through(net))
+
+
+class Within:
+    """Functions that keep what a net knows of the nets one level inside it
+    (``_Within``), so that a call that reaches one of many finds where it rests, and
+    what a firing must know of the others, without looking at each.
+
+    The nets at rest are written where a place's tokens are: read from the places as the
+    net is built, copied or unpickled (``build``, from ``Containment._note_all``), and
+    from then on by each of the library's writers (``_Writers``), whatever call it
+    serves: a net comes in with its token and goes out with it, a firing's taking it
+    and putting it back among them (``came``, ``went``). A change in a net, at any
+    depth, marks it in the net around it (``changed``, from ``KeptAnswers.changed``, which
+    every change of what a ``_Tree`` tells comes to), and what it keeps is read again
+    when next needed, of the marked ones alone (``_settle``).
+
+    A token's nets are those it carried as it came to rest: a token is changed by
+    replacing it (``ReadOnlyTokens``). Where the net checks what it keeps
+    (``NetOperations.check_kept_answers``), each short cut taken here is compared with the
+    walk it leaves out."""
+
+    # --- what changes it ---
+
+    @staticmethod
+    def build(net: Net) -> None:
+        """Read the nets at rest in the places of ``net``, just built, copied or unpickled."""
+        within = net._within = _Within()
+        for position, place in enumerate(net.places):
+            if isinstance(place, SubnetPlace):
+                carrier = _Carrier(place.subnet, place, None, PathStep(place.name), (position, 0, 0))
+                within.carriers[id(place.subnet)] = within.stale[id(place.subnet)] = carrier
+            elif place.nested:
+                within.places[id(place)] = position
+                if not Within._add(within, place, place._tokens, place._token_ids, place._arrivals):
+                    return
+        within.known = True
+
+    @staticmethod
+    def _add(within: _Within, place: Place, tokens: Sequence[Any], ids: Sequence[int], stamps: Sequence[int]) -> bool:
+        """The nets ``tokens`` carry rest in ``place``: whether each token had its id and
+        its stamp, without which they cannot be kept."""
+        position = within.places.get(id(place))
+        if position is None or not len(tokens) == len(ids) == len(stamps):
+            return False
+        for token, token_id, stamp in zip(tokens, ids, stamps):
+            carriers = tuple([
+                _Carrier(inner, place, token, PathStep(place.name, token_id, name), (position, stamp, at))
+                for at, (name, inner) in enumerate(Containment.named(token))
+            ])
+            keys = {id(carrier.inner) for carrier in carriers}
+            if len(keys) < len(carriers) or token_id in within.by_token or not keys.isdisjoint(within.carriers):
+                return False  # one net at rest twice, which every way in refuses
+            within.by_token[token_id] = carriers
+            for carrier in carriers:
+                within.carriers[id(carrier.inner)] = within.stale[id(carrier.inner)] = carrier
+        return True
+
+    @staticmethod
+    def _of(place: Place) -> Optional[_Within]:
+        """What the net ``place`` belongs to keeps, ``None`` for a place that holds no nets or
+        belongs to no net."""
+        if not place.nested or place._net is None:
+            return None
+        owner = _NETS_BY_ID.get(place._net)
+        return None if owner is None else owner._within
+
+    @staticmethod
+    def came(place: Place, tokens: Sequence[Any], ids: Sequence[int], stamps: Sequence[int]) -> None:
+        """``tokens`` came to rest in ``place``, with their ids and arrival stamps."""
+        within = Within._of(place)
+        if within is not None:
+            with within.lock:
+                if within.known:
+                    within.known = Within._add(within, place, tokens, ids, stamps)
+                known = within.known
+                inners = [carrier.inner for token_id in ids for carrier in within.by_token.get(token_id, ())]
+            Within._tell_moved(place, inners if known else None)
+
+    @staticmethod
+    def went(place: Place, ids: Sequence[int], count: int) -> None:
+        """``count`` tokens left ``place``, their ids ``ids``."""
+        within = Within._of(place)
+        if within is None:
+            return
+        inners: list[Net] = []
+        with within.lock:
+            if len(ids) != count:
+                within.known = False
+            known = within.known
+            for token_id in ids:
+                for carrier in within.by_token.pop(token_id, ()):
+                    key = id(carrier.inner)
+                    inners.append(carrier.inner)
+                    Within._count(within, carrier, _BLANK)
+                    within.carriers.pop(key, None)
+                    within.stale.pop(key, None)
+                    within.lifting.pop(key, None)
+        Within._tell_moved(place, inners if known else None)
+
+    @staticmethod
+    def _tell_moved(place: Place, inners: Optional[Sequence[Net]]) -> None:
+        """``inners`` came to rest in ``place`` or left it, ``None`` where which did is not
+        kept: noted for whoever watches a net around (``watch``), who then goes on
+        without."""
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if owner is None:
+            return
+        for outer in (owner, *Containment.noted_around(owner)):
+            within = outer._within
+            if within is not None and within.moved is not None:
+                with within.lock:
+                    if inners is None:
+                        within.moved = None
+                    elif within.moved is not None:
+                        within.moved.update((id(inner), inner) for inner in inners)
+
+    @staticmethod
+    def watch(net: Net) -> None:
+        """From now on, note the nets that come to rest in ``net``'s tree or leave their
+        place there, for ``moved``: for the protocol runner, the one owner of the net it
+        serves."""
+        within = net._within
+        if within is not None:
+            with within.lock:
+                known = all(
+                    each._within is not None and each._within.known
+                    for each in KeptAnswers._every(net) if KeptAnswers.index(each).holds_nets
+                )
+                within.moved = {} if known else None
+
+    @staticmethod
+    def moved(net: Net) -> Optional[list[Net]]:
+        """The nets noted since they were last read, each once (``watch``), a net alone
+        and not those inside it; ``None`` where that is not kept."""
+        within = net._within
+        if within is None:
+            return None
+        with within.lock:
+            if within.moved is None:
+                return None
+            found, within.moved = within.moved, {}
+        return list(found.values())
+
+    @staticmethod
+    def resting(place: Place, token_ids: Iterable[int]) -> Iterable[tuple[int, Any]]:
+        """Those of the tokens ``token_ids`` at rest in ``place``, which holds nets, each with
+        its id, oldest first: by a search of the place where one is not kept there with a
+        net it carries."""
+        given = list(token_ids)
+        whole = all([isinstance(token_id, int) for token_id in given])  # what is no id may have no hash
+        wanted = set(given) if whole else given
+        within = Within._of(place)
+        if within is not None and whole:
+            with within.lock:
+                carriers = [within.by_token.get(token_id, ())[:1] for token_id in wanted] if within.known else [()]
+            if all([each and each[0].place is place for each in carriers]):
+                oldest = sorted([carrier for (carrier,) in carriers], key=lambda carrier: carrier.order)
+                return [(typing.cast(int, carrier.step.token), carrier.token) for carrier in oldest]
+        return [(token_id, token) for token_id, token in zip(place._token_ids, place._tokens) if token_id in wanted]
+
+    @staticmethod
+    def order(net: Net, inner: Net) -> tuple[tuple[int, int, int], ...]:
+        """Where ``inner``, at rest inside ``net`` at any depth, comes in the walk of it: the
+        ``order`` of each step down."""
+        found: list[tuple[int, int, int]] = []
+        current: Optional[Net] = inner
+        while current is not None and current is not net:
+            around = Containment.around(current)
+            carrier = None if around is None or around._within is None else around._within.carriers.get(id(current))
+            if carrier is not None:
+                found.append(carrier.order)
+            current = around
+        return tuple(reversed(found))
+
+    @staticmethod
+    def changed(net: Net, inner: Net) -> None:
+        """What ``inner`` keeps may have changed: ``net``, around it, reads it again."""
+        within = net._within
+        if within is not None:
+            with within.lock:
+                carrier = within.carriers.get(id(inner))
+                if carrier is not None:
+                    within.stale[id(inner)] = carrier
+
+    @staticmethod
+    def lifts(inner: Net) -> None:
+        """``inner``, or a net inside it, keeps events for the nets around: each of them
+        is to gather them (``NestedNets.drain``)."""
+        for outer in Containment.noted_around(inner):
+            outer._lifting_below = True
+            within = outer._within
+            if within is not None:
+                with within.lock:
+                    carrier = within.carriers.get(id(inner))
+                    if carrier is not None:
+                        within.lifting[id(inner)] = carrier
+            inner = outer
+
+    @staticmethod
+    def _count(within: _Within, carrier: _Carrier, tree: _Tree) -> None:
+        """Count ``carrier``'s net as keeping ``tree``, in place of what it was counted as."""
+        old = carrier.tree
+        if tree == old:
+            return
+        carrier.tree = tree
+        key = id(carrier.inner)
+        for at, (was, now) in enumerate(zip(Within._parts(old), Within._parts(tree))):
+            within.counts[at] += now - was
+        if tree == _BLANK:
+            within.lively.pop(key, None)
+        else:
+            within.lively[key] = carrier
+        if tree.in_flight or tree.reserved or tree.abandoned:
+            within.busy[key] = carrier
+        else:
+            within.busy.pop(key, None)
+
+    @staticmethod
+    def _parts(tree: _Tree) -> tuple[bool, ...]:
+        return tree.in_flight, tree.abandoned, tree.external, tree.reserved, tree.timed, tree.between
+
+    @staticmethod
+    def _settle(within: _Within) -> None:
+        """Read again what each net marked keeps. Called holding the lock, so that a change
+        made meanwhile marks its net after it was read."""
+        stale = within.stale
+        while stale:
+            key, carrier = next(iter(stale.items()))
+            Within._count(within, carrier, KeptAnswers.tree(carrier.inner))
+            del stale[key]
+
+    # --- what it answers, ``None`` where it is not kept ---
+
+    @staticmethod
+    def tree(net: Net) -> Optional[_Tree]:
+        """What the nets inside ``net`` keep, taken together."""
+        within = net._within
+        if within is None:
+            return None
+        with within.lock:
+            if not within.known:
+                return None
+            Within._settle(within)
+            return _Tree(*[count > 0 for count in within.counts])
+
+    @staticmethod
+    def busy(net: Net, also: Sequence[Net] = ()) -> Optional[list[_Carrier]]:
+        """The nets one level inside ``net`` in which or below which a firing is reserved
+        or in flight, or an abandoned function has not been told returned, and those of
+        ``also`` that are one level inside it, in walk order."""
+        return Within._marked(net, lambda within: within.busy if not also else within.busy | {
+            id(inner): within.carriers[id(inner)] for inner in also if id(inner) in within.carriers
+        })
+
+    @staticmethod
+    def lively(net: Net) -> Optional[list[_Carrier]]:
+        """The nets one level inside ``net`` whose ``_Tree`` tells anything, in walk order."""
+        return Within._marked(net, lambda within: within.lively)
+
+    @staticmethod
+    def _marked(net: Net, marked: Callable[[_Within], dict[int, _Carrier]]) -> Optional[list[_Carrier]]:
+        within = net._within
+        if within is None:
+            return None
+        with within.lock:
+            if not within.known:
+                return None
+            Within._settle(within)
+            return sorted(marked(within).values(), key=lambda carrier: carrier.order)
+
+    @staticmethod
+    def lifting(net: Net) -> Optional[list[_Carrier]]:
+        """The nets one level inside ``net`` that keep events for the nets around, in walk
+        order, forgotten as they are handed out (``NestedNets.drain``)."""
+        within = net._within
+        if within is None:
+            return None
+        with within.lock:
+            found, within.lifting = within.lifting, {}
+            if not within.known:
+                return None
+        return sorted(found.values(), key=lambda carrier: carrier.order)
+
+    @staticmethod
+    def carrier(net: Net, place: Place, inner: Net) -> Union[_Carrier, None, Literal["unknown"]]:
+        """How ``inner`` rests in ``place`` of ``net``, ``None`` where it does not;
+        ``"unknown"`` where that is not kept, or the token it came with carries it no longer,
+        changed in place, for a search of the place to tell."""
+        within = net._within
+        if within is None:
+            return "unknown"
+        with within.lock:
+            if not within.known:
+                return "unknown"
+            found = within.carriers.get(id(inner))
+        if found is None or found.place is not place:
+            return None
+        return found if any([each is inner for each in Containment.carried(found.token)]) else "unknown"
 
 
 class _Next(NamedTuple):
@@ -12425,7 +12842,8 @@ class TimedTransitions:
         entered = KeptAnswers.depth_first(
             net,
             lambda current: (
-                (member.net for member in NestedNets.members(current, passive)) if NestedNets.any_nested(current) else ()
+                (member.net for member in NestedNets.lively_members(current, passive)) if NestedNets.any_nested(current)
+                else ()
             ),
             enters,
         )
@@ -12706,10 +13124,7 @@ class NetClocks:
         ``carrier_busy``."""
         if not place.nested:
             return
-        leaving = set(token_ids)
-        for token_id, token in zip(place._token_ids, place.tokens):
-            if token_id not in leaving:
-                continue
+        for token_id, token in Within.resting(place, token_ids):
             for inner in Containment.carried(token):
                 for where, transition, state, firing in NetClocks._under_way(inner):
                     why = (
@@ -12896,15 +13311,15 @@ class Containment:
                 if net._check and not inner._check:
                     KeptAnswers.check(inner, True)
                 if inner._lifting or inner._lifting_below:
-                    net._lifting_below = True
-                    for outer in Containment.noted_around(net):
-                        outer._lifting_below = True
+                    Within.lifts(inner)
 
     @staticmethod
     def _note_all(net: Net) -> None:
         """Note on every net one level inside this net that it is: the subnet of
         each subnet place, and the nets of the tokens in each place that holds
-        nets."""
+        nets; and keep them (``Within.build``)."""
+        if any([isinstance(place, SubnetPlace) or place.nested for place in net.places]):
+            Within.build(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 place.subnet._inside = (net.net_id, place.name)
@@ -13014,6 +13429,23 @@ class Containment:
             return None
         if net._taken_from is not None:
             return outer, net._taken_from
+        carrier = Within.carrier(outer, place, net)
+        if carrier is None and not outer._check:
+            return None
+        if isinstance(carrier, _Carrier) and not outer._check:
+            return outer, carrier.step
+        found = Containment._step_searched(net, place)
+        if carrier != "unknown":
+            KeptAnswers.agrees(
+                outer, f"the step to net {net.net_id} in place {place.name!r}",
+                None if carrier is None else carrier.step, found,
+            )
+        return None if found is None else (outer, found)
+
+    @staticmethod
+    def _step_searched(net: Net, place: Place) -> Optional[PathStep]:
+        """The step of ``around_with_step`` down to ``net`` in ``place``, by a search of the
+        place's tokens."""
         for token_id, token in zip(list(place._token_ids), list(place.tokens)):
             method = getattr(token, NESTED_NETS_METHOD, None)
             try:
@@ -13024,7 +13456,7 @@ class Containment:
                 continue
             for name, inner in nets.items():
                 if inner is net:
-                    return outer, PathStep(place.name, token_id, name)
+                    return PathStep(place.name, token_id, name)
         return None
 
     @staticmethod
@@ -13226,22 +13658,29 @@ class Containment:
             return net, next((t.name for t in net.transitions if t.name in net.in_flight), min(net.in_flight))
         if not KeptAnswers.tree(net).in_flight:
             return None  # none here nor below: what the net around keeps of it says so
-        for place in net.places:
-            if isinstance(place, SubnetPlace):
-                inners = [place.subnet]
-            elif place.nested:
-                inners = [inner for token in list(place.tokens) for inner in Containment.carried(token)]
-            else:
-                continue
-            for inner in inners:
-                found = Containment._first_in_flight(inner, seen)
-                if found is not None:
-                    return found
+        for inner in KeptAnswers.busy_inside(net):
+            found = Containment._first_in_flight(inner, seen)
+            if found is not None:
+                return found
         return None
 
     @staticmethod
     def _in_tokens(net: Net, place: Place) -> bool:
-        """Whether a token in ``place`` carries the net."""
+        """Whether a token in ``place`` carries the net (``Within.carrier``)."""
+        outer = None if place._net is None else _NETS_BY_ID.get(place._net)
+        found = "unknown" if outer is None else Within.carrier(outer, place, net)
+        if outer is None or found == "unknown":
+            return Containment._searched(net, place)
+        if outer._check:
+            KeptAnswers.agrees(
+                outer, f"whether a token in place {place.name!r} carries net {net.net_id}", found is not None,
+                Containment._searched(net, place),
+            )
+        return found is not None
+
+    @staticmethod
+    def _searched(net: Net, place: Place) -> bool:
+        """``_in_tokens``, by a search of the place's tokens."""
         return any(any(inner is net for inner in Containment.carried(token)) for token in place.tokens)
 
     @staticmethod
@@ -13883,6 +14322,8 @@ class _Writers:
         place._arrivals.extend(stamps)
         if entries:
             place._keys.extend(entries)
+        if place.nested:
+            Within.came(place, tokens, ids, stamps)
         KeptAnswers.place(place)
 
     @staticmethod
@@ -13899,6 +14340,9 @@ class _Writers:
             place._arrivals.insert(at, stamp)
         for entry in entries:
             place._keys.insert(at, entry)
+        if place.nested:
+            kept_ids = token_id is not None and stamp is not None
+            Within.came(place, [token], [token_id] if kept_ids else (), [stamp] if kept_ids else ())
         KeptAnswers.place(place)
 
     @staticmethod
@@ -13907,13 +14351,17 @@ class _Writers:
         tokens, ids, arrivals = place._tokens, place._token_ids, place._arrivals
         keeps_ids = len(ids) == len(tokens)
         keys = place._keys if place.keys else None
-        for index in sorted(set(indices), reverse=True):
+        leaving = sorted(set(indices), reverse=True)
+        gone = [ids[index] for index in leaving] if place.nested and keeps_ids else []
+        for index in leaving:
             del tokens[index]
             if keeps_ids:
                 del ids[index]
                 del arrivals[index]
             if keys is not None and index < len(keys):
                 del keys[index]
+        if place.nested:
+            Within.went(place, gone, len(leaving))
         KeptAnswers.place(place)
 
     @staticmethod
@@ -13925,18 +14373,24 @@ class _Writers:
         for entry in entries:
             if index < len(place._keys):
                 place._keys[index] = entry
+        if place.nested:
+            ids, stamps = place._token_ids[index:index + 1], place._arrivals[index:index + 1]
+            Within.went(place, ids, 1)
+            Within.came(place, [token], ids, stamps)
         KeptAnswers.place(place)
 
     @staticmethod
     def remove_oldest(place: Place, count: int) -> list[Any]:
         """Remove the ``count`` oldest tokens of ``place``, with their ids,
         stamps and keys, and return them."""
-        taken = place._tokens[:count]
+        taken, gone = place._tokens[:count], place._token_ids[:count]
         del place._tokens[:count]
         del place._token_ids[:count]
         del place._arrivals[:count]
         if place.keys:
             del place._keys[:count]
+        if place.nested:
+            Within.went(place, gone, len(taken))
         KeptAnswers.place(place)
         return taken
 
@@ -13944,12 +14398,14 @@ class _Writers:
     def clear(place: Place) -> list[Any]:
         """Empty ``place`` and return what was its list of tokens, the place now
         having a new one."""
-        tokens = place._tokens
+        tokens, gone = place._tokens, place._token_ids
         typing.cast(ReadOnlyTokens, place.tokens)._list = []
         place._token_ids = []
         place._arrivals = []
         if place.keys:
             place._keys = []
+        if place.nested:
+            Within.went(place, gone, len(tokens))
         KeptAnswers.place(place)
         return tokens
 
@@ -14394,8 +14850,7 @@ class NetEvents:
         if NetEvents._recorded_around(net):
             net._lifting.append(event)
             net._told = net._version
-            for outer in Containment.noted_around(net):
-                outer._lifting_below = True
+            Within.lifts(net)
 
     @staticmethod
     def changed(net: Net) -> None:
@@ -16127,7 +16582,12 @@ class NestedNets:
         The nets of tokens in a subnet's ports are the subnet's, one level further
         down."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
-        for place in net.places:
+        yield from NestedNets._walk_places(net.places)
+
+    @staticmethod
+    def _walk_places(places: Iterable[Union[Place, "SubnetPlace"]]) -> Iterator[tuple[PathStep, Net]]:
+        """``walk``, over the nets in ``places`` alone."""
+        for place in places:
             if isinstance(place, SubnetPlace):
                 yield PathStep(place.name), place.subnet
                 continue
@@ -16148,8 +16608,18 @@ class NestedNets:
         if not net._lifting_below:
             return
         net._lifting_below = False
-        for step, inner in NestedNets.walk(net):
+        lifting = Within.lifting(net)
+        for step, inner in NestedNets.walk(net) if lifting is None else [
+            (carrier.step, carrier.inner) for carrier in lifting
+        ]:
             NestedNets.lift(net, step, inner)
+        if net._check and lifting is not None:
+            # Gathering marks a net anew, with nothing left to gather: only one no mark names was missed.
+            marked = () if net._within is None else set(net._within.lifting)
+            KeptAnswers.agrees(net, "the nets inside it that keep events for it", [], [
+                inner.net_id for _step, inner in NestedNets.walk(net)
+                if (inner._lifting or inner._lifting_below) and id(inner) not in marked
+            ])
 
     @staticmethod
     def lift(net: Net, step: PathStep, inner: Net) -> None:
@@ -16185,11 +16655,10 @@ class NestedNets:
                 continue
             if not isinstance(place, Place) or not place.nested:
                 raise LookupError(f"no nested place {step.place!r}")
-            try:
-                index = list(place._token_ids).index(step.token)
-            except ValueError:
-                raise LookupError(f"no token {step.token} in {step.place!r}") from None
-            nets = NestedNets.of(place.tokens[index])
+            token = next((token for _id, token in Within.resting(place, (step.token,))), None)
+            if token is None:  # no token is ``None``: it would carry no net
+                raise LookupError(f"no token {step.token} in {step.place!r}")
+            nets = NestedNets.of(token)
             if step.net not in nets:
                 raise LookupError(f"token {step.token} in {step.place!r} holds no net named {step.net!r}")
             current = nets[step.net]
@@ -16200,10 +16669,41 @@ class NestedNets:
         """``(path, inner)`` for the inner net with this ``net_id``, at any depth, or
         ``None``; the path is as the marking stands now."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
+        found = NestedNets._found_outward(net, net_id)
+        if net._check:
+            walked = NestedNets._found_walking(net, net_id)
+            KeptAnswers.agrees(
+                net, f"the way to net {net_id}", None if found is None else found[0], None if walked is None else walked[0],
+            )
+        return found
+
+    @staticmethod
+    def _found_outward(net: Net, net_id: int) -> Optional[tuple[tuple[PathStep, ...], Net]]:
+        """``find``, from the net with this ``net_id`` outward, by where each is noted to
+        rest (``Containment.around_with_step``): one a firing took rests nowhere."""
+        inner = current = _NETS_BY_ID.get(net_id)
+        if inner is None or inner is net:
+            return None
+        steps: list[PathStep] = []
+        seen: set[int] = set()
+        while current is not net:
+            if current is None or id(current) in seen or current._taken_from is not None:
+                return None
+            seen.add(id(current))
+            around = Containment.around_with_step(current)
+            if around is None:
+                return None
+            current = around[0]
+            steps.append(around[1])
+        return tuple(reversed(steps)), inner
+
+    @staticmethod
+    def _found_walking(net: Net, net_id: int) -> Optional[tuple[tuple[PathStep, ...], Net]]:
+        """``find``, by a walk over the nets inside ``net``."""
         for step, inner in NestedNets.walk(net):
             if inner.net_id == net_id:
                 return (step,), inner
-            found = NestedNets.find(inner, net_id)
+            found = NestedNets._found_walking(inner, net_id)
             if found is not None:
                 return (step, *found[0]), found[1]
         return None
@@ -16213,21 +16713,47 @@ class NestedNets:
     @staticmethod
     def members(net: Net, passive: bool = False) -> list[Member]:
         """Every net in a place of this net that deep stepping enters, in walk
-        order, each with its place's rule: a passive place's nets are left out,
-        unless ``passive``, and so are the nets of a token a firing of this net holds
+        order, each with its place's rule: a passive place's nets are left out, not
+        looked at, unless ``passive``, and so are the nets of a token a firing of this net holds
         (``HeldTokens``), which no inner firing may touch meanwhile, and the subnet of
         a subnet place one of whose ports a transition of this net with a firing
         reserved or in flight has an arc on, other than an inhibitor arc
         (``held_subnets``): until that firing ends, the subnet takes no turn."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
+        return NestedNets._members_of(net, passive, None)
+
+    @staticmethod
+    def lively_members(net: Net, passive: bool = False) -> list[Member]:
+        """Those of ``members`` that keep anything of their tree (``Within.lively``): each with
+        something timed, reading external state or a firing in or below it among them."""
+        lively = Within.lively(net)
+        found = NestedNets._members_of(net, passive, lively)
+        if net._check and lively is not None:
+            KeptAnswers.agrees(
+                net, "the nets of its places that something is due in", [member.step for member in found],
+                [member.step for member in NestedNets._members_of(net, passive, None)
+                 if KeptAnswers.tree(member.net) != _BLANK],
+            )
+        return found
+
+    @staticmethod
+    def _members_of(net: Net, passive: bool, among: Optional[Sequence[_Carrier]]) -> list[Member]:
+        """``members``, of the nets ``among`` names alone where given."""
         rules = {
             place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)
         }
+        if not rules:
+            return []
         held = {pair for _transition, firing_ids in net._reading for pair in HeldTokens.holds(firing_ids)}
         still = NestedNets.held_subnets(net)
         return [
             Member(step, inner, rules[step.place])
-            for step, inner in NestedNets.walk(net)
+            for step, inner in (
+                NestedNets._walk_places([
+                    place for place in net.places if passive or rules.get(place.name) != "passive"
+                ])
+                if among is None else [(carrier.step, carrier.inner) for carrier in among]
+            )
             if (passive or rules[step.place] != "passive") and (step.place, step.token) not in held
             and step.place not in still
         ]

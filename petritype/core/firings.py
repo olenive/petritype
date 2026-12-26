@@ -3519,7 +3519,8 @@ class Launching:
                 ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(outermost)
             EncapsulatedNets.ensure_not_driven(net, act)
-            asked = {id(each): list(each._live.values()) for each in KeptAnswers.with_firings(net)}
+            looked_in = KeptAnswers.with_firings(net)
+            asked = {id(each): list(each._live.values()) for each in looked_in}
             under_way = [flight for flights in asked.values() for flight in flights]
             for flight in under_way:
                 # One that failed between tries is still here where its net is held: it fails once this lets go of it.
@@ -3528,7 +3529,7 @@ class Launching:
             try:
                 # A net whose firings another call ends meanwhile keeps its place in the order.
                 for each in KeptAnswers.depth_first_afresh(
-                    net, lambda inner: id(inner) in asked or Flights._entered(inner),
+                    net, lambda inner: id(inner) in asked or Flights._entered(inner), looked_in,
                 ):
                     flights = asked.pop(id(each), [])
                     cancelled.extend(flights)

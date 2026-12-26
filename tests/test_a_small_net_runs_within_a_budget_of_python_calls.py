@@ -4,11 +4,8 @@ and a run cost that needs no clock, so a gate can run it on any machine.
 The net is the echo net: Inputs, a place of ints, Outputs, and echo, which takes one
 int and gives it back as a list along an arc to Outputs. It is run to rest from 1
 token and from 101, and the calls made in the library's own code on the run's thread,
-from the ``RunContext``'s construction to the run's end, are counted: each function
-or generator of the ``petritype`` package that starts (``sys.monitoring``'s
-``PY_START``; a generator resumed is not a call). Calls in the standard library,
-pydantic or this test are not counted, so the count is the same on every platform and
-does not move with their versions. The difference between the two runs, over 100, is
+from the ``RunContext``'s construction to the run's end, are counted
+(``counting_calls``). The difference between the two runs, over 100, is
 what a firing costs; the run of 1 token less one firing is what a run costs. The
 garbage collector and asyncio's debug mode are off while it counts.
 
@@ -22,15 +19,10 @@ what a net keeps (``--check-kept-answers``) asks every function again, so it exc
 this test (``counts_calls``)."""
 
 import asyncio
-import gc
-import os
-import sys
-import threading
-from types import CodeType
 
 import pytest
 
-import petritype
+from counting_calls import library_calls
 from petritype import Arcs, Counts, Net, NetOperations, Place, RunContext, Runner, RunSummary, Transition
 
 pytestmark = pytest.mark.counts_calls
@@ -38,11 +30,10 @@ pytestmark = pytest.mark.counts_calls
 # The most calls in the library's code a firing and a run of the echo net may make,
 # by how its function runs.
 BUDGETS = {
-    "inline": {"firing": 459, "run": 419},
-    "async": {"firing": 543, "run": 419},
+    "inline": {"firing": 459, "run": 410},
+    "async": {"firing": 543, "run": 410},
 }
 FEW, MANY = 1, 101
-LIBRARY = os.path.dirname(os.path.abspath(petritype.__file__)) + os.sep
 
 
 def echo(value: int) -> list[int]:
@@ -68,31 +59,9 @@ def echo_net(case: str, tokens: int) -> Net:
 async def counted_run(net: Net) -> tuple[int, RunSummary]:
     """The calls in the library's code a run of ``net`` to rest makes on this thread,
     and its summary."""
-    monitoring = sys.monitoring
-    tool = next(each for each in range(6) if monitoring.get_tool(each) is None)
-    thread = threading.get_ident()
-    calls = 0
-
-    def started(code: CodeType, offset: int) -> None:
-        nonlocal calls
-        if code.co_filename.startswith(LIBRARY) and threading.get_ident() == thread:
-            calls += 1
-
-    collecting = gc.isenabled()
-    gc.collect()
-    gc.disable()
-    monitoring.use_tool_id(tool, "call budget")
-    monitoring.register_callback(tool, monitoring.events.PY_START, started)
-    monitoring.set_events(tool, monitoring.events.PY_START)
-    try:
+    with library_calls() as count:
         summary = await Runner.run(RunContext(net=net))
-    finally:
-        monitoring.set_events(tool, monitoring.events.NO_EVENTS)
-        monitoring.register_callback(tool, monitoring.events.PY_START, None)
-        monitoring.free_tool_id(tool)
-        if collecting:
-            gc.enable()
-    return calls, summary
+    return count.calls, summary
 
 
 def calls_of_a_run(case: str, tokens: int) -> int:

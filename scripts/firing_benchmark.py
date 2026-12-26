@@ -16,6 +16,12 @@ Outputs in their order and, where it is observed, one launch and one landing see
 for each firing. From the two sizes the report works out what a run costs and
 what a firing costs, in microseconds.
 
+The many-nets cases (``many-...``) time one call that reaches one of many nets, or none
+of them: an outer net holds N vehicles in one place, each carrying a small net, N 3 and
+3 000, and each call is a put, a firing or a request to the runner's owner, in this
+process with no stream, on a vehicle chosen evenly over the place, checked as it returns.
+The report gives microseconds a call, and for the load, which is made once, for each net.
+
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
 prints nanoseconds per firing, the median, least and most of R timed samples (9
@@ -58,7 +64,9 @@ from petritype import (
     Landed,
     Launched,
     Net,
+    NestedNets,
     NetOperations,
+    PathStep,
     Place,
     Results,
     RunContext,
@@ -68,6 +76,7 @@ from petritype import (
     TransitionStatuses,
     petri_net,
 )
+from petritype.runner.owner import Owner
 from petritype.runner.process import Process, ProtocolStream
 from petritype.runner.registry import Registry
 
@@ -104,6 +113,20 @@ CASES = (
 )
 # How each small-net case runs its transition function.
 SMALL_CASES = {"small-inline": "inline", "small-thread": "thread", "small-async": "async", "small-observed": "inline"}
+# The many-nets cases, in the order they run.
+MANY_CASES = (
+    ("many-nothing", "a put of no tokens into a carried net"),
+    ("many-put", "a put and a take in a carried net"),
+    ("many-inside", "fire naming a transition of a carried net, inline"),
+    ("many-outside", "fire in the outer net, touching no carried net"),
+    ("many-move", "fire in the outer net, moving a vehicle, inline"),
+    ("many-inject", "the runner's inject into a carried net, by path"),
+    ("many-request", "the runner's fire in the outer net"),
+    ("many-load", "the runner's load, for each net loaded"),
+)
+# The nets of the many-nets cases, and the calls of each sample but the load's, one.
+NETS = (3, 3_000)
+CALLS = 30
 # The places, and the transitions, in the order they are declared.
 PLACES = ("Source", "Settings", "Shifted", "Scaled", "Even", "Odd", "Pairs", "Done")
 TRANSITIONS = ("Shift", "Scale", "Sort", "Pair", "Halve")
@@ -501,9 +524,163 @@ class SmallNets:
         events.append(event)
 
 
+class Vehicle(BaseModel):
+    """A token of the many-nets cases, which carries a small net."""
+
+    name: int
+    cabin: Net
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"cabin": self.cabin}
+
+
+class ManyNets:
+    """Functions that build the net of the many-nets cases and time one call on it."""
+
+    @staticmethod
+    def small() -> Net:
+        """The net a vehicle carries: Up takes an int from Low and lands one more in High."""
+        return NetOperations.build([
+            Place("Low", int, port=True),
+            Transition(
+                "Up", shift, inline=True,
+                inputs=[Arcs.take("number", "Low")], outputs=[Arcs.output("shifted", "High")],
+            ),
+            Place("High", int, port=True),
+        ])
+
+    @staticmethod
+    def build(nets: int) -> Net:
+        """The outer net: ``nets`` vehicles in Depot; Beat, which counts in Ready and
+        touches no vehicle; and Drive, which moves the oldest vehicle of Depot to Yard."""
+        return NetOperations.build([
+            Place(
+                "Depot", Vehicle, [Vehicle(name=name, cabin=ManyNets.small()) for name in range(nets)],
+                nested=True, stepping="passive", port=True,
+            ),
+            Place("Yard", Vehicle, nested=True, stepping="passive", port=True),
+            Place("Ready", int, [0]),
+            Transition(
+                "Beat", shift, inline=True,
+                inputs=[Arcs.take("number", "Ready")], outputs=[Arcs.output("shifted", "Ready")],
+            ),
+            Transition(
+                "Drive", ManyNets.same, inline=True,
+                inputs=[Arcs.take("vehicle", "Depot")], outputs=[Arcs.output("same", "Yard")],
+            ),
+        ], exposed=True)
+
+    @staticmethod
+    def same(vehicle: Vehicle) -> Vehicle:
+        return vehicle
+
+    @staticmethod
+    def registry() -> Registry:
+        @petri_net(name=NET_NAME, mode="batch", description="The net of the many-nets cases")
+        def many_nets(nets: int) -> Net:
+            return ManyNets.build(nets)
+
+        return Registry.from_factories([many_nets])
+
+    @staticmethod
+    async def ask(owner: Owner, method: str, params: dict) -> int:
+        """One request to ``owner``, checked: how long it took, in nanoseconds."""
+        started = time.perf_counter_ns()
+        out = await owner.handle({"id": "1", "method": method, "params": params})
+        elapsed = time.perf_counter_ns() - started
+        for launch in out.launches:
+            launch.coroutine.close()  # the wake it hands out, which nobody waits for here
+        if "error" in out.lines[-1]:
+            raise BenchmarkError(f"many nets: {method} answered {out.lines[-1]['error']}")
+        return elapsed
+
+    @staticmethod
+    async def loaded(nets: int) -> tuple[Owner, Net, int]:
+        """The outer net loaded in the runner's owner, and how long the load took."""
+        owner = Owner(ManyNets.registry())
+        elapsed = await ManyNets.ask(owner, "load", {"net": NET_NAME, "params": {"nets": nets}})
+        assert owner._loaded is not None
+        net = owner._loaded.outer.net
+        Checks.equal("many-load", "the vehicles loaded", len(net.place("Depot").tokens), nets, "asked")
+        return owner, net, elapsed
+
+    @staticmethod
+    async def call(case: str, net: Net, owner: Optional[Owner], at: int) -> int:
+        """One call of ``case`` on the vehicle at position ``at`` of Depot, checked: how
+        long it took, in nanoseconds. What puts the net back is not timed."""
+        depot = net.place("Depot")
+        inner, token = depot.tokens[at].cabin, depot.token_ids[at]
+        if case == "many-nothing":
+            started = time.perf_counter_ns()
+            NestedNets.put(inner, "Low", [])
+            return time.perf_counter_ns() - started
+        if case == "many-put":
+            started = time.perf_counter_ns()
+            NestedNets.put(inner, "Low", [at])
+            taken = NestedNets.take(inner, "Low")
+            elapsed = time.perf_counter_ns() - started
+            Checks.equal(case, "the tokens taken", taken, [at], "put")
+            return elapsed
+        if case == "many-inside":
+            NestedNets.put(inner, "Low", [at])
+            started = time.perf_counter_ns()
+            await NetOperations.fire(inner, "Up")
+            elapsed = time.perf_counter_ns() - started
+            Checks.equal(case, "the tokens landed", NestedNets.take(inner, "High"), [at + 1], "the transition says")
+            return elapsed
+        if case == "many-move":
+            started = time.perf_counter_ns()
+            await NetOperations.fire(net, "Drive")
+            elapsed = time.perf_counter_ns() - started
+            NestedNets.put(net, "Depot", NestedNets.take(net, "Yard"))
+            return elapsed
+        if case == "many-inject":
+            assert owner is not None
+            path = [{**PathStep("Depot", token, "cabin")._asdict(), "token": str(token)}]
+            elapsed = await ManyNets.ask(owner, "inject", {"place": "Low", "token": at, "path": path})
+            Checks.equal(case, "the tokens injected", NestedNets.take(inner, "Low"), [at], "asked")
+            return elapsed
+        before = net.place("Ready").tokens[0]
+        started = time.perf_counter_ns()
+        if case == "many-request":
+            assert owner is not None
+            elapsed = await ManyNets.ask(owner, "fire", {"transition": "Beat"})
+        else:
+            await NetOperations.fire(net, "Beat")
+            elapsed = time.perf_counter_ns() - started
+        Checks.equal(case, "the count in Ready", net.place("Ready").tokens[0], before + 1, "the transition says")
+        return elapsed
+
+    @staticmethod
+    async def row(case: str, how: str, nets: int, repeats: int) -> Row:
+        """Time ``repeats`` samples of ``case`` among ``nets`` nets after ``WARM_UP`` not
+        timed: nanoseconds a call, or for the load, made once, nanoseconds a net."""
+        if case == "many-load":
+            gc.collect()
+            samples = [(await ManyNets.loaded(nets))[2] / nets]
+            return Row(case=case, how=how, tokens=nets, firings=1, runs=1, samples=samples)
+        owner, net, _elapsed = await ManyNets.loaded(nets) if case in ("many-inject", "many-request") \
+            else (None, ManyNets.build(nets), 0)
+        samples = []
+        for sample in range(WARM_UP + repeats):
+            gc.collect()
+            gc.disable()
+            try:
+                # Spread evenly over the place, since a search of it costs by where the vehicle is.
+                taken = [
+                    await ManyNets.call(case, net, owner, (2 * each + 1) * nets // (2 * CALLS)) for each in range(CALLS)
+                ]
+            finally:
+                gc.enable()
+            if sample >= WARM_UP:
+                samples.append(sum(taken) / CALLS)
+        return Row(case=case, how=how, tokens=nets, firings=CALLS, runs=1, samples=samples)
+
+
 class Row(BaseModel):
     """The figures of one case at one number of tokens, in nanoseconds per firing:
-    ``firings`` in each run, ``runs`` runs in each sample."""
+    ``firings`` in each run, ``runs`` runs in each sample. For a many-nets case, of
+    ``tokens`` nets, in nanoseconds a call, ``firings`` calls in each sample."""
 
     case: str
     how: str
@@ -720,7 +897,27 @@ class Report:
         ])
 
     @staticmethod
+    def many_nets(rows: list[Row]) -> str:
+        """What one call costs among few nets and among many; empty for none."""
+        found = [
+            (case, how, {row.tokens: Figures.median(row) / 1000 for row in rows if row.case == case})
+            for case, how in MANY_CASES
+        ]
+        if not any(sized for _case, _how, sized in found):
+            return ""
+        return "\n".join([
+            "",
+            "many nets: what one call costs among the nets of one place, in microseconds, the median",
+            f"{'case':<14} {'how':<58} " + " ".join(f"{f'{nets} nets':>12}" for nets in NETS),
+            *(
+                f"{case:<14} {how:<58} " + " ".join(f"{sized[nets]:>12.1f}" for nets in NETS)
+                for case, how, sized in found if sized
+            ),
+        ])
+
+    @staticmethod
     def as_json(setting: Setting, repeats: int, rows: list[Row]) -> str:
+        many = {case for case, _how in MANY_CASES}
         return json.dumps({
             "benchmark": "firing",
             "library": "petritype",
@@ -740,7 +937,14 @@ class Report:
                     "median": round(Figures.median(row), 1), "min": round(Figures.least(row), 1),
                     "max": round(Figures.most(row), 1), "samples": [round(sample, 1) for sample in row.samples],
                 }
-                for row in rows
+                for row in rows if row.case not in many
+            ],
+            "many_nets": [
+                {
+                    "case": row.case, "how": row.how, "nets": row.tokens, "calls": row.firings,
+                    "us_per_call": round(Figures.median(row) / 1000, 2),
+                }
+                for row in rows if row.case in many
             ],
             "small_nets": [
                 {
@@ -769,7 +973,7 @@ class CommandLine:
     def parse(argv: list[str], invocation: Optional[str]) -> Asked:
         """``invocation``, the folder ``just`` was started in, is what a relative
         ``--json`` path is read from; without one, the current folder."""
-        names = [name for name, _ in CASES]
+        names = [name for name, _ in (*CASES, *MANY_CASES)]
         parser = argparse.ArgumentParser(prog="firing_benchmark", description="What one firing of a small net costs.")
         parser.add_argument("--case", choices=names, help="run this case alone")
         parser.add_argument(
@@ -823,9 +1027,13 @@ class Benchmark:
         setting = Here.setting()
         print(Report.header(setting, asked.repeats, asked.runs), flush=True)
         registry = RunnerCase.registry()
-        hows = dict(CASES)
+        hows = dict((*CASES, *MANY_CASES))
+        many = dict(MANY_CASES)
         rows = []
         for case in asked.cases:
+            if case in many:
+                rows.extend([await ManyNets.row(case, hows[case], nets, asked.repeats) for nets in NETS])
+                continue
             for tokens in SMALL_TOKENS if case in SMALL_CASES else asked.tokens:
                 row = await Measure.row(case, hows[case], tokens, asked.repeats, registry, asked.runs)
                 print(Report.line(row), flush=True)
@@ -833,6 +1041,9 @@ class Benchmark:
         costs = Report.small_net_costs(Figures.small_net_costs(rows))
         if costs:
             print(costs, flush=True)
+        among_many = Report.many_nets(rows)
+        if among_many:
+            print(among_many, flush=True)
         if asked.json_path is not None:
             asked.json_path.write_text(Report.as_json(setting, asked.repeats, rows))
             print(f"\nwritten to {asked.json_path}")
