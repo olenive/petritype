@@ -921,7 +921,8 @@ class QuantityWrites:
         within the tolerance of (``QuantityNumbers.at_rest``), what firings had taken staying
         out beside it (``QuantityHolds.as_a_set_leaves``). ``place_full`` where
         ``value``, plus what is out, plus what is coming, added in that order, passes the
-        capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present
+        capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present,
+        compared exactly, so that a place below its minimum is not set down a tolerance at a time,
         and less than the minimum. ``amount_being_read`` while any firing reads the place. A
         ``value`` within the tolerance of what is present is set like any other: it says what
         is there, and is no amount moved."""
@@ -935,7 +936,7 @@ class QuantityWrites:
             asked = QuantityKinds.within(kind, whole)
             refused.append(QuantityRefusal(reason="place_full", asked=asked, had=top, rounding=rounding))
         less = QuantityComparing.less
-        if less(tolerance, value, standing.amount) and less(tolerance, value, limits.minimum):
+        if value < standing.amount and less(tolerance, value, limits.minimum):
             rounding = QuantityComparing.fails_by_rounding(limits, value, limits.minimum)
             refused.append(
                 QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum, rounding=rounding),

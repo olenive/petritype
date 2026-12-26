@@ -135,8 +135,9 @@ def test_a_write_is_judged_with_the_tolerance():
     assert QuantityWrites.set_to(place, 1.5, (), 0.75).refused == ()
     [refused] = QuantityWrites.set_to(place, 1.5, (), math.nextafter(0.75, 0)).refused
     assert (refused.reason, refused.had) == ("below_minimum", 1.0)
-    # It stands lower than that: 0.5 is as much as before.
-    assert QuantityWrites.set_to(place, 0.625, (), 0.5).refused == ()
+    # It stands lower than that: 0.5 is less than before, which is compared exactly.
+    [refused] = QuantityWrites.set_to(place, 0.625, (), 0.5).refused
+    assert (refused.reason, refused.asked, refused.had) == ("below_minimum", 0.5, 1.0)
 
 
 def test_a_sum_past_the_range_is_past_the_capacity_whatever_the_tolerance():

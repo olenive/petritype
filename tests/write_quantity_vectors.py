@@ -643,6 +643,18 @@ class WithinTolerance:
         ]
 
 
+class Later:
+    """Functions that give the cases added since, each group after all that were there."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        low = Examples.place("real", 0.625, minimum=1.0, capacity=2.0, tolerance=0.25)
+        return [
+            *Examples.named("a tolerance: a set below the minimum, compared exactly with what is present", *(
+                Asked.write("set", low, value) for value in (0.5, *WithinTolerance.about(0.625), 0.75))),
+        ]
+
+
 class ByHand:
     """Functions that give the cases of a level made by hand."""
 
@@ -806,7 +818,7 @@ class Vectors:
         drawn = [case for _ in range(12) for case in Tolerances.round(chooser)]
         chooser = random.Random(SEED + 2)
         by_hand = [ByHand.drawn(chooser, kind) for _ in range(15) for kind in ("real", "whole")]
-        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand]
+        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *Later.every()]
 
     @staticmethod
     def text() -> str:

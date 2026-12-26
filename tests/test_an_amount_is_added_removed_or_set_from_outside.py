@@ -476,3 +476,10 @@ def test_a_subnet_held_still_by_a_firing_at_its_port_is_not_written():
     asyncio.run(NetOperations.fire(net, "Open tap"))
     assert isinstance(refused(NestedNets.add_amount, net, KEG, 0.25), SubnetHeldError)
     assert isinstance(refused(NestedNets.add_amount, inside, "Keg", 0.25), SubnetHeldError)
+
+
+def test_a_place_below_its_minimum_is_not_set_down_a_tolerance_at_a_time():
+    net = real(0.625, minimum=1.0, tolerance=0.25)
+    assert isinstance(refused(NestedNets.set_amount, net, "Water", 0.5), BelowMinimumError)
+    NestedNets.set_amount(net, "Water", 0.625)
+    assert now(net, "Water") == 0.625
