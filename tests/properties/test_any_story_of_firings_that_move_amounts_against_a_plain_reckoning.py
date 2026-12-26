@@ -1,7 +1,8 @@
 """Any story of reservations, landings, failures and writes at a quantitative place, against a
 plain reckoning in exact fractions: what may start starts and nothing else, no take and no write
 leaves less than a firing reads, the number is what landed work and writes come to, and at rest it
-never passes a limit."""
+never passes a limit; also where a transition has no transition function, and where its function
+gives the amount it puts, which may be wrong."""
 
 import asyncio
 from dataclasses import dataclass, field
@@ -12,17 +13,19 @@ import pytest
 from hypothesis import given, strategies as st
 
 from petritype import (
-    AmountBeingReadError, Arcs, BelowMinimumError, NestedNets, NetOperations, PlaceFullError, QuantitativePlace, Transition,
-    TransitionStatuses,
+    AmountBeingReadError, Arcs, BelowMinimumError, NestedNets, NetOperations, PlaceFullError, QuantitativePlace, Results,
+    Transition, TransitionStatuses,
 )
 
 pytestmark = pytest.mark.property
 
 # Transition by transition, what it takes, puts and reads, 0 for no such arc, the least of its
-# survey and the amount of its inhibitor arc, None for no such arc.
+# survey and the amount of its inhibitor arc, None for no such arc; then whether it has a transition
+# function, none, or one that gives what it puts, at most the number here.
 MOVES = st.lists(st.tuples(
     st.integers(0, 9), st.integers(0, 9), st.integers(0, 9), st.none() | st.integers(-9, 9), st.none() | st.integers(1, 20),
-).filter(any), min_size=1, max_size=3)
+    st.sampled_from(["function", "none", "gives"]),
+).filter(lambda move: any(move[:5])), min_size=1, max_size=3)
 ACTS = st.lists(
     st.tuples(st.sampled_from(["reserve", "reserve", "land", "cancel", "fail", "add", "remove", "set"]), st.integers(0, 20)),
     max_size=16,
@@ -68,6 +71,20 @@ def test_any_story_is_that_of_a_plain_reckoning(kind, minimum, span, start, move
     asyncio.run(story(kind, minimum, span, start, moves, acts))
 
 
+# The same of transitions that put an amount with no transition function, or give it, most of which launch and land.
+PUTS = st.lists(st.tuples(
+    st.integers(0, 3), st.integers(1, 6), st.integers(0, 2), st.none(), st.none(), st.sampled_from(["none", "gives", "gives"]),
+), min_size=2, max_size=3)
+LAUNCHES = st.lists(st.tuples(
+    st.sampled_from(["reserve", "reserve", "reserve", "land", "land", "land", "fail", "remove"]), st.integers(0, 20),
+), min_size=6, max_size=20)
+
+
+@given(st.sampled_from(["whole", "real"]), st.none() | st.integers(9, 30), st.integers(3, 9), PUTS, LAUNCHES)
+def test_any_story_of_amounts_that_no_function_or_a_function_gives_is_that_of_a_plain_reckoning(kind, span, start, moves, acts):
+    asyncio.run(story(kind, 0, span, start, moves, [("reserve", 0), ("reserve", 1), *acts]))
+
+
 async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves: list, acts: list) -> None:
     def number(units: int) -> Any:
         return units if kind == "whole" else units / 8  # exact in a float
@@ -75,25 +92,38 @@ async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves:
     capacity = None if span is None else minimum + span
     if capacity is not None:  # what no firing could do is refused as the net is built
         moves = [move for move in moves if move[2] <= capacity and move[0] + move[2] + max(move[3] or 0, 0) <= capacity]
+    # One that moves nothing has a function, and one that puts nothing has nothing to give.
+    ways = ["function" if (way == "none" and not take + put) or (way == "gives" and not put) else way
+            for take, put, *_rest, way in moves]
+    moves = [move[:5] for move in moves]
     plain = Plain(start if capacity is None else min(start, capacity), minimum, capacity)
     fails: set[int] = set()
+    given: dict[int, int] = {}
 
     def pump(firing: Any) -> None:
         if firing.id in fails:
             raise RuntimeError("the pump is blocked")
 
+    def gives(firing: Any) -> Results:
+        pump(firing)
+        return Results(put=number(given[firing.id]))
+
     net = NetOperations.build([
         QuantitativePlace("Vat", kind, number(plain.present), minimum=number(minimum),
                           capacity=None if capacity is None else number(capacity)),
         *(Transition(
-            f"T{at}", pump, inline=True, waits_for_launch=True, auto_concurrency=4,
+            f"T{at}", {"function": pump, "none": None, "gives": gives}[ways[at]], inline=ways[at] != "none",
+            waits_for_launch=True, auto_concurrency=4,
             inputs=[
                 *([Arcs.take("take", "Vat", amount=number(take))] if take else []),
                 *([Arcs.read("read", "Vat", amount=number(read))] if read else []),
                 *([Arcs.read("rest", "Vat", amount="all", at_least=number(at_least))] if at_least is not None else []),
                 *([Arcs.inhibit("full", "Vat", amount=number(full))] if full is not None else []),
             ],
-            outputs=[Arcs.output("put", "Vat", amount=number(put))] if put else [],
+            outputs=[] if not put else [
+                Arcs.output("put", "Vat", at_most=number(put)) if ways[at] == "gives" else
+                Arcs.output("put", "Vat", amount=number(put))
+            ],
         ) for at, (take, put, read, at_least, full) in enumerate(moves)),
     ], exposed=True)
     writes = {"add": NestedNets.add_amount, "remove": NestedNets.remove_amount, "set": NestedNets.set_amount}
@@ -123,15 +153,21 @@ async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves:
             if not plain.under_way:
                 continue
             firing_id = sorted(plain.under_way)[which % len(plain.under_way)]
-            take, put, _read, _at = plain.under_way.pop(firing_id)
+            take, put, _read, at = plain.under_way.pop(firing_id)
             if act == "cancel":
                 await NetOperations.cancel(net, firing=firing_id)
                 plain.present += take
             else:
                 if act == "fail":
                     fails.add(firing_id)
-                await NetOperations.launch(net, firing=firing_id)
-                plain.present += put if act == "land" else take
+                lands = act == "land" or ways[at] == "none"
+                if ways[at] == "gives":
+                    given[firing_id] = which % (put + 3) - 1  # from one too few to one too many
+                    lands = lands and 0 <= given[firing_id] <= put
+                    put = given[firing_id]
+                launched = await NetOperations.launch(net, firing=firing_id)
+                assert launched.outcome is not None and launched.outcome.landed == lands
+                plain.present += put if lands else take
         else:
             value = which + 1 if act != "set" else which - 5
             before, held = plain.present, plain.kept() - plain.present
@@ -178,20 +214,24 @@ def test_a_real_at_rest_never_passes_a_limit_and_is_what_exact_sums_give_but_for
 async def at_rest(take: float, put: float, times: int, tolerance: Optional[float], random: Any) -> None:
     net = NetOperations.build([
         QuantitativePlace("Vat", "real", 2.0, minimum=0.1, capacity=2.3, tolerance=tolerance),
-        *(Transition(name, lambda: None, inline=True, waits_for_launch=True, auto_concurrency=times, **arcs) for name, arcs in (
-            ("Drain", {"inputs": [Arcs.take("take", "Vat", amount=take)]}),
-            ("Fill", {"outputs": [Arcs.output("put", "Vat", amount=put)]}),
+        *(Transition(name, function, waits_for_launch=True, auto_concurrency=times, **arcs) for name, function, arcs in (
+            ("Drain", lambda: None, {"inline": True, "inputs": [Arcs.take("take", "Vat", amount=take)]}),
+            ("Fill", None, {"outputs": [Arcs.output("put", "Vat", amount=put)]}),
+            ("Share", lambda firing: Results(put=shares[firing.id]),
+             {"inline": True, "outputs": [Arcs.output("put", "Vat", at_most=put)]}),
         )),
     ])
-    exact, waiting = Fraction(2.0), []
+    exact, waiting, shares = Fraction(2.0), [], {}
     for _ in range(times):
-        for name in ("Drain", "Fill"):
+        for name in ("Drain", "Share", "Fill"):
             if TransitionStatuses.of(net, name).enabling.enabled:
-                waiting.append((await NetOperations.fire(net, name)).id)
-                exact += Fraction(put) if name == "Fill" else -Fraction(take)
+                firing = (await NetOperations.fire(net, name)).id
+                waiting.append(firing)
+                shares[firing] = put * random.random()
+                exact += {"Fill": Fraction(put), "Share": Fraction(shares[firing]), "Drain": -Fraction(take)}[name]
     random.shuffle(waiting)
     for firing in waiting:
-        await NetOperations.launch(net, firing=firing)
+        assert (await NetOperations.launch(net, firing=firing)).outcome.landed
     level = NestedNets.level(net, "Vat")
     assert (level.out, level.coming) == (0.0, 0.0)
     assert 0.1 <= level.amount <= 2.3

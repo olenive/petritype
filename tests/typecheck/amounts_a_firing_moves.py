@@ -1,11 +1,12 @@
 """Arcs that move, read or survey an amount, and the functions that are handed one, checked by
 pyright beside ``quantitative_places.py``: a guard, a priority function and a transition function
-that ask for an ``AmountArc``."""
+that ask for an ``AmountArc``; a transition function that gives an amount, by its arc's name; and a
+transition with no transition function."""
 
-from typing import Optional, assert_type
+from typing import Any, Callable, Optional, assert_type
 
 from petritype import (
-    AmountArc, Arcs, Guards, Level, NestedNets, NetOperations, Place, Priorities, QuantitativePlace, Transition,
+    AmountArc, Arcs, Guards, Level, NestedNets, NetOperations, Place, Priorities, QuantitativePlace, Results, Transition,
 )
 
 
@@ -68,5 +69,31 @@ NetOperations.build([
         outputs=[Arcs.output("note", "Notes")],
     ),
 ]) if bar.exposed else None
+
+
+
+def dissolve(heat: AmountArc[float]) -> Results:
+    room = heat.level.room
+    assert_type(room, Optional[float])
+    return Results(dissolved=min(heat.arc_amount, 0.5 if room is None else room), note="done")
+
+
+def answers_by_type(heat: AmountArc[float]) -> float:
+    return heat.arc_amount
+
+
+split = Transition(
+    "Split", dissolve, inputs=[Arcs.take("heat", "Water", amount=0.5)],
+    outputs=[Arcs.output("dissolved", "Waste", at_least=0.0, at_most=0.5), Arcs.output("note", "Notes")],
+)
+drain = Transition("Drain", None, inputs=[Arcs.take("water", "Water", amount=0.5)], waits_for_launch=True)
+assert_type(drain.function, Optional[Callable[..., Any]])
+Arcs.output("dissolved", "Waste", at_most="any")
+Arcs.output("dissolved", "Waste", at_least=1, at_most=2.5)
+Arcs.output("dissolved", "Waste", at_most="extent")  # pyright: ignore[reportArgumentType]
+Arcs.output("dissolved", "Waste", at_least="any")  # pyright: ignore[reportArgumentType]
+# What a function returns is judged as the net is built, not by the type checker.
+Transition("Split", answers_by_type, outputs=[Arcs.output("dissolved", "Waste", at_most=0.5)])
+Transition("Drain")  # pyright: ignore[reportCallIssue]
 
 Arcs.inhibit("full", "Water", amount="all")  # pyright: ignore[reportArgumentType]

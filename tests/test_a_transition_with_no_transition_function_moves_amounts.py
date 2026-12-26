@@ -172,6 +172,16 @@ async def test_one_a_command_fires_lands_before_the_next_command():
     assert summary.counts.landed == 2 and present(net) == (0, 2)
 
 
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+async def test_one_in_a_net_inside_fires_as_the_outer_net_runs(mode):
+    inner = garden(well=6, capacity=9)
+    net = NetOperations.build([Place("Gardens", Net, [inner], nested=True), QuantitativePlace("Sky", "whole", 3), Transition(
+        "Rain", None, inputs=[Arcs.take("cloud", "Sky", amount=1)],
+    )])
+    summary = await Runner.run(RunContext(net=net, mode=mode))
+    assert summary.quiesced and present(inner) == (0, 6) and present(net, "Sky") == (0,)
+
+
 async def test_it_launches_while_every_thread_is_in_use():
     held = threading.Event()
 
