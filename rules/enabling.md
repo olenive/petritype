@@ -59,6 +59,9 @@
      or between tries at any depth, unless the arc cancels what is
      reserved (`arcs.md` 3) or every token it takes is passed on.
 
+   So waits a transition whose take of an amount fits but for what other
+   firings read there (`quantitative-places.md` 32).
+
    A token put back while its function is abandoned is in use until that
    function returns. Every token an arc takes is passed on where an
    output arc passes the arc on and declares nothing else, or where a

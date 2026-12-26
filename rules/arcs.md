@@ -55,7 +55,9 @@
    accepts. It counts a token being read and a token its own transition
    would take or read, not a token out with a firing. It hands over
    nothing and holds nothing. The literature's plain inhibitor arc, a
-   test for an empty place, is one of count 1 with no filter.
+   test for an empty place, is one of count 1 with no filter. At a
+   quantitative place it counts the amount (`quantitative-places.md`
+   34).
 10. Input arcs of one transition may share a place, each with tokens of
     its own (`enabling.md` 1). They choose in this order, whatever the
     order declared:
