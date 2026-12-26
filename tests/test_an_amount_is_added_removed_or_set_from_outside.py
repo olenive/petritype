@@ -358,6 +358,14 @@ def test_every_reason_is_told_in_order():
     assert "keeps" not in str(unfit), "what is no amount is compared with nothing"
 
 
+@pytest.mark.parametrize("number, error", [(6, PlaceFullError), (0, BelowMinimumError)])
+def test_a_set_past_a_limit_of_a_place_being_read_tells_both(number, error):
+    net = whole(3, capacity=5, minimum=1)
+    holds(net, "Till", taste={"read": 2})
+    refusal = refused(NestedNets.set_amount, net, "Till", number)
+    assert type(refusal) is error and [each.reason for each in refusal.also] == ["amount_being_read"]
+
+
 def test_a_net_inside_an_encapsulated_one_is_written_by_nobody_outside():
     net = of(SubnetPlace("Cellar", cellar()), exposed=False)
     refusal = refused(NestedNets.set_amount, net.subnet("Cellar"), "Spilt", 1.0)
