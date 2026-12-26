@@ -10624,7 +10624,7 @@ class _AmountArcs:
                 found.extend(f"{said}: {reason}" for reason in reasons)
                 if way == "input":
                     of_amounts[arc.name] = arc, place
-                    found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, transition))
+                found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, transition))
                 at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
             for key, by_kind in at.items():
                 for kind, arcs in by_kind.items():
@@ -10814,10 +10814,15 @@ class _AmountArcs:
         ]
 
     @staticmethod
-    def _of_the_askers(arc: InputArc, transition: Transition) -> list[str]:
+    def _of_the_askers(arc: Union[InputArc, OutputArc], transition: Transition) -> list[str]:
         """Why the guard and the binding function of ``transition`` cannot ask for ``arc`` as
-        they do, an arc on a quantitative place."""
+        they do, an arc on a quantitative place. An output arc is asked for by the binding
+        function alone, and not where an input arc has its name: that one is told."""
         found = []
+        if isinstance(arc, OutputArc):
+            asks = () if transition.binding_function is None else transition.binding_function.asks
+            taken = any(each.name == arc.name for each in transition.inputs)
+            return [_AmountArcs._asked_for(transition)] if arc.name in asks and not taken else []
         for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
             for side in part.arcs or () if part.function == "same_key" else ():
                 if side.arc == arc.name:
@@ -10826,11 +10831,17 @@ class _AmountArcs:
         if binding_function is not None and arc.does != "inhibit" and (  # one that hands nothing is refused as any
             arc.name in binding_function.asks or arc.name in BindingFunctions._standard_of(binding_function)[0]
         ):
-            found.append(
-                f"the binding function {binding_function.function!r} of its transition asks for it, and an amount "
-                f"handed to a binding function is not built yet"
-            )
+            found.append(_AmountArcs._asked_for(transition))
         return found
+
+    @staticmethod
+    def _asked_for(transition: Transition) -> str:
+        """That the binding function of ``transition`` asks for an arc of an amount."""
+        assert transition.binding_function is not None
+        return (
+            f"the binding function {transition.binding_function.function!r} of its transition asks for it, and an amount "
+            f"handed to a binding function is not built yet"
+        )
 
     # --- what a transition moves, from the structure ---
 

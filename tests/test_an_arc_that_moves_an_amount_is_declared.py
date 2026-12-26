@@ -7,8 +7,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    AmountArc, Arcs, BindingFunctions, Filters, Guards, InputArc, Key, Level, Net, NetOperations, Parameter, Place, Port,
-    QuantitativePlace, SubnetPlace, Transition,
+    AmountArc, Arcs, BindingFunctions, Candidates, Filters, Guards, InputArc, Key, Level, Net, NetOperations, Parameter,
+    Place, Port, QuantitativePlace, SubnetPlace, Transition,
 )
 
 
@@ -241,6 +241,34 @@ def test_a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused():
     assert refused(guard=Guards.same_key(("order", "size"), ("syrup", "size"))) == (
         "input arc 'syrup' of transition 'Pour' on place 'Vat': the guard of its transition pairs it by key 'size', and an "
         "amount has no key"
+    )
+
+
+def test_a_binding_function_that_asks_for_an_output_arc_of_an_amount_is_refused_as_for_an_input_arc():
+    def share(orders: Candidates[str], syrup: Level, mix: Level) -> Optional[dict]:
+        return {}
+
+    def pour(orders: list[str]) -> None:
+        return None
+
+    def refused(*inputs: Any) -> str:
+        return refusal(
+            QuantitativePlace("Vat", "whole", 3), QuantitativePlace("Tank", "whole"), Place("Orders", str),
+            Transition(
+                "Pour", pour, binding_function=BindingFunctions.function(share),
+                inputs=[Arcs.take("orders", "Orders", list_of="all"), *inputs],
+                outputs=[Arcs.output("syrup", "Vat", amount=1), Arcs.output("mix", "Tank", amount=1)],
+            ),
+        )
+
+    said = (
+        "the binding function 'share' of its transition asks for it, and an amount handed to a binding function is not built yet"
+    )
+    mix = f"output arc 'mix' of transition 'Pour' on place 'Tank': {said}"
+    assert refused() == f"output arc 'syrup' of transition 'Pour' on place 'Vat': {said}; also, {mix}"
+    # An input arc of the same name shares the place: the name is told once.
+    assert refused(Arcs.take("syrup", "Vat", amount=1)) == (
+        f"input arc 'syrup' of transition 'Pour' on place 'Vat': {said}; also, {mix}"
     )
 
 
