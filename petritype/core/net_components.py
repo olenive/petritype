@@ -11016,7 +11016,9 @@ class _AmountArcs:
                     found.append(f"the guard of its transition pairs it by key {side.key!r}, and an amount has no key")
         binding_function = transition.binding_function
         if binding_function is not None and arc.does != "inhibit" and (  # one that hands nothing is refused as any
-            arc.name in binding_function.asks or arc.name in BindingFunctions._standard_of(binding_function)[0]
+            arc.name in binding_function.asks
+            # A standard one decides arcs that take, so any other it names is refused as no such arc.
+            or (arc.does == "take" and arc.name in BindingFunctions._standard_of(binding_function)[0])
         ):
             found.append(_AmountArcs._asked_for(transition))
         return found
@@ -19634,7 +19636,7 @@ class NetCheck:
         that holds no such bound, or whose least is above its most
         (``BindingFunctions._bounds``)."""
         named = BindingFunctions._standard_of(binding_function)[0]
-        inputs = {arc.name: arc for arc in transition._token_inputs}
+        inputs = {arc.name: arc for arc in transition.inputs}
         for name in named:
             arc = inputs.get(name)
             if arc is None:
@@ -19704,7 +19706,7 @@ class NetCheck:
         """An input arc for a message, by the literature's name for what it does
         and its own: ``reset arc 'orders'``, ``read arc 'unit'``; ``input arc
         'order'`` for an arc that takes a number."""
-        every = arc.list_of == "all"
+        every = arc.list_of == "all" or arc.amount == "all"
         kind = {
             "take": "reset arc" if every else "input arc",
             "read": "survey arc" if every else "read arc",

@@ -24,7 +24,7 @@ import pytest
 
 from petritype import (
     Arcs, BindingFunction, BindingFunctions, Filters, HeldBack, Launched, Net, NetOperations, NotEnabledError,
-    Parameter, PassOn, Place, Results, Transition, TransitionStatuses,
+    Parameter, PassOn, Place, QuantitativePlace, Results, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import Bindings, KeptAnswers, NetParams
 
@@ -275,6 +275,25 @@ class TestRefusedWhenBuilt:
     def test_an_arc_that_is_no_arc_of_all_that_takes(self, binding, words):
         with pytest.raises(ValueError, match=re.escape(words)):
             build(binding, [Arcs.take("a", "A", list_of="all"), Arcs.take("b", "B"), Arcs.read("c", "C", list_of="all")])
+
+    @pytest.mark.parametrize("arc, words", [
+        (Arcs.inhibit("full", "Vat", amount=5), "inhibitor arc 'full'"), (Arcs.inhibit("full", "Vat"), "inhibitor arc 'full'"),
+        (Arcs.inhibit("full", "B"), "inhibitor arc 'full'"), (Arcs.read("full", "Vat", amount=5), "read arc 'full'"),
+        (Arcs.read("full", "Vat", amount="all"), "survey arc 'full'"),
+    ])
+    def test_an_arc_that_hands_no_tokens_is_named_for_what_it_is(self, arc, words):
+        def work(a: list[int]) -> None:
+            return None
+
+        with pytest.raises(ValueError, match=re.escape(
+            f"the binding function 'as_much_as_fits' of transition 'T' names {words}, which does not take all; a standard "
+            f"binding function decides only input arcs that take all"
+        )):
+            NetOperations.build([
+                Place("A", int), Place("B", int), QuantitativePlace("Vat", "whole"),
+                Transition("T", work, binding_function=BindingFunctions.as_much_as_fits("full"),
+                           inputs=[Arcs.take("a", "A", list_of="all"), arc]),
+            ])
 
     def test_none_named_where_the_transition_has_no_arc_of_all(self):
         with pytest.raises(ValueError, match=re.escape(
