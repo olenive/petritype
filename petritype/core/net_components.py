@@ -3546,8 +3546,8 @@ class _AmountRefusals:
                 )
                 stays = present + standing.out + standing.coming
             else:
-                past = f", and {text(amount)} is above it" if not held else f", and {text(amount)}{held}, comes to {asked}"
-                why = f"{_AmountRefusals._most(named, limits)}{past}"
+                past = f"{text(amount)} is above it" if not held else f"{text(amount)}{held}, comes to {asked}"
+                why = f"{_AmountRefusals._most(named, limits).removesuffix(',')}, and {past}"
             return PlaceFullError(
                 act, key, QuantityLevels.top(limits), stays, present, amount, _why=why + rounding, _rounding=refusal.rounding,
             )

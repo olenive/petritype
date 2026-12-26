@@ -365,6 +365,16 @@ def test_a_write_counts_what_firings_took_and_the_room_they_reserved():
     assert (level.amount, level.out, level.coming, level.room) == (4.5, 2.5, 3.0, 0.0)
 
 
+def test_a_set_past_the_range_while_firings_hold_an_amount_is_told_in_one_sentence():
+    net = of(QuantitativePlace("Tank", "whole", 7))
+    holds(net, "Tank", drain={"take": 5})
+    assert str(refused(NestedNets.set_amount, net, "Tank", 2**63 - 1)) == (
+        "setting the amount at place 'Tank' is refused: place 'Tank' may hold at most 9223372036854775807, the end of the "
+        "range of a whole number, and 9223372036854775807, with 5 out and 0 coming by firings reserved, in flight or "
+        "between tries, comes to 9223372036854775807"
+    )
+
+
 def test_a_set_leaves_what_firings_took_out_beside_it():
     net = tank()
     NestedNets.set_amount(net, "Tank", 4.0)
