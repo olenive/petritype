@@ -608,7 +608,8 @@ class ArcMarks:
     - The tail, at the place, says how many: nothing for one token, handed as
       itself; the number wherever the arc declares ``list_of``, a 1 included, so
       that a number says the transition function is handed a list, and an inhibitor
-      arc's count above 1 (``taillabel``); a small square for all (``arrowtail``),
+      arc's count above 1 (``taillabel``); the amount an arc takes from a
+      quantitative place, where it is not 1; a small square for all (``arrowtail``),
       hollow for a least of 0 and filled for a least of 1 or more. A higher least
       is written beside the filled square, since Graphviz cannot write inside an
       arrow's shape. A bare number is exact and a number at a square a least. An
@@ -628,7 +629,8 @@ class ArcMarks:
     declares (``of_output``): nothing for one new token; how many otherwise
     (``Arcs.count_words``), and above that, on a line of its own, ``passes on``
     and the input arc whose tokens it passes on, where the number is left out
-    when it is as many as that arc took.
+    when it is as many as that arc took; and, into a quantitative place, the amount
+    it puts, where that is not 1.
 
     An arc's reach is drawn as arrows between its transition and a cell for each
     place reached on the place that holds the nets (``of_reach``,
@@ -658,7 +660,10 @@ class ArcMarks:
         head = "odot" if arc.does == "inhibit" else ("normal" if stays else None)
         if head is not None:
             attrs["arrowhead"] = head
-        if arc.list_of == "all":
+        if arc.amount is not None:
+            if arc.amount != 1:
+                attrs["taillabel"] = f'"{arc.amount!r}"'
+        elif arc.list_of == "all":
             attrs["dir"] = "both"
             attrs["arrowtail"] = "box" if arc.at_least >= 1 else "obox"
             if arc.at_least > 1:
@@ -715,7 +720,10 @@ class ArcMarks:
         """The Graphviz attributes that say what an output arc declares: its
         ``output_label`` as the ``headlabel``, at the place, where an input arc
         writes its number at its tail; nothing for one new token.
-        ``passes_on_arc`` is as for ``output_label``."""
+        ``passes_on_arc`` is as for ``output_label``. An amount is written so too, where it
+        is not 1."""
+        if arc.amount is not None:
+            return {} if arc.amount == 1 else {"headlabel": f'"{arc.amount!r}"'}
         label = ArcMarks.output_label(arc, passes_on_arc)
         return {} if label is None else {"headlabel": f'"{NodeLabel.quoted_text(label)}"'}
 

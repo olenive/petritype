@@ -1,6 +1,6 @@
 import logging
 from collections import Counter
-from typing import Iterable, Optional, Sequence, Union
+from typing import Iterable, Mapping, Optional, Sequence, Union
 
 from pydantic import BaseModel
 from petritype._optional import require
@@ -15,8 +15,10 @@ from petritype.core.data_structures import (
 from petritype.core.binding_functions import BindingFunctions
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
-    Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, Reach, Retries, SubnetPlace, Transition,
+    Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, QuantitativePlace, Reach, Retries, SubnetPlace,
+    Transition,
 )
+from petritype.core.quantities import QuantityKind, QuantityKinds
 from petritype.core.timings import Timing
 from petritype.core.relationship_graph_components import TypeToTypeEdges, TypeToFunctionEdges, FunctionToTypeEdges
 
@@ -115,6 +117,7 @@ class RustworkxGraph:
         transitions: Iterable[Transition],
         place_names_to_indices: dict[PlaceKey, NodeIndex],
         transition_names_to_indices: dict[TransitionNodeName, NodeIndex],
+        kinds: Optional[Mapping[PlaceKey, QuantityKind]] = None,
     ) -> Sequence[tuple[
         NodeIndex, NodeIndex, Union[RustworkxInputArcData, RustworkxOutputArcData, RustworkxReachArcData],
     ]]:
@@ -129,7 +132,9 @@ class RustworkxGraph:
         (``shares_its_place``), as does an output arc that shares its place with
         another output arc of its transition; an inhibitor arc is neither counted
         nor named. An arc its transition's binding function decides says so
-        (``chosen``, ``BindingFunctions.arcs_of``)."""
+        (``chosen``, ``BindingFunctions.arcs_of``). An arc that moves an amount has it as
+        its quantitative place keeps it, ``2.0`` for a 2 at a place of reals: ``kinds`` is
+        the kind of each such place."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
@@ -138,6 +143,8 @@ class RustworkxGraph:
             ins = Counter(arc.place for arc in transition.inputs if arc.does != "inhibit")
             outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
+                if arc.amount is not None and kinds is not None:
+                    arc = arc.model_copy(update={"amount": QuantityKinds.settled(kinds[arc.place], arc.amount)})
                 if isinstance(arc, OutputArc):
                     passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None
                     out.append((here, place_names_to_indices[arc.place], RustworkxOutputArcData(
@@ -218,5 +225,8 @@ class RustworkxGraph:
             transition.name: index
             for index, transition in zip(transition_node_indices, net.transitions)
         }
-        graph.add_edges_from(RustworkxGraph.arcs(net.transitions, place_names_to_indices, transition_names_to_indices))
+        graph.add_edges_from(RustworkxGraph.arcs(
+            net.transitions, place_names_to_indices, transition_names_to_indices,
+            {place.name: place.kind for place in net.places if isinstance(place, QuantitativePlace)},
+        ))
         return graph

@@ -1,0 +1,36 @@
+"""A fixed amount is written at its arc's place end, as its place keeps it: nothing for 1. The
+line is that of an arc of tokens."""
+
+import pytest
+
+pytest.importorskip("rustworkx")
+
+from petritype import Arcs, NetOperations, QuantitativePlace, Transition  # noqa: E402
+from petritype.plotting.rustworkx_graph import RustworkxGraph, RustworkxInputArcData  # noqa: E402
+from petritype.plotting.rustworkx_to_graphviz import ArcMarks, RustworkxToGraphviz  # noqa: E402
+
+
+@pytest.mark.parametrize("kind, amount, label", [
+    ("whole", 1, None), ("whole", 2, '"2"'), ("real", 1, None), ("real", 1.0, None), ("real", 2, '"2.0"'),
+    ("real", 0.25, '"0.25"'), ("real", 1e-7, '"1e-07"'),
+])
+def test_an_amount_is_written_where_it_is_not_1(kind, amount, label):
+    net = NetOperations.build([
+        QuantitativePlace("Vat", kind, 5), QuantitativePlace("Tank", kind),
+        Transition("Pour", lambda: None, inputs=[Arcs.take("syrup", "Vat", amount=amount)],
+                   outputs=[Arcs.output("mix", "Tank", amount=amount)]),
+    ])
+    taking, putting = RustworkxGraph.from_net(net).edges()
+    assert isinstance(taking, RustworkxInputArcData)
+    plain = {"color": "black", "penwidth": "1"}
+    assert ArcMarks.of_edge(taking) == ({**plain} if label is None else {**plain, "taillabel": label})
+    assert ArcMarks.of_edge(putting) == ({} if label is None else {"headlabel": label})
+    _, live = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    assert live(taking).get("taillabel") == live(putting).get("headlabel") == label
+
+
+def test_an_arc_is_named_only_where_another_of_its_transition_goes_the_same_way_at_its_place():
+    net = NetOperations.build([QuantitativePlace("Mix", "whole", 5), Transition(
+        "Stir", lambda: None, inputs=[Arcs.take("old", "Mix", amount=2)], outputs=[Arcs.output("new", "Mix", amount=3)],
+    )])
+    assert [ArcMarks.name_of(edge) for edge in RustworkxGraph.from_net(net).edges()] == [{}, {}]
