@@ -308,12 +308,12 @@ class QuantityComparing:
         return QuantityComparing.no_more(tolerance, amount, 0)
 
     @staticmethod
-    def nothing_words(place: str, amount: Quantity, tolerance: Quantity) -> str:
-        """Why ``amount`` is refused at the place named ``place``, of this ``tolerance``, where
-        it is ``nothing``."""
+    def nothing_words(place: str, amount: Quantity, tolerance: Quantity, what: str = "the amount") -> str:
+        """Why ``amount``, called ``what``, is refused at the place named ``place``, of this
+        ``tolerance``, where it is ``nothing``."""
         text = QuantityKinds.text
         return (
-            f"the amount {text('real', amount)} is no more than the tolerance {text('real', tolerance)} of quantitative "
+            f"{what} {text('real', amount)} is no more than the tolerance {text('real', tolerance)} of quantitative "
             f"place {place!r}, and so is nothing there"
         )
 
@@ -690,15 +690,74 @@ class ArcAmounts:
         number of the place's kind, above 0, no net parameter, more than the place's tolerance
         (``contradiction``), and no more than the capacity less the minimum, one subtraction,
         compared exactly as every figure declared is."""
-        kind, text = limits.kind, QuantityKinds.text
         found = ArcAmounts._of_the_number(place, limits, amount, "an arc moves more than 0")
-        if found is None and limits.capacity is not None and amount > limits.capacity - limits.minimum:
-            never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
-            found = (
-                f"the amount is {text(kind, amount)}, more than the capacity {text(kind, limits.capacity)} less the "
-                f"minimum {text(kind, limits.minimum)}: {never}"
+        if found is not None:
+            return found
+        never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
+        return ArcAmounts._more_than_the_limits_leave(limits, amount, "the amount", never)
+
+    @staticmethod
+    def _more_than_the_limits_leave(limits: QuantityLimits, value: Quantity, what: str, never: str) -> Optional[str]:
+        """Why ``value``, declared as ``what``, that has to fit between the limits, never does,
+        one subtraction, compared exactly."""
+        kind, text = limits.kind, QuantityKinds.text
+        if limits.capacity is None or value <= limits.capacity - limits.minimum:
+            return None
+        return (
+            f"{what} is {text(kind, value)}, more than the capacity {text(kind, limits.capacity)} less the "
+            f"minimum {text(kind, limits.minimum)}: {never}"
+        )
+
+    @staticmethod
+    def left_contradictions(place: str, limits: QuantityLimits, at_least: Any, at_most: Any) -> tuple[str, ...]:
+        """Why no arc into the place named ``place``, of ``limits``, may leave its amount to the
+        transition function from ``at_least``, ``None`` for 0, to ``at_most``, a number or
+        ``"any"``, every reason in words. Each is a number of the place's kind; the least is 0 or
+        more; the most is above 0, more than the place's tolerance and no more than the capacity
+        less the minimum, since a firing reserves room for it, and ``"any"`` only where no
+        capacity is declared; and the least is no more than the most. The numbers are compared
+        exactly, as every figure declared is."""
+        kind, text = limits.kind, QuantityKinds.text
+        least = None if at_least is None else ArcAmounts._no_number(kind, at_least, "the at_least")
+        if at_least is not None and least is None and at_least < 0:
+            least = f"the at_least is {text(kind, at_least)}: an arc puts 0 or more"
+        if at_most == "any":
+            most = None if limits.capacity is None else (
+                f"the at_most is \"any\", and the place has a capacity of {text(kind, limits.capacity)}: a firing keeps "
+                f"room for the most its transition function may give, so declare a number"
             )
-        return found
+        else:
+            most = ArcAmounts._no_number(kind, at_most, "the at_most")
+            if most is None and at_most <= 0:
+                most = f"the at_most is {text(kind, at_most)}: an arc's most is above 0"
+            elif most is None and limits.tolerance is not None and QuantityComparing.nothing(limits.tolerance, at_most):
+                most = QuantityComparing.nothing_words(place, at_most, limits.tolerance, "the at_most")
+            elif most is None:
+                most = ArcAmounts._more_than_the_limits_leave(
+                    limits, at_most, "the at_most", "it would fit only while the place stands below its minimum",
+                )
+        found = [why for why in (least, most) if why is not None]
+        if not found and at_least is not None and at_most != "any" and at_least > at_most:
+            found.append(f"the at_least is {text(kind, at_least)}, above the at_most {text(kind, at_most)}")
+        return tuple(found)
+
+    @staticmethod
+    def outside(
+        limits: QuantityLimits, amount: Quantity, at_least: Quantity, at_most: Optional[Quantity],
+    ) -> Optional[Literal["at_least", "at_most"]]:
+        """Which limit of its arc ``amount`` passes, 0 or more, that a transition function gave
+        at a place of ``limits``: less than ``at_least``, or more than ``at_most``, ``None`` for
+        any; or ``None`` where it is within both. They are compared with the place's
+        tolerance, but exactly where that takes the amount as nothing, as an amount that small is
+        wherever it moves beside others."""
+        tolerance = limits.tolerance
+        if tolerance is not None and QuantityComparing.nothing(tolerance, amount):
+            tolerance = None
+        if QuantityComparing.less(tolerance, amount, at_least):
+            return "at_least"
+        if at_most is not None and not QuantityComparing.no_more(tolerance, amount, at_most):
+            return "at_most"
+        return None
 
     @staticmethod
     def _of_the_number(place: str, limits: QuantityLimits, amount: Any, above_0: str) -> Optional[str]:

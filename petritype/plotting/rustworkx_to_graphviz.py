@@ -634,7 +634,8 @@ class ArcMarks:
     (``Arcs.count_words``), and above that, on a line of its own, ``passes on``
     and the input arc whose tokens it passes on, where the number is left out
     when it is as many as that arc took; and, into a quantitative place, the amount
-    it puts, where that is not 1.
+    it puts, where that is not 1, or its least and its most, ``0.0..2.0``, where it leaves
+    that to the transition function.
 
     An arc's reach is drawn as arrows between its transition and a cell for each
     place reached on the place that holds the nets (``of_reach``,

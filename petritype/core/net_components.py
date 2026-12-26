@@ -18,7 +18,8 @@ import typing
 from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, cast, get_type_hints, get_origin, get_args
 from uuid import UUID
 from pydantic import (
-    BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictInt,
+    BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictFloat,
+    StrictInt,
     ValidationError, ValidationInfo, field_validator, model_serializer, model_validator,
 )
 from pydantic_core import PydanticKnownError, PydanticSerializationError, core_schema
@@ -47,7 +48,7 @@ from petritype.core.events import (
     Switched, TryFailed,
 )
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
+from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
     ArcAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
@@ -3733,6 +3734,8 @@ OutputCount = Union[StrictInt, AsManyAs]
 
 # An output arc's most: a number, any number, or as many as an input arc took.
 OutputMost = Union[StrictInt, Literal["any"], AsManyAs]
+# The same of an arc that may stand on a quantitative place, where a real number serves.
+OutputArcMost = Union[StrictInt, StrictFloat, Literal["any"], AsManyAs]
 
 
 class Reach(BaseModel):
@@ -4128,7 +4131,12 @@ class OutputArc(BaseModel):
       that arc took; with a least alone, up to that many. Its ``as_many_as``
       names that arc and no other.
     - ``amount``: into a quantitative place, how much each firing puts there, as for
-      an input arc. The transition function gives no result along it.
+      an input arc. The transition function gives no result along it. An arc there that
+      declares ``at_least`` and ``at_most`` instead leaves its amount to the transition
+      function, which gives it by the arc's name (``Results``), a number from the least, 0
+      unless given, to the most, a number, or ``"any"`` where the place declares no
+      capacity. Room for the most is kept from the firing's first moment, and what the
+      function does not use is free as the firing lands (``_AmountArcs``).
 
     An arc that declares none of these carries exactly one token for each firing.
     Into a place of lists, a list given along an arc of exactly 1 or 0 to 1 is one
@@ -4145,10 +4153,22 @@ class OutputArc(BaseModel):
     name: str
     place: PlaceKey
     count: Optional[OutputCount] = None
-    at_least: Optional[StrictInt] = None
-    at_most: Optional[OutputMost] = None
+    # A float only at a quantitative place: one at a place of tokens is refused as the net is built.
+    at_least: Optional[Union[StrictInt, StrictFloat]] = None
+    at_most: Optional[OutputArcMost] = None
     passes_on: Optional[str] = None
     amount: Any = None
+
+    @field_validator("at_least", "at_most", mode="before")
+    @classmethod
+    def _a_limit(cls, value: Any, info: ValidationInfo) -> Any:
+        """A net parameter is refused with what to write."""
+        if isinstance(value, Parameter):
+            raise ValueError(
+                f"output arc {info.data.get('name')!r} to {_named(info.data.get('place', ''))} has the net parameter "
+                f"{value.name!r} for its {info.field_name}: an output arc declares a number of its own"
+            )
+        return value
 
     @model_validator(mode="after")
     def _sound(self) -> "OutputArc":
@@ -4173,9 +4193,10 @@ class OutputArc(BaseModel):
             )
         if isinstance(self.at_most, int) and self.at_most < 1:
             raise ValueError(f"{said} has at_most={self.at_most}; a most is 1 or more")
-        if self.at_least is not None and self.at_least < 0:
+        # A float is judged with its place, as only an amount may be one (``_AmountArcs``).
+        if isinstance(self.at_least, int) and self.at_least < 0:
             raise ValueError(f"{said} has at_least={self.at_least}; a least is a number of tokens, 0 or more")
-        if isinstance(self.at_most, int) and self.at_least is not None and self.at_least > self.at_most:
+        if isinstance(self.at_most, int) and isinstance(self.at_least, int) and self.at_least > self.at_most:
             raise ValueError(f"{said} has at_least={self.at_least} above at_most={self.at_most}")
         if self.at_least is not None and self.at_most is None and self.passes_on is None:
             raise ValueError(
@@ -4289,8 +4310,8 @@ class Arcs:
         place: PlaceKey,
         *,
         count: Optional[Union[int, AsManyAs]] = None,
-        at_least: Optional[int] = None,
-        at_most: Optional[Union[int, Literal["any"], AsManyAs]] = None,
+        at_least: Optional[Union[int, float]] = None,
+        at_most: Optional[Union[int, float, Literal["any"], AsManyAs]] = None,
         passes_on: Optional[str] = None,
         amount: Optional[Union[int, float]] = None,
     ) -> OutputArc:
@@ -4304,7 +4325,11 @@ class Arcs:
         otherwise (``OutputArc``).
 
         Into a quantitative place it puts ``amount``, a number of the place's kind,
-        and declares nothing else: ``Arcs.output("mix", "Tank", amount=0.5)``."""
+        and declares nothing else: ``Arcs.output("mix", "Tank", amount=0.5)``. Or it leaves
+        the amount to the transition function, which gives it by ``name``,
+        ``Results(mix=0.3)``, from ``at_least``, 0 unless given, to ``at_most``, a number, or
+        ``"any"`` where the place declares no capacity: ``Arcs.output("mix", "Tank",
+        at_most=2.0)``. The firing keeps room for the most until it lands."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
             amount=amount,
@@ -4439,7 +4464,7 @@ class Arcs:
         if arc.count is not None:
             return words(arc.count)
         if arc.at_most is not None:
-            return f"{arc.at_least or 0}..{words(arc.at_most)}"
+            return f"{0 if arc.at_least is None else arc.at_least}..{words(arc.at_most)}"
         if arc.passes_on is not None:
             most = f"as many as {arc.passes_on}"
             return most if arc.at_least is None else f"{arc.at_least}..{most}"
@@ -6543,7 +6568,7 @@ class Net(BaseModel):
             NetCheck.ensure_constants_are_arguments(transition)
             NetCheck.ensure_arguments_are_supplied(transition, self.params)
             NetCheck.ensure_takes_together_fit_limits(transition, places_by_name)
-            for arc in transition._token_outputs:
+            for arc in NetCheck.outputs_of_tokens(transition, places_by_name):
                 place = _arc_place(places_by_name, arc.place, "Output", transition.name)
                 NetCheck.ensure_room_can_be_reserved(arc, place, transition)
             NetCheck.ensure_room_together_can_be_reserved(transition, places_by_name)
@@ -9758,8 +9783,9 @@ class PlaceLimits:
                 entries.setdefault(id(node), (output.place, node, [], []))[3].append(output)
         reaching = PlaceLimits._reaching_of(transition)
         at_quantities = len(inputs) < len(transition.inputs) or len(outputs) < len(transition.outputs) or (
-            # An inhibitor arc at a place of whole numbers may declare no amount.
-            bool(quantities) and any([arc.place in quantities for arc in inputs])
+            # An inhibitor arc at a place of whole numbers may declare no amount, and an
+            # output arc may leave its own to the transition function.
+            bool(quantities) and any([arc.place in quantities for arc in (*inputs, *outputs)])
         )
         amounts = _AmountArcs.of(transition, quantities or {}) if at_quantities else None
         if not entries and not reaching and amounts is None:
@@ -10576,7 +10602,10 @@ class _AmountAt:
     the arc it goes along, the amount it reads there and that arc, the amount it puts there and
     that arc, the arc that surveys the place and its least, and the amount of its inhibitor arc
     there and that arc, each ``None`` where the transition has no such arc; and what each firing
-    holds there until it ends, ``hold``, ``None`` for nothing."""
+    holds there until it ends, ``hold``, ``None`` for nothing. Where the arc that puts leaves its
+    amount to the transition function, ``left`` is its least and its most, the most ``None`` for
+    any, and ``put`` the most, for which room is kept, until the function has given the amount
+    (``_AmountArcs.given``)."""
 
     key: PlaceKey
     place: QuantitativePlace
@@ -10590,6 +10619,7 @@ class _AmountAt:
     at_least: Optional[Quantity] = None
     inhibitor: Optional[Quantity] = None
     inhibitor_arc: Optional[str] = None
+    left: Optional[tuple[Quantity, Optional[Quantity]]] = None
     hold: Optional[QuantityHold] = None
 
 
@@ -10601,7 +10631,8 @@ class _Amounts:
     reads a fixed amount of, and those it puts an amount into, each in the order of the arcs
     that do (``reads``, ``puts``); the same by input
     arc that takes or reads; its inhibitor arcs there, by name; and the input arcs there that
-    its transition function names (``given``) and that its guard names (``guarded``)."""
+    its transition function names (``given``) and that its guard names (``guarded``); and the
+    names of the output arcs there whose amount the transition function gives (``left``)."""
 
     places: tuple[_AmountAt, ...]
     reads: tuple[_AmountAt, ...]
@@ -10610,6 +10641,7 @@ class _Amounts:
     inhibitors: frozenset[str]
     given: tuple[str, ...]
     guarded: tuple[str, ...]
+    left: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -10628,7 +10660,8 @@ class _AmountShort:
 
 class _AmountArcs:
     """Functions of the arcs of a transition on quantitative places. Each is of a fixed
-    amount, or a survey, so whether a firing fits there depends on no token: it is judged
+    amount, a survey, or an output arc that leaves its amount to the transition function and
+    is judged by its most, so whether a firing fits there depends on no token: it is judged
     once, before a search asks anything, and its reason stands for every choice of tokens.
 
     A take that fits but for what other firings read there waits: its transition is enabled
@@ -10638,7 +10671,9 @@ class _AmountArcs:
 
     From its first moment a firing holds at each such place what it takes, which is out, the
     room for what it puts beyond that, which is coming, and what it reads
-    (``QuantityHold``); a survey and an inhibitor arc hold nothing. It holds them
+    (``QuantityHold``); a survey and an inhibitor arc hold nothing. Of an amount left to its
+    transition function it keeps room for the most, none where that is any, and the function's
+    answer is judged as the firing lands (``given``). It holds them
     under its id, through a reservation, waits between tries and every try, until it lands,
     when the place's number changes once, or fails, when the number is as if it had never
     been. A function is handed numbers, which are copies, so what a firing took is free as
@@ -10656,7 +10691,10 @@ class _AmountArcs:
         for transition in net.transitions:
             at: dict[PlaceKey, dict[str, list[Any]]] = {}
             unsound: set[PlaceKey] = set()
-            of_amounts: dict[str, tuple[InputArc | OutputArc, QuantitativePlace]] = {}
+            gives_tokens = any(
+                each.amount is None and not isinstance(net.place_named(each.place), QuantitativePlace)
+                for each in transition.outputs
+            )
             for arc in (*transition.inputs, *transition.outputs):
                 way = "input" if isinstance(arc, InputArc) else "output"
                 if arc.amount is not None:
@@ -10666,15 +10704,21 @@ class _AmountArcs:
                 if not isinstance(place, QuantitativePlace):
                     if arc.amount is not None:
                         found.append(f"{said}: it declares an amount, and the place holds tokens")
+                    elif isinstance(arc, OutputArc):
+                        found.extend(
+                            f"{said}: the {name} is {limit!r}, a float, and the place holds tokens, whose number is an int"
+                            for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most))
+                            if isinstance(limit, float)
+                        )
                     continue
                 reasons = _AmountArcs._of_the_arc(arc, place, transition.batch)
                 if reasons:
                     unsound.add(arc.place)
                 elif way == "input":
                     reasons = _AmountArcs._of_the_argument(arc, place, transition)
+                elif arc.amount is None:
+                    reasons = _AmountArcs._of_the_result(arc, transition, gives_tokens)
                 found.extend(f"{said}: {reason}" for reason in reasons)
-                if way == "input":
-                    of_amounts[arc.name] = arc, place
                 found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, transition))
                 at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
             for key, by_kind in at.items():
@@ -10822,7 +10866,9 @@ class _AmountArcs:
             bounds = {"at_least": arc.at_least is not None, "at_most": arc.at_most is not None}
             to_the_function = arc.amount is None and any(bounds.values())
         if to_the_function:
-            found.append(f"an amount left to the transition function is not built yet: declare a number, {example}")
+            found.extend(_AmountArcs._of_an_amount_left(arc, place))
+            if batch:
+                found.append("an amount on a batch transition is not built yet")
         elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
             found.append(f"no arc takes all of an amount: declare a number, {example}")
         elif arc.amount is None:
@@ -10843,6 +10889,38 @@ class _AmountArcs:
         if listed and not to_the_function:
             found.append(f"it declares {', '.join(listed)}, and limits on an arc's amount are not built yet")
         return found
+
+    @staticmethod
+    def _of_an_amount_left(arc: OutputArc, place: QuantitativePlace) -> list[str]:
+        """Why ``arc``, into ``place``, a quantitative place, may not leave its amount to the
+        transition function between the limits it declares."""
+        if isinstance(arc.at_most, AsManyAs):
+            return [f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens"]
+        return list(ArcAmounts.left_contradictions(place.name, place._limits, arc.at_least, arc.at_most))
+
+    @staticmethod
+    def _of_the_result(arc: OutputArc, transition: Transition, gives_tokens: bool) -> list[str]:
+        """Why the transition function of ``transition`` cannot give the amount of ``arc``, which
+        leaves it to that function: its placement function answers tokens alone; its return
+        annotation shows no ``Results``, by which alone an amount is given, where the arc
+        declares a least above 0, or shows another value, which goes along no arc, where the
+        transition has no output arc that ``gives_tokens``."""
+        placement = transition.placement_function
+        if placement is not None:
+            return [
+                f"its transition has the placement function {placement.function!r}, which answers tokens and no amount: "
+                f"declare a number, or no placement function"
+            ]
+        annotation = _function_type_hints(transition.function).get("return")
+        arms = () if annotation is None else NetCheck._return_arms(annotation)
+        if not arms or Any in arms or Results in arms:
+            return []
+        if not arc.at_least and (gives_tokens or arms == (type(None),)):
+            return []
+        return [
+            f"its amount is given by the arc's name, and the transition function's return annotation, "
+            f"{TypeNames.of(annotation)}, shows no Results: return Results({arc.name}=...)"
+        ]
 
     @staticmethod
     def _of_the_argument(arc: InputArc, place: QuantitativePlace, transition: Transition) -> list[str]:
@@ -10914,14 +10992,21 @@ class _AmountArcs:
                 arc = at[kind].get(key)
                 if arc is None:
                     return None, None
-                number = arc.at_least if kind == "survey" else 1 if arc.amount is None else arc.amount
+                if kind == "put" and arc.amount is None:  # left to the transition function: the most it may give
+                    number = None if arc.at_most == "any" else arc.at_most
+                else:
+                    number = arc.at_least if kind == "survey" else 1 if arc.amount is None else arc.amount
                 return None if number is None else QuantityKinds.settled(place.kind, number), arc.name
 
             (take, take_arc), (put, put_arc), (read, read_arc) = of("take"), of("put"), of("read")
             (at_least, survey_arc), (inhibitor, inhibitor_arc) = of("survey"), of("inhibitor")
-            holds = take is not None or put is not None or read is not None
+            holds = take is not None or put_arc is not None or read is not None
+            putting = at["put"].get(key)
+            left = None if putting is None or putting.amount is not None else (
+                QuantityKinds.settled(place.kind, putting.at_least or 0), put,
+            )
             places[key] = _AmountAt(
-                key, place, take, take_arc, read, read_arc, put, put_arc, survey_arc, at_least, inhibitor, inhibitor_arc,
+                key, place, take, take_arc, read, read_arc, put, put_arc, survey_arc, at_least, inhibitor, inhibitor_arc, left,
                 QuantityHolds.of_firing(place.kind, take=take, put=put, read=read) if holds else None,
             )
         if not places:
@@ -10937,6 +11022,7 @@ class _AmountArcs:
             tuple(places.values()), tuple(places[key] for key in at["read"]), tuple(places[key] for key in at["put"]), by_arc,
             frozenset(arc.name for arc in at["inhibitor"].values()), tuple(name for name in by_arc if name in arguments),
             tuple(name for name in by_arc if name in asked),
+            tuple(arc.name for arc in at["put"].values() if arc.amount is None),
         )
 
     # --- judging a firing ---
@@ -11202,6 +11288,78 @@ class _AmountArcs:
                 _Writers.hold(each.place, _AmountArcs._key(firing_ids), each.hold)
 
     @staticmethod
+    def given(
+        transition: Transition, amounts: _Amounts, results: Union[Results, Placement], firing_ids: FiringTokenIds,
+    ) -> tuple[Results, _Amounts]:
+        """What the transition function of ``transition`` gave along the arcs that leave their
+        amount to it (``_Amounts.left``), judged: the rest of ``results``, its tokens, and
+        ``amounts`` with each such put as it was given. An arc left out, or given ``None``, puts
+        nothing. ``ValueError``, telling every arc at fault, for what is no number of the place's
+        kind, below 0, or outside the arc's limits (``ArcAmounts.outside``), and, where the most
+        is any, for more than the place has room for."""
+        assert isinstance(results, Results), "a placement function beside such an arc is refused as the net is built"
+        by_arc = dict(results.by_arc)
+        faults, put = [], {}
+        for each in amounts.puts:
+            if each.left is None or each.put_arc is None:
+                continue
+            value = by_arc.pop(each.put_arc, None)
+            amount = 0 if value is None else value
+            fault = _AmountArcs._fault_of(each, amount, _AmountArcs._key(firing_ids))
+            if fault is None:
+                put[each.key] = dataclasses.replace(each, put=QuantityKinds.settled(each.place.kind, amount))
+                continue
+            least, most = (QuantityKinds.text(each.place.kind, limit) if limit is not None else "any" for limit in each.left)
+            shown = "nothing" if value is None else _short_repr(value)
+            faults.append(
+                f"output arc {each.put_arc!r} to {_place_words(each.key)} declares {least}..{most} for each firing, and "
+                f"this firing gave {shown} along it: {fault}"
+            )
+        if faults:
+            raise ValueError(f"transition {transition.name!r}: {'; also, '.join(faults)}")
+        return Results(**by_arc), dataclasses.replace(
+            amounts, places=tuple(put.get(each.key, each) for each in amounts.places),
+            puts=tuple(put.get(each.key, each) for each in amounts.puts),
+        )
+
+    @staticmethod
+    def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Optional[str]:
+        """Why ``amount``, what the transition function of ``firing`` gave along the arc of
+        ``each`` that leaves it to that function, is not put there, in words, or ``None`` where it is."""
+        kind, limits = each.place.kind, each.place._limits
+        found = QuantityKinds.contradiction(kind, amount)
+        if found is not None:
+            return found
+        if amount < 0:
+            return "an arc puts 0 or more"
+        assert each.left is not None
+        least, most = each.left
+        passed = ArcAmounts.outside(limits, amount, least, most)
+        if passed is not None:
+            asked = least if passed == "at_least" else most
+            assert asked is not None
+            how = (
+                "to let it put less, declare a lower at_least, 0 for nothing" if passed == "at_least"
+                else "to let it put more, declare a higher at_most"
+            )
+            rounding = QuantityComparing.fails_by_rounding(limits, amount, asked)
+            return f"{how} (Arcs.output)" + (f". {QuantityComparing.rounding_words(amount, asked)}" if rounding else "")
+        if most is not None:
+            return None
+        # No room was kept. What the firing took there counts as gone, asked only where it matters.
+        if QuantityComparing.no_more(limits.tolerance, amount, QuantityLevels.room(_QuantitativePlaces.standing(each.place))):
+            return None
+        holds = each.place._holds
+        own, others = holds[firing], [hold for key, hold in sorted(holds.items()) if key != firing]
+        number = each.place._number if own.before_set else QuantityKinds.step(kind, each.place._number - own.take)
+        room = QuantityLevels.room(QuantityLevels.of_totals(limits, number, QuantityHolds.totals(kind, others)))
+        if QuantityComparing.no_more(limits.tolerance, amount, room):
+            return None
+        return (
+            f"{_AmountRefusals._most(_place_words(each.key), limits)} and has room for {QuantityKinds.text(kind, room)}"
+        )
+
+    @staticmethod
     def landed(amounts: _Amounts, firing_ids: FiringTokenIds, net: Net) -> None:
         """The firing landed: each place's number changes once, less what it took and then
         plus what it puts (``QuantityNumbers.landed``)."""
@@ -11230,14 +11388,17 @@ class _AmountArcs:
     def told(amounts: _Amounts) -> tuple[FiringAmount, ...]:
         """What a firing moves and reads at quantitative places, for an event: what it takes,
         then what it reads and then what it puts, each as declared, with the level of its place
-        now. A survey holds nothing and is not told."""
+        now. A survey holds nothing and is not told. Of an amount left to the transition
+        function the most is told, for which room is kept, and nothing where that is any, until the
+        firing lands: then what the function gave."""
         pairs = [(each, _QuantitativePlaces.level(each.place)) for each in amounts.places if each.hold is not None]
-        levels = {id(each): level for each, level in pairs}
+        levels = {each.key: level for each, level in pairs}
         return (
             *(FiringAmount(each.take_arc, each.key, "take", each.take, level) for each, level in pairs
               if each.take_arc is not None and each.take is not None),
-            *(FiringAmount(each.read_arc, each.key, "read", each.read, levels[id(each)]) for each in amounts.reads),
-            *(FiringAmount(each.put_arc, each.key, "put", each.put, levels[id(each)]) for each in amounts.puts),
+            *(FiringAmount(each.read_arc, each.key, "read", each.read, levels[each.key]) for each in amounts.reads),
+            *(FiringAmount(each.put_arc, each.key, "put", each.put, levels[each.key]) for each in amounts.puts
+              if each.put is not None),
         )
 
 
@@ -12483,9 +12644,10 @@ class KeptAnswers:
                         by_place.setdefault(id(node), {})[transition.name] = None
                     named.update(KeptAnswers._filter_params(arc.filter))
                 for output in transition.outputs:
-                    # The room in a place with a capacity bears on the transitions feeding it.
-                    node = place_nodes.get(output.place) if output.amount is None else net.place_named(output.place)
-                    if output.amount is not None or (isinstance(node, Place) and node.capacity is not None):
+                    # The room in a place with a capacity bears on the transitions feeding it, and
+                    # so does a quantitative place, whose range bounds it.
+                    node = place_nodes.get(output.place) or net.place_named(output.place)
+                    if isinstance(node, QuantitativePlace) or (isinstance(node, Place) and node.capacity is not None):
                         by_place.setdefault(id(node), {})[transition.name] = None
                 if transition.guard is not None:
                     for part in GuardParts.of(transition.guard):
@@ -19908,6 +20070,14 @@ class NetCheck:
                     )
 
     @staticmethod
+    def outputs_of_tokens(transition: Transition, places_by_name: Mapping[Any, Any]) -> tuple[OutputArc, ...]:
+        """The output arcs of ``transition`` that carry tokens: neither those of a declared
+        amount nor those that leave one, at a quantitative place, to the transition function."""
+        return tuple(
+            arc for arc in transition._token_outputs if not isinstance(places_by_name.get(arc.place), QuantitativePlace)
+        )
+
+    @staticmethod
     def ensure_outputs_fit_results(transition: Transition, places_by_name: dict) -> None:
         """``TypeError`` for what a transition function's return annotation
         shows it cannot give by type: an output arc whose place nothing it
@@ -19929,7 +20099,8 @@ class NetCheck:
         if transition.placement_function is not None:
             return
         hints = _function_type_hints(transition.function)
-        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition._token_outputs]
+        outputs = NetCheck.outputs_of_tokens(transition, places_by_name)
+        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in outputs]
         if "return" in hints and NetCheck._return_arms(hints["return"]) == (type(None),):
             for arc, place in places:
                 if NetCheck.least_along(arc, transition._token_inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
@@ -20325,7 +20496,8 @@ class NetCheck:
         and a transition with a placement function are left to the
         landing (``NetOperations._add_tokens_to_places``), as is a number that
         follows an input arc of ``list_of="all"``."""
-        if transition.placement_function is not None or not transition._token_outputs:
+        outputs = NetCheck.outputs_of_tokens(transition, places_by_name)
+        if transition.placement_function is not None or not outputs:
             return
         annotation = _function_type_hints(transition.function).get("return")
         if annotation is None:
@@ -20335,8 +20507,8 @@ class NetCheck:
         arms = tuple(arm for arm in arms if arm is not type(None))
         if not arms or any(arm is Results or arm is Any for arm in arms):
             return
-        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition._token_outputs]
-        several = [not NetCheck.at_most_one_along(arc, transition._token_inputs, batch=transition.batch) for arc in transition._token_outputs]
+        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in outputs]
+        several = [not NetCheck.at_most_one_along(arc, transition._token_inputs, batch=transition.batch) for arc in outputs]
         landing: set[int] = set()
         for arm in arms:
             bare = CompareTypes.passed_on_as_tokens(arm)
@@ -20420,7 +20592,7 @@ class NetCheck:
             return
         if "return" in _function_type_hints(transition.function):
             return
-        for arc in transition._token_outputs:
+        for arc in NetCheck.outputs_of_tokens(transition, places_by_name):
             place = _arc_place(places_by_name, arc.place, "Output", transition.name)
             if not NetCheck.none_is_a_token_along(arc, place.type, transition._token_inputs, batch=transition.batch):
                 continue
@@ -24448,9 +24620,14 @@ class ResultsByArc:
                     f"no result along it"
                 )
             return result
-        if all([arc.amount is not None for arc in transition.outputs]):
+        # The engine goes through a quantitative place apart: it is not among ``place_names_to_nodes``.
+        if not any([arc.amount is None and arc.place in place_names_to_nodes for arc in transition.outputs]):
             if result is not None:
+                left = [f"{arc.name}=..." for arc in transition.outputs if arc.amount is None]
                 raise ValueError(
+                    f"the transition function of transition {transition.name!r} returned {type(result).__name__}, and "
+                    f"its output arcs put amounts, which it gives by the arc's name: return Results({', '.join(left)})"
+                    if left else
                     f"Transition \"{transition.name}\" has no output arc but returned {type(result).__name__}; "
                     f"a transition without output arcs must return None."
                     if not transition.outputs else
@@ -24477,7 +24654,7 @@ class ResultsByArc:
             NetCheck.none_is_a_token_along(
                 arc, place_names_to_nodes[arc.place].type, transition._token_inputs, batch=transition.batch,
             )
-            for arc in transition._token_outputs
+            for arc in transition._token_outputs if arc.place in place_names_to_nodes
         ):
             return
         annotation = hints["return"]
@@ -24518,7 +24695,7 @@ class ResultsByArc:
         (``NetCheck.none_is_a_token_along``) and, where there is none, gives no
         arc a token."""
         bare = PassingOn.bare(value)
-        outputs = [arc for arc in transition.outputs if arc.amount is None]
+        outputs = [arc for arc in transition.outputs if arc.amount is None and arc.place in place_names_to_nodes]
         if value is None:
             fitting = landing = [
                 arc for arc in outputs
@@ -24552,7 +24729,10 @@ class ResultsByArc:
             if only is not None and several[only.name] and NetCheck.holds_lists(place_names_to_nodes[only.place].type):
                 return Results(**{only.name: value})
             raise ValueError(
-                f"No output place of transition \"{transition.name}\" matches its result of type {type(value)}."
+                f"No output place of transition \"{transition.name}\" matches its result of type {type(value)}." + "".join(
+                    f" The amount along output arc {arc.name!r} is given by its name: Results({arc.name}=...)."
+                    for arc in transition.outputs if arc.amount is None and arc.place not in place_names_to_nodes
+                )
             )
         return Results()
 
@@ -26251,13 +26431,19 @@ class NetOperations:
         tokens it took put back where they were (``put_back_taken``) and ``Failed``
         recorded, of kind ``"result"``, and raises ``TransitionFailedError`` carrying
         them, the error it met its cause, as a transition function that raises does.
-        Its amounts land once its tokens have (``_AmountArcs.landed``).
+        An amount left to the transition function is judged first (``_AmountArcs.given``), and
+        the amounts land once the tokens have (``_AmountArcs.landed``).
         Shared by sequential firing and the concurrent runner's completion paths, so
         both report every firing exactly once."""
+        amounts = firing_ids.amounts
+        left = () if amounts is None else amounts.left
         try:
+            results = ResultsByArc.of(transition, result, place_names_to_nodes)
+            if amounts is not None and left:
+                results, amounts = _AmountArcs.given(transition, amounts, results, firing_ids)
             NetOperations._add_tokens_to_places(
-                results=ResultsByArc.of(transition, result, place_names_to_nodes),
-                outputs=[arc for arc in transition.outputs if arc.amount is None],
+                results=results,
+                outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,
@@ -26270,8 +26456,9 @@ class NetOperations:
             raise TransitionFailedError(
                 transition.name, NetOperations.taken_by_arc(transition, firing_ids), landing=exception,
             ) from exception
-        if firing_ids.amounts is not None:
-            _AmountArcs.landed(firing_ids.amounts, firing_ids, net)
+        if amounts is not None:
+            firing_ids.amounts = amounts
+            _AmountArcs.landed(amounts, firing_ids, net)
         NetEvents._record_landed(net, transition.name, firing_ids, duration_ms)
 
     @staticmethod
@@ -26287,10 +26474,15 @@ class NetOperations:
         where it would land: judged, nothing changed (``_add_tokens_to_places``). For a
         firing that fails for a refusal its function met, which tells after it a result
         it could not have placed (``Flights``)."""
+        amounts = firing_ids.amounts
+        left = () if amounts is None else amounts.left
         try:
+            results = ResultsByArc.of(transition, result, place_names_to_nodes)
+            if amounts is not None and left:
+                results, _ = _AmountArcs.given(transition, amounts, results, firing_ids)
             NetOperations._add_tokens_to_places(
-                results=ResultsByArc.of(transition, result, place_names_to_nodes),
-                outputs=[arc for arc in transition.outputs if arc.amount is None],
+                results=results,
+                outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,

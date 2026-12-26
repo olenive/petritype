@@ -1,4 +1,6 @@
+import functools
 import logging
+import typing
 from collections import Counter
 from typing import Iterable, Mapping, Optional, Sequence, Union
 
@@ -18,7 +20,7 @@ from petritype.core.net_components import (
     Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, QuantitativePlace, Reach, Retries, SubnetPlace,
     Transition,
 )
-from petritype.core.quantities import QuantityKind, QuantityKinds
+from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds
 from petritype.core.timings import Timing
 from petritype.core.relationship_graph_components import TypeToTypeEdges, TypeToFunctionEdges, FunctionToTypeEdges
 
@@ -134,7 +136,8 @@ class RustworkxGraph:
         nor named. An arc its transition's binding function decides says so
         (``chosen``, ``BindingFunctions.arcs_of``). An arc that moves an amount has it as
         its quantitative place keeps it, ``2.0`` for a 2 at a place of reals, and so has a
-        survey of one its least: ``kinds`` is the kind of each such place."""
+        survey of one its least and an arc that leaves its amount to the transition function
+        both its limits, ``0.0..2.0``: ``kinds`` is the kind of each such place."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
@@ -148,6 +151,12 @@ class RustworkxGraph:
                     number = getattr(arc, what)
                     if number is not None:
                         arc = arc.model_copy(update={what: QuantityKinds.settled(kinds[arc.place], number)})
+                elif isinstance(arc, OutputArc) and arc.at_most is not None and arc.place in (kinds or {}):
+                    settled = functools.partial(QuantityKinds.settled, (kinds or {})[arc.place])
+                    arc = arc.model_copy(update={
+                        "at_least": settled(typing.cast(Quantity, arc.at_least or 0)),
+                        "at_most": "any" if arc.at_most == "any" else settled(typing.cast(Quantity, arc.at_most)),
+                    })
                 if isinstance(arc, OutputArc):
                     passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None
                     out.append((here, place_names_to_indices[arc.place], RustworkxOutputArcData(

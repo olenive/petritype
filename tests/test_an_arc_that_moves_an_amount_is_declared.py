@@ -93,8 +93,6 @@ def test_an_amount_is_more_than_the_tolerance_of_the_place():
 
 
 NOT_BUILT: list[tuple[Any, str]] = [
-    (Arcs.output("syrup", "Vat", at_least=0, at_most=2),
-     f"an amount left to the transition function is not built yet: {NUMBER}"),
     (Arcs.take("syrup", "Vat", amount=2, at_least=1),
      "it declares at_least, and limits on an arc's amount are not built yet"),
     (Arcs.output("syrup", "Vat", amount=2, at_least=1, at_most=3),

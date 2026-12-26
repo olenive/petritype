@@ -156,7 +156,9 @@ class FiringAmount:
     arc's name; ``place``, the quantitative place; ``does``, ``"take"``, ``"read"`` or
     ``"put"``; ``amount``, a number of the place's
     kind; and ``level``, the place's level as the event that tells it left it, so that a reader
-    adds nothing up."""
+    adds nothing up. Of an output arc that leaves its amount to the transition function,
+    ``amount`` is the most it declares, for which room is kept, and nothing is told where that is
+    any, until ``Landed`` tells what the function gave."""
 
     arc: str
     place: PlaceKey

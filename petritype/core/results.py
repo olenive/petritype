@@ -28,6 +28,10 @@ class Results:
     hold ``PassOn``. A name that is not a Python identifier is given as
     ``Results(**{"odd name": value})``.
 
+    Along an output arc into a quantitative place that leaves its amount to the transition
+    function the value is that amount, a number within the arc's limits, and an arc left
+    out puts nothing: ``Results(dissolved=0.4, receipt=receipt)``.
+
     Tokens land along the transition's output arcs in the order it declares them.
     One object named for two arcs lands as itself along the first and as a copy
     along each other, unless it is frozen (``Copies``), when it lands as itself
