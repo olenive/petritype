@@ -32,6 +32,24 @@ def test_the_script_writes_the_file_that_is_checked_in():
     assert VECTORS.read_bytes() == Vectors.text().encode("utf-8")
 
 
+def test_reals_halfway_between_two_shortest_texts_end_the_file():
+    """Two shortest texts are as close to each of these: the one whose last digit is even is written."""
+    cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
+    halfway = {
+        1010791494722.40625: "1010791494722.4062", 80268389491067.125: "80268389491067.12",
+        233115890514796.125: "233115890514796.12", 1690060720831323.25: "1690060720831323.2",
+    }
+    assert cases[-4:] == [
+        {"name": "text: a real halfway between two shortest texts", "question": "text", "kind": "real",
+         "number": number, "answer": text}
+        for number, text in halfway.items()
+    ]
+    for number, text in halfway.items():
+        # The text with its last digit one higher is exactly as far from the number.
+        higher = Fraction(text) + Fraction(1, 10 ** len(text.split(".")[1]))
+        assert higher - Fraction(number) == Fraction(number) - Fraction(text)
+
+
 def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
     assert 300 <= len(cases) <= 1000

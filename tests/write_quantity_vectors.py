@@ -9,8 +9,9 @@ Usage, from the repository root::
 The file is the same at every run: the cases are the figures of worked examples, then random
 ones from a fixed seed, then those of a place's tolerance, made the same way with the next
 seed, then those of what a tolerance may be and of an amount no more than it, by hand, then
-those of a level made by hand, the last of them random ones with the seed after. ``tests/test_the_quantity_vectors_are_current.py`` holds it
-to that.
+those of a level made by hand, the last of them random ones with the seed after, then those
+added since (``Later``), at the end. ``tests/test_the_quantity_vectors_are_current.py`` holds
+it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -658,6 +659,9 @@ class Later:
                             by_hand("real", **dict.fromkeys(figures, -0.0)),
                             by_hand("real", amount=1.0, minimum=-0.0, capacity=1.0, room=-0.0),
                             by_hand("real", amount=-0.0, minimum=-0.0, available=1.0, tolerance=-0.0)),
+            # Two shortest texts are as close to each of these: Python writes the one whose last digit is even.
+            *Examples.named("text: a real halfway between two shortest texts", *(Asked.text("real", value) for value in (
+                1010791494722.40625, 80268389491067.125, 233115890514796.125, 1690060720831323.25))),
         ]
 
 
