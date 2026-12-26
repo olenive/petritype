@@ -10,6 +10,7 @@ from pathlib import Path
 
 import petritype
 from petritype import (
+    AmountBeingReadError,
     BeingReadError,
     BelowMinimumError,
     BeyondReachError,
@@ -52,8 +53,10 @@ from petritype import (
     TypeMismatchError,
     TransitionFailedError,
     UndeclaredReachError,
+    UnfitAmountError,
     UnknownTransitionError,
     WaitingForThreadError,
+    WithinToleranceError,
 )
 from petritype import decorator, runtime
 from petritype.core import net_components
@@ -101,6 +104,9 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     PlaceFullError: ValueError,
     BelowMinimumError: ValueError,
     QuantitativePlaceError: ValueError,
+    AmountBeingReadError: ValueError,
+    UnfitAmountError: ValueError,
+    WithinToleranceError: ValueError,
     NotReservedError: LookupError,
     TokensBeingReadError: ValueError,
     CarrierBusyError: ValueError,

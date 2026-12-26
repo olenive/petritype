@@ -10,8 +10,9 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, BelowMinimumError, EncapsulatedNetError, Guards, HeldByFiringError, Key, NestedNets, Net, NetOperations, Place,
-    PlaceFullError, Port, QuantitativePlace, ReadOnlyError, SubnetHeldError, SubnetPlace, Transition,
+    AmountBeingReadError, Arcs, BelowMinimumError, EncapsulatedNetError, Guards, HeldByFiringError, Key, NestedNets, Net, NetOperations, Place,
+    PlaceFullError, Port, QuantitativePlace, ReadOnlyError, SubnetHeldError, SubnetPlace, Transition, UnfitAmountError,
+    WithinToleranceError,
 )
 from petritype.core.quantities import QuantityHolds
 
@@ -254,7 +255,9 @@ def test_the_range_bounds_a_place_that_declares_no_capacity():
                                "number only where one does"),
 ])
 def test_what_is_no_number_of_the_place_s_kind_is_refused(write, name, net, place, amount, words):
-    assert str(refused(write, net(), place, amount)) == f"{name} at place {place!r} is refused: the amount {words}"
+    refusal = refused(write, net(), place, amount)
+    assert type(refusal) is UnfitAmountError and refusal.place == place
+    assert str(refusal) == f"{name} at place {place!r} is refused: the amount {words}"
 
 
 @pytest.mark.parametrize("write", WRITES[:2])
@@ -265,19 +268,69 @@ def test_an_amount_added_or_removed_is_above_0(write, amount, net, place):
     )
 
 
+def syrup(**declared: Any) -> Net:
+    """``Syrup`` stands full, so that any more is past its room."""
+    return of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, tolerance=0.1, port=True), **declared)
+
+
+def kinds(refusal: Any) -> list[type]:
+    return [type(each) for each in (refusal, *refusal.also)]
+
+
 @pytest.mark.parametrize("write", WRITES[:2])
-def test_an_amount_no_more_than_the_tolerance_is_refused_with_that_alone(write):
-    net = of(
-        QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, tolerance=0.1), exposed=False,
-    )
+def test_an_amount_no_more_than_the_tolerance_is_told_alone_among_the_place_s_own_reasons(write):
+    net = syrup()
+    holds(net, "Syrup", taste={"read": 2.0})
     refusal = refused(write, net, "Syrup", 0.1)
-    assert refusal.reason == "within_tolerance" and refusal.also == ()
+    assert kinds(refusal) == [WithinToleranceError] and refusal.reason == "within_tolerance"
     assert (refusal.place, refusal.amount, refusal.tolerance) == ("Syrup", 0.1, 0.1)
     assert str(refusal) == (
         f"{NAMES[WRITES.index(write)]} at place 'Syrup' is refused: the amount 0.1 is no more than the tolerance 0.1 of "
         f"quantitative place 'Syrup', and so is nothing there"
     )
-    assert isinstance(refused(write, net, "Syrup", math.nextafter(0.1, 1)), EncapsulatedNetError)
+    assert WithinToleranceError not in kinds(refused(write, net, "Syrup", 0.25))
+
+
+@pytest.mark.parametrize("write", WRITES[:2])
+@pytest.mark.parametrize("exposed", [True, False])
+@pytest.mark.parametrize("held", [True, False])
+def test_an_amount_within_the_tolerance_is_told_with_each_reason_of_another_kind(write, exposed, held):
+    """That the place is no port of an encapsulated net, and that a firing holds the net."""
+    inner = of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, tolerance=0.1), exposed=exposed)
+    net = of(
+        Place("Jars", Net, [inner], nested=True), Place("Sold", Net, nested=True),
+        Transition(
+            "Sell", lambda jar: jar, inputs=[Arcs.take("jar", "Jars")], outputs=[Arcs.output("sold", "Sold")],
+            waits_for_launch=True, inline=True,
+        ),
+    )
+    if held:
+        asyncio.run(NetOperations.fire(net, "Sell"))
+    refusal = refused(write, inner, "Syrup", 0.05)
+    assert kinds(refusal) == [
+        WithinToleranceError, *([] if exposed else [EncapsulatedNetError]), *([HeldByFiringError] if held else []),
+    ]
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_it_is_told_with_the_encapsulated_net_around_and_the_firing_that_holds_the_subnet(held):
+    inside = of(
+        QuantitativePlace("Syrup", "real", 1.0, tolerance=0.1, port=True), Place("Taps", str, ["left"], port=True),
+        exposed=False,
+    )
+    net = of(
+        SubnetPlace("Bar", inside), Place("Open", str),
+        Transition(
+            "Open tap", lambda tap: tap, inputs=[Arcs.take("tap", Port("Bar", "Taps"))],
+            outputs=[Arcs.output("open", "Open")], waits_for_launch=True, inline=True,
+        ),
+        exposed=False,
+    )
+    if held:
+        asyncio.run(NetOperations.fire(net, "Open tap"))
+    for writer, place in ((net, Port("Bar", "Syrup")), (inside, "Syrup")):
+        refusal = refused(NestedNets.add_amount, writer, place, 0.05)
+        assert kinds(refusal) == [WithinToleranceError, EncapsulatedNetError, *([SubnetHeldError] if held else [])]
 
 
 def test_a_set_within_the_tolerance_of_what_is_present_is_done():
@@ -328,7 +381,8 @@ def test_a_write_that_would_leave_less_than_a_firing_reads_is_refused():
     holds(net, "Till", taste={"read": 5}, sip={"read": 2})
     NestedNets.remove_amount(net, "Till", 1)
     refusal = refused(NestedNets.remove_amount, net, "Till", 4)
-    assert (refusal.reason, refusal.place, refusal.reading) == ("amount_being_read", "Till", 5)
+    assert type(refusal) is AmountBeingReadError and refusal.reason == "amount_being_read"
+    assert (refusal.place, refusal.amount, refusal.present, refusal.reading) == ("Till", 4, 7, 5)
     assert str(refusal) == (
         "removing an amount at place 'Till' is refused: firings read 5 of the 7 that place 'Till' holds, so 2 may be "
         "removed and not 4"

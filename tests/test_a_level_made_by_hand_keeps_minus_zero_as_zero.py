@@ -36,5 +36,12 @@ def test_a_refusal_tells_it_as_zero():
         Level[float](amount=-0.0, available=1.0)
 
 
+def test_a_figure_of_the_other_kind_is_refused_though_it_is_0():
+    with pytest.raises(ValidationError, match="what is present is 0: its figures are all reals"):
+        Level[float](amount=0)
+    with pytest.raises(ValidationError, match=r"what is present is -0\.0: its figures are all whole numbers"):
+        Level(amount=-0.0)  # pyright: ignore[reportArgumentType]
+
+
 def test_a_number_below_0_stays_as_it_is():
     assert Level[float](amount=-5e-324, minimum=-1.0).amount == -5e-324

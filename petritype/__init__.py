@@ -32,6 +32,7 @@ from petritype.core.net_components import (
     AbandonedFunctions,
     Arcs,
     AsManyAs,
+    AmountBeingReadError,
     BeingReadError,
     BelowMinimumError,
     BeyondReachError,
@@ -112,8 +113,10 @@ from petritype.core.net_components import (
     TransitionStatuses,
     TypeMismatchError,
     UndeclaredReachError,
+    UnfitAmountError,
     UnknownTransitionError,
     WaitingForThreadError,
+    WithinToleranceError,
 )
 from petritype.core.binding_functions import BindingFunction, BindingFunctions, Candidates, Level
 from petritype.core.filters import Filter, Filters, Guard, Guards, Parameter
@@ -166,6 +169,7 @@ __all__ = [
     "AddAmount",
     "Added",
     "AmountAdded",
+    "AmountBeingReadError",
     "AmountRemoved",
     "ArcToken",
     "Arcs",
@@ -323,9 +327,11 @@ __all__ = [
     "TransitionStatuses",
     "TypeMismatchError",
     "UndeclaredReachError",
+    "UnfitAmountError",
     "UnknownTransitionError",
     "Waiting",
     "WaitingForThreadError",
+    "WithinToleranceError",
     "WaitingHolder",
     "WaitingToken",
     "apply_control",

@@ -14,8 +14,8 @@ from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS, _ASKED, _PRESS_WHY, CarriedWrites, Containment, EncapsulatedNetError, EncapsulatedNets,
     FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, NestedNets, PetritypeError, Place, PlaceLimits, RemovedAlreadyError, TypeMismatchError, _Holds,
-    _AmountRefusals, _Kept, _KeptKeys, _QuantitativePlaces, _Refusals, _UnfitAmountError, _place_words,
-    QuantitativePlace,
+    _AmountRefusals, _Kept, _KeptKeys, _QuantitativePlaces, _Refusals, _place_words, QuantitativePlace,
+    UnfitAmountError,
 )
 from petritype.core.pass_on import PassOn
 from petritype.core.quantities import Quantity, QuantityKinds, QuantityWrites
@@ -350,14 +350,14 @@ class AmountWrites:
     def judged(write: AmountWrite) -> tuple[list[PetritypeError], Quantity, Quantity]:
         """Every reason that ``write`` is refused for, in order, none for one that is done; its
         amount as the place's kind keeps it; and the number the place then keeps. Either is 0
-        where the write is refused. An amount within the place's tolerance is told alone, and
-        what is no such number is compared with nothing."""
+        where the write is refused. An amount within the place's tolerance is told in place of
+        what the place's limits and reads would say, and what is no such number is compared with nothing."""
         place, amount, sets = write.place, write.amount, write.does == "set"
         kind, zero = place.kind, QuantityKinds.zero(place.kind)
         unfit = QuantityKinds.contradiction(kind, amount) if sets else QuantityWrites.contradiction(kind, amount)
         if unfit is not None:
             return [
-                _UnfitAmountError(write.key, write.act, amount, unfit), *OutsideWrites._definition(write),
+                UnfitAmountError(write.key, write.act, amount, unfit), *OutsideWrites._definition(write),
                 *OutsideWrites._holders(write),
             ], zero, zero
         amount = QuantityKinds.settled(kind, amount)
@@ -368,7 +368,9 @@ class AmountWrites:
             for refusal in outcome.refused
         }
         if "within_tolerance" in told:
-            return [told["within_tolerance"]], zero, zero
+            return [
+                told["within_tolerance"], *OutsideWrites._definition(write), *OutsideWrites._holders(write),
+            ], zero, zero
         being_read = told.pop("amount_being_read", None)
         found = [
             *OutsideWrites._definition(write), *told.values(), *OutsideWrites._holders(write),

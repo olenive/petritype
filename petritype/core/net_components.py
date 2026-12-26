@@ -3431,7 +3431,7 @@ class QuantitativePlaceError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, self._reason))
 
 
-class _UnfitAmountError(PetritypeError, ValueError):
+class UnfitAmountError(PetritypeError, ValueError):
     """A write of an amount to a quantitative place that is no number of the place's kind, or,
     added or removed, none above 0. Nothing changed.
 
@@ -3449,9 +3449,11 @@ class _UnfitAmountError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, why))
 
 
-class _WithinToleranceError(PetritypeError, ValueError):
+class WithinToleranceError(PetritypeError, ValueError):
     """An amount added to a quantitative place or removed from it that is no more than the
-    place's tolerance, and so is nothing there. Told alone. Nothing changed.
+    place's tolerance, and so is nothing there. It is told alone of what the place itself refuses
+    for, its limits and what is being read there, and with every reason of another kind, that
+    the place is no port, say (``PetritypeError.also``). Nothing changed.
 
     Attributes:
         place: The place, as the write named it (a ``Port`` pair for a port).
@@ -3472,7 +3474,7 @@ class _WithinToleranceError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, why))
 
 
-class _AmountBeingReadError(PetritypeError, ValueError):
+class AmountBeingReadError(PetritypeError, ValueError):
     """An amount removed from a quantitative place that would leave less than a firing,
     reserved, in flight or between tries, reads there, or a set of its number while any does.
     Nothing changed.
@@ -3520,7 +3522,7 @@ class _AmountRefusals:
         rounding = f". {QuantityComparing.rounding_words(refusal.asked, refusal.had)}" if refusal.rounding else ""
         if refusal.reason == "within_tolerance":
             words = QuantityComparing.nothing_words(place.name, refusal.asked, refusal.had)
-            return _WithinToleranceError(key, act, refusal.asked, refusal.had, words)
+            return WithinToleranceError(key, act, refusal.asked, refusal.had, words)
         if refusal.reason == "place_full":
             stays = standing.out + standing.coming
             held = "" if not stays else (
@@ -3552,7 +3554,7 @@ class _AmountRefusals:
         why = f"firings read {text(reading)} of the {text(present)} that {named} holds" + (
             ", and the amount is set only while none reads it" if sets else f", so {had} may be removed and not {asked}"
         )
-        return _AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding)
+        return AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding)
 
     @staticmethod
     def of_a_load(place: "QuantitativePlace", number: Quantity, act: str) -> Optional[PlaceFullError]:
@@ -17551,10 +17553,11 @@ class NestedNets:
 
         Refused whole, telling every reason that holds, the first leading
         (``PetritypeError.also``), in the order of a put's (``AmountWrites``): what is no such
-        number; ``EncapsulatedNetError``; ``PlaceFullError`` for more than the room, what firings
-        took and the room they reserved counted; then what a firing holds. An amount no more
-        than the place's tolerance is nothing there, and is refused with that alone. ``KeyError``
-        for a place the net does not have, ``ValueError`` for a place of tokens. A transition
+        number, ``UnfitAmountError``; ``EncapsulatedNetError``; ``PlaceFullError`` for more than
+        the room, what firings took and the room they reserved counted; then what a firing holds.
+        An amount no more than the place's tolerance is nothing there: ``WithinToleranceError``,
+        in place of what the place's own limits and reads would say. ``KeyError`` for a place the
+        net does not have, ``ValueError`` for a place of tokens. A transition
         function changes no amount in a net it took: its firing's try fails, though it catches
         the refusal."""
         NestedNets._write_amount(net, place, "add", amount)
@@ -17564,7 +17567,7 @@ class NestedNets:
         """Remove ``amount``, a number of the place's kind above 0, from the quantitative place
         of ``net`` named ``place``, telling ``AmountRemoved``. Refused as ``add_amount`` is, but
         for the room: ``BelowMinimumError`` where less than the place's minimum would be left,
-        and, of reason ``"amount_being_read"``, where less than a firing reads there would."""
+        and ``AmountBeingReadError`` where less than a firing reads there would."""
         NestedNets._write_amount(net, place, "remove", amount)
 
     @staticmethod
@@ -17574,7 +17577,7 @@ class NestedNets:
         number ``AmountAdded``. What firings took stays out beside it, and comes back, added, should
         its firing fail. Refused as ``add_amount`` is: ``PlaceFullError`` where the number, with
         what is out and coming, would pass the capacity; ``BelowMinimumError`` where it is less
-        than is present and less than the minimum; and, of reason ``"amount_being_read"``, while
+        than is present and less than the minimum; and ``AmountBeingReadError`` while
         any firing reads the place."""
         NestedNets._write_amount(net, place, "set", amount)
 

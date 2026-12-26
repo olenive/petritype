@@ -11,7 +11,7 @@ import pytest
 from petritype import (
     AddAmount, Arcs, BelowMinimumError, CommandRefused, ControlSpec, EncapsulatedNetError, HeldByFiringError, NestedNets,
     Net, NetOperations, Place, PlaceFullError, Port, QuantitativePlace, RemoveAmount, RunContext, Runner, SetAmount,
-    SubnetPlace, Transition, apply_control,
+    SubnetPlace, Transition, WithinToleranceError, apply_control,
 )
 
 KEG = Port("Cellar", "Keg")
@@ -171,3 +171,15 @@ def test_a_transition_function_applies_no_control_s_command_to_a_net_it_holds():
     net, met = carrying(lambda inner: press(inner, SetAmount("Till", 7)))
     asyncio.run(NetOperations.fire(net, wait=True))
     assert isinstance(met[0], HeldByFiringError)
+
+
+def test_one_within_the_tolerance_at_a_private_place_is_raised_in_every_context():
+    """As any command that an encapsulated net is among the reasons against."""
+    net = NetOperations.build([QuantitativePlace("Syrup", "real", 1.0, tolerance=0.1)])
+    for strict in (True, False):
+        with pytest.raises(WithinToleranceError) as met:
+            give(net, AddAmount("Syrup", 0.05), strict)
+        assert [type(each) for each in met.value.also] == [EncapsulatedNetError]
+    with pytest.raises(WithinToleranceError) as met:
+        press(net, AddAmount("Syrup", 0.05))
+    assert met.value.also == (), "a control writes from inside"
