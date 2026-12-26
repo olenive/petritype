@@ -9275,20 +9275,54 @@ class HeldTokens:
         (``reader``); to any arc while its net, at any depth, has a firing in flight; and
         to an arc that takes, does not pass on every token it takes and does not cancel
         what is reserved, while its net has one reserved (``_Node.passes_over``). Where
-        none of those is in use, as where one left out of what a filter over all is
+        none of those is in use, the first amount being read that it would take
+        (``_AmountArcs.being_read``); else, as where one left out of what a filter over all is
         handed changes its answer, the first in use among the other tokens of those
-        arcs' places; else the first amount being read that it would take
-        (``_AmountArcs.being_read``); ``None`` where none is."""
+        arcs' places; ``None`` where none is.
+
+        ``binding`` is the oldest counting the tokens in use, so it may have one where a
+        free token would do as well. Where something else is in the way too, a token in use
+        along another arc or an amount being read, the binding named is one with none of
+        those (``_with_free_tokens``)."""
+        used = HeldTokens._used(net, transition, binding)
+        amount = _AmountArcs.being_read(net, transition)
+        if used and (amount is not None or len(used) > 1):
+            used = HeldTokens._used(net, transition, HeldTokens._with_free_tokens(net, transition, binding))
+        if used:
+            return next(iter(used.values()))
+        if amount is not None:
+            return amount
+        for item, reserved in HeldTokens._arcs_of(transition, binding):
+            found = HeldTokens._first_in_use(
+                net, item, reserved, "a token", range(len(item.place._tokens)), use="at_place",
+            )
+            if found is not None:
+                return found
+        return None
+
+    @staticmethod
+    def _arcs_of(
+        transition: "Transition", binding: "Stage1Binding",
+    ) -> Iterator[tuple[Union["BoundIncoming", "BoundRead"], bool]]:
+        """The arcs of ``binding`` that hand tokens, in declaration order, each with whether
+        a firing reserved in a token's net holds it back (``in_use``)."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         position = {arc.name: index for index, arc in enumerate(transition._token_inputs)}
-        arcs: list[tuple[Union["BoundIncoming", "BoundRead"], bool]] = []
         for item in sorted((*binding.incoming, *binding.reads), key=lambda each: position[each.arc.name]):
             reserved = item.place.nested and item.arc.does == "take" and not item.arc.cancels_reserved
             if reserved:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            arcs.append((item, reserved))
+            yield item, reserved
+
+    @staticmethod
+    def _used(net: "Net", transition: "Transition", binding: "Stage1Binding") -> dict[str, _InUse]:
+        """The arcs of ``binding`` that have a token in use, by name in declaration order,
+        each with the first of its tokens that is: those it chose, then those its filter
+        over all would be handed."""
+        used: dict[str, _InUse] = {}
+        for item, reserved in HeldTokens._arcs_of(transition, binding):
             chosen = set(item.indices)
             takes = item.arc.does == "take"
             found = HeldTokens._first_in_use(
@@ -9299,14 +9333,38 @@ class HeldTokens:
                 [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], use="handed",
             )
             if found is not None:
-                return found
-        for item, reserved in arcs:
-            found = HeldTokens._first_in_use(
-                net, item, reserved, "a token", range(len(item.place._tokens)), use="at_place",
-            )
-            if found is not None:
-                return found
-        return _AmountArcs.being_read(net, transition)
+                used[item.arc.name] = found
+        return used
+
+    @staticmethod
+    def _with_free_tokens(net: "Net", transition: "Transition", binding: "Stage1Binding") -> "Stage1Binding":
+        """A binding of ``transition`` whose first arc with a token in use has none free that
+        would do, found from ``binding``, the oldest counting the tokens in use: each arc in
+        declaration order that has one is given free tokens alone, as the arcs before it
+        are, until no binding is found. At most one search for each such arc, made only as
+        what holds a launch back is told; what the guard and the filters answered before
+        stands (``_Answer.notes``). A search that meets an error of a designer's function
+        finds nothing, and the token in use is named: the function was asked only to say
+        more."""
+        maps = NetOperations.maps(net)
+        held = HeldTokens.by_place(net, maps[0])
+        kept = net._kept.get(transition.name)
+        notes = kept.notes if kept is not None and kept.binding is binding else {}
+        counting = {arc.name for arc in transition._token_inputs if arc.does != "inhibit"}
+        for name in [arc.name for arc in transition._token_inputs if arc.name in counting]:
+            counting.discard(name)
+            if name not in HeldTokens._used(net, transition, binding):
+                continue
+            try:
+                found = EnablingDegrees._counting(net, transition, maps, held, notes, frozenset(counting))
+            except KeptAnswerError:
+                raise
+            except Exception:
+                found = None
+            if found is None:
+                return binding  # this arc needs a token in use, and those before it none
+            binding = found
+        return binding
 
     @staticmethod
     def _first_in_use(
@@ -11579,6 +11637,23 @@ class EnablingDegrees:
         return (counting, False) if net._gen == before else (None, False)
 
     @staticmethod
+    def _counting(
+        net: Net, transition: Transition, maps: tuple[dict, dict, dict], held: Mapping[int, AbstractSet[int]],
+        notes: dict, counting: AbstractSet[str],
+    ) -> Optional["Stage1Binding"]:
+        """The oldest binding of ``transition``, or batch firing at its least at the fewest,
+        in which only the arcs ``counting`` names may have a token in use (``held``) and an
+        amount fits but for what other firings read."""
+        place_nodes, incoming, read = maps
+        found = NetOperations.bind_stage_1(
+            transition, incoming, place_nodes, read, net.params, held, net=net, answers=notes, counting=counting,
+        )
+        if found is None or not transition.batch:
+            return found
+        batch = Batches._extend(net, transition, maps, found, held, notes=notes, counting=counting)[0]
+        return batch if batch.times >= Batches.least(transition) else None
+
+    @staticmethod
     def with_binding(
         net: Net,
         transition: Transition,
@@ -11721,6 +11796,7 @@ class Batches:
         explain: bool = False,
         limited: bool = True,
         notes: Optional[dict] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> tuple["Stage1Binding", Optional[_Why]]:
         """The batch firing of ``transition`` whose first time is ``first``, found
         with ``held``, ``aside`` and ``reserved`` as ``NetOperations.bind_stage_1``
@@ -11734,7 +11810,7 @@ class Batches:
         places' limits out, as ``bind_stage_1`` does, counting the tokens alone. ``notes`` are the working notes
         of the transition's answer, which every time's search shares (``_Asks``). What
         the times take is added to ``aside`` where given, which the caller counts on
-        with (``KeptAnswers._degree_of``)."""
+        with (``KeptAnswers._degree_of``). ``counting`` is ``bind_stage_1``'s."""
         place_nodes, incoming, read = maps
         most = transition.batch_at_most
         limits = PlaceLimits._plan(net, transition) if limited else None
@@ -11751,7 +11827,7 @@ class Batches:
                 PlaceLimits._set_aside(limits, {item.arc.name: len(item.indices) for item in last.incoming}, room)
             following = NetOperations.bind_stage_1(
                 transition, incoming, place_nodes, read, net.params, held, gone, net=net, reserved=room, only=only,
-                inhibitors=False, limited=limited, answers=notes,
+                inhibitors=False, limited=limited, answers=notes, counting=counting,
             )
             if following is None:
                 stopped = True
@@ -22561,6 +22637,7 @@ class Bindings:
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
         answers: Optional[dict] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The indices each input arc of ``transition`` that is no inhibitor arc is
         given, by its name, or ``None`` when there is no binding. ``held`` is the
@@ -22570,7 +22647,8 @@ class Bindings:
         answers its guard and filters gave in the reading under way (``_Asks``).
         ``free``, where ``held`` is not given, is what it would be, which the arcs a
         binding function decides pass over all the same: they are handed free tokens
-        alone (``_search_deciding``).
+        alone (``_search_deciding``). ``counting`` names the arcs, none of those, for which
+        ``held`` counts as not given.
 
         With ``limits`` the binding fits the places' limits (``PlaceLimits``): an arc
         that takes all takes no more than its ``bounds`` allow, the oldest first,
@@ -22611,7 +22689,7 @@ class Bindings:
             )
         return Bindings._search(
             transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-            limits=limits, reserved=reserved, free=free, carried=carried,
+            limits=limits, reserved=reserved, free=free, carried=carried, counting=counting,
         )
 
     @staticmethod
@@ -22632,6 +22710,7 @@ class Bindings:
         reserved: Optional[Mapping[int, int]] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         carried: Optional[_CarriedRoom] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``search`` with ``fits``, the places' limits as a question of the whole
         choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom``, ``only`` the
@@ -22647,13 +22726,13 @@ class Bindings:
         if transition.binding_function is not None:
             return Bindings._search_deciding(
                 transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-                limits, reserved, free, carried,
+                limits, reserved, free, carried, counting,
             )
         guard = transition.guard
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit" and arc.amount is None]
         if guard is None and carried is None and len({arc.place for arc in arcs}) == len(arcs):
             alone = Bindings._each_first(
-                transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers,
+                transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers, counting,
             )
             return Bindings._fitting(alone, fits, left)
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
@@ -22663,7 +22742,8 @@ class Bindings:
             whole = PassingOn.whole(transition)
         nodes = [
             _Node(
-                arc, place_names_to_nodes[arc.place], params, transition.name, held, aside,
+                arc, place_names_to_nodes[arc.place], params, transition.name,
+                None if counting and arc.name in counting else held, aside,
                 bounds[arc.name].most if bounds and arc.name in bounds else None,
                 rooms.get(arc.name) if rooms else None,
                 only.get(arc.name) if only else None,
@@ -22798,6 +22878,7 @@ class Bindings:
         reserved: Optional[Mapping[int, int]],
         free: Optional[Mapping[int, AbstractSet[int]]],
         carried: Optional[_CarriedRoom] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` for a transition with a binding function
         (``Transition.binding_function``). The engine picks the tokens of its arcs of a
@@ -22828,6 +22909,8 @@ class Bindings:
             whole = PassingOn.whole(transition)
 
         def node_of(arc: InputArc, using: Optional[Mapping[int, AbstractSet[int]]], bound: bool = True) -> _Node:
+            if counting and arc.name in counting and arc.name not in decides:
+                using = None
             return _Node(
                 arc, place_names_to_nodes[arc.place], params, transition.name, using, aside,
                 bounds[arc.name].most if bound and bounds and arc.name in bounds else None,
@@ -23358,6 +23441,7 @@ class Bindings:
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
         answers: Optional[dict] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The binding of arcs on places of their own with no guard: each arc's
         first candidate, which is what the search would choose, found without its
@@ -23366,7 +23450,9 @@ class Bindings:
         (``aside``), whose candidates pass over them, an arc that takes all whose
         take a limit holds back (``bounds``), which takes the oldest it may, and an
         arc whose reach looks at its tokens' nets (``rooms``) or that is given one
-        tokens (``only``). ``answers`` keeps the filters' answers (``_Asks``)."""
+        tokens (``only``). ``answers`` keeps the filters' answers (``_Asks``), and the arcs
+        ``counting`` names count the tokens in use."""
+        given = held
         chosen: dict[ArgumentName, Sequence[int]] = {}
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         for arc in arcs:
@@ -23375,6 +23461,8 @@ class Bindings:
             bound = bounds.get(arc.name) if bounds else None
             room = rooms.get(arc.name) if rooms else None
             one = only.get(arc.name) if only else None
+            if counting:
+                held = None if arc.name in counting else given
             if (
                 (held and arc.does == "take" and held.get(id(place))) or (held is not None and place.nested)
                 or (aside and aside.get(id(place))) or bound is not None or room is not None or one is not None
@@ -25425,6 +25513,7 @@ class NetOperations:
         answers: Optional[dict] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         ahead: Optional[Mapping[int, QuantityTotals]] = None,
+        counting: Optional[AbstractSet[str]] = None,
     ) -> Optional[Stage1Binding]:
         """The binding of ``transition`` now (``Bindings``), without changing any
         place, or ``None`` when there is none: an inhibitor arc holds it back
@@ -25470,6 +25559,10 @@ class NetOperations:
         since it depends on no token, with what the firings counted before hold at each
         quantitative place, by its ``id``, in ``ahead`` (``_AmountArcs``). Without
         ``held``, a take that fits but for what other firings read there does.
+
+        ``counting``, given beside ``held``, names the arcs that count the tokens in use
+        as if it were not, and then a take that fits but for what others read does too:
+        which arcs need a token in use is found by it (``HeldTokens._with_free_tokens``).
         """
         incoming_arcs: tuple[InputArc, ...] = transition_names_to_incoming_arcs.get(transition.name, tuple())
         read_arcs: tuple[InputArc, ...] = (transition_names_to_read_arcs or {}).get(transition.name, ())
@@ -25483,7 +25576,7 @@ class NetOperations:
             return None
         amounts = plan.amounts if plan is not None else None
         if amounts is not None:
-            why = _AmountArcs.held_back(amounts, ahead, waits=held is None)
+            why = _AmountArcs.held_back(amounts, ahead, waits=held is None or counting is not None)
             if why is not None and (limited or why.limit not in ("minimum", "room")):
                 return None
             if amounts.guarded:
@@ -25502,7 +25595,7 @@ class NetOperations:
             removing = plan.reaching if plan is not None else ()
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, removing=removing, only=only, answers=answers,
-                free=free,
+                free=free, counting=counting,
             )
             left_behind: tuple[LeftBehind, ...] = ()
         else:
@@ -25511,7 +25604,7 @@ class NetOperations:
             # ``bounds`` gains the bound a carried place set on the binding found (``_CarriedRoom``).
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, only=only,
-                answers=answers, free=free,
+                answers=answers, free=free, counting=counting,
             )
             left_behind = tuple(
                 LeftBehind(arc.name, left[arc.name], bounds[arc.name].place, bounds[arc.name].limit)
