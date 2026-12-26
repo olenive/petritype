@@ -333,7 +333,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     pydantic itself refuses told before them. Figures of the other kind
     are refused, and so is a net whose binding function asks for a
     `Level[float]` of a place of tokens. An act on tokens at a
-    quantitative place raises `QuantitativePlaceError`. What is not
-    built yet (`quantitative-places.md` 15) raises
-    `NotImplementedError`, or `ValueError` for an arc as the net is
-    built.
+    quantitative place raises `QuantitativePlaceError`.
+    `NestedNets.add_amount`, `remove_amount` and `set_amount` write one,
+    and the commands are `AddAmount`, `RemoveAmount` and `SetAmount`. An
+    observer is told `AmountAdded` and `AmountRemoved`. The errors are
+    `UnfitAmountError`, `WithinToleranceError`, `AmountBeingReadError`,
+    `PlaceFullError` and `BelowMinimumError`. What is not built yet
+    (`quantitative-places.md` 20) raises `NotImplementedError` at the
+    protocol runner, and `ValueError` for an arc as the net is built.

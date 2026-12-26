@@ -1,9 +1,9 @@
 # Quantitative places
 
-Built so far: the place itself and the arithmetic of its tolerance. Its
-arcs, firings, writes, saving and wire forms are not built: rule 15 says
-what happens meanwhile, and what rules 8 to 10 say of them comes true as
-they are built.
+Built so far: the place itself, the arithmetic of its tolerance, writes
+from outside and saving. Its arcs, firings and wire forms are not built:
+rule 20 says what happens meanwhile, and what the other rules say of
+them comes true as they are built.
 
 1. A quantitative place, our own name, holds one number in place of
    tokens. The number is whole, a 64-bit signed integer, or real, a
@@ -46,7 +46,9 @@ they are built.
 9. An amount no more than the tolerance is the same as 0, and so is
    nothing there:
    - added or removed from outside, it is refused, `within_tolerance`,
-     told alone, whatever stands at the place;
+     whatever stands at the place: told alone of the place's own limits
+     and reads, and with every reason of another kind, that the place is
+     no port or that a firing holds the net;
    - as the fixed amount of an arc, it is refused when the net is built,
      one time's amount on a batch transition;
    - a firing that moves only such amounts, each judged at its own
@@ -54,7 +56,9 @@ they are built.
      would be none.
 
    A set says what is there and moves no amount, so one within the
-   tolerance of what is present is done.
+   tolerance of what is present is done. Whether a set leaves less than
+   was present is compared exactly, so that a place below its minimum is
+   not set down a tolerance at a time.
 10. No sum is rounded, but for one that ends at the place's number, and
     a set: within the tolerance of the minimum or the capacity, on
     either side, it lands at that limit. A firing that moves nothing
@@ -76,13 +80,35 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     both kinds of place, so a hand-made level is not held to what only
     a token place requires: a capacity of 1 or more, and no figure
     below 0. In reals what is present and out may add up to a step more
-    than the capacity.
+    than the capacity. Minus zero is kept as zero.
 13. Read from outside, a level counts no transition's arcs. A port has
     one level, whichever net asks.
 14. An act on tokens at a quantitative place is refused,
     `quantitative_place`, told alone, and changes nothing. What names no
     place passes it by.
-15. Until they are built: an arc on a quantitative place is refused when
-    the net is built; and a net that holds one is not saved, loaded,
-    copied or served by the protocol runner. Each is refused in one
-    sentence that names the place, and nothing is left out in silence.
+15. From outside, an amount above 0 is added or removed, or the number
+    is set, where a token could be put (`from-outside.md` 1). A write is
+    done whole or refused whole:
+    - `place_full`, an amount more than the room, or a number that, plus
+      what is out, plus what is coming, added in that order, passes the
+      capacity;
+    - `below_minimum`, what would leave less than before and than the
+      minimum;
+    - `amount_being_read`, a removal that would leave less than a firing
+      reads, and any set while one reads;
+    - `within_tolerance` (rule 9), told in place of these three.
+16. A set makes what is present the number set. What firings had taken
+    stays out beside it and comes back, added, if its firing fails.
+17. An amount added or removed is told by an event of its own, with the
+    place, the amount and the place's level as the write left it. A set
+    is told as what was present removed and the number set added, once
+    both are done, each with the level the set left.
+18. A save writes the number, exactly, with what was taken before a set
+    added. A load restores it as written, below a minimum or not, never
+    over the capacity, compared exactly. A save that leaves a number out
+    is refused. A duplicate has the number a save writes.
+19. No transition function changes an amount in a net it took.
+20. Until they are built: an arc on a quantitative place is refused when
+    the net is built, and a net that holds one is not served by the
+    protocol runner. Each is refused in one sentence that names the
+    place, and nothing is left out in silence.
