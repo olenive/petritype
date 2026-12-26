@@ -648,10 +648,16 @@ class Later:
 
     @staticmethod
     def every() -> list[Case]:
+        by_hand = Asked.level_by_hand
         low = Examples.place("real", 0.625, minimum=1.0, capacity=2.0, tolerance=0.25)
+        figures = ("amount", "out", "coming", "minimum", "capacity", "available", "room", "reading")
         return [
             *Examples.named("a tolerance: a set below the minimum, compared exactly with what is present", *(
                 Asked.write("set", low, value) for value in (0.5, *WithinTolerance.about(0.625), 0.75))),
+            *Examples.named("by hand: minus zero is kept as zero", by_hand("real", amount=-0.0),
+                            by_hand("real", **dict.fromkeys(figures, -0.0)),
+                            by_hand("real", amount=1.0, minimum=-0.0, capacity=1.0, room=-0.0),
+                            by_hand("real", amount=-0.0, minimum=-0.0, available=1.0, tolerance=-0.0)),
         ]
 
 

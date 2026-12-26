@@ -74,7 +74,7 @@ class Level(BaseModel, Generic[_Q]):
       numbers. The other figures are the exact ones, not widened by it.
 
     ``amount``, ``minimum`` and ``capacity`` may be below 0, at a quantitative place; no
-    other figure may.
+    other figure may. Minus zero is kept as zero.
 
     A binding function is handed it as the arcs the engine picks leave the place: what
     they take gone from ``amount``, the room it held given back, and the room the
@@ -169,13 +169,22 @@ class _Levels:
     """Functions of a place's level (``Level``)."""
 
     @staticmethod
+    def without_minus_zero(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, Any]:
+        """The figures ``stated`` for a level of ``kind``, a real minus zero as zero, as a place
+        keeps it (``QuantityKinds.settled``), and every other figure as given."""
+        return {
+            name: 0.0 if kind == "real" and isinstance(figure, float) and figure == 0 else figure
+            for name, figure in stated.items()
+        }
+
+    @staticmethod
     def filled_in(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, Any]:
         """The figures ``stated`` for a level of ``kind`` made by hand, with those left out:
         nothing out or coming, a minimum of 0, and no capacity, read or tolerance; then
         ``available`` and ``room``, worked out from the others. Either stays left out where a
         figure it follows from is no number of ``kind``, for which the level is refused."""
         zero = QuantityKinds.zero(kind)
-        figures = {"out": zero, "coming": zero, "minimum": zero, **stated}
+        figures = {"out": zero, "coming": zero, "minimum": zero, **_Levels.without_minus_zero(kind, stated)}
         amount, out, coming, minimum = (
             _Levels._number(kind, figures.get(name)) for name in ("amount", "out", "coming", "minimum")
         )
@@ -215,6 +224,7 @@ class _Levels:
         that only disagrees with another judges the rest. A reason that would follow from one
         told is left out: that present and out are over a capacity the present alone is over,
         and that a tolerance does not fit between limits that contradict each other."""
+        stated = _Levels.without_minus_zero(kind, stated)
         refused = _Levels._refused_alone(kind, stated)
         found, fit = list(refused.values()), _Levels._fit_to_judge(kind, stated, refused)
 
