@@ -17,7 +17,7 @@ order of every sum and difference is part of what a function answers:
 import math
 import sys
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union, get_args
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
@@ -351,12 +351,25 @@ class QuantityHold(BaseModel):
     before_set: bool = False
 
 
+class QuantityTotals(NamedTuple):
+    """What the firings at one place hold, added up (``QuantityHolds.totals``): ``taken``,
+    what they took that is still in the place's number; ``out``, all they took, before a set
+    of the number too; ``coming``; and ``reading``, the most any of them reads, ``None`` for
+    none."""
+
+    taken: Quantity
+    out: Quantity
+    coming: Quantity
+    reading: Optional[Quantity] = None
+
+
 class QuantityHolds:
     """Functions of what firings hold at one place. They are kept per firing and added up
     afresh, never kept as a running total, which in real numbers would not return to
     where it was. Whoever asks gives them in the order they are added in: that of the
     firings' ids, at a port those of the port's own net first and then those of the net
-    around."""
+    around. The totals of one set of holds may be kept until a firing leaves it, and one
+    that comes last is added to them (``and_one_more``), which gives the same number to the bit."""
 
     @staticmethod
     def of_firing(
@@ -388,6 +401,31 @@ class QuantityHolds:
         for amount in amounts:
             total = total + amount
         return total
+
+    @staticmethod
+    def totals(kind: QuantityKind, holds: Iterable[QuantityHold]) -> QuantityTotals:
+        """``holds`` added up in the order given, each figure as ``total`` adds."""
+        taken = out = coming = QuantityKinds.zero(kind)
+        reading: Optional[Quantity] = None
+        for hold in holds:
+            take, read = hold.take, hold.read
+            out = out + take
+            if not hold.before_set:
+                taken = taken + take
+            coming = coming + hold.coming
+            if read is not None and (reading is None or read > reading):
+                reading = read
+        return QuantityTotals(taken, out, coming, reading)
+
+    @staticmethod
+    def and_one_more(totals: QuantityTotals, hold: QuantityHold) -> QuantityTotals:
+        """``totals`` with ``hold``, which comes after every hold in them: what adding all of
+        them up afresh gives."""
+        taken, out, coming, reading = totals
+        take, read = hold.take, hold.read
+        if read is not None and (reading is None or read > reading):
+            reading = read
+        return QuantityTotals(taken if hold.before_set else taken + take, out + take, coming + hold.coming, reading)
 
     @staticmethod
     def as_a_set_leaves(holds: Iterable[QuantityHold]) -> tuple[QuantityHold, ...]:
@@ -423,15 +461,14 @@ class QuantityLevels:
         before a set is out and no longer in the number. An earlier firing of an enabling
         degree is one of ``holds``: its takes out, its room coming and its reads held. Read
         from outside, the level counts no transition's own arcs."""
-        kind, holds = limits.kind, tuple(holds)
-        total = QuantityHolds.total
-        reads = [hold.read for hold in holds if hold.read is not None]
+        return QuantityLevels.of_totals(limits, number, QuantityHolds.totals(limits.kind, holds))
+
+    @staticmethod
+    def of_totals(limits: QuantityLimits, number: Quantity, totals: QuantityTotals) -> QuantityStanding:
+        """``standing`` where what firings hold is added up already."""
         return QuantityStanding(
-            limits=limits,
-            amount=QuantityKinds.step(kind, number - total(kind, (h.take for h in holds if not h.before_set))),
-            out=total(kind, (hold.take for hold in holds)),
-            coming=total(kind, (hold.coming for hold in holds)),
-            reading=max(reads, default=None),
+            limits=limits, amount=QuantityKinds.step(limits.kind, number - totals.taken), out=totals.out,
+            coming=totals.coming, reading=totals.reading,
         )
 
     @staticmethod
@@ -644,6 +681,30 @@ class ArcAmounts:
         if tolerance is None or not QuantityComparing.nothing(tolerance, amount):
             return None
         return QuantityComparing.nothing_words(place, amount, tolerance)
+
+    @staticmethod
+    def declared_contradiction(place: str, limits: QuantityLimits, amount: Any, puts: bool) -> Optional[str]:
+        """Why no arc that takes from the place named ``place``, of ``limits``, or that ``puts``
+        into it, may declare the fixed ``amount``, in words, or ``None`` where one may: it is a
+        number of the place's kind, above 0, no net parameter, more than the place's tolerance
+        (``contradiction``), and no more than the capacity less the minimum, one subtraction,
+        compared exactly as every figure declared is."""
+        kind, text = limits.kind, QuantityKinds.text
+        if isinstance(amount, Parameter):
+            return f"the amount is the net parameter {amount.name!r}: an arc declares a number of its own"
+        found = QuantityKinds.contradiction(kind, amount)
+        if found is not None:
+            return found
+        if amount <= 0:
+            return f"the amount is {text(kind, amount)}: an arc moves more than 0"
+        found = ArcAmounts.contradiction(place, limits, amount)
+        if found is None and limits.capacity is not None and amount > limits.capacity - limits.minimum:
+            never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
+            found = (
+                f"the amount is {text(kind, amount)}, more than the capacity {text(kind, limits.capacity)} less the "
+                f"minimum {text(kind, limits.minimum)}: {never}"
+            )
+        return found
 
     @staticmethod
     def move_nothing(moved: Iterable[tuple[QuantityLimits, Quantity]]) -> bool:

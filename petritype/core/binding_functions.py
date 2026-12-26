@@ -34,7 +34,7 @@ from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named,
 from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds, QuantityPlaces
 
 
-__all__ = ["BindingFunction", "BindingFunctions", "Candidates", "Level"]
+__all__ = ["AmountArc", "BindingFunction", "BindingFunctions", "Candidates", "Level"]
 
 # The key of the validation context through which ``BindingFunctions`` makes a
 # standard binding function, which has no function to call: none is made otherwise.
@@ -163,6 +163,79 @@ class _RealLevel(Level):
 
     def __repr_name__(self) -> str:
         return "Level[float]"
+
+
+class AmountArc(BaseModel, Generic[_Q]):
+    """What a function is handed for an input arc on a quantitative place that it names: a
+    guard, a priority function and the transition function alike. ``arc_amount`` is the arc's
+    own number, what it takes; ``level`` is the ``Level`` of its place, as the transition's own
+    arcs there leave it: what they take gone from ``level.amount``, the room that held given
+    back, and what they put counted as ``coming``. So a guard that lets a pump run only while
+    its tank keeps half::
+
+        def half_full(water: AmountArc[float]) -> bool:
+            assert water.level.capacity is not None
+            return water.level.amount >= water.level.capacity / 2
+
+    A transition function is handed the level as it stood at its firing's first moment, a
+    copy: the place may have moved on by the time a long function reads it.
+
+    ``AmountArc[int]``, which plain ``AmountArc`` is too, is of a place of whole numbers, and
+    ``AmountArc[float]`` of one of reals. A frozen value. One made by hand, to test a function
+    without a net, is refused with pydantic's ``ValidationError`` where its amount and its level
+    are not of its kind::
+
+        half_full(AmountArc[float](arc_amount=0.5, level=Level[float](amount=1.5, capacity=2.0)))"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    # The kind of its place.
+    _kind: ClassVar[QuantityKind] = "whole"
+
+    arc_amount: _Q
+    level: Level[_Q]
+
+    @model_validator(mode="after")
+    def _is_of_one_kind(self) -> Self:
+        kind = self._kind
+        said = f"an AmountArc[{'float' if kind == 'real' else 'int'}]"
+        found = []
+        unfit = QuantityKinds.contradiction(kind, self.arc_amount, "the arc's amount")
+        if unfit is None and kind == "real" and not isinstance(self.arc_amount, float):
+            unfit = f"the arc's amount is {self.arc_amount!r}, an int, not a real, which is a float"
+        if unfit is not None:
+            found.append(f"{said} says that {unfit}")
+        if self.level._kind != kind:
+            given, right = ("Level[int]", "Level[float]") if kind == "real" else ("Level[float]", "Level[int]")
+            found.append(f"{said} is given a {given}: its level is a {right}")
+        if found:
+            raise ValueError("; also, ".join(found))
+        return self
+
+    if not typing.TYPE_CHECKING:
+        def __class_getitem__(cls, figure: Any) -> Any:
+            """``AmountArc[int]`` is ``AmountArc`` itself and ``AmountArc[float]`` its one
+            subclass of reals, as ``Level``'s are (``Level.__class_getitem__``)."""
+            if figure is int:
+                return AmountArc
+            if figure is float:
+                return _RealAmountArc
+            if isinstance(figure, type) and figure is not Any:
+                raise TypeError(
+                    f"there is no AmountArc[{figure.__name__}]: an arc's amount is a whole number, AmountArc[int] or "
+                    f"plain AmountArc, or a real, AmountArc[float]"
+                )
+            return super().__class_getitem__(figure)
+
+
+class _RealAmountArc(AmountArc):
+    """What ``AmountArc[float]`` is when run: of a place of reals."""
+
+    model_config = ConfigDict(title="AmountArc[float]")
+    _kind: ClassVar[QuantityKind] = "real"
+
+    def __repr_name__(self) -> str:
+        return "AmountArc[float]"
 
 
 class _Levels:
@@ -714,6 +787,19 @@ class BindingFunctions:
         ``None`` for any other hint, one for a level of either kind among them."""
         hint = BindingFunctions._looked_through(hint)
         return hint._kind if hint is Level or hint is _RealLevel else None
+
+    @staticmethod
+    def _amount_arc_kind(hint: Any) -> Optional[QuantityKind]:
+        """The kind of ``AmountArc`` ``hint``, an argument's type hint, asks for, as
+        ``_level_kind`` says that of a level; ``None`` for any other hint."""
+        hint = BindingFunctions._looked_through(hint)
+        return hint._kind if hint is AmountArc or hint is _RealAmountArc else None
+
+    @staticmethod
+    def _is_amount_arc(hint: Any) -> bool:
+        """Whether ``hint``, an argument's type hint, is an ``AmountArc`` of either kind."""
+        hint = BindingFunctions._looked_through(hint)
+        return isinstance(hint, type) and issubclass(hint, AmountArc)
 
     @staticmethod
     def arcs_of(transition: Any) -> tuple[str, ...]:

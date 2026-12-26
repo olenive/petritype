@@ -37,12 +37,12 @@ import threading
 import weakref
 
 from petritype.core.async_functions import AsyncFunctions
-from petritype.core.binding_functions import BindingFunction, BindingFunctions, Candidates, Level
+from petritype.core.binding_functions import AmountArc, BindingFunction, BindingFunctions, Candidates, Level
 from petritype.core.characters import Characters
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
-    Added, AmountAdded, AmountRemoved, ArcToken, CarriedPlace, Event, Failed, FunctionReturned, InnerFiring, Landed,
+    Added, AmountAdded, AmountRemoved, ArcToken, CarriedPlace, Event, Failed, FiringAmount, FunctionReturned, InnerFiring, Landed,
     Launched, LaunchedToken, LaunchValue, LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
@@ -50,8 +50,9 @@ from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
-    Quantity, QuantityComparing, QuantityHold, QuantityHolds, QuantityKind, QuantityKinds, QuantityLevels, QuantityLimits,
-    QuantityNumbers, QuantityPlaces, QuantityRefusal, QuantityStanding,
+    ArcAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
+    QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityRefusal, QuantityStanding,
+    QuantityTotals,
 )
 from petritype.core.timings import Timing, Timings
 from petritype.core.pass_on import PassOn
@@ -3300,8 +3301,10 @@ class QuantitativePlace(BaseModel):
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
 
-    No arc may stand on one yet, and a net that holds one is not sent by the protocol runner:
-    each is refused, saying so."""
+    An arc on one moves a fixed amount: ``Arcs.take("syrup", "Vat", amount=0.5)`` takes it as a
+    firing starts and ``Arcs.output("mix", "Tank", amount=0.5)`` puts it as the firing lands,
+    room for it kept until then. A net that holds one is not sent by the protocol runner yet,
+    which refuses it."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -3323,6 +3326,9 @@ class QuantitativePlace(BaseModel):
     # so that sorted they are in the order they are added up in (``QuantityHolds``). Kept in
     # memory only: a copy and a pickle hold no firing.
     _holds: dict[tuple[int, int], QuantityHold] = PrivateAttr(default_factory=dict)
+    # What they come to, with the holds it is of, kept until a firing's hold goes or changes;
+    # ``None`` until asked for.
+    _totals: Optional[tuple[dict[tuple[int, int], QuantityHold], QuantityTotals]] = PrivateAttr(default=None)
     # Its limits as the arithmetic takes them.
     _limits: QuantityLimits = PrivateAttr()
 
@@ -3524,11 +3530,7 @@ class _AmountRefusals:
             words = QuantityComparing.nothing_words(place.name, refusal.asked, refusal.had)
             return WithinToleranceError(key, act, refusal.asked, refusal.had, words)
         if refusal.reason == "place_full":
-            stays = standing.out + standing.coming
-            held = "" if not stays else (
-                f", with {text(standing.out)} out and {text(standing.coming)} coming by firings reserved, in flight or "
-                f"between tries"
-            )
+            stays, held = standing.out + standing.coming, _AmountRefusals._under_way(standing)
             if not sets:
                 why = (
                     f"{_AmountRefusals._most(named, limits)} and holds {text(present)}{held}, so it has room for {had} and "
@@ -3572,6 +3574,17 @@ class _AmountRefusals:
         return PlaceFullError(act, place.name, limits.capacity, zero, present, number, _why=why)
 
     @staticmethod
+    def _under_way(standing: QuantityStanding) -> str:
+        """What firings hold at a place, in words that follow what it holds; empty for nothing."""
+        if not standing.out + standing.coming:
+            return ""
+        text = functools.partial(QuantityKinds.text, standing.limits.kind)
+        return (
+            f", with {text(standing.out)} out and {text(standing.coming)} coming by firings reserved, in flight or "
+            f"between tries"
+        )
+
+    @staticmethod
     def _most(named: str, limits: QuantityLimits) -> str:
         """What bounds the place ``named`` from above, in words."""
         top = QuantityKinds.text(limits.kind, QuantityLevels.top(limits))
@@ -3589,9 +3602,20 @@ class _QuantitativePlaces:
         return [hold for _, hold in sorted(place._holds.items())]
 
     @staticmethod
+    def totals(place: QuantitativePlace) -> QuantityTotals:
+        """What the firings at ``place`` hold, added up in their order: afresh where one has
+        gone since it was last asked, and else as kept."""
+        kept, holds = place._totals, place._holds
+        if kept is not None and kept[0] is holds:
+            return kept[1]
+        totals = QuantityHolds.totals(place.kind, _QuantitativePlaces.holds(place))
+        place._totals = holds, totals
+        return totals
+
+    @staticmethod
     def standing(place: QuantitativePlace) -> QuantityStanding:
         """What stands at ``place``, its firings' holds added up in their order."""
-        return QuantityLevels.standing(place._limits, place._number, _QuantitativePlaces.holds(place))
+        return QuantityLevels.of_totals(place._limits, place._number, _QuantitativePlaces.totals(place))
 
     @staticmethod
     def saved(place: QuantitativePlace) -> Quantity:
@@ -3605,7 +3629,7 @@ class _QuantitativePlaces:
         save gives it: it keeps the number a save writes, no firing holds anything there and it
         belongs to no net yet."""
         place._number = _QuantitativePlaces.saved(place)
-        place._holds = {}
+        place._holds, place._totals = {}, None
         place._net = None
         return place
 
@@ -3670,21 +3694,6 @@ class _QuantitativePlaces:
                 f"{act} is not built yet for a net with a quantitative place, whose number would be left out: this "
                 f"one has {', '.join(found)}"
             )
-
-    @staticmethod
-    def ensure_no_arcs(net: "Net") -> None:
-        """Refuse with ``ValueError`` every arc of ``net`` that stands on a quantitative
-        place: none is built yet."""
-        found = []
-        for transition in net.transitions:
-            for arc in (*transition.inputs, *transition.outputs):
-                if isinstance(net.place_named(arc.place), QuantitativePlace):
-                    way = "input" if isinstance(arc, InputArc) else "output"
-                    found.append(
-                        f"{way} arc {arc.name!r} of transition {transition.name!r} is on {_place_words(arc.place)}"
-                    )
-        if found:
-            raise ValueError(f"arcs on quantitative places are not built yet: {'; also, '.join(found)}")
 
 
 def _attribute(name: str) -> Callable[[Any], Any]:
@@ -3906,6 +3915,11 @@ class InputArc(BaseModel):
       took is cancelled, whether the token is consumed or passed on. Refused on any
       other arc, and on an arc whose place holds no nets when the net is built
       (``NetCheck.ensure_cancels_reserved_is_sound``).
+    - ``amount``: on an arc that takes from a quantitative place, how much each firing
+      takes, the arc weight there: a number of the place's kind, above 0. Such an arc
+      declares nothing of what goes with tokens, and it needs no argument of the
+      transition function; one by its name is handed an ``AmountArc``. What it may
+      declare is judged with its place, as the net is built (``_AmountArcs``).
 
     The names the literature gives follow from ``does`` and ``list_of``: an **arc**
     takes a number, a **reset arc** takes all, a **read arc** reads a number, and an
@@ -3939,6 +3953,7 @@ class InputArc(BaseModel):
     filter: Optional[Filter] = None
     reaches: tuple[Reach, ...] = ()
     cancels_reserved: StrictBool = False
+    amount: Any = None
 
     @field_validator("reaches", mode="before")
     @classmethod
@@ -3977,6 +3992,8 @@ class InputArc(BaseModel):
     def _sound(self) -> "InputArc":
         """What one arc may declare: refused here, with what to write instead."""
         _ensure_named(self.name, f"an input arc on {_named(self.place)}")
+        if self.amount is not None:
+            return self  # judged with its place, whose kind and limits it needs
         said = f"input arc {self.name!r} on {_named(self.place)}"
         if self.cancels_reserved and self.does != "take":
             raise ValueError(
@@ -4082,6 +4099,8 @@ class OutputArc(BaseModel):
       that does not declare it. With nothing else declared it carries as many as
       that arc took; with a least alone, up to that many. Its ``as_many_as``
       names that arc and no other.
+    - ``amount``: into a quantitative place, how much each firing puts there, as for
+      an input arc. The transition function gives no result along it.
 
     An arc that declares none of these carries exactly one token for each firing.
     Into a place of lists, a list given along an arc of exactly 1 or 0 to 1 is one
@@ -4101,6 +4120,7 @@ class OutputArc(BaseModel):
     at_least: Optional[StrictInt] = None
     at_most: Optional[OutputMost] = None
     passes_on: Optional[str] = None
+    amount: Any = None
 
     @model_validator(mode="after")
     def _sound(self) -> "OutputArc":
@@ -4108,6 +4128,8 @@ class OutputArc(BaseModel):
         instead. What needs its transition's input arcs is checked with them
         (``Transition.check_output_counts``)."""
         _ensure_named(self.name, f"an output arc to {_named(self.place)}")
+        if self.amount is not None:
+            return self  # judged with its place, whose kind and limits it needs
         said = f"output arc {self.name!r} to {_named(self.place)}"
         if self.passes_on is not None:
             _ensure_named(self.passes_on, f"the input arc {said} passes on")
@@ -4155,6 +4177,7 @@ class Arcs:
         filter: Optional[Filter] = None,
         reaches: Union[tuple[Union[str, Reach], ...], list[Union[str, Reach]]] = (),
         cancels_reserved: bool = False,
+        amount: Optional[Union[int, float]] = None,
     ) -> InputArc:
         """An arc that takes: one token, the oldest its filter accepts; with
         ``list_of=n`` a list of the n oldest, a 1 included, and its transition
@@ -4165,10 +4188,13 @@ class Arcs:
         ``cancels_reserved=True``, at a place whose tokens carry nets, takes a
         token whose net has a firing reserved, and cancels every firing
         reserved in the nets of the tokens it took, at any depth, as its firing
-        lands (``CancelsReserved``)."""
+        lands (``CancelsReserved``).
+
+        From a quantitative place it takes ``amount``, a number of the place's kind,
+        and declares nothing else: ``Arcs.take("syrup", "Vat", amount=0.5)``."""
         return InputArc(
             name=name, place=place, does="take", list_of=list_of, at_least=at_least, filter=filter, reaches=reaches,
-            cancels_reserved=cancels_reserved,
+            cancels_reserved=cancels_reserved, amount=amount,
         )
 
     @staticmethod
@@ -4220,6 +4246,7 @@ class Arcs:
         at_least: Optional[int] = None,
         at_most: Optional[Union[int, Literal["any"], AsManyAs]] = None,
         passes_on: Optional[str] = None,
+        amount: Optional[Union[int, float]] = None,
     ) -> OutputArc:
         """An output arc, along which a transition function gives its result by
         ``name`` (``Results``): one token for each firing; with ``count=n``
@@ -4228,9 +4255,13 @@ class Arcs:
         number, ``"any"`` or as many as an input arc took.
         ``passes_on="parcels"`` declares that the arc passes on the tokens input
         arc ``parcels`` took, as many as it took unless a count or a range says
-        otherwise (``OutputArc``)."""
+        otherwise (``OutputArc``).
+
+        Into a quantitative place it puts ``amount``, a number of the place's kind,
+        and declares nothing else: ``Arcs.output("mix", "Tank", amount=0.5)``."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
+            amount=amount,
         )
 
     @staticmethod
@@ -4845,6 +4876,12 @@ class Transition(PositionalArgsBaseModel):
     # reading it raised; and whether it is async (``AsyncFunctions.is_async``).
     _argument_names: Optional[frozenset[str]] = PrivateAttr(default=None)
     _is_async: bool = PrivateAttr(default=False)
+    # Its arcs that move tokens, and those that move an amount at a quantitative place,
+    # which the engine goes through apart, each in the order declared.
+    _token_inputs: tuple[InputArc, ...] = PrivateAttr(default=())
+    _token_outputs: tuple[OutputArc, ...] = PrivateAttr(default=())
+    _amount_inputs: tuple[InputArc, ...] = PrivateAttr(default=())
+    _amount_outputs: tuple[OutputArc, ...] = PrivateAttr(default=())
 
     if TYPE_CHECKING:
         # The constructor as it is at runtime (PositionalArgsBaseModel).
@@ -4885,8 +4922,9 @@ class Transition(PositionalArgsBaseModel):
 
     def model_post_init(self, context: Any, /) -> None:
         """Work out what is fixed once the transition is built and the engine asks at
-        every firing: whether its function is async and the names of its arguments. A
-        copy keeps them, as it keeps the function.
+        every firing: which of its arcs move tokens and which an amount, whether its
+        function is async and the names of its arguments. A copy keeps them, as it
+        keeps the function.
 
         A function whose reading raises is refused where it was before, and in the same
         words, by the checks that read it again: the transition's own
@@ -4894,6 +4932,9 @@ class Transition(PositionalArgsBaseModel):
         of a function whose signature raised as it was read are read at each firing,
         as before (``NetOperations._handed``)."""
         private = self.__pydantic_private__
+        for name, arcs in (("inputs", self.inputs), ("outputs", self.outputs)):
+            private[f"_token_{name}"] = tuple(arc for arc in arcs if arc.amount is None)
+            private[f"_amount_{name}"] = tuple(arc for arc in arcs if arc.amount is not None)
         try:
             private["_is_async"] = AsyncFunctions.is_async(self.function)
             private["_argument_names"] = frozenset(NetOperations._parameters_of(self.function))
@@ -4910,6 +4951,17 @@ class Transition(PositionalArgsBaseModel):
         fields.update(update)
         changed = type(self)(**fields)
         return deepcopy(changed) if deep else changed
+
+    @field_validator("function", mode="before")
+    @classmethod
+    def _a_transition_function(cls, value: Any, info: ValidationInfo) -> Any:
+        """A transition with no transition function is refused in words of its own."""
+        if value is None:
+            raise ValueError(
+                f"transition {info.data.get('name')!r} is given no transition function; one with none, which only moves "
+                f"amounts, is not built yet"
+            )
+        return value
 
     @field_validator("kwargs", mode="before")
     @classmethod
@@ -5001,7 +5053,7 @@ class Transition(PositionalArgsBaseModel):
         """What ``declared``, an output arc or a reach entry, named by ``said`` and
         called ``noun`` and its ``kind`` in the messages, may follow of ``inputs``,
         its transition's input arcs by name (``check_output_counts``)."""
-        takers = [name for name, arc in inputs.items() if arc.does == "take"]
+        takers = [name for name, arc in inputs.items() if arc.does == "take" and arc.amount is None]
         named = [
             (value.arc, f"carries as many as input arc {value.arc!r} took")
             for value in (declared.count, declared.at_most) if isinstance(value, AsManyAs)
@@ -5014,6 +5066,11 @@ class Transition(PositionalArgsBaseModel):
                 raise ValueError(
                     f"{said} {how}, which is not an input arc of the transition; name one of its input arcs "
                     f"that take: {', '.join(repr(each) for each in takers) or 'it has none'}"
+                )
+            if source.amount is not None:
+                raise ValueError(
+                    f"{said} {how}, but input arc {name!r} takes an amount from {_place_words(source.place)}, not tokens: a "
+                    f"number of tokens follows no amount"
                 )
             if source.does != "take":
                 raise ValueError(
@@ -5218,6 +5275,15 @@ class Transition(PositionalArgsBaseModel):
                 f"{said} and declares the binding function {self.binding_function.function!r}; a batch transition "
                 f"declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
                 f"for each time of a batch firing"
+            )
+        amounts = [
+            *(f"input arc {arc.name!r}" for arc in self._amount_inputs),
+            *(f"output arc {arc.name!r}" for arc in self._amount_outputs),
+        ]
+        if amounts:
+            raise ValueError(
+                f"{said}, but {', '.join(amounts)} {'moves' if len(amounts) == 1 else 'move'} an amount; an amount on a "
+                f"batch transition is not built yet"
             )
         for arc in self.inputs:
             if arc.does != "take":
@@ -6299,9 +6365,12 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_quantitative_places(self) -> "Net":
-        """No arc stands on a quantitative place, before anything else is asked of an arc's
-        place (``_QuantitativePlaces.ensure_no_arcs``)."""
-        _QuantitativePlaces.ensure_no_arcs(self)
+        """Each arc on a quantitative place moves a fixed amount there, one that a firing could
+        move, and no arc on a place of tokens moves one (``_AmountArcs.contradictions``), before
+        anything else is asked of an arc's place."""
+        found = _AmountArcs.contradictions(self)
+        if found:
+            raise ValueError("; also, ".join(found))
         return self
 
     @model_validator(mode="after")
@@ -6364,6 +6433,8 @@ class Net(BaseModel):
                         f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
                         f"the constant otherwise"
                     )
+                if arc.amount is not None:
+                    continue  # judged already (``check_quantitative_places``)
                 if arc.does == "inhibit":
                     NetCheck.ensure_inhibitor_is_no_argument(arc, transition)
                 else:
@@ -6381,7 +6452,7 @@ class Net(BaseModel):
             NetCheck.ensure_constants_are_arguments(transition)
             NetCheck.ensure_arguments_are_supplied(transition, self.params)
             NetCheck.ensure_takes_together_fit_limits(transition, places_by_name)
-            for arc in transition.outputs:
+            for arc in transition._token_outputs:
                 place = _arc_place(places_by_name, arc.place, "Output", transition.name)
                 NetCheck.ensure_room_can_be_reserved(arc, place, transition)
             NetCheck.ensure_room_together_can_be_reserved(transition, places_by_name)
@@ -6970,7 +7041,9 @@ class FiringTokenIds:
     (``NetTimeDeadlines.let_go``): its id, its transition, its net and, for such a
     function, why it was abandoned. ``times`` is how many times a batch firing does its transition, fixed
     at its first moment (``Batches``), ``None`` for a firing of any other
-    transition.
+    transition. ``amounts`` is what it moves at quantitative places, ``None`` where
+    nothing, and ``amounts_given`` what its function is handed for the arcs there that it
+    names, as their places stood at its first moment, for every try alike.
     """
 
     firing: Optional[int] = None
@@ -7024,6 +7097,8 @@ class FiringTokenIds:
     wait_failure: Optional[BaseException] = field(default=None, repr=False, compare=False)
     held_by: Optional[tuple[Optional[int], str, "Net", Optional[str]]] = field(default=None, repr=False, compare=False)
     times: Optional[int] = None
+    amounts: Optional["_Amounts"] = field(default=None, repr=False, compare=False)
+    amounts_given: dict[ArgumentName, AmountArc] = field(default_factory=dict, repr=False, compare=False)
 
 
 
@@ -9077,7 +9152,7 @@ class HeldTokens:
         handed changes its answer, the first in use among the other tokens of those
         arcs' places; ``None`` where none is."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
-        position = {arc.name: index for index, arc in enumerate(transition.inputs)}
+        position = {arc.name: index for index, arc in enumerate(transition._token_inputs)}
         arcs: list[tuple[Union["BoundIncoming", "BoundRead"], bool]] = []
         for item in sorted((*binding.incoming, *binding.reads), key=lambda each: position[each.arc.name]):
             reserved = item.place.nested and item.arc.does == "take" and not item.arc.cancels_reserved
@@ -9272,14 +9347,22 @@ class HeldBack(BaseModel):
     the output arcs into the place for room, and the input arc whose reach needs room for room in a place
     of a net its token carries. ``place``: the place, named as the transition names
     it (a ``Port`` pair for a port), or a ``CarriedPlace`` in the net of the oldest
-    token that arc would take. It carries no numbers: what the place holds is
-    ``PlaceLimits.holding``'s. A frozen value."""
+    token that arc would take. Of a place of tokens it carries no numbers: what the
+    place holds is ``PlaceLimits.holding``'s.
+
+    At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
+    compared with: what is available for a take, the room for a put, as they stand once
+    the transition's own take there has gone. ``rounding`` is whether only rounding stands
+    between the two (``QuantityComparing.fails_by_rounding``). A frozen value."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     limit: Literal["minimum", "room"]
     arc: str
     place: Union[str, Port, CarriedPlace]
+    asked: Optional[Quantity] = None
+    had: Optional[Quantity] = None
+    rounding: bool = False
 
 
 @dataclass(frozen=True)
@@ -9346,12 +9429,14 @@ class _Limits:
     output arcs feed first, in the order of the output arcs (``capacities``); its
     arcs that take all whose take a limit may hold back; and its arcs whose reach
     declares a most (``reaching``), whose tokens' nets are looked at as they are
-    chosen."""
+    chosen; and what its arcs move at quantitative places (``amounts``), ``None``
+    where none does."""
 
     places: tuple[_PlaceLimit, ...]
     capacities: tuple[_PlaceLimit, ...]
     takes_all: tuple[_TakeAll, ...]
     reaching: tuple[_Reaching, ...] = ()
+    amounts: Optional["_Amounts"] = None
 
 
 @dataclass(frozen=True)
@@ -9379,15 +9464,17 @@ class _Why:
     present for a minimum and its room for a capacity, beside what the firing would
     take or needs; ``net`` is the net of a carried place, as ``_Bound``'s is. For a
     batch firing whose count a limit stopped below its least (``Batches``), what it has
-    before the firing and what the whole firing needs at its least."""
+    before the firing and what the whole firing needs at its least. ``amount`` is how an
+    amount failed to fit, where the place is a quantitative place."""
 
     place: Union[PlaceKey, CarriedPlace]
     limit: Literal["minimum", "room"]
     arc: str
-    keeps: int
-    has: int
-    needs: int
+    keeps: Quantity
+    has: Quantity
+    needs: Quantity
     net: Optional["Net"] = None
+    amount: Optional["_AmountShort"] = None
 
 
 @dataclass(frozen=True)
@@ -9521,60 +9608,74 @@ class PlaceLimits:
         net._ensure_caches()
         plans = net._limits
         if plans is None:
-            plans = PlaceLimits._plans(net.transitions, NetOperations.maps(net)[0])
+            plans = PlaceLimits._plans(
+                net.transitions, NetOperations.maps(net)[0],
+                {place.name: place for place in net.places if isinstance(place, QuantitativePlace)},
+            )
             net._limits = plans
         return plans.get(transition.name)
 
     @staticmethod
-    def _plans(transitions: Iterable[Transition], place_nodes: Mapping[PlaceKey, Any]) -> dict[str, _Limits]:
+    def _plans(
+        transitions: Iterable[Transition], place_nodes: Mapping[PlaceKey, Any],
+        quantities: Mapping[PlaceKey, QuantitativePlace],
+    ) -> dict[str, _Limits]:
         """``_Limits`` of each of ``transitions`` that a limit bears on, by name."""
         plans: dict[str, _Limits] = {}
         for transition in transitions:
-            found = PlaceLimits._plan_of(transition, place_nodes)
+            found = PlaceLimits._plan_of(transition, place_nodes, quantities)
             if found is not None:
                 plans[transition.name] = found
         return plans
 
     @staticmethod
-    def _plan_of(transition: Transition, place_nodes: Mapping[PlaceKey, Any]) -> Optional[_Limits]:
-        """``_Limits`` of ``transition``, its places named by ``place_nodes``."""
+    def _plan_of(
+        transition: Transition, place_nodes: Mapping[PlaceKey, Any],
+        quantities: Optional[Mapping[PlaceKey, QuantitativePlace]] = None,
+    ) -> Optional[_Limits]:
+        """``_Limits`` of ``transition``, its places named by ``place_nodes`` and its
+        quantitative places by ``quantities``."""
+        inputs = [arc for arc in transition.inputs if arc.amount is None]
+        outputs = [arc for arc in transition.outputs if arc.amount is None]
         entries: dict[int, tuple[PlaceKey, Place, list[InputArc], list[OutputArc]]] = {}
-        for arc in transition.inputs:
+        for arc in inputs:
             node = place_nodes.get(arc.place)
             if arc.does != "take" or not isinstance(node, Place) or (node.capacity is None and not node.minimum):
                 continue
             entries.setdefault(id(node), (arc.place, node, [], []))[2].append(arc)
-        for output in transition.outputs:
+        for output in outputs:
             node = place_nodes.get(output.place)
             if isinstance(node, Place) and node.capacity is not None:
                 entries.setdefault(id(node), (output.place, node, [], []))[3].append(output)
         reaching = PlaceLimits._reaching_of(transition)
-        if not entries and not reaching:
+        moves_amounts = len(inputs) < len(transition.inputs) or len(outputs) < len(transition.outputs)
+        amounts = _AmountArcs.of(transition, quantities or {}) if moves_amounts else None
+        if not entries and not reaching and amounts is None:
             return None
         made = {
-            key: _PlaceLimit(place_key, node, tuple(takes), tuple(outputs))
-            for key, (place_key, node, takes, outputs) in entries.items()
+            key: _PlaceLimit(place_key, node, tuple(takes), tuple(puts))
+            for key, (place_key, node, takes, puts) in entries.items()
         }
         takes_all: list[_TakeAll] = []
-        for arc in transition.inputs:
+        for arc in inputs:
             if arc.does != "take" or arc.list_of != "all":
                 continue
             node = place_nodes.get(arc.place)
             own = made.get(id(node)) if isinstance(node, Place) and node.minimum else None
             feeding = {
-                id(place_nodes[output.place]): made[id(place_nodes[output.place])] for output in transition.outputs
+                id(place_nodes[output.place]): made[id(place_nodes[output.place])] for output in outputs
                 if Arcs.counted_by(output) == arc.name and id(place_nodes.get(output.place)) in made
                 and place_nodes[output.place].capacity is not None and place_nodes[output.place] is not node
             }
             fed = tuple(PlaceLimits._fed(entry, arc, transition) for entry in feeding.values())
             if own is not None or fed:
                 takes_all.append(_TakeAll(arc, own, fed))
-        order = {id(output): position for position, output in enumerate(transition.outputs)}
+        order = {id(output): position for position, output in enumerate(outputs)}
         fed_first = sorted(
             (entry for entry in made.values() if entry.place.capacity is not None),
             key=lambda entry: order.get(id(entry.outputs[0]), len(order)) if entry.outputs else len(order),
         )
-        return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching)
+        return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching, amounts)
 
     @staticmethod
     def _fed(entry: _PlaceLimit, arc: InputArc, transition: Transition) -> _Fed:
@@ -9889,9 +9990,9 @@ class PlaceLimits:
         number is fixed: a number, or as many as an arc of a number takes. An arc whose
         number follows an arc of all is not counted: that arc's take is not known
         before the binding function answers."""
-        inputs = {arc.name: arc for arc in transition.inputs}
+        inputs = {arc.name: arc for arc in transition._token_inputs}
         most = 0
-        for output in transition.outputs:
+        for output in transition._token_outputs:
             if place_nodes.get(output.place) is not place:
                 continue
             named = Arcs.counted_by(output)
@@ -10047,7 +10148,9 @@ class PlaceLimits:
         transition names it: ``no room in place 'Orders In' of net 'Unit', which token
         3 of place 'Field' carries: ...``. For a batch firing that a limit stopped
         below its least, the numbers are the whole firing's at its least
-        (``Batches``)."""
+        (``Batches``). An amount is worded by ``_AmountArcs.words``."""
+        if why.amount is not None:
+            return _AmountArcs.words(why, why.amount)
         if why.limit == "room":
             if why.net is None or not isinstance(why.place, CarriedPlace):
                 where = _place_words(why.place)
@@ -10081,7 +10184,12 @@ class PlaceLimits:
         if KeptAnswers.counted(net, transition, maps)[0].enabled:
             return None
         why = KeptAnswers.why(net, transition, maps)
-        return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
+        if why is None or why.amount is None:
+            return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
+        judged = why.amount.judged
+        return HeldBack(
+            limit=why.limit, arc=why.arc, place=why.place, asked=judged.asked, had=judged.had, rounding=judged.rounding,
+        )
 
     @staticmethod
     def why_held_back(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[str]:
@@ -10099,10 +10207,36 @@ class PlaceLimits:
     def _why(net: Net, transition: Transition, maps: tuple[dict, dict, dict], notes: dict) -> Optional[_Why]:
         """Why a limit holds ``transition`` back now (``why_held_back``), or ``None``,
         worked out afresh: the stage of its working out that searches without the
-        limits, reading in ``notes`` what the stages before asked (``_Asks``)."""
+        limits, reading in ``notes`` what the stages before asked (``_Asks``). Of a place
+        of tokens and an amount that both hold it back one is told: a minimum before
+        room, each in the order its arcs are declared."""
         limits = PlaceLimits._plan(net, transition)
         if limits is None:
             return None
+        short = None if limits.amounts is None else _AmountArcs.held_back(limits.amounts)
+        if short is None:
+            return PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
+        place_nodes, incoming, read = maps
+        unlimited = NetOperations.bind_stage_1(
+            transition, incoming, place_nodes, read, net.params, net=net, limited=False, answers=notes,
+            free=None if transition.binding_function is None else HeldTokens.by_place(net, place_nodes),
+        )
+        if unlimited is None:
+            return None  # a shortage of tokens holds it back
+        found = PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
+        order = [arc.name for arc in transition.inputs], [arc.name for arc in transition.outputs]
+
+        def place_in_order(why: _Why) -> tuple[bool, bool, int]:
+            into_a_net = isinstance(why.place, CarriedPlace)
+            return why.limit == "room", into_a_net, order[why.limit == "room" and not into_a_net].index(why.arc)
+
+        return short if found is None else min(found, short, key=place_in_order)
+
+    @staticmethod
+    def _why_of_tokens(
+        net: Net, transition: Transition, maps: tuple[dict, dict, dict], notes: dict, limits: _Limits,
+    ) -> Optional[_Why]:
+        """``_why`` by the limits of places of tokens alone."""
         place_nodes, incoming, read = maps
         if transition.batch:
             # Where its tokens alone give fewer times than its least, their shortage holds it back.
@@ -10137,7 +10271,7 @@ class PlaceLimits:
             # takes what fits beside the function's answer. A standard function takes what
             # fits, so only its leasts can fail to: they are judged in place of its answer.
             decides = frozenset(BindingFunctions.arcs_of(transition))
-            inputs = {arc.name: arc for arc in transition.inputs}
+            inputs = {arc.name: arc for arc in transition._token_inputs}
             if binding_function.call is None:
                 for name in decides:
                     counts[name] = inputs[name].at_least
@@ -10165,7 +10299,7 @@ class PlaceLimits:
             for name, bound in narrowed.items():
                 if name not in bounds or bound.most < bounds[name].most:
                     bounds[name] = bound
-        inputs = {arc.name: arc for arc in transition.inputs}
+        inputs = {arc.name: arc for arc in transition._token_inputs}
         cut: Optional[_Why] = None
         for name, bound in bounds.items():
             arc = inputs[name]
@@ -10320,6 +10454,373 @@ class PlaceLimits:
         if keeps and place.minimum and change < 0 and present + change < place.minimum:
             return BelowMinimumError(act, key, place.minimum, present, present + change)
         return None
+
+
+@dataclass(frozen=True)
+class _AmountAt:
+    """What the arcs of one transition move at one quantitative place (``_Amounts``): the
+    place, as the transition names it (``key``); the fixed amount each firing takes there and
+    the arc it goes along, and the amount it puts there and that arc, each ``None`` where the
+    transition has no such arc; and what each firing holds there until it ends, ``hold``."""
+
+    key: PlaceKey
+    place: QuantitativePlace
+    take: Optional[Quantity]
+    take_arc: Optional[str]
+    put: Optional[Quantity]
+    put_arc: Optional[str]
+    hold: QuantityHold
+
+
+@dataclass(frozen=True)
+class _Amounts:
+    """What a firing of one transition moves at quantitative places, worked out once from
+    its net's structure (``_Limits.amounts``): each place with what its arcs move there, in
+    the order the arcs name them, inputs first; the same by input arc; and the input arcs
+    there that its transition function names (``given``) and that its guard names
+    (``guarded``)."""
+
+    places: tuple[_AmountAt, ...]
+    by_arc: Mapping[str, _AmountAt]
+    given: tuple[str, ...]
+    guarded: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _AmountShort:
+    """An amount that does not fit (``_Why.amount``): the one reason it does not, ``judged``;
+    what stands at the place before the firing, ``standing``; and, of a put, what the firing
+    itself takes there, ``taken``, ``None`` for nothing."""
+
+    judged: QuantityHeldBack
+    standing: QuantityStanding
+    taken: Optional[Quantity] = None
+
+
+class _AmountArcs:
+    """Functions of the arcs of a transition on quantitative places. Each moves a fixed
+    amount, so whether a firing fits there depends on no token: it is judged once, before a
+    search asks anything, and its reason stands for every choice of tokens.
+
+    From its first moment a firing holds at each such place what it takes, which is out, and
+    the room for what it puts beyond that, which is coming (``QuantityHold``). It holds them
+    under its id, through a reservation, waits between tries and every try, until it lands,
+    when the place's number changes once, or fails, when the number is as if it had never
+    been. A function is handed numbers, which are copies, so what a firing took is free as
+    soon as it fails, also while its abandoned function runs on."""
+
+    # --- what a net may declare ---
+
+    @staticmethod
+    def contradictions(net: Net) -> list[str]:
+        """Why each arc of ``net`` that declares an amount, or stands on a quantitative place,
+        is refused as the net is built, every reason, in words, transition by transition, each
+        one's arcs in the order declared and then its arcs together."""
+        found: list[str] = []
+        places = {place.name: place for place in net.places}
+        for transition in net.transitions:
+            at: dict[PlaceKey, dict[str, list[str]]] = {}
+            of_amounts: dict[str, tuple[InputArc | OutputArc, QuantitativePlace]] = {}
+            for arc in (*transition.inputs, *transition.outputs):
+                way = "input" if isinstance(arc, InputArc) else "output"
+                if arc.amount is not None:
+                    _arc_place(places, arc.place, way.capitalize(), transition.name)  # a place there is not
+                place = net.place_named(arc.place)
+                said = f"{way} arc {arc.name!r} of transition {transition.name!r} on {_place_words(arc.place)}"
+                if not isinstance(place, QuantitativePlace):
+                    if arc.amount is not None:
+                        found.append(f"{said}: it declares an amount, and the place holds tokens")
+                    continue
+                reasons = _AmountArcs._of_the_arc(arc, place)
+                if way == "input" and not reasons:
+                    reasons = _AmountArcs._of_the_argument(arc, place, transition)
+                found.extend(f"{said}: {reason}" for reason in reasons)
+                if way == "input":
+                    of_amounts[arc.name] = arc, place
+                    found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, transition))
+                if getattr(arc, "does", "take") == "take":
+                    at.setdefault(arc.place, {}).setdefault(way, []).append(arc.name)
+            for key, by_way in at.items():
+                for way, names in by_way.items():
+                    if len(names) > 1:
+                        does = "take from" if way == "input" else "put into"
+                        found.append(
+                            f"transition {transition.name!r} has {len(names)} arcs that {does} "
+                            f"{_place_words(key)}, {', '.join(repr(name) for name in names)}: one transition has one "
+                            f"such arc there, of the whole amount"
+                        )
+            outputs = {arc.name: arc for arc in transition.outputs}
+            for arc in transition.inputs:
+                other = outputs.get(arc.name)
+                if other is None or other.place == arc.place:
+                    continue
+                if any(isinstance(net.place_named(each.place), QuantitativePlace) for each in (arc, other)):
+                    found.append(
+                        f"transition {transition.name!r} names {arc.name!r} an input arc on {_place_words(arc.place)} "
+                        f"and an output arc on {_place_words(other.place)}: where an arc moves an amount, two arcs of "
+                        f"one name share their place"
+                    )
+        return found
+
+    @staticmethod
+    def _of_the_arc(arc: Union[InputArc, OutputArc], place: QuantitativePlace) -> list[str]:
+        """Why ``arc`` may not stand on ``place``, a quantitative place, as declared."""
+        example = "amount=2" if place.kind == "whole" else "amount=2.0"
+        if isinstance(arc.place, Port):
+            return ["an arc of one net on an amount of a net inside it is not built yet"]
+        if isinstance(arc, InputArc) and arc.does == "inhibit":
+            return ["an inhibitor arc of an amount is not built yet"]
+        if isinstance(arc, InputArc) and arc.does == "read":
+            what = "a survey" if arc.list_of == "all" else "a read"
+            return [f"{what} of an amount is not built yet"]
+        found = []
+        if isinstance(arc, InputArc):
+            of_tokens = {
+                "list_of": arc.list_of is not None and (arc.amount is not None or arc.list_of != "all"),
+                "count": arc.count is not None, "filter": arc.filter is not None, "reaches": bool(arc.reaches),
+                "cancels_reserved": arc.cancels_reserved,
+            }
+            bounds = {"at_least": arc.at_least != 0}
+            to_the_function = False
+        else:
+            of_tokens = {"count": arc.count is not None, "passes_on": arc.passes_on is not None}
+            bounds = {"at_least": arc.at_least is not None, "at_most": arc.at_most is not None}
+            to_the_function = arc.amount is None and any(bounds.values())
+        if to_the_function:
+            found.append(f"an amount left to the transition function is not built yet: declare a number, {example}")
+        elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
+            found.append(f"no arc takes all of an amount: declare a number, {example}")
+        elif arc.amount is None:
+            found.append(f"it declares no amount, and the place holds a number and no tokens: declare one, {example}")
+        elif isinstance(arc.amount, str):
+            found.append(
+                f"a named amount, {arc.amount!r}, which a binding function gives, is not built yet: declare a number, "
+                f"{example}"
+            )
+        else:
+            unfit = ArcAmounts.declared_contradiction(place.name, place._limits, arc.amount, isinstance(arc, OutputArc))
+            if unfit is not None:
+                found.append(unfit)
+        listed = [name for name, declared in of_tokens.items() if declared]
+        if listed:
+            found.append(f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens")
+        listed = [name for name, declared in bounds.items() if declared]
+        if listed and not to_the_function:
+            found.append(f"it declares {', '.join(listed)}, and limits on an arc's amount are not built yet")
+        return found
+
+    @staticmethod
+    def _of_the_argument(arc: InputArc, place: QuantitativePlace, transition: Transition) -> list[str]:
+        """Why the transition function of ``transition`` cannot be handed ``arc``, an arc on
+        ``place``, by the argument it has of that name: it is annotated otherwise than an
+        ``AmountArc`` of the place's kind, or ``Any``, or nothing."""
+        hint = _function_type_hints(transition.function).get(arc.name)
+        if hint is None:
+            return []
+        asked = BindingFunctions._amount_arc_kind(hint)
+        right: Any = AmountArc[float] if place.kind == "real" else AmountArc
+        if asked == place.kind or (asked is None and (
+            BindingFunctions._is_amount_arc(hint) or CompareTypes.between_annotations(right, hint)
+        )):
+            return []
+        shown = "AmountArc[float]" if place.kind == "real" else "AmountArc"
+        return [
+            f"argument {arc.name!r} of the transition function must be annotated {shown}, since the place holds a "
+            f"{place.kind} number; it has {_spelt(hint)}"
+        ]
+
+    @staticmethod
+    def _of_the_askers(arc: InputArc, transition: Transition) -> list[str]:
+        """Why the guard and the binding function of ``transition`` cannot ask for ``arc`` as
+        they do, an arc on a quantitative place."""
+        found = []
+        for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
+            for side in part.arcs or () if part.function == "same_key" else ():
+                if side.arc == arc.name:
+                    found.append(f"the guard of its transition pairs it by key {side.key!r}, and an amount has no key")
+        binding_function = transition.binding_function
+        if binding_function is not None and (
+            arc.name in binding_function.asks or arc.name in BindingFunctions._standard_of(binding_function)[0]
+        ):
+            found.append(
+                f"the binding function {binding_function.function!r} of its transition asks for it, and an amount "
+                f"handed to a binding function is not built yet"
+            )
+        return found
+
+    # --- what a transition moves, from the structure ---
+
+    @staticmethod
+    def of(transition: Transition, quantities: Mapping[PlaceKey, QuantitativePlace]) -> Optional[_Amounts]:
+        """What a firing of ``transition`` moves at quantitative places, ``quantities`` by the
+        name its arcs give them; ``None`` where it moves nothing there. Each amount is settled
+        as its place's kind keeps it."""
+        takes = {arc.place: arc for arc in transition._amount_inputs}
+        puts = {arc.place: arc for arc in transition._amount_outputs}
+        if not takes and not puts:
+            return None
+        places = []
+        for key in dict.fromkeys((*takes, *puts)):
+            place, taking, putting = quantities[key], takes.get(key), puts.get(key)
+            take = None if taking is None else QuantityKinds.settled(place.kind, taking.amount)
+            put = None if putting is None else QuantityKinds.settled(place.kind, putting.amount)
+            places.append(_AmountAt(
+                key, place, take, None if taking is None else taking.name, put,
+                None if putting is None else putting.name, QuantityHolds.of_firing(place.kind, take=take, put=put),
+            ))
+        by_arc = {each.take_arc: each for each in places if each.take_arc is not None}
+        arguments = transition._argument_names or ()
+        asked = {
+            name for part in (() if transition.guard is None else GuardParts.of(transition.guard)) for name in part.asks
+        }
+        return _Amounts(
+            tuple(places), by_arc, tuple(name for name in by_arc if name in arguments),
+            tuple(name for name in by_arc if name in asked),
+        )
+
+    # --- judging a firing ---
+
+    @staticmethod
+    def _standing(each: _AmountAt, ahead: Optional[Mapping[int, QuantityTotals]] = None) -> QuantityStanding:
+        """What stands at the place of ``each``, with the firings of ``ahead`` counted, the
+        totals by place where there are any (``count``)."""
+        totals = ahead.get(id(each.place)) if ahead else None
+        if totals is None:
+            return _QuantitativePlaces.standing(each.place)
+        return QuantityLevels.of_totals(each.place._limits, each.place._number, totals)
+
+    @staticmethod
+    def count(amounts: _Amounts, ahead: dict[int, QuantityTotals]) -> None:
+        """Count one more firing as launched in a search for the enabling degree: what it
+        holds at each place, after every firing there, added to the totals in ``ahead``."""
+        for each in amounts.places:
+            totals = ahead.get(id(each.place))
+            if totals is None:
+                totals = _QuantitativePlaces.totals(each.place)
+            ahead[id(each.place)] = QuantityHolds.and_one_more(totals, each.hold)
+
+    @staticmethod
+    def held_back(amounts: _Amounts, ahead: Optional[Mapping[int, QuantityTotals]] = None) -> Optional[_Why]:
+        """Why a firing that moves ``amounts`` does not fit its places now, or ``None`` where it
+        does: a take first, then a put, each in the order declared. A put is judged by what
+        its firing's own take there leaves."""
+        standings = [_AmountArcs._standing(each, ahead) for each in amounts.places]
+        for each, standing in zip(amounts.places, standings):
+            if each.take is not None and each.take_arc is not None:
+                for judged in QuantityJudging.take(standing, each.take):
+                    return _Why(
+                        each.key, "minimum", each.take_arc, standing.limits.minimum, judged.had, judged.asked,
+                        amount=_AmountShort(judged, standing),
+                    )
+        putting = [pair for pair in zip(amounts.places, standings) if pair[0].put is not None]
+        for each, standing in putting:
+            assert each.put is not None and each.put_arc is not None
+            left = standing if each.take is None else QuantityLevels.as_own_arcs_leave(standing, take=each.take)
+            for judged in QuantityJudging.put(left, each.put):
+                return _Why(
+                    each.key, "room", each.put_arc, QuantityLevels.top(standing.limits), judged.had, judged.asked,
+                    amount=_AmountShort(judged, left, each.take),
+                )
+        return None
+
+    @staticmethod
+    def words(why: _Why, short: _AmountShort) -> str:
+        """Why an amount does not fit, in words: ``place 'Vat' keeps 1.0 and holds 1.5, so 0.5
+        may be taken and not the 0.7 of input arc 'syrup'``, or ``place 'Tank' has a capacity of
+        5 and holds 3, so it has room for 2 and not for the 3 of output arc 'mix'``."""
+        judged, standing = short.judged, short.standing
+        limits, named = standing.limits, _place_words(why.place)
+        text = functools.partial(QuantityKinds.text, limits.kind)
+        asked, had = text(judged.asked), text(judged.had)
+        present = text(QuantityKinds.within(limits.kind, standing.amount))
+        if why.limit == "minimum":
+            said = (
+                f"{named} keeps {text(limits.minimum)} and holds {present}, so {had} may be taken and not the {asked} of "
+                f"input arc {why.arc!r}"
+            )
+        else:
+            own = "" if short.taken is None else f" once the firing has taken {text(short.taken)}"
+            said = (
+                f"{_AmountRefusals._most(named, limits)} and holds {present}{own}{_AmountRefusals._under_way(standing)}, "
+                f"so it has room for {had} and not for the {asked} of output arc {why.arc!r}"
+            )
+        return said + (f". {QuantityComparing.rounding_words(judged.asked, judged.had)}" if judged.rounding else "")
+
+    # --- what a function is handed ---
+
+    @staticmethod
+    def handed(
+        amounts: _Amounts, names: Iterable[str], ahead: Optional[Mapping[int, QuantityTotals]] = None,
+    ) -> dict[ArgumentName, AmountArc]:
+        """What a function is handed for each input arc of ``names``: its amount with the level
+        of its place as the transition's own arcs there leave it (``AmountArc``)."""
+        found = {}
+        for name in names:
+            each = amounts.by_arc[name]
+            level = QuantityLevels.level(QuantityLevels.as_own_arcs_leave(
+                _AmountArcs._standing(each, ahead), take=each.take, put=each.put,
+            ))
+            made = AmountArc[float] if each.place.kind == "real" else AmountArc
+            found[name] = made.model_construct(arc_amount=each.take, level=level)
+        return found
+
+    @staticmethod
+    def figures(amount: AmountArc) -> tuple:
+        """Every figure of ``amount``, by which a question asked with it is known."""
+        return amount.arc_amount, *vars(amount.level).values()
+
+    # --- what a firing holds, from its first moment until it ends ---
+
+    @staticmethod
+    def _key(firing_ids: FiringTokenIds) -> tuple[int, int]:
+        """What names a firing among those at a place of its own net (``QuantitativePlace._holds``)."""
+        assert firing_ids.firing is not None
+        return 0, firing_ids.firing
+
+    @staticmethod
+    def hold(amounts: _Amounts, firing_ids: FiringTokenIds) -> None:
+        """The firing takes ``amounts`` and keeps room for what it puts, from now on."""
+        firing_ids.amounts = amounts
+        for each in amounts.places:
+            _Writers.hold(each.place, _AmountArcs._key(firing_ids), each.hold)
+
+    @staticmethod
+    def landed(amounts: _Amounts, firing_ids: FiringTokenIds, net: Net) -> None:
+        """The firing landed: each place's number changes once, less what it took and then
+        plus what it puts (``QuantityNumbers.landed``)."""
+        for each in amounts.places:
+            limits, number = each.place._limits, each.place._number
+            _Writers.let_go(
+                each.place, _AmountArcs._key(firing_ids),
+                lambda hold, limits=limits, number=number, put=each.put: QuantityNumbers.landed(limits, number, hold, put),
+            )
+        NetEvents.changed(net)
+
+    @staticmethod
+    def failed(amounts: _Amounts, firing_ids: FiringTokenIds, net: Optional[Net]) -> None:
+        """The firing failed: it holds nothing any more, and each place's number is as it was,
+        but for what it took before a set, which comes back (``QuantityNumbers.failed``)."""
+        for each in amounts.places:
+            limits, number = each.place._limits, each.place._number
+            _Writers.let_go(
+                each.place, _AmountArcs._key(firing_ids),
+                lambda hold, limits=limits, number=number: QuantityNumbers.failed(limits, number, hold),
+            )
+        if net is not None:
+            NetEvents.changed(net)
+
+    @staticmethod
+    def told(amounts: _Amounts) -> tuple[FiringAmount, ...]:
+        """What a firing moves at quantitative places, for an event: what it takes and then
+        what it puts, each as declared, with the level of its place now."""
+        levels = [_QuantitativePlaces.level(each.place) for each in amounts.places]
+        pairs = list(zip(amounts.places, levels))
+        return (
+            *(FiringAmount(each.take_arc, each.key, "take", each.take, level) for each, level in pairs
+              if each.take_arc is not None and each.take is not None),
+            *(FiringAmount(each.put_arc, each.key, "put", each.put, level) for each, level in pairs
+              if each.put_arc is not None and each.put is not None),
+        )
 
 
 class Enabling(BaseModel):
@@ -10816,6 +11317,12 @@ class Firable:
                     [tokens[index] for index in item.indices] if listed else tokens[item.indices[0]]
                 )
                 parts.append(_Part(item.arc.name, "list" if listed else "token", item.place, item.indices))
+        plan = PlaceLimits._plan(net, transition) if any([arc.amount is not None for arc in transition.inputs]) else None
+        if plan is not None and plan.amounts is not None:
+            named = [name for name in declared.asks if name in plan.amounts.by_arc]
+            for name, amount in _AmountArcs.handed(plan.amounts, named).items():
+                handed[name] = amount
+                parts.append(_Part(name, "amount", figures=_AmountArcs.figures(amount)))
         for name in declared.asks:
             if name not in handed:
                 handed[name] = net.params[name]
@@ -11362,8 +11869,8 @@ class _Answer:
 class _Index:
     """What a change in a net reaches, from its structure, fixed when it is built
     (``KeptAnswers.index``): by place (its ``id``, so a port two nets name is one), the
-    transitions with an input arc of any kind on it, and, for a place with a capacity,
-    those with an output arc into it (``PlaceLimits``); by parameter, the transitions
+    transitions with an input arc of any kind on it, and, for a place with a capacity
+    or a quantitative place, those with an output arc into it (``PlaceLimits``); by parameter, the transitions
     whose guard, priority or a filter of an input arc names it; the transitions
     that read external state, with those of them rechecked after a time; and the
     transitions that declare a timing (``TimedTransitions``), with, by parameter,
@@ -11549,14 +12056,14 @@ class KeptAnswers:
             for transition in net.transitions:
                 named: set[str] = set()
                 for arc in transition.inputs:
-                    node = place_nodes.get(arc.place)
+                    node = place_nodes.get(arc.place) if arc.amount is None else net.place_named(arc.place)
                     if node is not None:
                         by_place.setdefault(id(node), {})[transition.name] = None
                     named.update(KeptAnswers._filter_params(arc.filter))
                 for output in transition.outputs:
                     # The room in a place with a capacity bears on the transitions feeding it.
-                    node = place_nodes.get(output.place)
-                    if isinstance(node, Place) and node.capacity is not None:
+                    node = place_nodes.get(output.place) if output.amount is None else net.place_named(output.place)
+                    if output.amount is not None or (isinstance(node, Place) and node.capacity is not None):
                         by_place.setdefault(id(node), {})[transition.name] = None
                 if transition.guard is not None:
                     for part in GuardParts.of(transition.guard):
@@ -11670,7 +12177,7 @@ class KeptAnswers:
     # --- marking ---
 
     @staticmethod
-    def _mark_on(net: Net, place: Place) -> None:
+    def _mark_on(net: Net, place: Union[Place, QuantitativePlace]) -> None:
         """Mark the transitions of ``net`` with an input arc on ``place``."""
         index = net._index if net._index is not None else KeptAnswers.index(net)
         kept = net._kept
@@ -11681,7 +12188,7 @@ class KeptAnswers:
             TimedTransitions.reached(net, names)
 
     @staticmethod
-    def place(place: Place, room: bool = False) -> None:
+    def place(place: Union[Place, QuantitativePlace], room: bool = False) -> None:
         """A token arrived in ``place``, left it or changed there, or was taken, read or
         freed there: mark the transitions on it, in the net it belongs to and, for a
         port, in the net around that net's subnet place, and tell the nets around
@@ -11699,11 +12206,10 @@ class KeptAnswers:
 
     @staticmethod
     def number(place: QuantitativePlace) -> None:
-        """The number of ``place``, a quantitative place, changed: tell its net and the nets
-        around it (``changed``). No arc stands on one yet, so no transition is marked."""
-        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
-        if owner is not None:
-            KeptAnswers.changed(owner)
+        """The number of ``place``, a quantitative place, or what firings hold there changed:
+        mark the transitions with an arc on it and tell its net and the nets around it, as
+        for a place of tokens (``place``)."""
+        KeptAnswers.place(place)
 
     @staticmethod
     def _around_the_port(owner: Net) -> Optional[Net]:
@@ -12188,8 +12694,12 @@ class KeptAnswers:
         aside: dict[int, _Aside] = {}
         limits = PlaceLimits._plan(net, transition)
         reserved: Optional[dict[int, int]] = None if limits is None else {}
+        amounts = None if limits is None else limits.amounts
+        ahead: Optional[dict[int, QuantityTotals]] = None if amounts is None else {}
         while degree < room and binding is not None:
             EnablingDegrees._set_aside(binding, reading, aside)
+            if amounts is not None and ahead is not None:
+                _AmountArcs.count(amounts, ahead)
             if limits is not None and reserved is not None:
                 PlaceLimits._set_aside(
                     limits, {item.arc.name: len(item.indices) for item in binding.incoming}, reserved, binding.times,
@@ -12206,6 +12716,7 @@ class KeptAnswers:
                     net=net,
                     reserved=reserved,
                     answers=notes,
+                    ahead=ahead,
                 )
                 if binding is not None and transition.batch:
                     binding = Batches._extend(
@@ -14911,6 +15422,28 @@ class _Writers:
         KeptAnswers.number(place)
 
     @staticmethod
+    def hold(place: QuantitativePlace, firing: tuple[int, int], hold: QuantityHold) -> None:
+        """From now on ``firing``, by its key among those at ``place`` (``QuantitativePlace._holds``),
+        holds ``hold`` there. The totals kept stand where it comes last."""
+        last = not place._holds or firing > next(reversed(place._holds))
+        totals = QuantityHolds.and_one_more(_QuantitativePlaces.totals(place), hold) if last else None
+        place._totals = None if totals is None else (place._holds, totals)
+        place._holds[firing] = hold
+        KeptAnswers.number(place)
+
+    @staticmethod
+    def let_go(place: QuantitativePlace, firing: tuple[int, int], number: Callable[[QuantityHold], Quantity]) -> bool:
+        """``firing`` ended: it holds nothing at ``place`` any more, which keeps the ``number``
+        worked out from what it held, both in one change. Whether it held anything there."""
+        hold = place._holds.pop(firing, None)
+        if hold is None:
+            return False
+        place._totals = None
+        place._number = number(hold)
+        KeptAnswers.number(place)
+        return True
+
+    @staticmethod
     def set_param(net: Net, name: str, value: Any) -> None:
         """Set the parameter ``name`` of ``net`` to ``value``, the net's own (``NetParams.taken``)."""
         typing.cast(ReadOnlyParams, net.params)._set(name, value)
@@ -15570,6 +16103,7 @@ class NetEvents:
             left_behind=firing_ids.left_behind,
             room_reserved=firing_ids.room_reserved,
             times=firing_ids.times,
+            amounts=() if firing_ids.amounts is None else _AmountArcs.told(firing_ids.amounts),
         )
 
     @staticmethod
@@ -15595,6 +16129,7 @@ class NetEvents:
             left_behind=firing_ids.left_behind,
             room_reserved=firing_ids.room_reserved,
             times=firing_ids.times,
+            amounts=() if firing_ids.amounts is None else _AmountArcs.told(firing_ids.amounts),
         )
 
     @staticmethod
@@ -15687,6 +16222,7 @@ class NetEvents:
             produced=tuple(firing_ids.produced),
             duration_ms=duration_ms,
             note=firing_ids.note,
+            amounts=() if firing_ids.amounts is None else _AmountArcs.told(firing_ids.amounts),
         )
         NetEvents.keep(net, landed)
         for inner, event in written:
@@ -15729,6 +16265,7 @@ class NetEvents:
             error=NetEvents.error_words(exception, later),
             put_back=NetEvents.put_back(firing_ids),
             abandoned=HeldTokens.keeps(firing_ids),
+            amounts=() if firing_ids.amounts is None else _AmountArcs.told(firing_ids.amounts),
         ), _Refusals.twin(exception)), exception, later))
 
     @staticmethod
@@ -17861,8 +18398,8 @@ class MapPlaceNames:
         ``Port(subnet place, port)``. A port's node is the subnet's own place, the
         one list of tokens both nets use; it keeps its own name, so it never
         collides with a place of this net that has the same one. A subnet place
-        itself is not listed: it holds no tokens. Nor is a quantitative place, on which no
-        arc stands yet."""
+        itself is not listed: it holds no tokens. Nor is a quantitative place, whose arcs
+        the engine goes through apart (``_AmountArcs``)."""
         places: dict[PlaceKey, Place] = {}
         for node in net.places:
             if isinstance(node, Place):
@@ -17884,7 +18421,7 @@ class MapTransitionNames:
         transition's name; a transition with none is not listed."""
         incoming = {}
         for transition in net.transitions:
-            taking = tuple(arc for arc in transition.inputs if arc.does == "take")
+            taking = tuple(arc for arc in transition.inputs if arc.does == "take" and arc.amount is None)
             if taking:
                 incoming[transition.name] = taking
         return incoming
@@ -17970,7 +18507,7 @@ class NetCheck:
                 for part in GuardParts.of(transition.guard):
                     if part.call is not None:
                         NetCheck._ensure_one_function(designers, part, "guard", said, f"{said} is named")
-            for arc in transition.inputs:
+            for arc in transition._token_inputs:
                 if arc.filter is None:
                     continue
                 place = places.get(arc.place)
@@ -18224,7 +18761,7 @@ class NetCheck:
             binding_function = transition.binding_function
             if binding_function is not None:
                 NetCheck._ensure_binding_function(transition, binding_function, net.params)
-            if sum([arc.does == "take" and arc.list_of == "all" for arc in transition.inputs]) > 1:
+            if sum([arc.does == "take" and arc.list_of == "all" for arc in transition._token_inputs]) > 1:
                 places = places if places is not None else MapPlaceNames.to_places(net)
                 NetCheck._ensure_room_shared_is_settled(transition, places)
 
@@ -18239,20 +18776,20 @@ class NetCheck:
         followed by several arcs into one place is not ambiguous."""
         chosen = frozenset(BindingFunctions.arcs_of(transition))
         left = [
-            arc.name for arc in transition.inputs
+            arc.name for arc in transition._token_inputs
             if arc.does == "take" and arc.list_of == "all" and arc.name not in chosen
         ]
         if len(left) < 2:
             return
         feeding: dict[int, list[str]] = {}
-        for output in transition.outputs:
+        for output in transition._token_outputs:
             node = places.get(output.place)
             named = Arcs.counted_by(output)
             if named in left and isinstance(node, Place) and node.capacity is not None:
                 feeding.setdefault(id(node), [])
                 if named not in feeding[id(node)]:
                     feeding[id(node)].append(named)
-        for output in transition.outputs:
+        for output in transition._token_outputs:
             node = places.get(output.place)
             sharing = feeding.get(id(node), []) if isinstance(node, Place) else []
             if len(sharing) < 2:
@@ -18284,8 +18821,8 @@ class NetCheck:
             NetCheck._ensure_standard_binding(transition, binding_function, params, said)
             return
         decides = BindingFunctions._decides(binding_function, said)
-        inputs = {arc.name: arc for arc in transition.inputs}
-        outputs = {arc.name: arc for arc in transition.outputs}
+        inputs = {arc.name: arc for arc in transition._token_inputs}
+        outputs = {arc.name: arc for arc in transition._token_outputs}
         for name in binding_function.asks:
             NetCheck._ensure_binding_asks(
                 transition, inputs.get(name), outputs.get(name), name, decides, params, said,
@@ -18381,7 +18918,7 @@ class NetCheck:
                 )
             if survey:
                 taking = next(
-                    (each for each in transition.inputs if each.does == "take" and each.place == arc.place
+                    (each for each in transition._token_inputs if each.does == "take" and each.place == arc.place
                      and (each.list_of == "all" or each.name in decides)),
                     None,
                 )
@@ -18416,7 +18953,7 @@ class NetCheck:
                 f"and {said} decides it; only one of them chooses the arc's tokens: give the arc a filter of one "
                 f"token, or leave the choice to the binding function"
             )
-        for each in transition.inputs:
+        for each in transition._token_inputs:
             for reach in each.reaches:
                 if Arcs.counted_by(reach) == name:
                     raise ValueError(
@@ -18436,7 +18973,7 @@ class NetCheck:
         that holds no such bound, or whose least is above its most
         (``BindingFunctions._bounds``)."""
         named = BindingFunctions._standard_of(binding_function)[0]
-        inputs = {arc.name: arc for arc in transition.inputs}
+        inputs = {arc.name: arc for arc in transition._token_inputs}
         for name in named:
             arc = inputs.get(name)
             if arc is None:
@@ -18476,7 +19013,7 @@ class NetCheck:
         function decides passed over."""
         for transition in net.transitions:
             on_place: dict[tuple[PlaceKey, str], list[InputArc]] = {}
-            for arc in transition.inputs:
+            for arc in transition._token_inputs:
                 if arc.does != "inhibit" and arc.list_of == "all":
                     on_place.setdefault((arc.place, arc.does), []).append(arc)
             for (place, does), sharing in on_place.items():
@@ -18523,7 +19060,7 @@ class NetCheck:
         lands along one arc."""
         for transition in net.transitions:
             seen: dict[tuple[PlaceKey, Optional[str]], OutputArc] = {}
-            for arc in transition.outputs:
+            for arc in transition._token_outputs:
                 first = seen.setdefault((arc.place, arc.passes_on), arc)
                 if first is arc:
                     continue
@@ -18553,7 +19090,7 @@ class NetCheck:
         writes: a place of a net it took that its arc does not name is refused
         (``EncapsulatedNets.unreached``)."""
         for transition in net.transitions:
-            for arc in transition.inputs:
+            for arc in transition._token_inputs:
                 if not arc.reaches:
                     continue
                 said = f"input arc {arc.name!r} from {_named(arc.place)} to transition {transition.name!r}"
@@ -18576,7 +19113,7 @@ class NetCheck:
         ``nested`` counts whatever nets its tokens carry, since they arrive as the
         net runs."""
         for transition in net.transitions:
-            for arc in transition.inputs:
+            for arc in transition._token_inputs:
                 if not arc.cancels_reserved:
                     continue
                 place = net.place_named(arc.place)
@@ -18675,7 +19212,7 @@ class NetCheck:
                     keys.append((outer, Port(owner._inside[1], place.name)))
         return [
             (arc, transition.name)
-            for net, key in keys for transition in net.transitions for arc in transition.inputs
+            for net, key in keys for transition in net.transitions for arc in transition._token_inputs
             if arc.does == "take" and arc.reaches and arc.place == key
         ]
 
@@ -18971,10 +19508,10 @@ class NetCheck:
         if transition.placement_function is not None:
             return
         hints = _function_type_hints(transition.function)
-        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition.outputs]
+        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition._token_outputs]
         if "return" in hints and NetCheck._return_arms(hints["return"]) == (type(None),):
             for arc, place in places:
-                if NetCheck.least_along(arc, transition.inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
+                if NetCheck.least_along(arc, transition._token_inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
                     raise TypeError(
                         f"transition {transition.name!r}: its transition function's return annotation is None, but "
                         f"output arc {arc.name!r} to {_named(arc.place)} must carry a token, {Arcs.count_words(arc)} "
@@ -18991,9 +19528,9 @@ class NetCheck:
         by_type = tuple(arm for arm in arms if arm is not Results)
         none_lands = [
             arc for arc, place in places
-            if none_too and NetCheck.none_is_a_token_along(arc, place.type, transition.inputs, batch=transition.batch)
+            if none_too and NetCheck.none_is_a_token_along(arc, place.type, transition._token_inputs, batch=transition.batch)
         ]
-        several = {arc.name: not NetCheck.at_most_one_along(arc, transition.inputs, batch=transition.batch) for arc, _place in places}
+        several = {arc.name: not NetCheck.at_most_one_along(arc, transition._token_inputs, batch=transition.batch) for arc, _place in places}
         if by_type and len(by_type) == len(arms):
             for arc, place in places:
                 if not any(NetCheck.lands_by_annotation(arm, place.type, several[arc.name]) for arm in by_type):
@@ -19145,7 +19682,7 @@ class NetCheck:
             )
             remedy = f"Declare no more than {place.capacity} along the arc, or a larger capacity"
         else:
-            source = next((each for each in transition.inputs if each.name == named and each.does == "take"), None)
+            source = next((each for each in transition._token_inputs if each.name == named and each.does == "take"), None)
             if source is None:
                 return
             took = Arcs.weight(source)
@@ -19177,10 +19714,10 @@ class NetCheck:
         input arc that takes all at that arc's least, so where the sum is above the
         capacity its transition could never be enabled. A batch transition is judged
         at its least (``Batches``)."""
-        inputs = {arc.name: arc for arc in transition.inputs}
+        inputs = {arc.name: arc for arc in transition._token_inputs}
         least_times = Batches.least(transition)
         into: dict[PlaceKey, list[OutputArc]] = {}
-        for arc in transition.outputs:
+        for arc in transition._token_outputs:
             into.setdefault(arc.place, []).append(arc)
         for key, arcs in into.items():
             place = _arc_place(places_by_name, key, "Output", transition.name)
@@ -19287,7 +19824,7 @@ class NetCheck:
         ``ensure_read_fits_limits``). A batch transition is judged at its least, n
         multiplied by it (``Batches``); a read arc reads once."""
         by_place: dict[PlaceKey, list[InputArc]] = {}
-        for arc in transition.inputs:
+        for arc in transition._token_inputs:
             if arc.does != "inhibit" and (Arcs.weight(arc) != "all" or arc.at_least):
                 by_place.setdefault(arc.place, []).append(arc)
         least = Batches.least(transition)  # a batch transition is judged at its least (``Batches``)
@@ -19367,7 +19904,7 @@ class NetCheck:
         and a transition with a placement function are left to the
         landing (``NetOperations._add_tokens_to_places``), as is a number that
         follows an input arc of ``list_of="all"``."""
-        if transition.placement_function is not None or not transition.outputs:
+        if transition.placement_function is not None or not transition._token_outputs:
             return
         annotation = _function_type_hints(transition.function).get("return")
         if annotation is None:
@@ -19377,8 +19914,8 @@ class NetCheck:
         arms = tuple(arm for arm in arms if arm is not type(None))
         if not arms or any(arm is Results or arm is Any for arm in arms):
             return
-        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition.outputs]
-        several = [not NetCheck.at_most_one_along(arc, transition.inputs, batch=transition.batch) for arc in transition.outputs]
+        places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition._token_outputs]
+        several = [not NetCheck.at_most_one_along(arc, transition._token_inputs, batch=transition.batch) for arc in transition._token_outputs]
         landing: set[int] = set()
         for arm in arms:
             bare = CompareTypes.passed_on_as_tokens(arm)
@@ -19399,7 +19936,7 @@ class NetCheck:
         passed = {NetCheck._whether_an_arm_passes_on(arm) for arm in arms}
         # The least and the most the arc allows where they are fixed numbers, None where they follow a take of all.
         named = Arcs.counted_by(arc)
-        took = next((Arcs.weight(each) for each in transition.inputs if each.name == named), None)
+        took = next((Arcs.weight(each) for each in transition._token_inputs if each.name == named), None)
         bounds = None if took == "all" else Arcs.allows(arc, took if isinstance(took, int) else None)
         said = (
             f"transition {transition.name!r} returns {TypeNames.of(annotation)} along output arc {arc.name!r} to "
@@ -19435,7 +19972,7 @@ class NetCheck:
                 f"many: count=n, a range, at_least=0, at_most=\"any\", or passes_on with the input arc"
             )
         if passed == {True} and arc.passes_on is None:
-            takers = [each.name for each in transition.inputs if each.does == "take"]
+            takers = [each.name for each in transition._token_inputs if each.does == "take"]
             which = f"passes_on={takers[0]!r}" if len(takers) == 1 else (
                 f"passes_on with the input arc that took them, one of {', '.join(repr(name) for name in takers)}"
             )
@@ -19462,9 +19999,9 @@ class NetCheck:
             return
         if "return" in _function_type_hints(transition.function):
             return
-        for arc in transition.outputs:
+        for arc in transition._token_outputs:
             place = _arc_place(places_by_name, arc.place, "Output", transition.name)
-            if not NetCheck.none_is_a_token_along(arc, place.type, transition.inputs, batch=transition.batch):
+            if not NetCheck.none_is_a_token_along(arc, place.type, transition._token_inputs, batch=transition.batch):
                 continue
             raise TypeError(
                 f"transition {transition.name!r}: output arc {arc.name!r} to {_named(arc.place)} must carry a "
@@ -20380,8 +20917,8 @@ class Stage1Binding:
 class _Part(NamedTuple):
     """One argument a designer's guard, priority or binding function is handed, as
     ``_Asks.shared`` compares it: its name; how it is handed, ``"token"``, ``"list"``,
-    ``"candidates"``, ``"level"`` or ``"parameter"``; the place and the indices of its
-    tokens; and the figures of a level."""
+    ``"candidates"``, ``"level"``, ``"amount"`` or ``"parameter"``; the place and the
+    indices of its tokens; and the figures of a level, or of an ``AmountArc``."""
 
     name: str
     handed: str
@@ -21034,14 +21571,19 @@ class _Node:
         self.refused: Optional[_RefusedAlone] = None
         self.alone = 0
 
-    def asked_alone(self, at: int) -> None:
+    def asked_alone(self, at: int, amounts: AbstractSet[str] = frozenset()) -> None:
         """Keep, in the working notes, what the guards asked of this arc's token alone
         refuse, ``at`` its position in its group: for an arc of one token that is paired
-        with none, the guards before the first that is asked of another arc too."""
+        with none, the guards before the first that is asked of another arc too, one of
+        ``amounts`` included, whose level differs from one stage to the next."""
         if self.answers is None or self.source is not None or Arcs.weight(self.arc) != 1:
             return
         self.alone = next(
-            (position for position, (_part, asked) in enumerate(self.checks) if asked != (at,)), len(self.checks),
+            (
+                position for position, (part, asked) in enumerate(self.checks)
+                if asked != (at,) or (amounts and not amounts.isdisjoint(part.asks))
+            ),
+            len(self.checks),
         )
         if self.alone:
             self.refused = self.answers.setdefault(("refused", self.arc.name), _RefusedAlone())
@@ -21515,7 +22057,7 @@ class Bindings:
                 limits, reserved, free, carried,
             )
         guard = transition.guard
-        arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
+        arcs = [arc for arc in transition.inputs if arc.does != "inhibit" and arc.amount is None]
         if guard is None and carried is None and len({arc.place for arc in arcs}) == len(arcs):
             alone = Bindings._each_first(
                 transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers,
@@ -21684,7 +22226,7 @@ class Bindings:
         binding_function = transition.binding_function
         assert binding_function is not None
         decides = frozenset(BindingFunctions.arcs_of(transition))
-        arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
+        arcs = [arc for arc in transition.inputs if arc.does != "inhibit" and arc.amount is None]
         in_use = held if held is not None else free
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
         if in_use is not None and any(
@@ -22288,11 +22830,17 @@ class Bindings:
         """Whether the designer's guard ``part`` passes the choice ``chosen`` of the
         arcs of ``group``, by position: it is handed each arc it names, and each
         parameter as it stands, asked as a question (``Questions``), its answer kept
-        in ``answers`` where given (``_Asks``)."""
+        in ``answers`` where given (``_Asks``). An amount it names is among ``params``."""
         by_name = {node.arc.name: at for at, node in enumerate(group)}
         call = part.call
         if call is None:
             raise ValueError(f"guard {part.function!r} is a standard guard, with no function of a designer's")
+        amounts = {
+            arc.name: params[arc.name] for arc in transition.inputs if arc.amount is not None and arc.name in part.asks
+        }
+        if any([amount is None for amount in amounts.values()]):
+            return True  # an amount that does not fit: no guard is asked of it (``_AmountArcs``)
+        figures = {name: _AmountArcs.figures(amount) for name, amount in amounts.items()}
 
         def ask() -> bool:
             handed = {}
@@ -22305,7 +22853,8 @@ class Bindings:
 
         def parts() -> list[_Part]:
             return [
-                _Part(name, "parameter") if name not in by_name else _Part(
+                (_Part(name, "amount", figures=figures[name]) if name in figures else _Part(name, "parameter"))
+                if name not in by_name else _Part(
                     name, "list" if NetCheck.hands_a_list(group[by_name[name]].arc) else "token",
                     group[by_name[name]].place, chosen[by_name[name]],
                 )
@@ -22314,7 +22863,9 @@ class Bindings:
 
         if answers is None:
             return ask()
-        named = tuple((name, tuple(chosen[by_name[name]])) for name in part.asks if name in by_name)
+        named = tuple([(name, tuple(chosen[by_name[name]])) for name in part.asks if name in by_name])
+        if figures:
+            named = (*named, *figures.items())
         return _Asks.passes(answers, ("guard", id(part), named), ask)
 
     @staticmethod
@@ -22335,9 +22886,10 @@ class Bindings:
             for node in group
         )
         chosen: dict[int, Sequence[int]] = {}
+        amounts = frozenset([arc.name for arc in transition.inputs if arc.amount is not None])
         for at, node in enumerate(group):
             if node.checks:
-                node.asked_alone(at)
+                node.asked_alone(at, amounts)
 
         def taken_before(at: int) -> set[int]:
             taken: set[int] = set()
@@ -23467,12 +24019,22 @@ class ResultsByArc:
         if isinstance(result, Placement):
             raise TypeError(ResultsByArc.transition_function_placement_words(transition))
         if isinstance(result, Results):
+            along = [arc for arc in transition.outputs if arc.amount is not None and arc.name in result.by_arc]
+            if along:
+                raise ValueError(
+                    f"the result of transition {transition.name!r} names output arc {along[0].name!r}, which puts the "
+                    f"fixed amount {along[0].amount!r} at {_place_words(along[0].place)}: the transition function gives "
+                    f"no result along it"
+                )
             return result
-        if not transition.outputs:
+        if all([arc.amount is not None for arc in transition.outputs]):
             if result is not None:
                 raise ValueError(
                     f"Transition \"{transition.name}\" has no output arc but returned {type(result).__name__}; "
                     f"a transition without output arcs must return None."
+                    if not transition.outputs else
+                    f"the transition function of transition {transition.name!r} returned {type(result).__name__}, and "
+                    f"its output arcs put fixed amounts, along which it gives no result: it must return None"
                 )
             return Results()
         if result is None:
@@ -23492,9 +24054,9 @@ class ResultsByArc:
             return
         if not any(
             NetCheck.none_is_a_token_along(
-                arc, place_names_to_nodes[arc.place].type, transition.inputs, batch=transition.batch,
+                arc, place_names_to_nodes[arc.place].type, transition._token_inputs, batch=transition.batch,
             )
-            for arc in transition.outputs
+            for arc in transition._token_outputs
         ):
             return
         annotation = hints["return"]
@@ -23535,9 +24097,10 @@ class ResultsByArc:
         (``NetCheck.none_is_a_token_along``) and, where there is none, gives no
         arc a token."""
         bare = PassingOn.bare(value)
+        outputs = [arc for arc in transition.outputs if arc.amount is None]
         if value is None:
             fitting = landing = [
-                arc for arc in transition.outputs
+                arc for arc in outputs
                 if NetCheck.none_is_a_token_along(
                 arc, place_names_to_nodes[arc.place].type, transition.inputs, batch=transition.batch,
             )
@@ -23545,9 +24108,9 @@ class ResultsByArc:
             if not landing:
                 return Results()
         else:
-            several = {arc.name: not NetCheck.at_most_one_along(arc, transition.inputs, batch=transition.batch) for arc in transition.outputs}
+            several = {arc.name: not NetCheck.at_most_one_along(arc, transition.inputs, batch=transition.batch) for arc in outputs}
             fitting = [
-                arc for arc in transition.outputs
+                arc for arc in outputs
                 if NetCheck.value_can_be_deposited(bare, place_names_to_nodes[arc.place], several[arc.name])
             ]
             # An empty list fits every place but lands only where it is one token.
@@ -23564,7 +24127,7 @@ class ResultsByArc:
         if landing:
             return Results(**{landing[0].name: value})
         if not fitting:
-            only = transition.outputs[0] if len(transition.outputs) == 1 else None
+            only = outputs[0] if len(outputs) == 1 else None
             if only is not None and several[only.name] and NetCheck.holds_lists(place_names_to_nodes[only.place].type):
                 return Results(**{only.name: value})
             raise ValueError(
@@ -23767,8 +24330,8 @@ class NetOperations:
         for token in firing_ids.tokens:
             if token.does == "read":
                 read.setdefault(token.arc, []).append(token.id)
-        handed: dict[ArgumentName, Any] = {}
-        for arc in transition.inputs:
+        handed: dict[ArgumentName, Any] = {**firing_ids.amounts_given}
+        for arc in transition._token_inputs:
             if arc.does == "take" and arc.name in firing_ids.taken:
                 taken = firing_ids.consumed.get(arc.name)
                 ids: Sequence[int] = taken[1] if taken is not None else ()
@@ -24260,6 +24823,7 @@ class NetOperations:
         inhibitors: bool = True,
         answers: Optional[dict] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
+        ahead: Optional[Mapping[int, QuantityTotals]] = None,
     ) -> Optional[Stage1Binding]:
         """The binding of ``transition`` now (``Bindings``), without changing any
         place, or ``None`` when there is none: an inhibitor arc holds it back
@@ -24300,6 +24864,10 @@ class NetOperations:
         answered an earlier stage, and are asked only what no stage asked before.
         ``free``, given beside no ``held``, is the tokens in use all the same, which
         the arcs a binding function decides are never handed (``Bindings``).
+
+        Whether its amounts fit is judged with the minimums, before anything is asked,
+        since it depends on no token, with what the firings counted before hold at each
+        quantitative place, by its ``id``, in ``ahead`` (``_AmountArcs``).
         """
         incoming_arcs: tuple[InputArc, ...] = transition_names_to_incoming_arcs.get(transition.name, tuple())
         read_arcs: tuple[InputArc, ...] = (transition_names_to_read_arcs or {}).get(transition.name, ())
@@ -24311,6 +24879,14 @@ class NetOperations:
         limits: Optional[_Limits] = plan if limited else None
         if limits is not None and not PlaceLimits._minimums_kept(transition, limits, aside):
             return None
+        amounts = plan.amounts if plan is not None else None
+        if amounts is not None:
+            fits = _AmountArcs.held_back(amounts, ahead) is None
+            if limited and not fits:
+                return None
+            if amounts.guarded:
+                guarded = _AmountArcs.handed(amounts, amounts.guarded, ahead) if fits else dict.fromkeys(amounts.guarded)
+                params = {**params, **guarded}
 
         for arc in transition.inputs if inhibitors else ():
             if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):
@@ -24416,6 +24992,8 @@ class NetOperations:
             if limits.reaching:
                 carried = PlaceLimits._carried_holds(limits, binding)
                 why = why or next((short for *_rest, short in carried if short is not None), None)
+            if limits.amounts is not None:
+                why = why or _AmountArcs.held_back(limits.amounts)
             if why is not None:
                 limited = why
 
@@ -24425,6 +25003,9 @@ class NetOperations:
                 raise _Refusals.naming(ValueError(unfit(_Refusals.library_name)), unfit)
 
         input_arc_names_to_tokens: dict[ArgumentName, any] = {}
+        amounts = limits.amounts if limits is not None else None
+        amounts_given = {} if amounts is None else _AmountArcs.handed(amounts, amounts.given)
+        input_arc_names_to_tokens.update(amounts_given)
         lent: list[tuple[Any, InputArc]] = []  # each token whose nets the function is handed, with its arc
 
         # Collect incoming tokens & ids by original index BEFORE mutating any place.
@@ -24585,6 +25166,9 @@ class NetOperations:
                 # time runs from now (``RealTimeLimits``); reserved, from its launch.
                 firing_ids.firing = FiringIds.give(net)
                 firing_ids.reserved_at = ClockStates.now(net._clock)
+                if amounts is not None:
+                    firing_ids.amounts_given = amounts_given
+                    _AmountArcs.hold(amounts, firing_ids)
                 if reserve:
                     NetEvents._record_reserved(net, transition, firing_ids, read_by_arc)
                 else:
@@ -24610,10 +25194,15 @@ class NetOperations:
         ``arrivals``, their keys in ``keys``, which they go back with. Given ``net``,
         the nets a token carries are noted as inside its place again (``Containment``).
 
+        What it took of an amount is free in the same call, and the room it kept there
+        (``_AmountArcs.failed``).
+
         This conserves the tokens; it undoes nothing else. The transition function was
         handed copies unless a token is frozen (``Copies``), so a change to a copy is not
         here, and what it wrote into the nets it took lands only with the firing
         (``CarriedWrites``); a change made anywhere else stays done."""
+        if firing_ids.amounts is not None:
+            _AmountArcs.failed(firing_ids.amounts, firing_ids, net)
         for name, (key, ids) in firing_ids.consumed.items():
             tokens = firing_ids.taken.get(name, [])
             stamps = firing_ids.arrivals.get(name, [])
@@ -24673,7 +25262,7 @@ class NetOperations:
     def taken_by_arc(transition: Transition, firing_ids: FiringTokenIds) -> dict[ArgumentName, Any]:
         """The tokens a firing took, by the name of the arc that took them, as the
         arc hands them: one token, or a list."""
-        by_name = {arc.name: arc for arc in transition.inputs}
+        by_name = {arc.name: arc for arc in transition._token_inputs}
         return {
             name: tokens if NetCheck.hands_a_list(by_name[name]) else tokens[0]
             for name, tokens in firing_ids.taken.items()
@@ -25231,12 +25820,13 @@ class NetOperations:
         tokens it took put back where they were (``put_back_taken``) and ``Failed``
         recorded, of kind ``"result"``, and raises ``TransitionFailedError`` carrying
         them, the error it met its cause, as a transition function that raises does.
+        Its amounts land once its tokens have (``_AmountArcs.landed``).
         Shared by sequential firing and the concurrent runner's completion paths, so
         both report every firing exactly once."""
         try:
             NetOperations._add_tokens_to_places(
                 results=ResultsByArc.of(transition, result, place_names_to_nodes),
-                outputs=transition.outputs,
+                outputs=[arc for arc in transition.outputs if arc.amount is None],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,
@@ -25249,6 +25839,8 @@ class NetOperations:
             raise TransitionFailedError(
                 transition.name, NetOperations.taken_by_arc(transition, firing_ids), landing=exception,
             ) from exception
+        if firing_ids.amounts is not None:
+            _AmountArcs.landed(firing_ids.amounts, firing_ids, net)
         NetEvents._record_landed(net, transition.name, firing_ids, duration_ms)
 
     @staticmethod
@@ -25267,7 +25859,7 @@ class NetOperations:
         try:
             NetOperations._add_tokens_to_places(
                 results=ResultsByArc.of(transition, result, place_names_to_nodes),
-                outputs=transition.outputs,
+                outputs=[arc for arc in transition.outputs if arc.amount is None],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,

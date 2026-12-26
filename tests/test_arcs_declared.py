@@ -50,7 +50,7 @@ class TestTheConstructors:
         output = Arcs.output("invoice", "Invoices")
         assert (output.name, output.place) == ("invoice", "Invoices")
         assert (output.count, output.at_least, output.at_most, output.passes_on) == (None, None, None, None)
-        assert set(OutputArc.model_fields) == {"name", "place", "count", "at_least", "at_most", "passes_on"}, (
+        assert set(OutputArc.model_fields) == {"name", "place", "count", "at_least", "at_most", "passes_on", "amount"}, (
             "a result is given along it by its name, as many tokens as it declares"
         )
         many = Arcs.output("left", "Staging", at_most=Arcs.as_many_as("parcels"), passes_on="parcels")

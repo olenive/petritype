@@ -133,14 +133,15 @@ def test_every_arc_on_a_quantitative_place_is_refused_at_once():
             outputs=[Arcs.output("mixed", "Mixed"), Arcs.output("back", "Water")],
         ),
     ) == (
-        "arcs on quantitative places are not built yet: input arc 'water' of transition 'Mix' is on place 'Water'; "
-        "also, input arc 'keg' of transition 'Mix' is on port 'Keg' of subnet place 'Cellar'; also, output arc 'back' "
-        "of transition 'Mix' is on place 'Water'"
+        "input arc 'water' of transition 'Mix' on place 'Water': it declares no amount, and the place holds a number and no "
+        "tokens: declare one, amount=2.0; also, input arc 'keg' of transition 'Mix' on port 'Keg' of subnet place 'Cellar': "
+        "an arc of one net on an amount of a net inside it is not built yet; also, output arc 'back' of transition 'Mix' on "
+        "place 'Water': it declares no amount, and the place holds a number and no tokens: declare one, amount=2.0"
     )
 
 
 def test_an_inhibitor_arc_on_one_is_refused_too():
-    assert "input arc 'full' of transition 'Serve' is on place 'Till'" in build_refusal(
+    assert "input arc 'full' of transition 'Serve' on place 'Till': an inhibitor arc of an amount is not built yet" in build_refusal(
         QuantitativePlace("Till", "whole"), Place("Orders", str), Place("Served", str),
         Transition(
             "Serve", carry, inputs=[Arcs.take("order", "Orders"), Arcs.inhibit("full", "Till")],

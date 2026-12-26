@@ -118,7 +118,7 @@ from petritype.core.net_components import (
     WaitingForThreadError,
     WithinToleranceError,
 )
-from petritype.core.binding_functions import BindingFunction, BindingFunctions, Candidates, Level
+from petritype.core.binding_functions import AmountArc, BindingFunction, BindingFunctions, Candidates, Level
 from petritype.core.filters import Filter, Filters, Guard, Guards, Parameter
 from petritype.core.priorities import Priorities, Priority, Selector, Selectors
 from petritype.core.timings import Timing, Timings
@@ -169,6 +169,7 @@ __all__ = [
     "AddAmount",
     "Added",
     "AmountAdded",
+    "AmountArc",
     "AmountBeingReadError",
     "AmountRemoved",
     "ArcToken",

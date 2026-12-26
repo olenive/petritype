@@ -150,6 +150,20 @@ class ArcToken:
     id: int
 
 
+@dataclass(frozen=True)
+class FiringAmount:
+    """An amount a firing moves along one arc: ``arc``, the arc's name; ``place``, the
+    quantitative place; ``does``, ``"take"`` or ``"put"``; ``amount``, a number of the place's
+    kind; and ``level``, the place's level as the event that tells it left it, so that a reader
+    adds nothing up."""
+
+    arc: str
+    place: PlaceKey
+    does: Literal["take", "put"]
+    amount: Union[int, float]
+    level: "Union[Level[int], Level[float]]"
+
+
 # What a launch may hand a firing (``NetOperations.launch``): none, a boolean, a
 # finite number or a text.
 type LaunchValue = Union[None, bool, int, float, str]
@@ -186,7 +200,9 @@ class Reserved:
     by place, as its ``FiringReserved`` gives it: a reservation holds its room from
     the moment it is made. ``times`` is how many times a batch firing does its
     transition, fixed now (``Batches``), ``None`` for a firing of any other
-    transition."""
+    transition. ``amounts`` tells every amount it moves at a quantitative place
+    (``FiringAmount``), those it takes and then those it puts, each as declared:
+    what it takes is out from now, and room is kept for what it puts."""
 
     firing: int
     transition: str
@@ -196,6 +212,7 @@ class Reserved:
     left_behind: tuple[LeftBehind, ...] = ()
     room_reserved: tuple[tuple[Union[PlaceKey, CarriedPlace], int], ...] = ()
     times: Optional[int] = None
+    amounts: tuple[FiringAmount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -215,7 +232,7 @@ class Launched:
     ``None`` for a transition that declares none and where its deadline function
     failed, which fails the firing. ``left_behind``, ``room_reserved`` and ``times``
     are as for ``Reserved``, told with the tokens: empty, and ``None``, for a firing
-    that was reserved, whose ``Reserved`` told them."""
+    that was reserved, whose ``Reserved`` told them; and so is ``amounts``."""
 
     firing: int
     transition: str
@@ -227,6 +244,7 @@ class Launched:
     left_behind: tuple[LeftBehind, ...] = ()
     room_reserved: tuple[tuple[Union[PlaceKey, CarriedPlace], int], ...] = ()
     times: Optional[int] = None
+    amounts: tuple[FiringAmount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -236,13 +254,16 @@ class Landed:
     arc it went along. A token passed on (``PassOn``) is in ``produced`` under the
     id it had, or under its new id when it went into another net. ``duration_ms``
     is the wall time of the transition function, and ``note`` the note it handed
-    back (``FiringInfo.note``), ``None`` when it set none."""
+    back (``FiringInfo.note``), ``None`` when it set none. ``amounts`` is as its
+    ``Launched``, or ``Reserved``, told them, each now with the level the landing left:
+    what it took is gone, and what it puts is there."""
 
     firing: int
     transition: str
     produced: tuple[ArcToken, ...]
     duration_ms: float
     note: Optional[str] = None
+    amounts: tuple[FiringAmount, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -267,7 +288,9 @@ class Failed:
     ``abandoned`` says so, true only then, so a ``"timed_out"``, ``"deadline_passed"``
     or ``"cancelled"`` without it left nothing running. ``put_back`` are the tokens it
     took, every one of them back in its place with its id, where it was among the
-    others, as the arc that took it names it; a token it read never left. Nothing
+    others, as the arc that took it names it; a token it read never left. ``amounts`` is
+    as its ``Launched``, or ``Reserved``, told them, each now with the level the failure
+    left: what it took is present again, and nothing it would have put is there. Nothing
     it would have produced is anywhere. ``error`` names the original exception
     (``"TypeName: message"``). A firing that failed again before it ended, a write
     refused to its function, or its limit passed, and then the function's own failure
@@ -297,6 +320,7 @@ class Failed:
     error: str
     put_back: tuple[ArcToken, ...]
     abandoned: bool = False
+    amounts: tuple[FiringAmount, ...] = ()
 
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)

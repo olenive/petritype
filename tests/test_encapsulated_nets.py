@@ -1986,7 +1986,7 @@ class TestTheNetsARefusalNames:
         by_hand = Failed(failed.firing, failed.transition, failed.kind, failed.error, failed.put_back)
         assert failed == by_hand and repr(failed) == repr(by_hand) and hash(failed) == hash(by_hand)
         assert [field.name for field in dataclasses.fields(failed)] == [
-            "firing", "transition", "kind", "error", "put_back", "abandoned",
+            "firing", "transition", "kind", "error", "put_back", "abandoned", "amounts",
         ]
         assert dataclasses.asdict(failed) == dataclasses.asdict(by_hand)
         for again in (copying.copy(failed), deepcopy(failed), pickle.loads(pickle.dumps(failed))):
