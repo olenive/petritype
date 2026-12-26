@@ -188,7 +188,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
       supplies a positional-only one;
     - an arc that takes or reads, or a constant, under a name no
       argument receives by keyword, unless the function accepts any
-      keyword (`**kwargs`).
+      keyword (`**kwargs`); an arc that takes an amount needs no
+      argument, and is handed only to one of its name.
 
     The signature is read as `inspect.signature` reads it, a
     `functools.partial`'s, a callable object's and an async function's
@@ -339,5 +340,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     observer is told `AmountAdded` and `AmountRemoved`. The errors are
     `UnfitAmountError`, `WithinToleranceError`, `AmountBeingReadError`,
     `PlaceFullError` and `BelowMinimumError`. What is not built yet
-    (`quantitative-places.md` 20) raises `NotImplementedError` at the
-    protocol runner, and `ValueError` for an arc as the net is built.
+    (`quantitative-places.md` 30) raises `NotImplementedError` at the
+    protocol runner, and `ValueError` for an arc as the net is built. An
+    arc there is `Arcs.take(name, place, amount=0.5)` or
+    `Arcs.output(name, place, amount=0.5)`. What a function is handed
+    for one is an `AmountArc`, with `arc_amount` and `level`; at a real
+    place an `AmountArc[float]`.

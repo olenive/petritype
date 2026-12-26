@@ -94,10 +94,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    lower priority until its launch, and is never timed out or waited
    for: a net with only reservations left is at rest.
 10. A transition's own function, its transition function, is handed what
-    its arcs take and read, the parameters it names and, if it asks, its
-    firing: its id, the instant of its first launch, its due instant and
-    deadline if any, the real time left, whether it was abandoned, and
-    its launch value.
+    its arcs take and read, of an amount the number and the place's
+    level (`quantitative-places.md` 27), the parameters it names and, if
+    it asks, its firing: its id, the instant of its first launch, its
+    due instant and deadline if any, the real time left, whether it was
+    abandoned, and its launch value.
 11. A transition function reads the net only through what it is handed,
     and what it produces reaches the net only through its output arcs
     and its reach (`nets-inside-nets.md`). It must change nothing inside

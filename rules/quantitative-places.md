@@ -1,9 +1,10 @@
 # Quantitative places
 
 Built so far: the place itself, the arithmetic of its tolerance, writes
-from outside and saving. Its arcs, firings and wire forms are not built:
-rule 20 says what happens meanwhile, and what the other rules say of
-them comes true as they are built.
+from outside, saving, and arcs that take or put a fixed amount. Its
+other arcs and its wire forms are not built: rule 30 says what happens
+meanwhile, and what the other rules say of them comes true as they are
+built.
 
 1. A quantitative place, our own name, holds one number in place of
    tokens. The number is whole, a 64-bit signed integer, or real, a
@@ -108,7 +109,55 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     over the capacity, compared exactly. A save that leaves a number out
     is refused. A duplicate has the number a save writes.
 19. No transition function changes an amount in a net it took.
-20. Until they are built: an arc on a quantitative place is refused when
-    the net is built, and a net that holds one is not served by the
-    protocol runner. Each is refused in one sentence that names the
-    place, and nothing is left out in silence.
+20. An arc that takes from a quantitative place or puts into one carries
+    a fixed amount, its weight: a number of the place's kind, above 0,
+    and no net parameter. It declares nothing of what goes with tokens.
+    One transition has at most one arc that takes and one that puts at
+    one such place, and an input arc and an output arc of one name share
+    it. No number of tokens follows an amount, nor the reverse.
+21. Refused when the net is built, telling every reason: an arc that
+    breaks rule 20, an amount at a place of tokens, one the tolerance
+    covers (rule 9), one above the capacity less the minimum, compared
+    exactly, and a same key on such an arc.
+22. A transition is enabled only while its amounts fit: a take is no
+    more than `available`, and a put no more than `room` once the
+    firing's own take there has gone. It is judged before a designer's
+    function is asked, and a guard that names an amount that does not
+    fit is not asked.
+23. From its first moment a firing's takes are out and room is kept for
+    its puts, in each place the put less its take there, never below 0.
+    So it stays through a reservation, a wait between tries and every
+    try, whatever changes meanwhile. The enabling degree counts each
+    earlier firing so.
+24. A landing changes the number once, less the take and then plus the
+    put. What rounding alone would carry past a limit is at the limit;
+    only a place the firing took from is lifted to its minimum.
+25. A failure leaves the number as it was, but for what was taken before
+    a set (rule 16). What the firing took is free at once, also while
+    its abandoned function runs on: a function is handed numbers, which
+    are copies.
+26. Where an amount holds a transition back, its status and the refusal
+    to fire it tell the place, the arc, the limit, the amount asked and
+    the figure it was compared with. Of several reasons, on tokens or
+    amounts, a minimum is told before room, each in the order declared.
+27. A guard, a priority function and the transition function may name an
+    input arc on a quantitative place, and are then handed its amount
+    with the level of the place: as the transition's own arcs there
+    leave it, its take gone from `amount` and its put counted in
+    `coming`. The transition function is handed it as it stood at the
+    firing's first moment, for every try.
+28. What a firing moves is told when it is reserved, or launched, and
+    when it lands or fails: each amount with its arc, its place, whether
+    it is taken or put, and the level as that moment left it.
+29. The order in which firings land can change a real number by a step.
+
+Drawn: at the arc's place end the amount, nothing for 1.
+
+30. Until they are built: a read, a survey and an inhibitor of an
+    amount, an amount a binding function gives or is handed, limits on
+    an arc's amount, an amount left to the transition function, one on a
+    batch transition, one at a port of a net inside, and a transition
+    with no transition function are refused when the net is built; and a
+    net that holds a quantitative place is not served by the protocol
+    runner. Each is refused in one sentence that names the place, and
+    nothing is left out in silence.

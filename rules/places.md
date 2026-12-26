@@ -32,7 +32,8 @@ Drawn: under the place's name, each on a line of its own where declared,
 
    So a firing that takes from a place and may produce into it holds the
    larger of the two there, not the sum: one that takes 2 and may
-   produce 3 has 2 out and 1 coming.
+   produce 3 has 2 out and 1 coming. A quantitative place counts the
+   same three as amounts (`quantitative-places.md` 23).
 5. A token being read is present and counts once. A port is one place,
    counted once for both nets.
 6. The room in a place is its capacity less what it holds, so a place

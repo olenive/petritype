@@ -12,16 +12,19 @@
 ## Input arcs
 
 3. An input arc that takes or reads declares which it does, how many
-   tokens, and which ones (any, or those its filter accepts). An arc
-   that takes may declare that it cancels what is reserved in the nets
-   its tokens carry (`nets-inside-nets.md` 20); it is refused on any
-   other arc, and on a place that holds no nets when the net is built.
-4. How many is one token, unless the arc declares a list (`list_of`): a
-   number, the arc weight, 1 or more; or all, with an `at least` that is
-   0 unless declared. The literature's names follow: an arc takes a
-   number, a reset arc takes all, a read arc reads a number. An arc that
-   reads all is a survey arc, Petritype's own name. Whatever only counts
-   tokens reads the weight, 1 where no list is declared.
+   tokens, or at a quantitative place how much, and which ones (any, or
+   those its filter accepts). An arc that takes may declare that it
+   cancels what is reserved in the nets its tokens carry
+   (`nets-inside-nets.md` 20); it is refused on any other arc, and on a
+   place that holds no nets when the net is built.
+4. At a place of tokens how many is one, unless the arc declares a list
+   (`list_of`): a number, the arc weight, 1 or more; or all, with an
+   `at least` that is 0 unless declared. The literature's names follow:
+   an arc takes a number, a reset arc takes all, a read arc reads a
+   number. An arc that reads all is a survey arc, Petritype's own name.
+   Whatever only counts tokens reads the weight, 1 where no list is
+   declared. At a quantitative place the weight is the arc's amount
+   (`quantitative-places.md` 20).
 5. An arc that declares no list hands the transition function one token,
    a list itself at a place of lists; one that declares a list, even of
    1, hands a list, oldest first. A guard or a priority asking for the
