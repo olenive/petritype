@@ -42,8 +42,8 @@ from petritype.core.characters import Characters
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
-    Added, ArcToken, CarriedPlace, Event, Failed, FunctionReturned, InnerFiring, Landed, Launched, LaunchedToken, LaunchValue,
-    LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
+    Added, AmountAdded, AmountRemoved, ArcToken, CarriedPlace, Event, Failed, FunctionReturned, InnerFiring, Landed,
+    Launched, LaunchedToken, LaunchValue, LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
 from petritype.core.finite_numbers import FiniteNumbers
@@ -3626,8 +3626,8 @@ class _QuantitativePlaces:
     ) -> None:
         """Carry out a write, checked: ``place``, which ``net`` names ``key``, keeps
         ``number`` from now on. It ``does`` add or remove ``amount``, or sets what is present.
-        Where the net is observed it is told once it is whole: ``Added`` or ``Removed``, or,
-        of a set, what was present ``Removed`` and what is now ``Added``, each with the
+        Where the net is observed it is told once it is whole: ``AmountAdded`` or ``AmountRemoved``,
+        or, of a set, what was present ``AmountRemoved`` and what is now ``AmountAdded``, each with the
         level the write left."""
         before = _QuantitativePlaces.standing(place).amount
         _Writers.number(place, number, sets=does == "set")
@@ -3638,9 +3638,9 @@ class _QuantitativePlaces:
         with NetEvents.one_change():
             if does != "add":
                 gone = amount if does == "remove" else QuantityKinds.within(place.kind, before)
-                NetEvents.tell(net, Removed(key, amount=gone, level=level))
+                NetEvents.tell(net, AmountRemoved(key, gone, level))
             if does != "remove":
-                NetEvents.tell(net, Added(key, amount=amount if does == "add" else level.amount, level=level))
+                NetEvents.tell(net, AmountAdded(key, amount if does == "add" else level.amount, level))
 
     @staticmethod
     def ensure_none(net: "Net", key: PlaceKey, act: str) -> None:
@@ -15468,7 +15468,7 @@ class NetEvents:
         """What ``net`` holds now, told as its own events: one ``Added`` per token of
         each of its places, in place order and oldest first, after a token that carries
         nets what each of them holds, the same way (``call``), and a subnet's at its
-        subnet place; for a quantitative place one of what is present there. Every net told
+        subnet place; for a quantitative place one ``AmountAdded`` of what is present there. Every net told
         so is told up to its version."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
@@ -15476,7 +15476,7 @@ class NetEvents:
                 continue
             if isinstance(place, QuantitativePlace):
                 level = _QuantitativePlaces.level(place)
-                NetEvents.tell(net, Added(place.name, amount=level.amount, level=level))
+                NetEvents.tell(net, AmountAdded(place.name, level.amount, level))
                 continue
             for token_id, token in list(zip(place._token_ids, place.tokens)):
                 added = Added(place.name, token_id)
@@ -17545,7 +17545,7 @@ class NestedNets:
     def add_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
         """Add ``amount``, a number of the place's kind above 0, to the quantitative place of
         ``net`` named ``place``, one of its own by name or a port of one of its subnet places
-        by the pair, telling ``Added``: the program's way to put one in. A net inside is
+        by the pair, telling ``AmountAdded``: the program's way to put one in. A net inside is
         written by itself (``resolve``), and an encapsulated net only at its ports
         (``EncapsulatedNets``).
 
@@ -17562,7 +17562,7 @@ class NestedNets:
     @staticmethod
     def remove_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
         """Remove ``amount``, a number of the place's kind above 0, from the quantitative place
-        of ``net`` named ``place``, telling ``Removed``. Refused as ``add_amount`` is, but
+        of ``net`` named ``place``, telling ``AmountRemoved``. Refused as ``add_amount`` is, but
         for the room: ``BelowMinimumError`` where less than the place's minimum would be left,
         and, of reason ``"amount_being_read"``, where less than a firing reads there would."""
         NestedNets._write_amount(net, place, "remove", amount)
@@ -17570,8 +17570,8 @@ class NestedNets:
     @staticmethod
     def set_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
         """Make what is present at the quantitative place of ``net`` named ``place``
-        ``amount``, any number of its kind, telling what was present ``Removed`` and the
-        number ``Added``. What firings took stays out beside it, and comes back, added, should
+        ``amount``, any number of its kind, telling what was present ``AmountRemoved`` and the
+        number ``AmountAdded``. What firings took stays out beside it, and comes back, added, should
         its firing fail. Refused as ``add_amount`` is: ``PlaceFullError`` where the number, with
         what is out and coming, would pass the capacity; ``BelowMinimumError`` where it is less
         than is present and less than the minimum; and, of reason ``"amount_being_read"``, while

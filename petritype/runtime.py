@@ -295,7 +295,7 @@ class Replace:
 @dataclass
 class AddAmount:
     """Add ``amount``, a number of the place's kind above 0, to a quantitative place, telling
-    ``Added``. ``place`` is a ``PlaceKey``, and an encapsulated net takes it at a port only, as
+    ``AmountAdded``. ``place`` is a ``PlaceKey``, and an encapsulated net takes it at a port only, as
     for ``Extend``. Refused as ``NestedNets.add_amount`` refuses."""
 
     place: PlaceKey
@@ -305,7 +305,7 @@ class AddAmount:
 @dataclass
 class RemoveAmount:
     """Remove ``amount``, a number of the place's kind above 0, from a quantitative place,
-    telling ``Removed``. ``place`` is as for ``AddAmount``. Refused as
+    telling ``AmountRemoved``. ``place`` is as for ``AddAmount``. Refused as
     ``NestedNets.remove_amount`` refuses."""
 
     place: PlaceKey
@@ -315,7 +315,7 @@ class RemoveAmount:
 @dataclass
 class SetAmount:
     """Make what is present at a quantitative place ``amount``, a number of the place's kind,
-    telling what was present ``Removed`` and the number ``Added``. ``place`` is as for
+    telling what was present ``AmountRemoved`` and the number ``AmountAdded``. ``place`` is as for
     ``AddAmount``. Refused as ``NestedNets.set_amount`` refuses."""
 
     place: PlaceKey
@@ -1032,8 +1032,8 @@ def _apply(ctx: RunContext, cmd: Command) -> None:
     gives each new token a fresh id (``Added``); ``SetTokens`` retires every old id
     (``Removed``), oldest first, and gives every new token a fresh one (``Added``), one
     token at a time, so the net is as each event left it; ``Remove`` retires one id
-    (``Removed``) and ``Replace`` keeps it (``Mutated``); ``AddAmount`` tells ``Added``,
-    ``RemoveAmount`` ``Removed`` and ``SetAmount`` both (``_amount_now``); ``SetParam`` tells
+    (``Removed``) and ``Replace`` keeps it (``Mutated``); ``AddAmount`` tells
+    ``AmountAdded``, ``RemoveAmount`` ``AmountRemoved`` and ``SetAmount`` both (``_amount_now``); ``SetParam`` tells
     ``ParamChanged``; ``SwitchOn``/``SwitchOff`` tell ``Switched`` only when the switch
     changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
     nothing when it does not, which is not a rejection (nothing logged).

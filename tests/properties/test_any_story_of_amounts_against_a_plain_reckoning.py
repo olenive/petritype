@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from hypothesis import given, strategies as st
 
-from petritype import Added, BelowMinimumError, NestedNets, NetOperations, PlaceFullError, QuantitativePlace, Removed
+from petritype import AmountAdded, AmountRemoved, BelowMinimumError, NestedNets, NetOperations, PlaceFullError, QuantitativePlace
 
 pytestmark = pytest.mark.property
 
@@ -52,8 +52,8 @@ def test_any_story_of_writes_is_that_of_a_plain_reckoning(kind, minimum, span, s
             now = after
             events = net.drain_events()
             for event in events:
-                assert isinstance(event, (Added, Removed)) and event.amount is not None
-                told += Fraction(event.amount) if isinstance(event, Added) else -Fraction(event.amount)
+                assert isinstance(event, (AmountAdded, AmountRemoved))
+                told += Fraction(event.amount) if isinstance(event, AmountAdded) else -Fraction(event.amount)
             assert events[-1].level == NestedNets.level(net, "Vat")
         assert NestedNets.level(net, "Vat").amount == number(now) == told
     marking = json.loads(json.dumps(net.export_marking()))

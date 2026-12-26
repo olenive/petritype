@@ -2,6 +2,8 @@
 
 from petritype.core.events import (
     Added,
+    AmountAdded,
+    AmountRemoved,
     ArcToken,
     CarriedPlace,
     CommandRefused,
@@ -163,6 +165,8 @@ __all__ = [
     "AbandonedFunctions",
     "AddAmount",
     "Added",
+    "AmountAdded",
+    "AmountRemoved",
     "ArcToken",
     "Arcs",
     "AsManyAs",

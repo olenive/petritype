@@ -7,14 +7,16 @@ is handed each as it happens, and a caller reads the record back with
 counterpart of the Rust crate's ``Event`` and map one to one onto the protocol's
 state notifications (PROTOCOL.md §7.1), except ``Resynced``, which becomes
 ``reloaded {reason: "resync"}`` (§7.2), and ``CommandRefused``, which changes nothing in
-the net and has no line on the wire. Python has none for ``mutated``, which
+the net and has no line on the wire, and ``AmountAdded`` and ``AmountRemoved``, which
+have none yet. Python has none for ``mutated``, which
 only Rust's replace of a token sends.
 
 Tokens are named by ``(place, token_id)`` pairs, where ``token_id`` is the
 stable integer id the net gave the token when it entered a place (see
 ``Net.next_token_id``) and ``place`` is a ``PlaceKey``: a place of
 the net's own by its name, or a port place of one of its subnet places by the
-pair, ``Port("Level 3", "Lobby")``.
+pair, ``Port("Level 3", "Lobby")``. An amount, which has no id, is told by its place alone
+(``AmountAdded``, ``AmountRemoved``).
 
 A firing is told at both its moments: ``Launched`` when its tokens are taken,
 then ``Landed`` when its outputs are placed, or ``Failed``; a firing with tries
@@ -364,53 +366,27 @@ class FunctionReturned:
         return state
 
 
-def _shown(event: "Union[Added, Removed]") -> str:
-    """An ``Added`` or a ``Removed`` as its ``repr``: at a place of tokens without the amount
-    and the level, and at a quantitative place without a token's id, ``None`` there."""
-    left_out = ("amount", "level") if event.amount is None else ("token_id",)
-    told = [f"{name}={getattr(event, name)!r}" for name in event.__dataclass_fields__ if name not in left_out]
-    return f"{type(event).__name__}({', '.join(told)})"
-
-
 @dataclass(frozen=True)
 class Added:
     """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
     ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose transition
     function made the write, a firing of the net around that took the token carrying
     this net, whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a
-    program's call.
-
-    At a quantitative place an amount arrived: ``amount`` is that amount, a number of the
-    place's kind, and ``level`` the place's level as the change left it, so that a reader
-    adds nothing up; ``token_id`` is ``None``, as the other two are at a place of tokens.
-    A set of the number (``NestedNets.set_amount``) is told as a ``Removed`` of what was
-    present and an ``Added`` of the number set, either of which may then be 0 or below, once
-    both are done: each has the level the set left."""
+    program's call."""
 
     place: PlaceKey
-    token_id: Optional[int] = None
+    token_id: int
     firing: Optional[int] = None
-    amount: Union[None, int, float] = None
-    level: Optional["Union[Level[int], Level[float]]"] = None
-
-    def __repr__(self) -> str:
-        return _shown(self)
 
 
 @dataclass(frozen=True)
 class Removed:
     """A token was removed from outside a firing (``SetTokens``, a take, a
-    removal by id, ``Remove``), or an amount was at a quantitative place. ``place`` is a
-    ``PlaceKey``; ``firing``, ``amount`` and ``level`` as for ``Added``."""
+    removal by id, ``Remove``). ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
 
     place: PlaceKey
-    token_id: Optional[int] = None
+    token_id: int
     firing: Optional[int] = None
-    amount: Union[None, int, float] = None
-    level: Optional["Union[Level[int], Level[float]]"] = None
-
-    def __repr__(self) -> str:
-        return _shown(self)
 
 
 @dataclass(frozen=True)
@@ -423,6 +399,34 @@ class Mutated:
     place: PlaceKey
     token_id: int
     firing: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class AmountAdded:
+    """An amount arrived at a quantitative place from outside a firing
+    (``NestedNets.add_amount``, ``AddAmount``). ``place`` is a ``PlaceKey``, ``amount`` a number of
+    the place's kind, and ``level`` the place's level as the change left it, so that a reader adds
+    nothing up.
+
+    A set of the number (``NestedNets.set_amount``, ``SetAmount``) is told as what was present,
+    ``AmountRemoved``, and the number set, ``AmountAdded``, once both are done: each has the level
+    the set left, and either amount may be 0 or below. A net told whole tells what is present at
+    each quantitative place so."""
+
+    place: PlaceKey
+    amount: Union[int, float]
+    level: "Union[Level[int], Level[float]]"
+
+
+@dataclass(frozen=True)
+class AmountRemoved:
+    """An amount was removed from a quantitative place from outside a firing
+    (``NestedNets.remove_amount``, ``RemoveAmount``, a set). The fields are as for
+    ``AmountAdded``."""
+
+    place: PlaceKey
+    amount: Union[int, float]
+    level: "Union[Level[int], Level[float]]"
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,6 @@ class Nested:
 
 
 Event = Union[
-    Reserved, Launched, Landed, Failed, TryFailed, TryLaunched, FunctionReturned, Added, Removed, Mutated, Switched,
-    ParamChanged, CommandRefused, Resynced, Nested,
+    Reserved, Launched, Landed, Failed, TryFailed, TryLaunched, FunctionReturned, Added, Removed, Mutated, AmountAdded,
+    AmountRemoved, Switched, ParamChanged, CommandRefused, Resynced, Nested,
 ]
