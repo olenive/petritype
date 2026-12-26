@@ -49,7 +49,10 @@ dictionary key, an event.
 
 import datetime
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union
+
+if TYPE_CHECKING:
+    from petritype.core.binding_functions import Level
 
 
 class Port(NamedTuple):
@@ -361,27 +364,53 @@ class FunctionReturned:
         return state
 
 
+def _shown(event: "Union[Added, Removed]") -> str:
+    """An ``Added`` or a ``Removed`` as its ``repr``: at a place of tokens without the amount
+    and the level, and at a quantitative place without a token's id, ``None`` there."""
+    left_out = ("amount", "level") if event.amount is None else ("token_id",)
+    told = [f"{name}={getattr(event, name)!r}" for name in event.__dataclass_fields__ if name not in left_out]
+    return f"{type(event).__name__}({', '.join(told)})"
+
+
 @dataclass(frozen=True)
 class Added:
     """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
     ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose transition
     function made the write, a firing of the net around that took the token carrying
     this net, whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a
-    program's call."""
+    program's call.
+
+    At a quantitative place an amount arrived: ``amount`` is that amount, a number of the
+    place's kind, and ``level`` the place's level as the change left it, so that a reader
+    adds nothing up; ``token_id`` is ``None``, as the other two are at a place of tokens.
+    A set of the number (``NestedNets.set_amount``) is told as a ``Removed`` of what was
+    present and an ``Added`` of the number set, either of which may then be 0 or below, once
+    both are done: each has the level the set left."""
 
     place: PlaceKey
-    token_id: int
+    token_id: Optional[int] = None
     firing: Optional[int] = None
+    amount: Union[None, int, float] = None
+    level: Optional["Union[Level[int], Level[float]]"] = None
+
+    def __repr__(self) -> str:
+        return _shown(self)
 
 
 @dataclass(frozen=True)
 class Removed:
     """A token was removed from outside a firing (``SetTokens``, a take, a
-    removal by id, ``Remove``). ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
+    removal by id, ``Remove``), or an amount was at a quantitative place. ``place`` is a
+    ``PlaceKey``; ``firing``, ``amount`` and ``level`` as for ``Added``."""
 
     place: PlaceKey
-    token_id: int
+    token_id: Optional[int] = None
     firing: Optional[int] = None
+    amount: Union[None, int, float] = None
+    level: Optional["Union[Level[int], Level[float]]"] = None
+
+    def __repr__(self) -> str:
+        return _shown(self)
 
 
 @dataclass(frozen=True)
@@ -427,7 +456,8 @@ class CommandRefused:
 
 @dataclass(frozen=True)
 class Resynced:
-    """Every token of a place may have changed at once, each with a fresh id: the
+    """Every token of a place, or the number of a quantitative place, may have changed at
+    once, each token with a fresh id: the
     place was loaded (``import_marking``, a saved form), or the net is told as it
     is after changes no one was told of (``NetEvents``). The events cannot describe
     what happened there; refetch the place."""

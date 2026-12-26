@@ -50,7 +50,8 @@ from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
-    Quantity, QuantityHold, QuantityKind, QuantityKinds, QuantityLevels, QuantityLimits, QuantityPlaces, QuantityStanding,
+    Quantity, QuantityComparing, QuantityHold, QuantityHolds, QuantityKind, QuantityKinds, QuantityLevels, QuantityLimits,
+    QuantityPlaces, QuantityRefusal, QuantityStanding,
 )
 from petritype.core.timings import Timing, Timings
 from petritype.core.pass_on import PassOn
@@ -1059,15 +1060,30 @@ class PlaceFullError(PetritypeError, ValueError):
             flight or between tries hold there.
         present: The tokens present.
         adding: How many the write would add.
+        rounding: Whether only rounding stands between the amount and the room
+            (``QuantityComparing.fails_by_rounding``), at a quantitative place alone.
+
+    At a quantitative place each figure is a number of the place's kind: ``capacity`` the end
+    of the range where the place declares none, and ``adding`` the amount added or, of a set or
+    a load, the number given, ``held`` then being what stays beside it, out and coming.
     """
 
-    def __init__(self, act: str, place: Any, capacity: int, held: int, present: int, adding: int):
+    def __init__(
+        self, act: str, place: Any, capacity: Quantity, held: Quantity, present: Quantity, adding: Quantity, *,
+        _why: Optional[str] = None, _rounding: bool = False,
+    ):
         self.act = act
         self.place = place
-        self.capacity = capacity
-        self.held = held
-        self.present = present
-        self.adding = adding
+        # Whole numbers but at a real quantitative place, so a type checker is told neither.
+        self.capacity: Any = capacity
+        self.held: Any = held
+        self.present: Any = present
+        self.adding: Any = adding
+        self.rounding = _rounding
+        if _why is not None:  # at a quantitative place (``_AmountRefusals``)
+            self._reason = _why
+            super().__init__(_Refusals.refused_words(act, _why))
+            return
         firings = held - present
         by_firings = "" if firings <= 0 else f", {firings} of them held by firings reserved, in flight or between tries"
         self._reason = (
@@ -1091,15 +1107,26 @@ class BelowMinimumError(PetritypeError, ValueError):
         present: The tokens present.
         left: How many the write would leave.
         why: What follows, for a transition function's writes: when they are judged.
+        rounding: As for ``PlaceFullError``.
+
+    At a quantitative place each figure is a number of the place's kind.
     """
 
-    def __init__(self, act: str, place: Any, minimum: int, present: int, left: int, why: Optional[str] = None):
+    def __init__(
+        self, act: str, place: Any, minimum: Quantity, present: Quantity, left: Quantity, why: Optional[str] = None, *,
+        _why: Optional[str] = None, _rounding: bool = False,
+    ):
         self.act = act
         self.place = place
-        self.minimum = minimum
-        self.present = present
-        self.left = left
+        self.minimum: Any = minimum  # as for ``PlaceFullError``
+        self.present: Any = present
+        self.left: Any = left
         self.why = why
+        self.rounding = _rounding
+        if _why is not None:  # at a quantitative place (``_AmountRefusals``)
+            self._reason = _why
+            super().__init__(_Refusals.refused_words(act, _why))
+            return
         self._reason = (
             f"{_place_words(place)} keeps {minimum}, and it would be left with {left} of the "
             f"{present} present" + ("" if why is None else f". {why}")
@@ -3249,7 +3276,8 @@ class QuantitativePlace(BaseModel):
     ``kind`` is ``"whole"``, a whole number of 64 bits, signed, or ``"real"``, a finite
     64-bit float; an ``int`` serves for a real where a float holds it exactly. ``amount``
     is the number it is built with, 0 unless given; what it holds now is read by
-    ``NestedNets.level``.
+    ``NestedNets.level``, and changed by ``NestedNets.add_amount``, ``remove_amount`` and
+    ``set_amount``.
 
     ``capacity``, the most it may hold, ``None`` for no limit, and ``minimum``, what a take
     must leave, 0 unless given, are its limits: numbers of its kind, fixed with its
@@ -3404,13 +3432,185 @@ class QuantitativePlaceError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, self._reason))
 
 
+class _UnfitAmountError(PetritypeError, ValueError):
+    """A write of an amount to a quantitative place that is no number of the place's kind, or,
+    added or removed, none above 0. Nothing changed.
+
+    Attributes:
+        place: The place, as the write named it (a ``Port`` pair for a port).
+        act: What was refused, in a few words.
+        amount: What was given.
+    """
+
+    def __init__(self, place: Any, act: str, amount: Any, why: str):
+        self.place = place
+        self.act = act
+        self.amount = amount
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
+class _WithinToleranceError(PetritypeError, ValueError):
+    """An amount added to a quantitative place or removed from it that is no more than the
+    place's tolerance, and so is nothing there. Told alone. Nothing changed.
+
+    Attributes:
+        place: The place, as the write named it (a ``Port`` pair for a port).
+        act: What was refused, in a few words.
+        amount: The amount given.
+        tolerance: The place's tolerance.
+        reason: ``"within_tolerance"``.
+    """
+
+    reason = "within_tolerance"
+
+    def __init__(self, place: Any, act: str, amount: Quantity, tolerance: Quantity, why: str):
+        self.place = place
+        self.act = act
+        self.amount = amount
+        self.tolerance = tolerance
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
+class _AmountBeingReadError(PetritypeError, ValueError):
+    """An amount removed from a quantitative place that would leave less than a firing,
+    reserved, in flight or between tries, reads there, or a set of its number while any does.
+    Nothing changed.
+
+    Attributes:
+        place: The place, as the write named it (a ``Port`` pair for a port).
+        act: What was refused, in a few words.
+        amount: The amount removed, or the number set.
+        present: What is present.
+        reading: The most that is being read.
+        rounding: As for ``PlaceFullError``.
+        reason: ``"amount_being_read"``.
+    """
+
+    reason = "amount_being_read"
+
+    def __init__(
+        self, place: Any, act: str, amount: Quantity, present: Quantity, reading: Quantity, why: str,
+        rounding: bool = False,
+    ):
+        self.place = place
+        self.act = act
+        self.amount = amount
+        self.present = present
+        self.reading = reading
+        self.rounding = rounding
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
+class _AmountRefusals:
+    """Functions that word why a quantitative place does not take a write, as the arithmetic
+    judges it (``QuantityWrites``)."""
+
+    @staticmethod
+    def of(
+        refusal: QuantityRefusal, place: "QuantitativePlace", key: PlaceKey, act: str, amount: Quantity, sets: bool,
+    ) -> PetritypeError:
+        """The error of one ``refusal`` of ``act``, a write of ``amount`` to ``place``, named
+        ``key``, which ``sets`` the number or else adds or removes the amount."""
+        standing = _QuantitativePlaces.standing(place)
+        named, kind, limits = _place_words(key), place.kind, standing.limits
+        text = functools.partial(QuantityKinds.text, kind)
+        asked, had, present = text(refusal.asked), text(refusal.had), QuantityKinds.within(kind, standing.amount)
+        rounding = f". {QuantityComparing.rounding_words(refusal.asked, refusal.had)}" if refusal.rounding else ""
+        if refusal.reason == "within_tolerance":
+            words = QuantityComparing.nothing_words(place.name, refusal.asked, refusal.had)
+            return _WithinToleranceError(key, act, refusal.asked, refusal.had, words)
+        if refusal.reason == "place_full":
+            stays = standing.out + standing.coming
+            held = "" if not stays else (
+                f", with {text(standing.out)} out and {text(standing.coming)} coming by firings reserved, in flight or "
+                f"between tries"
+            )
+            if not sets:
+                why = (
+                    f"{_AmountRefusals._most(named, limits)} and holds {text(present)}{held}, so it has room for {had} and "
+                    f"not for {asked}"
+                )
+                stays = present + standing.out + standing.coming
+            else:
+                past = f", and {text(amount)} is above it" if not held else f", and {text(amount)}{held}, comes to {asked}"
+                why = f"{_AmountRefusals._most(named, limits)}{past}"
+            return PlaceFullError(
+                act, key, QuantityLevels.top(limits), stays, present, amount, _why=why + rounding, _rounding=refusal.rounding,
+            )
+        if refusal.reason == "below_minimum":
+            why = f"{named} keeps {text(limits.minimum)} and holds {text(present)}" + (
+                f", and {asked} is less than both" if sets else f", so {had} may be removed and not {asked}"
+            )
+            left = amount if sets else QuantityKinds.within(kind, present - amount)
+            return BelowMinimumError(
+                act, key, limits.minimum, present, left, _why=why + rounding, _rounding=refusal.rounding,
+            )
+        reading = standing.reading
+        assert reading is not None
+        why = f"firings read {text(reading)} of the {text(present)} that {named} holds" + (
+            ", and the amount is set only while none reads it" if sets else f", so {had} may be removed and not {asked}"
+        )
+        return _AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding)
+
+    @staticmethod
+    def _most(named: str, limits: QuantityLimits) -> str:
+        """What bounds the place ``named`` from above, in words."""
+        top = QuantityKinds.text(limits.kind, QuantityLevels.top(limits))
+        if limits.capacity is not None:
+            return f"{named} has a capacity of {top}"
+        return f"{named} may hold at most {top}, the end of the range of a {limits.kind} number,"
+
+
 class _QuantitativePlaces:
     """Functions of the quantitative places a net holds."""
 
     @staticmethod
+    def holds(place: QuantitativePlace) -> list[QuantityHold]:
+        """What each firing holds at ``place``, in the order they are added up in."""
+        return [hold for _, hold in sorted(place._holds.items())]
+
+    @staticmethod
     def standing(place: QuantitativePlace) -> QuantityStanding:
         """What stands at ``place``, its firings' holds added up in their order."""
-        return QuantityLevels.standing(place._limits, place._number, [hold for _, hold in sorted(place._holds.items())])
+        return QuantityLevels.standing(place._limits, place._number, _QuantitativePlaces.holds(place))
+
+    @staticmethod
+    def level(place: QuantitativePlace) -> Union[Level[int], Level[float]]:
+        """The level of ``place``, as it is read from outside (``NestedNets.level``)."""
+        return QuantityLevels.level(_QuantitativePlaces.standing(place))
+
+    @staticmethod
+    def of_tokens(key: PlaceKey, act: str, then: str = "") -> ValueError:
+        """The refusal of ``act``, on the number of the place named ``key``, which holds tokens."""
+        return ValueError(_Refusals.refused_words(
+            act, f"{_place_words(key)} holds tokens and is no quantitative place{then}",
+        ))
+
+    @staticmethod
+    def write_told(
+        net: "Net", key: PlaceKey, place: QuantitativePlace, does: Literal["add", "remove", "set"], amount: Quantity,
+        number: Quantity,
+    ) -> None:
+        """Carry out a write, checked: ``place``, which ``net`` names ``key``, keeps
+        ``number`` from now on. It ``does`` add or remove ``amount``, or sets what is present.
+        Where the net is observed it is told once it is whole: ``Added`` or ``Removed``, or,
+        of a set, what was present ``Removed`` and what is now ``Added``, each with the
+        level the write left."""
+        before = _QuantitativePlaces.standing(place).amount
+        _Writers.number(place, number, sets=does == "set")
+        NetEvents.changed(TokenIds.minter(net, key))
+        if not NetEvents.observed(net):
+            return
+        level = _QuantitativePlaces.level(place)
+        with NetEvents.one_change():
+            if does != "add":
+                gone = amount if does == "remove" else QuantityKinds.within(place.kind, before)
+                NetEvents.tell(net, Removed(key, amount=gone, level=level))
+            if does != "remove":
+                NetEvents.tell(net, Added(key, amount=amount if does == "add" else level.amount, level=level))
 
     @staticmethod
     def ensure_none(net: "Net", key: PlaceKey, act: str) -> None:
@@ -11466,6 +11666,14 @@ class KeptAnswers:
         KeptAnswers.changed(owner, room)
 
     @staticmethod
+    def number(place: QuantitativePlace) -> None:
+        """The number of ``place``, a quantitative place, changed: tell its net and the nets
+        around it (``changed``). No arc stands on one yet, so no transition is marked."""
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if owner is not None:
+            KeptAnswers.changed(owner)
+
+    @staticmethod
     def _around_the_port(owner: Net) -> Optional[Net]:
         """The net whose arcs may name a port of ``owner``: the one around it, where
         ``owner`` is the net of a subnet place there; else ``None``."""
@@ -14659,6 +14867,18 @@ class _Writers:
         return tokens
 
     @staticmethod
+    def number(place: QuantitativePlace, number: Quantity, sets: bool = False) -> None:
+        """Give ``place``, a quantitative place, the ``number`` it keeps from now on. Where that
+        ``sets`` what is present, what firings had taken stays out beside it
+        (``QuantityHolds.as_a_set_leaves``)."""
+        if sets:
+            place._holds = dict(zip(
+                sorted(place._holds), QuantityHolds.as_a_set_leaves(_QuantitativePlaces.holds(place)),
+            ))
+        place._number = number
+        KeptAnswers.number(place)
+
+    @staticmethod
     def set_param(net: Net, name: str, value: Any) -> None:
         """Set the parameter ``name`` of ``net`` to ``value``, the net's own (``NetParams.taken``)."""
         typing.cast(ReadOnlyParams, net.params)._set(name, value)
@@ -15080,12 +15300,12 @@ class NetEvents:
 
     @staticmethod
     def resynced(net: Net) -> None:
-        """Tell ``Resynced`` for each place of tokens of ``net``, a subnet's in its subnet
+        """Tell ``Resynced`` for each place of ``net``, a subnet's in its subnet
         place's turn, where the net it is in is observed: its marking was replaced wholesale."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetEvents.resynced(place.subnet)
-            elif isinstance(place, Place) and NetEvents.observed(net):
+            elif NetEvents.observed(net):
                 NetEvents.tell(net, Resynced(place.name))
 
     @staticmethod
@@ -15209,7 +15429,7 @@ class NetEvents:
             NetEvents.tell_contents(net)
         else:
             for place in net.places:
-                if isinstance(place, Place):
+                if not isinstance(place, SubnetPlace):
                     NetEvents.tell(net, Resynced(place.name))
         net._told = net._version
 
@@ -15218,12 +15438,15 @@ class NetEvents:
         """What ``net`` holds now, told as its own events: one ``Added`` per token of
         each of its places, in place order and oldest first, after a token that carries
         nets what each of them holds, the same way (``call``), and a subnet's at its
-        subnet place. Every net told so is told up to its version."""
+        subnet place; for a quantitative place one of what is present there. Every net told
+        so is told up to its version."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetEvents.tell_contents(place.subnet)
                 continue
-            if not isinstance(place, Place):
+            if isinstance(place, QuantitativePlace):
+                level = _QuantitativePlaces.level(place)
+                NetEvents.tell(net, Added(place.name, amount=level.amount, level=level))
                 continue
             for token_id, token in list(zip(place._token_ids, place.tokens)):
                 added = Added(place.name, token_id)
@@ -17273,13 +17496,72 @@ class NestedNets:
         (``PlaceLimits.holding``)."""
         act = f"reading the level of {_place_words(place)}"
         EncapsulatedNets.ensure_may_read(net, act)
+        return _QuantitativePlaces.level(NestedNets._quantitative_place(
+            net, place, act, "; PlaceLimits.holding says what it holds",
+        ))
+
+    @staticmethod
+    def _quantitative_place(net: Net, place: PlaceKey, act: str, then: str = "") -> QuantitativePlace:
+        """The quantitative place of ``net`` that ``act`` names ``place``: ``KeyError`` for one
+        the net does not have and for a subnet place named alone, ``ValueError`` for a place
+        of tokens, its words ending with ``then``."""
         node = net.place_named(place)
         if isinstance(node, QuantitativePlace):
-            return QuantityLevels.level(_QuantitativePlaces.standing(node))
+            return node
         net.place(place)
-        raise ValueError(_Refusals.refused_words(
-            act, f"{_place_words(place)} holds tokens and is no quantitative place; PlaceLimits.holding says what it holds",
-        ))
+        raise _QuantitativePlaces.of_tokens(place, act, then)
+
+    @staticmethod
+    def add_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
+        """Add ``amount``, a number of the place's kind above 0, to the quantitative place of
+        ``net`` named ``place``, one of its own by name or a port of one of its subnet places
+        by the pair, telling ``Added``: the program's way to put one in. A net inside is
+        written by itself (``resolve``), and an encapsulated net only at its ports
+        (``EncapsulatedNets``).
+
+        Refused whole, telling every reason that holds, the first leading
+        (``PetritypeError.also``), in the order of a put's (``AmountWrites``): what is no such
+        number; ``EncapsulatedNetError``; ``PlaceFullError`` for more than the room, what firings
+        took and the room they reserved counted; then what a firing holds. An amount no more
+        than the place's tolerance is nothing there, and is refused with that alone. ``KeyError``
+        for a place the net does not have, ``ValueError`` for a place of tokens. A transition
+        function changes no amount in a net it took: its firing's try fails, though it catches
+        the refusal."""
+        NestedNets._write_amount(net, place, "add", amount)
+
+    @staticmethod
+    def remove_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
+        """Remove ``amount``, a number of the place's kind above 0, from the quantitative place
+        of ``net`` named ``place``, telling ``Removed``. Refused as ``add_amount`` is, but
+        for the room: ``BelowMinimumError`` where less than the place's minimum would be left,
+        and, of reason ``"amount_being_read"``, where less than a firing reads there would."""
+        NestedNets._write_amount(net, place, "remove", amount)
+
+    @staticmethod
+    def set_amount(net: Net, place: PlaceKey, amount: Quantity) -> None:
+        """Make what is present at the quantitative place of ``net`` named ``place``
+        ``amount``, any number of its kind, telling what was present ``Removed`` and the
+        number ``Added``. What firings took stays out beside it, and comes back, added, should
+        its firing fail. Refused as ``add_amount`` is: ``PlaceFullError`` where the number, with
+        what is out and coming, would pass the capacity; ``BelowMinimumError`` where it is less
+        than is present and less than the minimum; and, of reason ``"amount_being_read"``, while
+        any firing reads the place."""
+        NestedNets._write_amount(net, place, "set", amount)
+
+    @staticmethod
+    def _write_amount(net: Net, key: PlaceKey, does: Literal["add", "remove", "set"], amount: Any) -> None:
+        """``add_amount``, ``remove_amount`` and ``set_amount``, as ``does`` says."""
+        from petritype.core.outside_writes import AmountWrite, AmountWrites, OutsideWrites  # the module imports this one
+        name = {"add": "adding an amount", "remove": "removing an amount", "set": "setting the amount"}[does]
+        if OutsideWrites.writer(net, key, name) is not None:
+            raise AmountWrites.by_a_function(net, key, name)
+        act = f"{name} at {_place_words(key)}"
+        place = NestedNets._quantitative_place(net, key, act)
+        found, settled, number = AmountWrites.judged(AmountWrite(net, place, key, name, act, does, amount))
+        if found:
+            raise OutsideWrites.refusal(net, found)
+        with _KeptKeys.change():
+            _QuantitativePlaces.write_told(net, key, place, does, settled, number)
 
     @staticmethod
     def _written_place(net: Net, place: PlaceKey, act: str) -> Place:

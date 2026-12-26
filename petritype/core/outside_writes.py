@@ -8,15 +8,17 @@ first leading (``PetritypeError.also``). A load is held to the same steps
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS, _ASKED, _PRESS_WHY, CarriedWrites, Containment, EncapsulatedNetError, EncapsulatedNets,
     FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, NestedNets, PetritypeError, Place, PlaceLimits, RemovedAlreadyError, TypeMismatchError, _Holds,
-    _Kept, _KeptKeys, _Refusals, _place_words,
+    _AmountRefusals, _Kept, _KeptKeys, _QuantitativePlaces, _Refusals, _UnfitAmountError, _place_words,
+    QuantitativePlace,
 )
 from petritype.core.pass_on import PassOn
+from petritype.core.quantities import Quantity, QuantityKinds, QuantityWrites
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,6 +48,23 @@ class OutsideWrite:
     inside: bool = False
     removing: int = 0
     firing: Optional[FiringTokenIds] = None
+
+
+@dataclass(frozen=True, eq=False)
+class AmountWrite:
+    """A write of a quantitative place's number from outside a firing, as ``AmountWrites``
+    checks it: ``net``, ``place``, ``key``, ``name``, ``act`` and ``inside`` as for
+    ``OutsideWrite``; what it ``does``; and ``amount``, what it adds or removes, or the number
+    it sets, as given."""
+
+    net: Net
+    place: QuantitativePlace
+    key: PlaceKey
+    name: str
+    act: str
+    does: Literal["add", "remove", "set"]
+    amount: Any
+    inside: bool = False
 
 
 class OutsideWrites:
@@ -178,7 +197,7 @@ class OutsideWrites:
         return found, keys, fitting
 
     @staticmethod
-    def _definition(write: OutsideWrite) -> list[PetritypeError]:
+    def _definition(write: Union[OutsideWrite, AmountWrite]) -> list[PetritypeError]:
         """What the net's definition does not let in: a place of an encapsulated net that
         is not one of its ports, a port of a subnet place included, then each encapsulated
         net around, the nearest first; or, for a transition function's write, what its arc's
@@ -190,7 +209,7 @@ class OutsideWrites:
         found: list[PetritypeError] = []
         if net.is_encapsulated and (isinstance(key, Port) or not write.place.port):
             found.append(_Refusals.encapsulated_net(net, key, write.name))
-        if write.firing is not None:
+        if isinstance(write, OutsideWrite) and write.firing is not None:
             return found + OutsideWrites._beyond_reach(write, write.firing)
         active = _ACTIVE_FIRING_IDS.get()
         held = () if active is None else tuple(hold.net for hold in active.held)
@@ -239,10 +258,7 @@ class OutsideWrites:
         net, place, key, act = write.net, write.place, write.key, write.act
         found: list[PetritypeError] = []
         if write.firing is None:
-            found += OutsideWrites.held(
-                net, f"{write.name} at {_place_words(key)}", key,
-                by_control=f"{write.name} by a control" if write.inside else None,
-            )
+            found += OutsideWrites._holders(write)
         if write.token_ids:
             found += HeldTokens.being_read(net, key, write.token_ids, write.name)
         if place.nested and fitting:
@@ -250,6 +266,15 @@ class OutsideWrites:
         if place.nested and write.token_ids:
             found += NetClocks.may_not_leave(place, write.token_ids, act, key)
         return found
+
+    @staticmethod
+    def _holders(write: Union[OutsideWrite, AmountWrite]) -> Iterator[HeldByFiringError]:
+        """The refusal of ``write``, one from outside a firing, for each firing that holds the
+        net or the subnet it writes to (``held``)."""
+        return OutsideWrites.held(
+            write.net, f"{write.name} at {_place_words(write.key)}", write.key,
+            by_control=f"{write.name} by a control" if write.inside else None,
+        )
 
     @staticmethod
     def held(
@@ -299,3 +324,54 @@ class OutsideWrites:
             yield _Refusals.subnet_held(
                 net, act, place, transition, state == "reserved", inside, state == "between_tries", firing,
             )
+
+
+class AmountWrites:
+    """Functions of the ordered check of a write to a quantitative place, in the steps of
+    ``OutsideWrites``: what is given is no number the place takes; the net's definition does not
+    let the write in; the place as it stands, its capacity or its minimum; and what a firing
+    holds, the net or a subnet, then the amount it reads. The arithmetic judges the amount
+    (``QuantityWrites``), given what each firing holds at the place
+    (``_QuantitativePlaces.holds``)."""
+
+    @staticmethod
+    def by_a_function(net: Net, place: PlaceKey, name: str) -> ValueError:
+        """The refusal of ``name``, a write at the quantitative place ``place`` of ``net``, by the
+        transition function that took the net: it changes no amount there, so it is told that
+        alone. Kept for its firing's try to fail with."""
+        refusal = ValueError(
+            f"{name} at {_place_words(place)} by a transition function: a transition function changes no amount in a net "
+            f"it took. Put a token at a port of that net, for a transition of its own to act on"
+        )
+        EncapsulatedNets.note(net, refusal)
+        return refusal
+
+    @staticmethod
+    def judged(write: AmountWrite) -> tuple[list[PetritypeError], Quantity, Quantity]:
+        """Every reason that ``write`` is refused for, in order, none for one that is done; its
+        amount as the place's kind keeps it; and the number the place then keeps. Either is 0
+        where the write is refused. An amount within the place's tolerance is told alone, and
+        what is no such number is compared with nothing."""
+        place, amount, sets = write.place, write.amount, write.does == "set"
+        kind, zero = place.kind, QuantityKinds.zero(place.kind)
+        unfit = QuantityKinds.contradiction(kind, amount) if sets else QuantityWrites.contradiction(kind, amount)
+        if unfit is not None:
+            return [
+                _UnfitAmountError(write.key, write.act, amount, unfit), *OutsideWrites._definition(write),
+                *OutsideWrites._holders(write),
+            ], zero, zero
+        amount = QuantityKinds.settled(kind, amount)
+        judge = {"add": QuantityWrites.added, "remove": QuantityWrites.removed, "set": QuantityWrites.set_to}[write.does]
+        outcome = judge(place._limits, place._number, _QuantitativePlaces.holds(place), amount)
+        told = {
+            refusal.reason: _AmountRefusals.of(refusal, place, write.key, write.act, amount, sets)
+            for refusal in outcome.refused
+        }
+        if "within_tolerance" in told:
+            return [told["within_tolerance"]], zero, zero
+        being_read = told.pop("amount_being_read", None)
+        found = [
+            *OutsideWrites._definition(write), *told.values(), *OutsideWrites._holders(write),
+            *([] if being_read is None else [being_read]),
+        ]
+        return found, amount, zero if outcome.number is None else outcome.number
