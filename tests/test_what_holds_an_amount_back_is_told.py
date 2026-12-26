@@ -91,6 +91,17 @@ async def test_a_minimum_goes_before_room_and_each_in_the_order_declared():
     assert (await told(full))[0].arc == "c"
 
 
+async def test_of_two_puts_that_lack_room_the_first_declared_is_told_though_the_other_s_place_is_taken_from():
+    net = net_of(
+        QuantitativePlace("Jug", "whole", 4, capacity=5), QuantitativePlace("Cup", "whole", 1, capacity=1),
+        takes=[("old", "Jug", 1)], puts=[("cup", "Cup", 1), ("jug", "Jug", 3)],
+    )
+    assert await told(net) == (
+        HeldBack(limit="room", arc="cup", place="Cup", asked=1, had=0),
+        "place 'Cup' has a capacity of 1 and holds 1, so it has room for 0 and not for the 1 of output arc 'cup'",
+    )
+
+
 @pytest.mark.parametrize("stock, served, keg, told_of", [
     (1, 0, 0, ("minimum", "order")), (2, 0, 0, ("minimum", "beer")), (2, 1, 0, ("minimum", "beer")),
     (2, 1, 1, ("room", "served")), (1, 1, 1, ("minimum", "order")), (0, 0, 0, None),

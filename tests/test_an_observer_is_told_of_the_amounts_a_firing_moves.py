@@ -24,8 +24,8 @@ def pouring(function: Any = lambda: None, **declared: Any):
 
 def amounts(vat: Level, tank: Level) -> tuple[FiringAmount, ...]:
     return (
-        FiringAmount("syrup", "Vat", "take", 2, vat), FiringAmount("back", "Vat", "put", 1, vat),
-        FiringAmount("mix", "Tank", "put", 5, tank),
+        FiringAmount("syrup", "Vat", "take", 2, vat), FiringAmount("mix", "Tank", "put", 5, tank),
+        FiringAmount("back", "Vat", "put", 1, vat),
     )
 
 

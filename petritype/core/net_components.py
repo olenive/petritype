@@ -10547,12 +10547,14 @@ class _Amounts:
     """What a firing of one transition does at quantitative places, worked out once from
     its net's structure (``_Limits.amounts``): each place with what its arcs do there, in
     the order the arcs that take name them, then those that put, then the others; those it
-    reads a fixed amount of, in the order of the arcs that do (``reads``); the same by input
+    reads a fixed amount of, and those it puts an amount into, each in the order of the arcs
+    that do (``reads``, ``puts``); the same by input
     arc that takes or reads; its inhibitor arcs there, by name; and the input arcs there that
     its transition function names (``given``) and that its guard names (``guarded``)."""
 
     places: tuple[_AmountAt, ...]
     reads: tuple[_AmountAt, ...]
+    puts: tuple[_AmountAt, ...]
     by_arc: Mapping[str, _AmountAt]
     inhibitors: frozenset[str]
     given: tuple[str, ...]
@@ -10870,7 +10872,7 @@ class _AmountArcs:
             name for part in (() if transition.guard is None else GuardParts.of(transition.guard)) for name in part.asks
         }
         return _Amounts(
-            tuple(places.values()), tuple(places[key] for key in at["read"]), by_arc,
+            tuple(places.values()), tuple(places[key] for key in at["read"]), tuple(places[key] for key in at["put"]), by_arc,
             frozenset(arc.name for arc in at["inhibitor"].values()), tuple(name for name in by_arc if name in arguments),
             tuple(name for name in by_arc if name in asked),
         )
@@ -10958,12 +10960,13 @@ class _AmountArcs:
         then a take, then a put, each in the order declared. With ``waits`` a take that fits
         but for what other firings read there does: its transition is enabled and waits."""
         standings = [(each, _AmountArcs._standing(each, ahead)) for each in amounts.places]
+        by_place = {id(each): standing for each, standing in standings}
         takes = [_AmountArcs._short_take(each, standing, waits) for each, standing in standings]
         found = [
             *(_AmountArcs._unmet(each, standing) for each, standing in standings),
             *(why for why in takes if why is not None and why.limit == "own_read"),
             *takes,
-            *(_AmountArcs._short_put(each, standing) for each, standing in standings),
+            *(_AmountArcs._short_put(each, by_place[id(each)]) for each in amounts.puts),
         ]
         return next((why for why in found if why is not None), None)
 
@@ -11172,8 +11175,7 @@ class _AmountArcs:
             *(FiringAmount(each.take_arc, each.key, "take", each.take, level) for each, level in pairs
               if each.take_arc is not None and each.take is not None),
             *(FiringAmount(each.read_arc, each.key, "read", each.read, levels[id(each)]) for each in amounts.reads),
-            *(FiringAmount(each.put_arc, each.key, "put", each.put, level) for each, level in pairs
-              if each.put_arc is not None and each.put is not None),
+            *(FiringAmount(each.put_arc, each.key, "put", each.put, levels[id(each)]) for each in amounts.puts),
         )
 
 
