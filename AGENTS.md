@@ -18,6 +18,7 @@
 - Conformance transcripts (`tests/protocol`) are shared with `../petritype-rs`: change both runtimes together, record here, copy there. `PROTOCOL.md` is the contract. Python lands on `main` first, since the Rust CI replays the transcripts from it.
 
 # Writing
+- Endeavour to use plain English with minimal jargon, and do not invent your own phrases or terminology unless we decide that new terminology is helpful for the project as a whole.
 - Plain English: technical terms yes, jargon no. Say what is true rather than what is not. Name the thing, never an issue number.
 - Name a concept by the Petri net literature's term where one exists, and never use a term in a sense the literature does not give it. Check before coining a name; where no term exists, use plain words.
 - The code is the source of truth. Documents hold overviews, decisions with their reasons and what is still open; remove what the code now says.
