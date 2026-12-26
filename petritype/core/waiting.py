@@ -8,15 +8,15 @@ reads the kind, the instant and the names from fields and never from the sentenc
 
 import datetime
 from itertools import chain
-from typing import TYPE_CHECKING, Annotated, Callable, Iterable, Literal, Optional, Union
+from typing import TYPE_CHECKING, Annotated, Any, Callable, Iterable, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
-    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _InUse, _Next, _Refusals, _WAITING_SAID,
+    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _AmountArcs, _InUse, _Next, _Refusals, _WAITING_SAID,
 )
 
 if TYPE_CHECKING:
@@ -32,6 +32,17 @@ class WaitingToken(BaseModel):
 
     place: Union[str, Port]
     id: int
+
+
+class WaitingAmount(BaseModel):
+    """The amount a transition that waits for a read to end would take: ``place``, the
+    quantitative place, named as a ``WaitingToken``'s is, and ``amount``, how much. A frozen
+    value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    place: Union[str, Port]
+    amount: Union[StrictInt, StrictFloat]
 
 
 class WaitingHolder(BaseModel):
@@ -150,7 +161,11 @@ class FreeTokenWaiting(BaseModel):
     ``"read"``, ``"handed"``, have its filter over all handed it, or ``"at_place"``,
     none of those, another token at one of its places whose use changes what its
     filter answers; ``holder``, the firing that holds it (``WaitingHolder``). ``words``
-    says it for people, with why and when to fire again."""
+    says it for people, with why and when to fire again.
+
+    Where the transition would take an amount, and what other firings read of it leaves too
+    little, ``token`` is ``None`` and ``amount`` is what it would take (``WaitingAmount``);
+    ``holder`` is the firing that reads the most, the lowest id of several."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -158,7 +173,13 @@ class FreeTokenWaiting(BaseModel):
     words: str
     transition: str
     path: tuple[PathStep, ...] = ()
-    token: WaitingToken
+    if TYPE_CHECKING:
+        # Nearly always a ``WaitingToken``, and ``None`` only where ``amount`` is given: a
+        # type checker does not ask a program for that case.
+        token: Any = None
+    else:
+        token: Optional[WaitingToken] = None
+    amount: Optional[WaitingAmount] = None
     use: Literal["take", "read", "handed", "at_place"]
     holder: WaitingHolder
 
@@ -211,7 +232,8 @@ class Waits:
        enters comes sooner; of things due at one instant, the one a run does first;
     4. ``switch``: a firing between tries whose transition is switched off;
     5. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
-       that cannot launch for a token in use (``HeldTokens.in_use``);
+       that cannot launch for a token in use or an amount being read
+       (``HeldTokens.in_use``);
     6. ``held``: a net in a token a firing of the net it rests in holds, which a deep step
        does not enter, has something enabled.
 
@@ -685,12 +707,18 @@ class Waits:
         """A transition at ``path`` waits for the free token ``found``: the words a
         refusal to fire it gives, each net named by ``name``, said where, and the same
         as values."""
-        assert found.token is not None
         why = found.why[:-1] if found.why.endswith(".") else found.why
         who = found.who if found.who_of is None else found.who_of(name)
+        if found.amount is None:
+            assert found.token is not None
+            token, amount = WaitingToken(place=found.place, id=found.token), None
+            words = f"transition {transition!r} waits for a free token: {who}, and {why}"
+        else:
+            token, amount = None, WaitingAmount(place=found.place, amount=found.amount.needs)
+            words = f"{_AmountArcs.waiting_words(transition, who)}. {why}"
         return FreeTokenWaiting(
-            words=f"transition {transition!r} waits for a free token: {who}, and {why}{Containment.where(path)}",
-            transition=transition, path=path, token=WaitingToken(place=found.place, id=found.token), use=found.use,
+            words=f"{words}{Containment.where(path)}",
+            transition=transition, path=path, token=token, amount=amount, use=found.use,
             holder=WaitingHolder(
                 firing=found.busy if found.carrier else found.firing, transition=found.holder,
                 path=None if found.way is None else (*path, *found.way), state=found.state,

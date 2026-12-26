@@ -609,10 +609,11 @@ class ArcMarks:
       itself; the number wherever the arc declares ``list_of``, a 1 included, so
       that a number says the transition function is handed a list, and an inhibitor
       arc's count above 1 (``taillabel``); the amount an arc takes from a
-      quantitative place, where it is not 1; a small square for all (``arrowtail``),
+      quantitative place, reads there or is inhibited by, where it is not 1; a small square for all (``arrowtail``),
       hollow for a least of 0 and filled for a least of 1 or more. A higher least
       is written beside the filled square, since Graphviz cannot write inside an
-      arrow's shape. A bare number is exact and a number at a square a least. An
+      arrow's shape. A survey of an amount has the square too, hollow where it declares no
+      least and else filled, its least always beside it. A bare number is exact and a number at a square a least. An
       arc that cancels what is reserved in the nets its tokens carry writes
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``; and an arc whose tokens its transition's
@@ -660,7 +661,12 @@ class ArcMarks:
         head = "odot" if arc.does == "inhibit" else ("normal" if stays else None)
         if head is not None:
             attrs["arrowhead"] = head
-        if arc.amount is not None:
+        if arc.amount == "all":
+            attrs["dir"] = "both"
+            attrs["arrowtail"] = "obox" if arc.at_least is None else "box"
+            if arc.at_least is not None:
+                attrs["taillabel"] = f'"{arc.at_least!r}"'
+        elif arc.amount is not None:
             if arc.amount != 1:
                 attrs["taillabel"] = f'"{arc.amount!r}"'
         elif arc.list_of == "all":

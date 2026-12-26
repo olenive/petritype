@@ -108,6 +108,7 @@ from petritype.core.net_components import (
     TransitionFailedError,
     UnknownTransitionError,
     WaitingForThreadError,
+    _AmountArcs,
     _FailedTry,
     _FunctionFailed,
     _FunctionThread,
@@ -2766,6 +2767,8 @@ class Launching:
         found = HeldTokens.in_use(net, transition, binding)
         if found is None:
             raise NotEnabledError(transition.name, act, "no binding")
+        if found.amount is not None:
+            raise _AmountArcs.refused(transition, found, act)
         if found.carrier:
             refusal: Exception = CarrierBusyError(
                 transition.name, act, found.holder, found.who, found.why, found.state == "reserved",

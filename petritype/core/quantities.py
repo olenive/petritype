@@ -14,6 +14,7 @@ order of every sum and difference is part of what a function answers:
   the range is taken as its end before the next operation.
 """
 
+import functools
 import math
 import sys
 from collections.abc import Iterable
@@ -690,14 +691,7 @@ class ArcAmounts:
         (``contradiction``), and no more than the capacity less the minimum, one subtraction,
         compared exactly as every figure declared is."""
         kind, text = limits.kind, QuantityKinds.text
-        if isinstance(amount, Parameter):
-            return f"the amount is the net parameter {amount.name!r}: an arc declares a number of its own"
-        found = QuantityKinds.contradiction(kind, amount)
-        if found is not None:
-            return found
-        if amount <= 0:
-            return f"the amount is {text(kind, amount)}: an arc moves more than 0"
-        found = ArcAmounts.contradiction(place, limits, amount)
+        found = ArcAmounts._of_the_number(place, limits, amount, "an arc moves more than 0")
         if found is None and limits.capacity is not None and amount > limits.capacity - limits.minimum:
             never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
             found = (
@@ -705,6 +699,84 @@ class ArcAmounts:
                 f"minimum {text(kind, limits.minimum)}: {never}"
             )
         return found
+
+    @staticmethod
+    def _of_the_number(place: str, limits: QuantityLimits, amount: Any, above_0: str) -> Optional[str]:
+        """Why ``amount`` is the fixed amount of no arc on the place named ``place``, of
+        ``limits``, whatever the arc does, in words: it is a number of the place's kind and no
+        net parameter, above 0, for which ``above_0`` is the reason, and more than the place's
+        tolerance (``contradiction``)."""
+        found = ArcAmounts._no_number(limits.kind, amount, "the amount")
+        if found is not None:
+            return found
+        if amount <= 0:
+            return f"the amount is {QuantityKinds.text(limits.kind, amount)}: {above_0}"
+        return ArcAmounts.contradiction(place, limits, amount)
+
+    @staticmethod
+    def _no_number(kind: QuantityKind, value: Any, what: str) -> Optional[str]:
+        """Why ``value``, which an arc declares as ``what``, is no number of ``kind``."""
+        if isinstance(value, Parameter):
+            return f"{what} is the net parameter {value.name!r}: an arc declares a number of its own"
+        return QuantityKinds.contradiction(kind, value, what)
+
+    @staticmethod
+    def _above_the_capacity(limits: QuantityLimits, value: Quantity, what: str, never: str) -> Optional[str]:
+        """Why ``value``, declared as ``what``, that has to be present, never is, compared
+        exactly."""
+        if limits.capacity is None or value <= limits.capacity:
+            return None
+        text = functools.partial(QuantityKinds.text, limits.kind)
+        return f"{what} is {text(value)}, more than the capacity {text(limits.capacity)}: {never}"
+
+    @staticmethod
+    def read_contradiction(place: str, limits: QuantityLimits, amount: Any) -> Optional[str]:
+        """Why no arc that reads the place named ``place``, of ``limits``, may declare the fixed
+        ``amount``, in words, or ``None`` where one may: as ``declared_contradiction``, but it is
+        no more than the capacity, whatever the minimum."""
+        return ArcAmounts._of_the_number(place, limits, amount, "an arc reads more than 0") or (
+            ArcAmounts._above_the_capacity(limits, amount, "the amount", "no firing could read it")
+        )
+
+    @staticmethod
+    def inhibitor_contradiction(place: str, limits: QuantityLimits, amount: Any) -> Optional[str]:
+        """Why no inhibitor arc on the place named ``place``, of ``limits``, may declare the
+        fixed ``amount``, in words, or ``None`` where one may. It is not judged against the
+        limits."""
+        return ArcAmounts._of_the_number(place, limits, amount, "an inhibitor arc's amount is above 0")
+
+    @staticmethod
+    def least_contradiction(limits: QuantityLimits, at_least: Any) -> Optional[str]:
+        """Why no survey arc on a place of ``limits`` may declare ``at_least``, in words, or
+        ``None`` where one may: a number of the place's kind, 0 or below included, and no more
+        than the capacity. It is a threshold and no amount moved, so a tolerance may cover it."""
+        return ArcAmounts._no_number(limits.kind, at_least, "the at_least") or (
+            ArcAmounts._above_the_capacity(limits, at_least, "the at_least", "no firing could survey it")
+        )
+
+    @staticmethod
+    def leaves_too_little(
+        limits: QuantityLimits, take: Optional[Quantity], read: Optional[Quantity], at_least: Optional[Quantity],
+    ) -> Optional[Literal["read", "survey"]]:
+        """Which arc of a transition that takes ``take`` from a place of ``limits``, reads
+        ``read`` there and surveys at least ``at_least``, each a number it may declare alone or
+        ``None``, no firing could satisfy beside the others, even with the place full: the read,
+        for which the take leaves too little, or the survey, for which both do. Subtracted as a
+        firing is judged (``QuantityJudging``) and compared exactly."""
+        if limits.capacity is None:
+            return None
+        if take is not None and read is not None and take > QuantityKinds.step(limits.kind, limits.capacity - read):
+            return "read"
+        if at_least is None or at_least <= ArcAmounts.most_left(limits, take, read):
+            return None
+        return "survey"
+
+    @staticmethod
+    def most_left(limits: QuantityLimits, take: Optional[Quantity], read: Optional[Quantity]) -> Quantity:
+        """The most a survey arc hands beside its firing's own ``take`` and ``read``: what they
+        leave of a full place."""
+        full = QuantityLevels.standing(limits, QuantityLevels.top(limits))
+        return QuantityJudging.surveyed(full, take, read)
 
     @staticmethod
     def move_nothing(moved: Iterable[tuple[QuantityLimits, Quantity]]) -> bool:

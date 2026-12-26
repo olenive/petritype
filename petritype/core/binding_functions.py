@@ -168,9 +168,11 @@ class _RealLevel(Level):
 class AmountArc(BaseModel, Generic[_Q]):
     """What a function is handed for an input arc on a quantitative place that it names: a
     guard, a priority function and the transition function alike. ``arc_amount`` is the arc's
-    own number, what it takes; ``level`` is the ``Level`` of its place, as the transition's own
-    arcs there leave it: what they take gone from ``level.amount``, the room that held given
-    back, and what they put counted as ``coming``. So a guard that lets a pump run only while
+    own number: what it takes or reads, or, of a survey, what is present once the transition's
+    own take and read there have gone. ``level`` is the ``Level`` of its place, as the
+    transition's own arcs there leave it: what they take gone from ``level.amount``, the room
+    that held given back, what they put counted as ``coming`` and what they read among what is
+    being read. So a guard that lets a pump run only while
     its tank keeps half::
 
         def half_full(water: AmountArc[float]) -> bool:

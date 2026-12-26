@@ -152,14 +152,15 @@ class ArcToken:
 
 @dataclass(frozen=True)
 class FiringAmount:
-    """An amount a firing moves along one arc: ``arc``, the arc's name; ``place``, the
-    quantitative place; ``does``, ``"take"`` or ``"put"``; ``amount``, a number of the place's
+    """An amount a firing moves along one arc, or reads and holds until it ends: ``arc``, the
+    arc's name; ``place``, the quantitative place; ``does``, ``"take"``, ``"read"`` or
+    ``"put"``; ``amount``, a number of the place's
     kind; and ``level``, the place's level as the event that tells it left it, so that a reader
     adds nothing up."""
 
     arc: str
     place: PlaceKey
-    does: Literal["take", "put"]
+    does: Literal["take", "read", "put"]
     amount: Union[int, float]
     level: "Union[Level[int], Level[float]]"
 
@@ -200,9 +201,10 @@ class Reserved:
     by place, as its ``FiringReserved`` gives it: a reservation holds its room from
     the moment it is made. ``times`` is how many times a batch firing does its
     transition, fixed now (``Batches``), ``None`` for a firing of any other
-    transition. ``amounts`` tells every amount it moves at a quantitative place
-    (``FiringAmount``), those it takes and then those it puts, each as declared:
-    what it takes is out from now, and room is kept for what it puts."""
+    transition. ``amounts`` tells every amount it moves or reads at a quantitative place
+    (``FiringAmount``), those it takes, those it reads and then those it puts, each as
+    declared: what it takes is out from now, what it reads is held, and room is kept for
+    what it puts. What a survey hands is not told: it holds nothing."""
 
     firing: int
     transition: str

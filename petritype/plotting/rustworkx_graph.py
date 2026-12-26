@@ -133,8 +133,8 @@ class RustworkxGraph:
         another output arc of its transition; an inhibitor arc is neither counted
         nor named. An arc its transition's binding function decides says so
         (``chosen``, ``BindingFunctions.arcs_of``). An arc that moves an amount has it as
-        its quantitative place keeps it, ``2.0`` for a 2 at a place of reals: ``kinds`` is
-        the kind of each such place."""
+        its quantitative place keeps it, ``2.0`` for a 2 at a place of reals, and so has a
+        survey of one its least: ``kinds`` is the kind of each such place."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
@@ -144,7 +144,10 @@ class RustworkxGraph:
             outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
                 if arc.amount is not None and kinds is not None:
-                    arc = arc.model_copy(update={"amount": QuantityKinds.settled(kinds[arc.place], arc.amount)})
+                    what = "at_least" if arc.amount == "all" else "amount"
+                    number = getattr(arc, what)
+                    if number is not None:
+                        arc = arc.model_copy(update={what: QuantityKinds.settled(kinds[arc.place], number)})
                 if isinstance(arc, OutputArc):
                     passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None
                     out.append((here, place_names_to_indices[arc.place], RustworkxOutputArcData(

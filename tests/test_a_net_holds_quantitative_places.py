@@ -140,9 +140,9 @@ def test_every_arc_on_a_quantitative_place_is_refused_at_once():
     )
 
 
-def test_an_inhibitor_arc_on_one_is_refused_too():
-    assert "input arc 'full' of transition 'Serve' on place 'Till': an inhibitor arc of an amount is not built yet" in build_refusal(
-        QuantitativePlace("Till", "whole"), Place("Orders", str), Place("Served", str),
+def test_an_inhibitor_arc_on_one_of_reals_that_declares_no_amount_is_refused_too():
+    assert "input arc 'full' of transition 'Serve' on place 'Till': it declares no amount" in build_refusal(
+        QuantitativePlace("Till", "real"), Place("Orders", str), Place("Served", str),
         Transition(
             "Serve", carry, inputs=[Arcs.take("order", "Orders"), Arcs.inhibit("full", "Till")],
             outputs=[Arcs.output("served", "Served")],

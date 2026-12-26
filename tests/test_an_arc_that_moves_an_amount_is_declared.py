@@ -93,10 +93,6 @@ def test_an_amount_is_more_than_the_tolerance_of_the_place():
 
 
 NOT_BUILT: list[tuple[Any, str]] = [
-    (Arcs.read("syrup", "Vat"), "a read of an amount is not built yet"),
-    (InputArc(name="syrup", place="Vat", does="read", amount=2), "a read of an amount is not built yet"),
-    (Arcs.read("syrup", "Vat", list_of="all"), "a survey of an amount is not built yet"),
-    (Arcs.inhibit("syrup", "Vat"), "an inhibitor arc of an amount is not built yet"),
     (Arcs.output("syrup", "Vat", at_least=0, at_most=2),
      f"an amount left to the transition function is not built yet: {NUMBER}"),
     (Arcs.take("syrup", "Vat", amount=2, at_least=1),
@@ -145,7 +141,8 @@ def test_every_reason_is_told_at_once_in_the_order_of_the_arcs():
         f"input arc 'order' {pour} on place 'Orders': it declares an amount, and the place holds tokens",
         f"output arc 'back' {pour} {vat}: the amount is 1.5, a float, not a whole number, which is an int",
         f"output arc 'sent' {pour} on place 'Sent': it declares an amount, and the place holds tokens",
-        f"input arc 'syrup' of transition 'Look' {vat}: a read of an amount is not built yet",
+        f"input arc 'syrup' of transition 'Look' {vat}: it declares no amount, and the place holds a number and no tokens: "
+        f"declare one, amount=2, or amount=\"all\" for a survey",
     ]
 
 
