@@ -12426,7 +12426,7 @@ class KeptAnswers:
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 found.append(place.subnet)
-            elif place.nested:
+            elif isinstance(place, Place) and place.nested:
                 found.extend(carrier.inner for carrier in carriers if carrier.place is place)
                 found.extend(inner for _id, token in taken.get(place.name, ()) for inner in Containment.carried(token))
         return found
@@ -12528,7 +12528,7 @@ class Within:
             if isinstance(place, SubnetPlace):
                 carrier = _Carrier(place.subnet, place, None, PathStep(place.name), (position, 0, 0))
                 within.carriers[id(place.subnet)] = within.stale[id(place.subnet)] = carrier
-            elif place.nested:
+            elif isinstance(place, Place) and place.nested:
                 within.places[id(place)] = position
                 if not Within._add(within, place, place._tokens, place._token_ids, place._arrivals):
                     return
@@ -13567,7 +13567,7 @@ class Containment:
         """Note on every net one level inside this net that it is: the subnet of
         each subnet place, and the nets of the tokens in each place that holds
         nets; and keep them (``Within.build``)."""
-        if any([isinstance(place, SubnetPlace) or place.nested for place in net.places]):
+        if any([isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested) for place in net.places]):
             Within.build(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):

@@ -147,3 +147,37 @@ def test_an_inhibitor_arc_on_one_is_refused_too():
             outputs=[Arcs.output("served", "Served")],
         ),
     )
+
+
+def test_what_is_under_way_in_a_carried_net_is_found_beside_a_quantitative_place():
+    """A quantitative place beside a place whose tokens carry nets: a firing reserved in a
+    carried net is found from the net around, which counts it, fires and cancels it as it
+    would without the stock."""
+    table = NetOperations.build([
+        Place("In", str, ["ale"], port=True), Place("Out", str, port=True),
+        Transition(
+            "Wait", carry, inputs=[Arcs.take("order", "In")], outputs=[Arcs.output("served", "Out")],
+            waits_for_launch=True, inline=True,
+        ),
+    ], exposed=True)
+    net = NetOperations.build([
+        QuantitativePlace("Till", "whole", 20),
+        Place("Tables", Net, [table], nested=True, stepping="passive", port=True),
+        Place("Orders", str, ["stout"]),
+        Place("Served", str),
+        Transition(
+            "Serve", carry, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("served", "Served")], inline=True,
+        ),
+    ], exposed=True)
+
+    async def run() -> None:
+        await NetOperations.fire(table, "Wait")
+        assert NetOperations.in_flight_summary(net).reserved == 1
+        assert await NetOperations.fire(net, "Serve")
+        assert len(await NetOperations.cancel_in_flight(net)) == 1
+        assert NetOperations.in_flight_summary(net).reserved == 0
+
+    asyncio.run(run())
+    assert list(net.place_named("Served").tokens) == ["stout"]
+    assert list(table.place_named("In").tokens) == ["ale"]
+    assert NestedNets.level(net, "Till").amount == 20
