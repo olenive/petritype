@@ -25,7 +25,9 @@ The report gives microseconds a call, and for the load, which is made once, for 
 The under-way cases (``under-way-...``) time one firing that takes from a place and puts
 back what it took, while N other firings, N 10 and 1 000, are reserved there: at a place of
 tokens with a capacity, and at a quantitative place, where what each firing holds is added
-up afresh; there the others take, or, in ``under-way-reads``, read. The report gives microseconds a call.
+up afresh; there the others take, or, in ``under-way-reads``, read. In
+``under-way-no-function`` the firing timed has no transition function, where in the others it is
+an inline one. The report gives microseconds a call.
 
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
@@ -134,6 +136,7 @@ MANY_CASES = (
 UNDER_WAY_CASES = (
     ("under-way-tokens", "fire at a place of tokens where firings are reserved"),
     ("under-way-amount", "fire at a quantitative place where firings are reserved"),
+    ("under-way-no-function", "the same, of a transition with no transition function"),
     ("under-way-reads", "the same, where each firing reserved reads there"),
 )
 # The firings reserved in the under-way cases.
@@ -723,6 +726,7 @@ class UnderWay:
             Place("Held", int),
             Transition("Hold", hold, inline=True, waits_for_launch=True, auto_concurrency=reserved,
                        inputs=[holding], outputs=held),
+            Transition("Turn", None, inputs=[taking], outputs=[back]) if case == "under-way-no-function" else
             Transition("Turn", turn, inline=True, inputs=[taking], outputs=[back]),
         ])
 

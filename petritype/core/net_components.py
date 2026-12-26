@@ -4741,7 +4741,14 @@ class Transition(PositionalArgsBaseModel):
 
     Attributes:
         name: Unique identifier for the transition
-        function: Its transition function, called when the transition fires
+        function: Its transition function, called when the transition fires; or ``None``,
+            given by position, for a transition that only moves what its arcs declare:
+            ``Transition("Drain", None, inputs=[Arcs.take("water", "Tank", amount=1)])``.
+            Such a transition takes from or puts into a quantitative place, produces no
+            token and leaves no amount to a function; it may take and read tokens too. Its
+            firing takes no thread, lands within the call that launches it as an inline
+            one's does, and cannot fail, so whatever goes with a function is refused beside
+            it (``check_what_needs_a_function``)
         binding_function: Given by keyword alone. Optional ``BindingFunction`` made by
             ``BindingFunctions``, never a bare function: what a firing takes, before it
             starts. A standard one, ``as_much_as_fits``, ``declaration_order`` or
@@ -4891,7 +4898,7 @@ class Transition(PositionalArgsBaseModel):
         },
     )
     name: str
-    function: Callable
+    function: Optional[Callable]
     binding_function: Optional[BindingFunction] = None
     placement_function: Optional[PlacementFunction] = None
     kwargs: Optional[ReadOnlyConstants] = None
@@ -4934,7 +4941,7 @@ class Transition(PositionalArgsBaseModel):
         def __init__(
             self,
             name: str,
-            function: Callable,
+            function: Optional[Callable],
             kwargs: Optional[Mapping[str, Any]] = None,
             guard: Optional[Guard] = None,
             priority: Union[float, Priority] = 0.0,
@@ -4981,6 +4988,8 @@ class Transition(PositionalArgsBaseModel):
         for name, arcs in (("inputs", self.inputs), ("outputs", self.outputs)):
             private[f"_token_{name}"] = tuple(arc for arc in arcs if arc.amount is None)
             private[f"_amount_{name}"] = tuple(arc for arc in arcs if arc.amount is not None)
+        if self.function is None:
+            return
         try:
             private["_is_async"] = AsyncFunctions.is_async(self.function)
             private["_argument_names"] = frozenset(NetOperations._parameters_of(self.function))
@@ -4997,17 +5006,6 @@ class Transition(PositionalArgsBaseModel):
         fields.update(update)
         changed = type(self)(**fields)
         return deepcopy(changed) if deep else changed
-
-    @field_validator("function", mode="before")
-    @classmethod
-    def _a_transition_function(cls, value: Any, info: ValidationInfo) -> Any:
-        """A transition with no transition function is refused in words of its own."""
-        if value is None:
-            raise ValueError(
-                f"transition {info.data.get('name')!r} is given no transition function; one with none, which only moves "
-                f"amounts, is not built yet"
-            )
-        return value
 
     @field_validator("kwargs", mode="before")
     @classmethod
@@ -5152,6 +5150,51 @@ class Transition(PositionalArgsBaseModel):
                     f"but declares {what}={value}: it cannot pass on more than that arc took. Declare "
                     f"{took} or fewer, or leave the number out to pass on all it took"
                 )
+
+    @model_validator(mode="after")
+    def check_what_needs_a_function(self) -> "Transition":
+        """A transition with no transition function moves an amount, and declares nothing
+        that needs a function: no output arc but of a declared amount, no reach, and nothing
+        that says how a function runs, what it is handed or what its failure leads to. Every
+        reason is told."""
+        if self.function is not None:
+            return self
+        said = f"transition {self.name!r}"
+        found = []
+        if not self._amount_outputs and not any(arc.does == "take" for arc in self._amount_inputs):
+            found.append(
+                f"{said} has no transition function, and none of its arcs takes or puts an amount: only one that moves an "
+                f"amount may have none"
+            )
+        found.extend(
+            f"output arc {arc.name!r} of {said} to {_place_words(arc.place)} declares no amount, and the transition has no "
+            f"transition function to give what goes along it"
+            for arc in self._token_outputs
+        )
+        found.extend(
+            f"input arc {arc.name!r} of {said} on {_place_words(arc.place)} declares a reach, and the transition has no "
+            f"transition function to change a net it takes"
+            for arc in self.inputs if arc.reaches
+        )
+        constants, placement = tuple(self.kwargs or ()), self.placement_function
+        named = f"constant{'' if len(constants) == 1 else 's'} {', '.join(repr(name) for name in constants)}"
+        declared = (
+            (self.real_time_limit is not None, f"real_time_limit={self.real_time_limit}", "to limit"),
+            (self.net_time_deadline is not None, "a net_time_deadline", "to end by it"),
+            (self.tries is not None, f"tries={self.tries}", "to try"),
+            (self.wait_between_tries is not None, "a wait_between_tries", "to try again"),
+            (self.switched_off_when_failed is not None, f"switched_off_when_failed={self.switched_off_when_failed}",
+             "that could fail"),
+            (self.per_thread != 1, f"per_thread={self.per_thread}", "to run on a thread"),
+            (self.inline, "inline=True", "to run"),
+            (placement is not None, "" if placement is None else f"the placement function {placement.function!r}",
+             "whose result it would place"),
+            (bool(constants), f"the {named}", f"to hand {'it' if len(constants) == 1 else 'them'} to"),
+        )
+        found.extend(f"{said} declares {what}, but it has no transition function {why}" for is_, what, why in declared if is_)
+        if found:
+            raise ValueError("; also, ".join(found))
+        return self
 
     @model_validator(mode="after")
     def check_how_it_runs(self) -> "Transition":
@@ -7198,7 +7241,10 @@ class RealTimeLimits:
         """A firing of ``transition`` launches, or its next try does: its limit, and
         the reading of its source at which the limit is reached, its launch's and the
         limit summed in whole nanoseconds, so that a reading that much later is that
-        reading, not a float's rounding away from it."""
+        reading, not a float's rounding away from it. One of a transition with no transition
+        function has nothing to limit, whatever its net's limit."""
+        if transition.function is None:
+            return
         firing_ids.limit = RealTimeLimits.of(net, transition)
         firing_ids.source = net._clock.source
         firing_ids.deadline = (
@@ -7425,7 +7471,9 @@ class Retries:
     @staticmethod
     def tries_of(net: "Net", transition: "Transition") -> int:
         """How many times a firing of ``transition`` in ``net`` may start its function:
-        its own, else the net's."""
+        its own, else the net's; 1 where it has no function, whose firing cannot fail."""
+        if transition.function is None:
+            return 1
         return transition.tries if transition.tries is not None else net.tries
 
     @staticmethod
@@ -7439,7 +7487,10 @@ class Retries:
     @staticmethod
     def switched_off_when_failed(net: "Net", transition: "Transition") -> bool:
         """Whether a failure of a firing of ``transition`` in ``net``, a cancel
-        excepted, switches it off: its own setting, else the net's."""
+        excepted, switches it off: its own setting, else the net's; never where it has no
+        function, whose firing cannot fail."""
+        if transition.function is None:
+            return False
         own = transition.switched_off_when_failed
         return own if own is not None else net.switched_off_when_failed
 
@@ -8051,7 +8102,7 @@ class ThreadLimits:
     def needs_one(transition: "Transition") -> bool:
         """Whether ``transition``'s transition function runs on a thread: a synchronous
         one whose transition is not declared inline."""
-        return not transition.inline and not transition._is_async
+        return not transition.inline and transition.function is not None and not transition._is_async
 
     @staticmethod
     def make_sure(
@@ -19689,11 +19740,7 @@ class NetCheck:
         one of its transition's inhibitor arcs is: the arc hands the function nothing,
         so the argument would be given nothing by it. One whose arguments cannot be read
         is not checked."""
-        try:
-            parameters = inspect.signature(transition.function).parameters
-        except (TypeError, ValueError):
-            return
-        parameter = parameters.get(arc.name)
+        parameter = NetOperations._parameters_of(transition.function).get(arc.name)
         if parameter is None or parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             return
         raise TypeError(
@@ -19708,7 +19755,7 @@ class NetCheck:
         its signature (``inspect.signature``): a ``functools.partial``'s less
         those it fixes by position, a callable object's ``__call__``'s less
         ``self``. ``None`` where it cannot be read, a builtin such as ``max``
-        say."""
+        say, or where there is no function."""
         try:
             return list(inspect.signature(transition.function).parameters.values())
         except (TypeError, ValueError):
@@ -19807,7 +19854,9 @@ class NetCheck:
         place's type, or ``Any``: the function is handed one token, a list itself
         at a place of lists (``holds_lists``), never an element of one, so there
         the place's type is that token even where it also reads as a list of
-        tokens, ``list[Any]`` say."""
+        tokens, ``list[Any]`` say. With no transition function there is no argument."""
+        if transition.function is None:
+            return
         argument_type = _function_type_hints(transition.function).get(arc.name)
         said = f"input arc {arc.name!r} from {_place_words(arc.place)} to transition {transition.name!r}"
         every = NetCheck.argument_takes_every_token(argument_type, place.type)
@@ -25453,7 +25502,9 @@ class NetOperations:
         def given(arc: InputArc, value: Any, ids: list[int]) -> Any:
             """What the transition function is handed along ``arc`` for ``value``,
             one token or a list, ``ids`` theirs. A copy that raises is an error
-            before launch."""
+            before launch. No copy is made where there is no function to hand it to."""
+            if transition.function is None:
+                return value
             if not NetCheck.hands_a_list(arc):
                 try:
                     return Copies.handed(value, judged, memo)
@@ -25745,7 +25796,8 @@ class NetOperations:
         firing_ids: Optional[FiringTokenIds] = None,
     ) -> Any:
         """Call a transition function declared inline, here, on the caller's own
-        thread, as it launches (``Flights.start``); its firing lands at once, its limits
+        thread, as it launches (``Flights.start``), or, where the transition has none, do
+        nothing; its firing lands at once, its limits
         judged as any function's are, by the readings taken as it returned
         (``Flights._land``). ``net_params`` (the net's ``params``) are passed to a
         transition function that declares a parameter of the same name that neither an
@@ -25753,6 +25805,8 @@ class NetOperations:
         ``firing`` is handed its ``FiringInfo``. Its placement function, if any, is
         asked here too, as it returns, its time counted with the transition function's
         (``ResultsByArc.placed``)."""
+        if transition.function is None:
+            return None
         merged_kwargs = NetOperations._handed(transition, tokens_kwargs, net_params, firing_ids)
         active_token = _ACTIVE_FIRING_IDS.set(firing_ids) if firing_ids is not None else None
         try:
@@ -25866,8 +25920,9 @@ class NetOperations:
         return tuple(name for name in NetOperations._parameters_of(transition.function) if name in net.params)
 
     @staticmethod
-    def _parameters_of(function: Callable) -> "Mapping[str, inspect.Parameter]":
-        """The parameters of ``function`` by name, none when it has no signature to read."""
+    def _parameters_of(function: Optional[Callable]) -> "Mapping[str, inspect.Parameter]":
+        """The parameters of ``function`` by name, none when it has no signature to read or
+        there is no function."""
         try:
             return inspect.signature(function).parameters
         except (TypeError, ValueError):
@@ -26313,7 +26368,8 @@ class NetOperations:
         reserved of the transition named ``transition``, or the one whose id is
         ``firing``, one of the two. ``value``, ``None``, a boolean, a finite number or a
         text, is handed to its transition function as ``FiringInfo.launch_value``;
-        anything else is refused with ``ValueError``, and naming both or neither with
+        anything else, and any value where its transition has no transition function,
+        is refused with ``ValueError``, and naming both or neither with
         ``TypeError``, before anything happens. At the launch, and only then, its thread
         is taken, the net's parameters are read, its clock starts and ``Launched`` is
         recorded; from then on it is a firing in flight, returned at launch as ``fire``

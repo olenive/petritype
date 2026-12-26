@@ -216,11 +216,6 @@ def test_an_amount_on_a_batch_transition_is_not_built_yet():
                    outputs=[Arcs.output("crate", "Crates", amount=1)])
 
 
-def test_a_transition_with_no_transition_function_is_not_built_yet():
-    with pytest.raises(ValueError, match="transition 'React' is given no transition function; one with none, which only"):
-        Transition("React", None, inputs=[Arcs.take("acid", "Acid", amount=1.0)])  # type: ignore[arg-type]
-
-
 def test_a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused():
     def share(syrup: Level) -> Optional[dict]:
         return {}

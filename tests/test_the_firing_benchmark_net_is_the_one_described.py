@@ -175,7 +175,7 @@ async def test_every_many_nets_case_times_its_call_and_leaves_the_net_as_it_was(
 async def test_every_under_way_case_times_a_firing_beside_the_firings_reserved(tmp_path, monkeypatch):
     monkeypatch.setattr(firing_benchmark, "UNDER_WAY", (2, 4))
     cases = tuple(case for case, _how in firing_benchmark.UNDER_WAY_CASES)
-    assert cases == ("under-way-tokens", "under-way-amount", "under-way-reads")
+    assert cases == ("under-way-tokens", "under-way-amount", "under-way-no-function", "under-way-reads")
     asked = firing_benchmark.Asked(cases=cases, tokens=(2,), runs=1, repeats=1, json_path=tmp_path / "figures.json")
 
     rows = await firing_benchmark.Benchmark.run(asked)

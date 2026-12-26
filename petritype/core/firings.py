@@ -581,10 +581,10 @@ class Flights:
     @staticmethod
     def _at_once(flight: _Flight) -> bool:
         """Whether a call that launches ``flight`` lands it before it returns: an inline
-        transition function, which ran as it launched, and a firing whose net-time
+        transition function, which ran as it launched, a transition with none, and a firing whose net-time
         deadline could not be worked out, or was its launch, which failed before its
         function started (``start``)."""
-        return flight.transition.inline or flight.firing_ids.deadline_failure is not None
+        return flight.transition.inline or flight.transition.function is None or flight.firing_ids.deadline_failure is not None
 
     @staticmethod
     def reserved(net: Net) -> list[_Flight]:
@@ -616,6 +616,7 @@ class Flights:
     def start(flight: _Flight) -> None:
         """Start the transition function of a firing ``launch`` launched: an inline one
         runs here and now, on the caller's thread, its limits judged as it lands, at once,
+        as a firing of a transition with none has nothing to run and lands at once,
         and one that raises what no firing catches has its firing ended before the error
         goes on (``_end_and_raise``); an async one as a task on the running loop; any
         other on its thread. Those two
@@ -640,7 +641,7 @@ class Flights:
             # Its deadline failed, or was its launch: it fails with that error, its function never started.
             flight.done = (False, firing_ids.deadline_failure, flight.started_at, 0.0)
             return
-        if transition.inline:
+        if transition.inline or transition.function is None:
             # One reading of real time as it returns or raises: its end, and how long it took.
             try:
                 result = NetOperations._call_inline(transition, flight.arguments, net.params, firing_ids)
@@ -671,6 +672,7 @@ class Flights:
         finally:
             _ACTIVE_FIRING_IDS.reset(active)
         function = transition.function
+        assert function is not None
 
         def call() -> Any:
             return ResultsByArc.placed(transition, function(**kwargs))
@@ -726,6 +728,7 @@ class Flights:
         if not running.begin(firing_ids):
             raise asyncio.CancelledError("its firing ended, or ran out of time, before its transition function began")
         try:
+            assert transition.function is not None
             return ResultsByArc.placed(transition, await transition.function(**kwargs))
         except asyncio.CancelledError as cancellation:
             running.cancellation = cancellation
@@ -2604,6 +2607,24 @@ class Launching:
         )
 
     @staticmethod
+    def ensure_handed(net: Net, transition: Optional[str], firing: Optional[int], value: LaunchValue) -> None:
+        """Refuse with ``ValueError`` a ``value`` given to a launch of a firing reserved, named
+        as a launch names one, whose transition has no transition function to hand it to. A
+        name of nothing reserved is left to the launch."""
+        if value is None:
+            return
+        if transition is not None:
+            named = net.transition_named(transition) if isinstance(transition, str) else None
+        else:
+            flight = net._live.get(firing) if isinstance(firing, int) and not isinstance(firing, bool) else None
+            named = None if flight is None else flight.transition
+        if named is not None and named.function is None:
+            raise ValueError(
+                f"{Launching.act(transition, firing)} hands a value, and transition {named.name!r} has no transition "
+                f"function to hand it to: launch it with no value"
+            )
+
+    @staticmethod
     def act(transition: Optional[str], firing: Optional[int]) -> str:
         """What a launch is, in a few words, as its refusals name it."""
         return f"launching {transition!r}" if transition is not None else f"launching firing {firing}"
@@ -3347,6 +3368,7 @@ class Launching:
         if (transition is None) == (firing is None):
             raise TypeError("a launch names a transition or a firing: one of the two, not both and not neither")
         value = Launching.checked_value(value)
+        Launching.ensure_handed(net, transition, firing, value)
         act = Launching.act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net, act=act)

@@ -253,7 +253,7 @@ class NodeLabel:
         ``tries 3, waits 1s doubling``, and ``switched off when failed`` where a failure
         switches it off, each as ``failing``, its net's resolution (``Retries``),
         gives them, else as it declares them;
-        and its transition function's name in round brackets: ``Load\n×2\n10 per thread\npriority
+        and its transition function's name in round brackets, no row where it has none: ``Load\n×2\n10 per thread\npriority
         5\n[parcel.zone = van.zone and fits]\n(load)``. A row writes a net parameter in
         angle brackets: ``after <grace>``, ``tries 3, waits <pause>``. A drawing of a net
         adds one row more, the parameters the function is handed (``_name_params``)."""
@@ -323,7 +323,9 @@ class NodeLabel:
         if node.waits_for_launch:
             rows.append((
                 "waits for launch",
-                "a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched",
+                "a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched"
+                if node.function is not None else
+                "a firing chosen is reserved, its amounts and tokens taken, and lands once it is launched",
             ))
         if failing is None:
             failing = (
@@ -342,7 +344,8 @@ class NodeLabel:
                 "switched off when failed",
                 "a firing that fails, a cancel excepted, switches the transition off and ends no run",
             ))
-        rows.append((f"({TypeNames.callable_name(node.function)})", "the function the transition runs"))
+        if node.function is not None:
+            rows.append((f"({TypeNames.callable_name(node.function)})", "the function the transition runs"))
         return rows
 
     @staticmethod

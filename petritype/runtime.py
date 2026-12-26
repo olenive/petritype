@@ -364,7 +364,8 @@ class Launch:
     """Launch a firing reserved (``Transition.waits_for_launch``), outer net only: the
     oldest reserved of ``transition``, or the one whose id is ``firing``, one of the
     two, handing it ``value`` (``FiringInfo.launch_value``): ``None``, a boolean, a
-    finite number or a text. Counted as a launch; or refused with the reason, as
+    finite number or a text, and ``None`` alone where its transition has no transition
+    function. Counted as a launch; or refused with the reason, as
     ``NetOperations.launch`` is: ``UnknownTransitionError``,
     ``FunctionStillRunningError``, ``NetHeldError``, ``NotReservedError``,
     ``NotEnabledError`` while its transition is switched off, ``WaitingForThreadError``;
@@ -877,6 +878,7 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> None:
         _reject(ctx, "a Launch names a transition or a firing: one of the two, not both and not neither")
     try:
         value = Launching.checked_value(cmd.value)
+        Launching.ensure_handed(net, cmd.transition, cmd.firing, value)
     except ValueError as error:
         _reject(ctx, error)
     act = Launching.act(cmd.transition, cmd.firing)
@@ -2270,7 +2272,10 @@ def _land_input(ctx: RunContext, goes_on: Optional[Callable[[int], bool]]) -> No
     call does by the time it answers (``rules/firing.md`` 2, 27). A failure is told, and
     ends the run only once the input is applied (``_take_input``)."""
     assert ctx.thread_limit is not None
-    for flight in [flight for flight in _started(ctx.net) if flight.transition.inline and flight.done is not None]:
+    for flight in [
+        flight for flight in _started(ctx.net)
+        if (flight.transition.inline or flight.transition.function is None) and flight.done is not None
+    ]:
         _land(ctx, flight)
         Flights.try_again(flight, ctx.thread_limit, goes_on=goes_on)
         _held_past(ctx)
