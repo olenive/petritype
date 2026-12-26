@@ -25,7 +25,7 @@ The report gives microseconds a call, and for the load, which is made once, for 
 The under-way cases (``under-way-...``) time one firing that takes from a place and puts
 back what it took, while N other firings, N 10 and 1 000, are reserved there: at a place of
 tokens with a capacity, and at a quantitative place, where what each firing holds is added
-up afresh. The report gives microseconds a call.
+up afresh; there the others take, or, in ``under-way-reads``, read. The report gives microseconds a call.
 
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
@@ -134,6 +134,7 @@ MANY_CASES = (
 UNDER_WAY_CASES = (
     ("under-way-tokens", "fire at a place of tokens where firings are reserved"),
     ("under-way-amount", "fire at a quantitative place where firings are reserved"),
+    ("under-way-reads", "the same, where each firing reserved reads there"),
 )
 # The firings reserved in the under-way cases.
 UNDER_WAY = (10, 1_000)
@@ -704,7 +705,8 @@ class UnderWay:
     @staticmethod
     def build(case: str, reserved: int) -> Net:
         """Tank, a place with a capacity it is one short of reaching; Hold, whose firings take
-        one from it and wait for their launch; and Turn, which takes one and puts one back."""
+        one from it, or read one there, and wait for their launch; and Turn, which takes one and
+        puts one back."""
         if case == "under-way-tokens":
             tank: Any = Place("Tank", int, list(range(reserved + 1)), capacity=reserved + 2)
             taking, back = Arcs.take("taken", "Tank"), Arcs.output("back", "Tank")
@@ -715,11 +717,12 @@ class UnderWay:
             taking, back = Arcs.take("taken", "Tank", amount=1.0), Arcs.output("back", "Tank", amount=1.0)
             hold, turn = UnderWay.nothing, UnderWay.nothing
             held = [Arcs.output("held", "Held", at_least=0, at_most=1)]
+        holding = Arcs.read("read", "Tank", amount=1.0) if case == "under-way-reads" else taking
         return NetOperations.build([
             tank,
             Place("Held", int),
             Transition("Hold", hold, inline=True, waits_for_launch=True, auto_concurrency=reserved,
-                       inputs=[taking], outputs=held),
+                       inputs=[holding], outputs=held),
             Transition("Turn", turn, inline=True, inputs=[taking], outputs=[back]),
         ])
 
@@ -745,7 +748,8 @@ class UnderWay:
             elapsed = time.perf_counter_ns() - started
             if sample >= WARM_UP:
                 samples.append(elapsed / CALLS)
-        Checks.equal(case, "what is present in Tank", UnderWay.present(case, net), 1, "the net says")
+        present = reserved + 1 if case == "under-way-reads" else 1
+        Checks.equal(case, "what is present in Tank", UnderWay.present(case, net), present, "the net says")
         landed = FiringCounts.of_transition(net, "Turn").landed
         Checks.equal(case, "the firings of Turn", landed, (WARM_UP + repeats) * CALLS, "asked")
         return Row(case=case, how=how, tokens=reserved, firings=CALLS, runs=1, samples=samples)
