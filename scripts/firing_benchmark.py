@@ -22,6 +22,11 @@ of them: an outer net holds N vehicles in one place, each carrying a small net, 
 process with no stream, on a vehicle chosen evenly over the place, checked as it returns.
 The report gives microseconds a call, and for the load, which is made once, for each net.
 
+The under-way cases (``under-way-...``) time one firing that takes from a place and puts
+back what it took, while N other firings, N 10 and 1 000, are reserved there: at a place of
+tokens with a capacity, and at a quantitative place, where what each firing holds is added
+up afresh. The report gives microseconds a call.
+
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
 prints nanoseconds per firing, the median, least and most of R timed samples (9
@@ -68,6 +73,7 @@ from petritype import (
     NetOperations,
     PathStep,
     Place,
+    QuantitativePlace,
     Results,
     RunContext,
     Runner,
@@ -124,6 +130,13 @@ MANY_CASES = (
     ("many-request", "the runner's fire in the outer net"),
     ("many-load", "the runner's load, for each net loaded"),
 )
+# The under-way cases, in the order they run.
+UNDER_WAY_CASES = (
+    ("under-way-tokens", "fire at a place of tokens where firings are reserved"),
+    ("under-way-amount", "fire at a quantitative place where firings are reserved"),
+)
+# The firings reserved in the under-way cases.
+UNDER_WAY = (10, 1_000)
 # The nets of the many-nets cases, and the calls of each sample but the load's, one.
 NETS = (3, 3_000)
 CALLS = 30
@@ -677,10 +690,72 @@ class ManyNets:
         return Row(case=case, how=how, tokens=nets, firings=CALLS, runs=1, samples=samples)
 
 
+class UnderWay:
+    """Functions that build the net of the under-way cases and time one firing of it."""
+
+    @staticmethod
+    def same(taken: int) -> int:
+        return taken
+
+    @staticmethod
+    def nothing() -> None:
+        return None
+
+    @staticmethod
+    def build(case: str, reserved: int) -> Net:
+        """Tank, a place with a capacity it is one short of reaching; Hold, whose firings take
+        one from it and wait for their launch; and Turn, which takes one and puts one back."""
+        if case == "under-way-tokens":
+            tank: Any = Place("Tank", int, list(range(reserved + 1)), capacity=reserved + 2)
+            taking, back = Arcs.take("taken", "Tank"), Arcs.output("back", "Tank")
+            hold, turn = UnderWay.same, UnderWay.same
+            held = [Arcs.output("held", "Held")]
+        else:
+            tank = QuantitativePlace("Tank", "real", reserved + 1, capacity=reserved + 2)
+            taking, back = Arcs.take("taken", "Tank", amount=1.0), Arcs.output("back", "Tank", amount=1.0)
+            hold, turn = UnderWay.nothing, UnderWay.nothing
+            held = [Arcs.output("held", "Held", at_least=0, at_most=1)]
+        return NetOperations.build([
+            tank,
+            Place("Held", int),
+            Transition("Hold", hold, inline=True, waits_for_launch=True, auto_concurrency=reserved,
+                       inputs=[taking], outputs=held),
+            Transition("Turn", turn, inline=True, inputs=[taking], outputs=[back]),
+        ])
+
+    @staticmethod
+    def present(case: str, net: Net) -> float:
+        """How much Tank has now."""
+        return len(net.place("Tank").tokens) if case == "under-way-tokens" else NestedNets.level(net, "Tank").amount
+
+    @staticmethod
+    async def row(case: str, how: str, reserved: int, repeats: int) -> Row:
+        """Time ``repeats`` samples of ``CALLS`` firings of Turn each, after ``WARM_UP`` not
+        timed, while ``reserved`` firings of Hold wait for their launch."""
+        net = UnderWay.build(case, reserved)
+        for _ in range(reserved):
+            await NetOperations.fire(net, "Hold")
+        Checks.equal(case, "the firings reserved", len(NetOperations.firings_reserved(net)), reserved, "asked")
+        samples = []
+        for sample in range(WARM_UP + repeats):
+            gc.collect()
+            started = time.perf_counter_ns()
+            for _ in range(CALLS):
+                await NetOperations.fire(net, "Turn")
+            elapsed = time.perf_counter_ns() - started
+            if sample >= WARM_UP:
+                samples.append(elapsed / CALLS)
+        Checks.equal(case, "what is present in Tank", UnderWay.present(case, net), 1, "the net says")
+        landed = FiringCounts.of_transition(net, "Turn").landed
+        Checks.equal(case, "the firings of Turn", landed, (WARM_UP + repeats) * CALLS, "asked")
+        return Row(case=case, how=how, tokens=reserved, firings=CALLS, runs=1, samples=samples)
+
+
 class Row(BaseModel):
     """The figures of one case at one number of tokens, in nanoseconds per firing:
     ``firings`` in each run, ``runs`` runs in each sample. For a many-nets case, of
-    ``tokens`` nets, in nanoseconds a call, ``firings`` calls in each sample."""
+    ``tokens`` nets, in nanoseconds a call, ``firings`` calls in each sample; for an under-way
+    case likewise, ``tokens`` the firings reserved."""
 
     case: str
     how: str
@@ -916,8 +991,28 @@ class Report:
         ])
 
     @staticmethod
+    def under_way(rows: list[Row]) -> str:
+        """What one firing costs beside few firings reserved and beside many; empty for none."""
+        found = [
+            (case, how, {row.tokens: Figures.median(row) / 1000 for row in rows if row.case == case})
+            for case, how in UNDER_WAY_CASES
+        ]
+        if not any(sized for _case, _how, sized in found):
+            return ""
+        return "\n".join([
+            "",
+            "under way: what one firing costs where others are reserved at its place, in microseconds, the median",
+            f"{'case':<16} {'how':<56} " + " ".join(f"{f'{reserved} reserved':>14}" for reserved in UNDER_WAY),
+            *(
+                f"{case:<16} {how:<56} " + " ".join(f"{sized[reserved]:>14.1f}" for reserved in UNDER_WAY)
+                for case, how, sized in found if sized
+            ),
+        ])
+
+    @staticmethod
     def as_json(setting: Setting, repeats: int, rows: list[Row]) -> str:
         many = {case for case, _how in MANY_CASES}
+        under_way = {case for case, _how in UNDER_WAY_CASES}
         return json.dumps({
             "benchmark": "firing",
             "library": "petritype",
@@ -937,7 +1032,7 @@ class Report:
                     "median": round(Figures.median(row), 1), "min": round(Figures.least(row), 1),
                     "max": round(Figures.most(row), 1), "samples": [round(sample, 1) for sample in row.samples],
                 }
-                for row in rows if row.case not in many
+                for row in rows if row.case not in many | under_way
             ],
             "many_nets": [
                 {
@@ -945,6 +1040,13 @@ class Report:
                     "us_per_call": round(Figures.median(row) / 1000, 2),
                 }
                 for row in rows if row.case in many
+            ],
+            "under_way": [
+                {
+                    "case": row.case, "how": row.how, "reserved": row.tokens, "calls": row.firings,
+                    "us_per_call": round(Figures.median(row) / 1000, 2),
+                }
+                for row in rows if row.case in under_way
             ],
             "small_nets": [
                 {
@@ -973,7 +1075,7 @@ class CommandLine:
     def parse(argv: list[str], invocation: Optional[str]) -> Asked:
         """``invocation``, the folder ``just`` was started in, is what a relative
         ``--json`` path is read from; without one, the current folder."""
-        names = [name for name, _ in (*CASES, *MANY_CASES)]
+        names = [name for name, _ in (*CASES, *MANY_CASES, *UNDER_WAY_CASES)]
         parser = argparse.ArgumentParser(prog="firing_benchmark", description="What one firing of a small net costs.")
         parser.add_argument("--case", choices=names, help="run this case alone")
         parser.add_argument(
@@ -1027,12 +1129,15 @@ class Benchmark:
         setting = Here.setting()
         print(Report.header(setting, asked.repeats, asked.runs), flush=True)
         registry = RunnerCase.registry()
-        hows = dict((*CASES, *MANY_CASES))
-        many = dict(MANY_CASES)
+        hows = dict((*CASES, *MANY_CASES, *UNDER_WAY_CASES))
+        many, under_way = dict(MANY_CASES), dict(UNDER_WAY_CASES)
         rows = []
         for case in asked.cases:
             if case in many:
                 rows.extend([await ManyNets.row(case, hows[case], nets, asked.repeats) for nets in NETS])
+                continue
+            if case in under_way:
+                rows.extend([await UnderWay.row(case, hows[case], each, asked.repeats) for each in UNDER_WAY])
                 continue
             for tokens in SMALL_TOKENS if case in SMALL_CASES else asked.tokens:
                 row = await Measure.row(case, hows[case], tokens, asked.repeats, registry, asked.runs)
@@ -1044,6 +1149,9 @@ class Benchmark:
         among_many = Report.many_nets(rows)
         if among_many:
             print(among_many, flush=True)
+        beside_others = Report.under_way(rows)
+        if beside_others:
+            print(beside_others, flush=True)
         if asked.json_path is not None:
             asked.json_path.write_text(Report.as_json(setting, asked.repeats, rows))
             print(f"\nwritten to {asked.json_path}")

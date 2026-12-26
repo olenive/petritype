@@ -13,6 +13,9 @@ cost.
 The many-nets cases time one call on an outer net that holds few or many nets in one
 place; each checks what its call did, and leaves the net as it was.
 
+The under-way cases time one firing at a place where few or many others are reserved, of
+tokens and of an amount; each checks that the firings are reserved and what the place holds.
+
 The script is not part of the package; it is loaded from its file.
 """
 
@@ -167,3 +170,18 @@ async def test_every_many_nets_case_times_its_call_and_leaves_the_net_as_it_was(
     written = json.loads(asked.json_path.read_text())
     assert [(each["case"], each["nets"]) for each in written["many_nets"]] == [(row.case, row.tokens) for row in rows]
     assert written["results"] == written["small_nets"] == []
+
+
+async def test_every_under_way_case_times_a_firing_beside_the_firings_reserved(tmp_path, monkeypatch):
+    monkeypatch.setattr(firing_benchmark, "UNDER_WAY", (2, 4))
+    cases = tuple(case for case, _how in firing_benchmark.UNDER_WAY_CASES)
+    assert cases == ("under-way-tokens", "under-way-amount")
+    asked = firing_benchmark.Asked(cases=cases, tokens=(2,), runs=1, repeats=1, json_path=tmp_path / "figures.json")
+
+    rows = await firing_benchmark.Benchmark.run(asked)
+
+    assert [(row.case, row.tokens) for row in rows] == [(case, reserved) for case in cases for reserved in (2, 4)]
+    assert all(sample > 0 for row in rows for sample in row.samples)
+    written = json.loads(asked.json_path.read_text())
+    assert [(each["case"], each["reserved"]) for each in written["under_way"]] == [(row.case, row.tokens) for row in rows]
+    assert written["results"] == written["small_nets"] == written["many_nets"] == []
