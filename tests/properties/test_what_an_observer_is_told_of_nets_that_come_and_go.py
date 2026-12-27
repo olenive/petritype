@@ -228,3 +228,61 @@ async def lived(story: list[tuple[str, int]], by_firing: bool) -> None:
                 holds = own_places(there)
                 assert {key: notes.holds.get(key, set()) for key in holds} == holds
         changed |= touched
+
+
+SPOTS = ["the road", "an inn that hears", "an inn that records", "an inn no one hears", "another town", "nowhere"]
+
+
+@given(story=st.lists(
+    st.tuples(st.sampled_from(["the road", *SPOTS]), st.sampled_from(["Drink", "Drink inside", "refill", "empty"])),
+    min_size=1, max_size=10,
+))
+def test_what_it_wrote_down_holds_of_a_net_others_heard_of_too(story):
+    asyncio.run(moved_about(story))
+
+
+async def moved_about(story: list[tuple[str, str]]) -> None:
+    """A cart with a crate in its hold moves between the road of the observed town, inns that stand on no
+    road and a town with an observer of its own, and changes at each stop."""
+    def spot() -> Net:
+        return NetOperations.build([Place("Road", Net, nested=True, stepping="passive")], exposed=True)
+
+    spots = {name: spot() for name in SPOTS}
+    told: list[Told] = []
+    NetOperations.observe(spots["the road"], lambda event, path, net: told.append((path, event, net)))
+    NetOperations.observe(spots["an inn that hears"], lambda *_told: None)
+    NetOperations.observe(spots["another town"], lambda *_told: None)
+    spots["an inn that records"].record_events = True
+    inside = crate()
+    cart = NetOperations.build([
+        Place("Bottles", int, [1, 2]), SubnetPlace("Hold", inside), firing("Drink", Arcs.take("bottle", "Bottles")),
+    ], exposed=True)
+    notes, at = Notebook(), "nowhere"
+    NestedNets.put(spots[at], "Road", [cart])
+    for act in [act for stop in story for act in stop]:
+        told.clear()
+        if act == at:
+            continue
+        if act in SPOTS:
+            [cart] = NestedNets.take(spots[at], "Road")
+            NestedNets.put(spots[act], "Road", [cart])
+            at = act
+        elif act in ("Drink", "Drink inside"):
+            drinks = cart if act == "Drink" else inside
+            if drinks.place("Bottles").tokens:
+                assert (await NetOperations.fire(drinks, "Drink")) is not None
+        elif act == "refill":
+            NestedNets.put(cart, "Bottles", [3])
+        else:
+            NestedNets.take(inside, "Bottles", len(inside.place("Bottles").tokens))
+        notes.write(told, spots["the road"])
+        if at != "the road":
+            continue
+        for there in (cart, inside):
+            if there.net_id not in notes.knows:
+                # Unchanged since it was built, or since another heard of it: only that it came is told. One
+                # that is empty as it first comes has nothing to tell.
+                assert act == "the road" and (len(told) == 1 or not any(own_places(there).values()))
+                notes.read(there)
+            holds = own_places(there)
+            assert {key: notes.holds.get(key, set()) for key in holds} == holds

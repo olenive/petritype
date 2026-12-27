@@ -1343,7 +1343,7 @@ class NetJson:
         so for every subnet (``NetEvents.tell_as_it_is``). It numbers its firings on from
         its counts, whatever its template's factory fired (``FiringIds.go_on``)."""
         net._version = 0
-        net._told, net._told_to = None, None
+        net._told = {}
         FiringIds.go_on(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):

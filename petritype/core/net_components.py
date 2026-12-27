@@ -5991,16 +5991,13 @@ class Net(BaseModel):
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
     # This net's version, raised at every change of its own or of a net inside it, at any
-    # depth (``NetEvents.changed``), and the version up to which the nets around it were
-    # told of it (``NetEvents``):
+    # depth (``NetEvents.changed``), and of each net around that was told of it, by its
+    # ``net_id``, the version up to which (``NetEvents._told_of``):
     # below it, a net that arrives inside an observed net is told as it is.
     # Once it is built its version is zero, what its building did being no change, and
-    # nothing of it was told (``None``), and so are a copy's. ``_told_to`` is the ``net_id``
-    # of the net around that was told last, the outermost of those told then: a net inside
-    # that was told to another is not known there. Kept in memory only.
+    # no net was told of it, and so are a copy's. Kept in memory only.
     _version: int = PrivateAttr(default=0)
-    _told: Optional[int] = PrivateAttr(default=None)
-    _told_to: Optional[int] = PrivateAttr(default=None)
+    _told: dict[int, int] = PrivateAttr(default_factory=dict)
     # How many times an observer of this net has failed (``NetEvents``),
     # kept always; ``observer_failures`` reads it. Kept in memory only.
     _observer_failures: int = PrivateAttr(default=0)
@@ -6220,7 +6217,7 @@ class Net(BaseModel):
         copy._runs = []
         copy._thread_refused = False
         copy._version = 0
-        copy._told, copy._told_to = None, None
+        copy._told = {}
         copy._observer_failures = 0
         # No place holds the copy yet, and the nets inside it are inside it, not
         # inside the original.
@@ -6324,7 +6321,7 @@ class Net(BaseModel):
         self._live = {}
         self._thread_refused = False
         self._version = 0
-        self._told, self._told_to = None, None
+        self._told = {}
         self._observer_failures = 0
         self._inside = None
         _NETS_BY_ID[self.net_id] = self
@@ -6441,7 +6438,7 @@ class Net(BaseModel):
         TimedTransitions.start_over(self)
         # What its building did is no change: a net is told up to here (``NetEvents``).
         self._version = 0
-        self._told, self._told_to = None, None
+        self._told = {}
 
     def drain_events(self) -> list[Event]:
         """Return the recorded events, oldest first, and clear them. Empty unless
@@ -17460,10 +17457,16 @@ class NetEvents:
 
     @staticmethod
     def _told_of(nets: list[Net], told: Net) -> None:
-        """``told``, a net around ``nets``, was told an event of the innermost: each of them
-        is told up to its version, the event being of a net inside it."""
+        """``told``, a net around ``nets``, was told an event of the innermost: it knows each
+        of them up to its version, the event being of a net inside it. As a net is told of
+        to one that was told nothing of it before, the nets that are gone are forgotten."""
+        around = told.net_id
         for net in nets:
-            net._told, net._told_to = net._version, told.net_id
+            known = net._told
+            if known and around not in known:
+                for gone in [each for each in known if each not in _NETS_BY_ID]:
+                    del known[gone]
+            known[around] = net._version
 
     @staticmethod
     def _watched_from_around(net: Net) -> bool:
@@ -17479,19 +17482,22 @@ class NetEvents:
         )
 
     @staticmethod
-    def _heard_around(net: Net) -> bool:
-        """Whether a net ``net`` is inside now, at any depth, hears its events: as
+    def _hearer(net: Net) -> Optional[Net]:
+        """The outermost net ``net`` is inside now, at any depth, that hears its events: as
         ``_watched_from_around``, each note checked against the place, so that a net that
-        has left, or the one around it, is not taken to be heard still."""
+        has left, or the one around it, is not taken to be heard still. ``None`` where
+        none does."""
+        records = NetEvents._below_a_record(net)[1]
         inner, seen = net, {id(net)}
+        hearer: Optional[Net] = None
         while True:
             found = Containment.around_with_step(inner)
             if found is None or id(found[0]) in seen:
-                return NetEvents._recorded_around(net)
-            if any(observation.inside for observation in found[0]._observers):
-                return True
+                return hearer if records is None or id(records) in seen else records
             inner = found[0]
             seen.add(id(inner))
+            if inner is records or any(observation.inside for observation in inner._observers):
+                hearer = inner
 
     @staticmethod
     def tell(net: Net, event: Event) -> None:
@@ -17644,37 +17650,47 @@ class NetEvents:
     @staticmethod
     def tell_as_it_is(net: Net) -> None:
         """Tell the nets around ``net``, which arrived inside an observed net, what it
-        holds now, if it or a net inside it, at any depth, holds changes they were never
-        told (``changed``), whichever of them changed: the whole of it (``_tell_whole``).
-        One whose every change was told tells nothing. Told as its own events, which move
+        holds now, if it or a net inside it, at any depth, holds changes the net that hears
+        of it, the outermost that does (``_hearer``), was never told (``changed``), whichever
+        of them changed: the whole of it (``_tell_whole``). What another net heard elsewhere
+        was not told to that one. A net whose every change was told tells nothing, and
+        neither does one unchanged since another was told of it, where the net that hears now
+        never was. Told as its own events, which move
         no version: nothing changed. A net no
         net around hears is told nothing, and stays as it was told."""
-        if net._version == (net._told or 0) or not NetEvents._watched_from_around(net):
+        told = net._told
+        if (not told and net._version == 0) or not NetEvents._watched_from_around(net):
             return
-        if NetEvents._heard_around(net):
-            NetEvents._tell_whole(net)
+        hearer = NetEvents._hearer(net)
+        if hearer is None:
+            return
+        known = told.get(hearer.net_id)
+        if known is None:
+            known = max(told.values(), default=0)
+        if known != net._version:
+            NetEvents._tell_whole(net, hearer, bool(told))
 
     @staticmethod
-    def _tell_whole(net: Net) -> None:
-        """Tell ``net`` and every net inside it: what it holds where nothing was ever told
-        of it (``tell_contents``); one told of before, what it holds being no news of what
+    def _tell_whole(net: Net, hearer: Net, known: bool) -> None:
+        """Tell ``net`` and every net inside it to ``hearer``: what it holds where it is not
+        ``known`` (``tell_contents``); one told of before, what it holds being no news of what
         has left it, that all of it is to be read again (``tell_to_read_again``)."""
-        if net._told is None:
-            NetEvents.tell_contents(net)
+        if known:
+            NetEvents.tell_to_read_again(net, hearer)
         else:
-            NetEvents.tell_to_read_again(net)
+            NetEvents.tell_contents(net, hearer)
 
     @staticmethod
-    def tell_to_read_again(net: Net) -> None:
+    def tell_to_read_again(net: Net, hearer: Net) -> None:
         """Tell ``Resynced`` for each place of ``net``, in place order, a subnet's at its
         subnet place and, after a place whose tokens carry nets, those of each of them, but
-        for one whose every change was told to the net this is told to (``_told_to``): what a
-        net between heard of it by its own observer or record says nothing there. Every net
+        for one whose every change was told to ``hearer``, the net this is told to: what
+        another net heard of it says nothing there. Every net
         told so is told up to its version, by its own events and those of the nets inside it
         (``_told_of``)."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                NetEvents.tell_to_read_again(place.subnet)
+                NetEvents.tell_to_read_again(place.subnet, hearer)
                 continue
             again = Resynced(place.name)
             NetEvents.keep(net, again)
@@ -17682,19 +17698,19 @@ class NetEvents:
             if isinstance(place, Place) and place.nested:
                 for token in list(place.tokens):
                     for carried in Containment.carried(token):
-                        if (carried._told, carried._told_to) != (carried._version, net._told_to):
-                            NetEvents.tell_to_read_again(carried)
+                        if carried._told.get(hearer.net_id) != carried._version:
+                            NetEvents.tell_to_read_again(carried, hearer)
 
     @staticmethod
-    def tell_contents(net: Net) -> None:
+    def tell_contents(net: Net, hearer: Net) -> None:
         """What ``net`` holds now, told as its own events: one ``Added`` per token of
         each of its places, in place order and oldest first, after a token that carries
-        nets each of them whole (``_tell_whole``), and a subnet's at its
+        nets each of them whole (``_tell_whole``), and a subnet's, whole too, at its
         subnet place; for a quantitative place one ``AmountAdded`` of what is present there. Every net told
         so is told up to its version."""
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                NetEvents.tell_contents(place.subnet)
+                NetEvents._tell_whole(place.subnet, hearer, hearer.net_id in place.subnet._told)
                 continue
             if isinstance(place, QuantitativePlace):
                 level = _QuantitativePlaces.level(place)
@@ -17706,8 +17722,8 @@ class NetEvents:
                 NetEvents.call(net, added, announce=False)
                 if place.nested:
                     for carried in Containment.carried(token):
-                        NetEvents._tell_whole(carried)
-        net._told = net._version
+                        NetEvents._tell_whole(carried, hearer, hearer.net_id in carried._told)
+        NetEvents._told_of([net], hearer)
 
     @staticmethod
     def _call_each(

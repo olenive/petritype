@@ -9,6 +9,7 @@ The cellar stands in the tavern, as its subnet or carried by a token there, and 
 on the road of an observed town."""
 
 import copy
+import gc
 import pickle
 from typing import Any, Callable
 
@@ -366,6 +367,148 @@ async def test_a_copy_of_a_net_told_of_was_never_told_of(how):
         assert town.arrives(copied) == contents(copied)
     finally:
         Templates.forget(name)
+
+
+# --- heard by another observer, or a record, out of the town's sight ---
+
+
+HEARS = ["an observer", "a record"]
+
+
+def heard_by(net: Net, hears: str) -> None:
+    """``net`` hears of itself and of the nets inside it from now on."""
+    if hears == "a record":
+        net.record_events = True
+    else:
+        NetOperations.observe(net, lambda *_told: None)
+
+
+def around(inside: Net, how: str = "carried") -> Net:
+    """A tavern with a coin in its till built around ``inside``, its cellar."""
+    return NetOperations.build([
+        Place("Till", int, [7]),
+        SubnetPlace("Cellar", inside) if how == "subnet"
+        else Place("Cellar", Net, [inside], nested=True, stepping="passive"),
+    ], exposed=True)
+
+
+def emptied(net: Net) -> None:
+    """All the cellar ``net`` holds is taken out."""
+    if "Jobs" in [place.name for place in net.places]:
+        NestedNets.take(net, "Jobs", len(net.place("Jobs").tokens))
+    else:
+        NestedNets.remove_amount(net, "Keg", NestedNets.level(net, "Keg").amount)
+
+
+@pytest.mark.parametrize("hears", HEARS)
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("how", HOW)
+async def test_one_changed_since_where_another_observer_heard_it_is_to_be_read_again(kind, how, hears):
+    """The town was told of the cellar, which then changed where only a tavern's own observer or record
+    heard it, and comes back without that tavern: alone, or as the subnet of the net a token carries."""
+    town, inside = Town(), cellar(kind)
+    moved = inside if how == "carried" else around(inside, "subnet")
+    await by_itself_alone(inside)
+    assert town.arrives(moved) == contents(moved) != []
+    net = around(town.leaves())
+    heard_by(net, hears)
+    await by_itself_alone(inside)
+    assert town.drained() == []
+    [back] = NestedNets.take(net, "Cellar")
+    assert town.arrives(back) == to_read_again(back)
+    town.leaves()
+    assert town.arrives(back) == [], "told up to here"
+
+
+async def by_itself_alone(cellar: Net) -> None:
+    assert (await NetOperations.fire(cellar, "Tap")) is not None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_one_that_changed_in_another_town_is_to_be_read_again_as_it_comes_back(kind):
+    first, second, net = Town(), Town(), cellar(kind)
+    await by_itself_alone(net)
+    first.arrives(net)
+    first.leaves()
+    second.arrives(net)
+    await by_itself_alone(net)
+    second.leaves()
+    assert first.arrives(net) == to_read_again(net)
+    first.leaves()
+    assert second.arrives(net) == [], "it heard of every change"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_net_told_of_alone_that_became_a_subnet_is_to_be_read_again(kind):
+    """The cellar is empty as it comes back as the subnet of a tavern never told of: only this says so."""
+    town, inside = Town(), cellar(kind)
+    await by_itself_alone(inside)
+    town.arrives(inside)
+    town.leaves()
+    emptied(inside)
+    net = around(inside, "subnet")
+    NestedNets.put(net, "Till", [8])
+    coins = [(("Road",), Added("Till", token_id)) for token_id in net.place("Till").token_ids]
+    assert town.arrives(net) == [*coins, *to_read_again(inside, ("Road", "Cellar"))]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_net_told_of_alone_and_emptied_is_to_be_read_again_as_it_comes_back_alone(kind):
+    town, net = Town(), cellar(kind)
+    await by_itself_alone(net)
+    town.arrives(net)
+    town.leaves()
+    emptied(net)
+    assert town.arrives(net) == to_read_again(net)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_net_changed_before_it_was_built_into_another_is_told_as_it_arrives_alone(kind):
+    inside = cellar(kind)
+    await by_itself_alone(inside)
+    [alone] = NestedNets.take(around(inside), "Cellar")
+    assert Town().arrives(alone) == contents(alone) != []
+
+
+@pytest.mark.parametrize("hears", HEARS)
+@pytest.mark.parametrize("told_before", [False, True])
+@pytest.mark.parametrize("kind, how, change", CASES)
+async def test_what_only_its_own_observer_or_record_heard_is_told_to_the_town(kind, how, change, told_before, hears):
+    net, town = tavern(kind, how), Town()
+    if told_before:
+        await told_of_once(town, net)
+    heard_by(net, hears)
+    await CHANGES[change](net)
+    assert town.arrives(net) == (to_read_again(net) if told_before else contents(net))
+
+
+@pytest.mark.parametrize("kind, how, change", CASES)
+async def test_one_on_a_road_no_one_watched_is_told_whole_once_someone_does(kind, how, change):
+    net, quiet = tavern(kind, how), Town(observed=False)
+    heard_by(net, "an observer")
+    NestedNets.put(quiet.net, "Road", [net])
+    await CHANGES[change](net)
+    assert Town().arrives(quiet.leaves()) == contents(net)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("how", HOW)
+async def test_one_told_to_another_town_and_unchanged_since_tells_nothing(kind, how):
+    net, first = tavern(kind, how), Town()
+    await told_of_once(first, net)
+    assert Town().arrives(net) == []
+
+
+async def test_a_town_that_is_gone_is_forgotten_as_another_hears():
+    net = cellar()
+    for _ in range(5):
+        town = Town()
+        await by_itself_alone(net)
+        assert town.arrives(net) != []
+        town.leaves()
+        del town
+        gc.collect()
+    assert len(net._told) == 1
 
 
 # --- by a load ---
