@@ -616,7 +616,8 @@ class ArcMarks:
       hollow for a least of 0 and filled for a least of 1 or more. A higher least
       is written beside the filled square, since Graphviz cannot write inside an
       arrow's shape. A survey of an amount has the square too, hollow where it declares no
-      least and else filled, its least always beside it. A bare number is exact and a number at a square a least. An
+      least and else filled, its least always beside it. A bare number is exact and a number at a square a least; an
+      arc that takes all up to a most writes both there, ``0..5``, a net parameter in angle brackets. An
       arc that cancels what is reserved in the nets its tokens carry writes
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``; and an arc whose tokens its transition's
@@ -675,9 +676,10 @@ class ArcMarks:
                 attrs["taillabel"] = f'"{arc.amount!r}"'
         elif arc.list_of == "all":
             attrs["dir"] = "both"
-            attrs["arrowtail"] = "box" if arc.at_least >= 1 else "obox"
-            if arc.at_least > 1:
-                attrs["taillabel"] = str(arc.at_least)
+            attrs["arrowtail"] = "obox" if arc.at_least == 0 else "box"
+            limits = ArcMarks.limits(arc)
+            if limits is not None:
+                attrs["taillabel"] = limits
         elif arc.list_of is not None:
             attrs["taillabel"] = str(arc.list_of)
         elif arc.does == "inhibit" and arc.count != 1:
@@ -685,7 +687,7 @@ class ArcMarks:
         above = [words for words, marked in (("cancels reserved", arc.cancels_reserved), ("chosen", chosen)) if marked]
         if above:
             number = attrs.get("taillabel")
-            words = "\n".join([*above, *([] if number is None else [number])])
+            words = "\n".join([*above, *([] if number is None else [number.strip('"')])])
             attrs["taillabel"] = f'"{NodeLabel.quoted_text(words)}"'
         tooltip = [
             *([] if arc.filter is None else [NodeLabel.filter_label(arc.filter)]),
@@ -694,6 +696,17 @@ class ArcMarks:
         if tooltip:
             attrs["tooltip"] = NodeLabel.quoted_text("\n".join(tooltip))
         return attrs
+
+    @staticmethod
+    def limits(arc: InputArc) -> Optional[str]:
+        """The limits of ``arc``, which takes or reads all tokens, as its tail writes them,
+        quoted where a net parameter in angle brackets is among them: a least above 1 alone,
+        ``2``, or with a most both, ``0..5``, ``2..<load>``; ``None`` for neither."""
+        least, most = [f"<{limit.name}>" if isinstance(limit, Parameter) else limit for limit in (arc.at_least, arc.at_most)]
+        if most is None and least in (0, 1):
+            return None
+        written = f"{least}" if most is None else f"{least}..{most}"
+        return f'"{NodeLabel.quoted_text(written)}"' if "<" in written else written
 
     @staticmethod
     def output_label(arc: Union[OutputArc, Reach], passes_on_arc: Optional[InputArc] = None) -> Optional[str]:

@@ -39,7 +39,7 @@ import weakref
 
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import AmountArc, BindingFunction, BindingFunctions, Candidates, Level
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
@@ -211,7 +211,7 @@ _TAKER_WHY = (
     "Fire it again once that firing has landed."
 )
 
-# Why a reset arc whose filter is handed the tokens waits while one it may not take is in use; followed
+# Why an arc that takes all whose filter is handed the tokens waits while one it may not take is in use; followed
 # by when to fire it again.
 _HANDED_WHY = "its filter is handed every token the other arcs leave, none in use, so it waits while one is"
 
@@ -827,6 +827,26 @@ class ParamNotSerializableError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, self._reason))
 
 
+class _ParamBreaksLimits(PetritypeError, ValueError):
+    """A value of a net parameter with which an arc that reads its ``at_least`` or
+    ``at_most`` from it would have no such limit, or a least above its most
+    (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed. A program
+    catches it as a ``ValueError`` or a ``PetritypeError``: it has no public name of its own.
+
+    Attributes:
+        parameter: The parameter's name.
+        transition: The transition whose arc it is.
+        act: What was refused, in a few words, or ``None``.
+    """
+
+    def __init__(self, parameter: str, transition: str, why: str, act: Optional[str] = None):
+        self.parameter = parameter
+        self.transition = transition
+        self.act = act
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
 class ReachWithoutMostError(PetritypeError, ValueError):
     """A token arriving in a place, by whatever way in, where an arc that takes from the
     place reaches a place of a net the token carries that has a capacity, and declares
@@ -1007,7 +1027,7 @@ class UnknownTransitionError(PetritypeError, LookupError):
 class NetHeldError(PetritypeError, RuntimeError):
     """A launch in a net held still (``Firable``): a firable transition of a net
     around it waits for a token in use, and the token that carries this net, or a net
-    it is inside, is of its binding or one a reset arc's filter over all would be
+    it is inside, is of its binding or one a filter over all of an arc that takes all would be
     handed; so it launches nothing until that transition has its turn, is no longer
     firable or waits only for firings reserved or between tries. A ``fire`` or a ``step`` of the net,
     and a run of it as it starts, are refused. Nothing changed.
@@ -1173,7 +1193,7 @@ class TokensBeingReadError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is enabled and firable but waits for a
     free token: each binding it has takes a token that a firing in
     flight reads, or that the abandoned function of a failed firing was handed
-    (``HeldTokens``); for a reset arc whose filter is handed the tokens, any token
+    (``HeldTokens``); for an arc that takes all whose filter is handed the tokens, any token
     the other arcs leave counts. Readers share, takers are alone. It names the
     first token in use (``HeldTokens.in_use``). Nothing changed.
 
@@ -1197,7 +1217,7 @@ class CarrierBusyError(PetritypeError, ValueError):
     free token: each binding it has takes or reads a token that
     carries a net with a firing in flight, at any depth, or takes one that carries a
     net with a firing reserved or between tries, at any depth, by an arc that does not
-    pass on every token it takes (``HeldTokens``); for a reset arc whose filter is handed the
+    pass on every token it takes (``HeldTokens``); for an arc that takes all whose filter is handed the
     tokens, any token the other arcs leave counts, and so does one at its places
     left out of what a filter over all is handed, where that changes its answer. It
     names the first token in use (``HeldTokens.in_use``). Nothing changed.
@@ -3905,8 +3925,13 @@ class InputArc(BaseModel):
     - ``count``, on an inhibitor arc alone: how many tokens hold its transition
       back, 1 where none is declared.
     - ``at_least``: with ``list_of="all"``, how many of those tokens must be
-      present for the transition to be enabled, 0 or more. On an arc that surveys an
+      present for the transition to be enabled, 0 or more: a whole number, or, on an arc
+      that takes, a net parameter (``Parameter``), as it stands. On an arc that surveys an
       amount, the least it hands, a number of the place's kind, ``None`` for none.
+    - ``at_most``: on an arc that takes with ``list_of="all"``, the most tokens one firing
+      moves through it, the oldest its filter accepts, 1 or more, a number or a parameter
+      as ``at_least`` is; ``None`` for no most. No less than ``at_least``: refused as the arc
+      is made, or the net built, and a parameter is never set to what would make it so.
     - ``filter``: which tokens the arc accepts, or, for an inhibitor arc, counts:
       a ``Filter`` made by ``Filters`` (``petritype.core.filters``), never a bare
       function, so that which form a function is is said where it is made. A
@@ -3940,9 +3965,9 @@ class InputArc(BaseModel):
       built (``_AmountArcs``).
 
     The names the literature gives follow from ``does`` and ``list_of``: an **arc**
-    takes a number, a **reset arc** takes all, a **read arc** reads a number, and an
-    **inhibitor arc** inhibits. A **survey arc**, Petritype's own name, reads all. A
-    reset or survey arc with ``at_least=n`` holds its transition back while fewer than
+    takes a number, a **reset arc** takes all, with no ``at_most``, a **read arc** reads a number, and an
+    **inhibitor arc** inhibits. A **survey arc**, Petritype's own name, reads all. An
+    arc that takes or reads all with ``at_least=n`` holds its transition back while fewer than
     n tokens its filter accepts are in its place; one with ``at_least=0`` never does,
     and may hand the transition function an empty list.
 
@@ -3969,6 +3994,7 @@ class InputArc(BaseModel):
     count: Optional[Union[StrictInt, Literal["all"]]] = None
     amount: Any = None  # before ``at_least``, which is judged by it
     at_least: Any = 0
+    at_most: Any = None
     filter: Optional[Filter] = None
     reaches: tuple[Reach, ...] = ()
     cancels_reserved: StrictBool = False
@@ -3977,9 +4003,15 @@ class InputArc(BaseModel):
     @classmethod
     def _a_whole_least(cls, value: Any, info: ValidationInfo) -> Any:
         """A least of tokens is an ``int``; one of an amount is judged with its place."""
-        if info.data.get("amount") is None and type(value) is not int:
+        if info.data.get("amount") is None and type(value) is not int and not isinstance(value, Parameter):
             raise PydanticKnownError("int_type")
         return value
+
+    @field_validator("at_most")
+    @classmethod
+    def _a_whole_most(cls, value: Any, info: ValidationInfo) -> Any:
+        """A most of tokens is an ``int``, a ``Parameter`` or none, as a least is."""
+        return value if value is None else cls._a_whole_least(value, info)
 
     @field_validator("reaches", mode="before")
     @classmethod
@@ -4047,9 +4079,16 @@ class InputArc(BaseModel):
                     f"one token"
                 )
             if self.at_least != 0:
-                raise ValueError(f"{said} has at_least={self.at_least}, which goes with list_of=\"all\"")
-        elif self.at_least < 0:
-            raise ValueError(f"{said} has at_least={self.at_least}; a least is a number of tokens, 0 or more")
+                raise ValueError(f"{said} has at_least={_ArcLimits.shown(self.at_least)}, which goes with list_of=\"all\"")
+            if self.at_most is not None:
+                raise ValueError(
+                    f"{said} has at_most={_ArcLimits.shown(self.at_most)}, which goes with list_of=\"all\": an arc that "
+                    f"moves a fixed number of tokens always moves that many"
+                )
+        else:
+            why = _ArcLimits.unsound(self)
+            if why is not None:
+                raise ValueError(f"{'survey arc' if self.does == 'read' else 'input arc'} {self.name!r} on {_named(self.place)} has {why}")
         names = [reach.place for reach in self.reaches]
         if len(set(names)) < len(names):
             twice = next(name for name in names if names.count(name) > 1)
@@ -4093,9 +4132,14 @@ class InputArc(BaseModel):
                 f"tokens are in its place, so its count is 1 or more: declare count=1 for while there is none"
             )
         if arc.at_least != 0:
+            count = arc.at_least if isinstance(arc.at_least, int) and arc.at_least > 1 else 1
             raise ValueError(
-                f"{said} has at_least={arc.at_least}; an inhibitor arc has no least. Its count says how many "
-                f"tokens hold its transition back: declare count={max(arc.at_least, 1)}"
+                f"{said} has at_least={_ArcLimits.shown(arc.at_least)}; an inhibitor arc has no least. Its count says how "
+                f"many tokens hold its transition back: declare count={count}"
+            )
+        if arc.at_most is not None:
+            raise ValueError(
+                f"{said} has at_most={_ArcLimits.shown(arc.at_most)}; an inhibitor arc moves nothing, so it has no most"
             )
         if arc.reaches:
             raise ValueError(
@@ -4222,7 +4266,8 @@ class Arcs:
         place: PlaceKey,
         *,
         list_of: Optional[Union[int, Literal["all"]]] = None,
-        at_least: int = 0,
+        at_least: Union[int, Parameter] = 0,
+        at_most: Optional[Union[int, Parameter]] = None,
         filter: Optional[Filter] = None,
         reaches: Union[tuple[Union[str, Reach], ...], list[Union[str, Reach]]] = (),
         cancels_reserved: bool = False,
@@ -4231,7 +4276,11 @@ class Arcs:
         """An arc that takes: one token, the oldest its filter accepts; with
         ``list_of=n`` a list of the n oldest, a 1 included, and its transition
         waits for n; or with ``list_of="all"`` a list of every token its filter
-        accepts, a reset arc, which with ``at_least=n`` waits for n. ``reaches``
+        accepts, a reset arc. Such an arc may declare its limits, each a whole number or a
+        net parameter, ``Parameter("load")``: ``at_least``, 0 unless given, the least one firing
+        moves, for which its transition waits, and ``at_most``, the most, 1 or more, beyond
+        which the newest stay in the place: ``Arcs.take("cases", "Shelf", list_of="all",
+        at_most=5)``. ``reaches``
         names every place of the nets its tokens carry that its transition
         function changes, by name or by ``Arcs.reach``.
         ``cancels_reserved=True``, at a place whose tokens carry nets, takes a
@@ -4242,8 +4291,8 @@ class Arcs:
         From a quantitative place it takes ``amount``, a number of the place's kind,
         and declares nothing else: ``Arcs.take("syrup", "Vat", amount=0.5)``."""
         return InputArc(
-            name=name, place=place, does="take", list_of=list_of, at_least=at_least, filter=filter, reaches=reaches,
-            cancels_reserved=cancels_reserved, amount=amount,
+            name=name, place=place, does="take", list_of=list_of, at_least=at_least, at_most=at_most, filter=filter,
+            reaches=reaches, cancels_reserved=cancels_reserved, amount=amount,
         )
 
     @staticmethod
@@ -4508,6 +4557,104 @@ class Arcs:
             *(arc for arc in transition.inputs if arc.does == "inhibit"),
             *transition.outputs,
         )
+
+
+class _ArcLimits:
+    """Functions of the limits an input arc that takes all declares: the least and the most
+    tokens one firing moves through it (``InputArc.at_least``, ``at_most``), each a whole
+    number or a net parameter, whose value fits as the net is built and whenever it is set
+    (``contradictions``)."""
+
+    @staticmethod
+    def shown(limit: Union[int, Parameter]) -> str:
+        """``limit`` as a message about its declaration writes it."""
+        return f"Parameter({limit.name!r})" if isinstance(limit, Parameter) else str(limit)
+
+    @staticmethod
+    def unsound(arc: InputArc) -> Optional[str]:
+        """Why ``arc``, which takes or reads all, may not declare the limits it does, whatever
+        its net's parameters hold, in words that follow ``has``."""
+        least, most = arc.at_least, arc.at_most
+        if arc.does == "read" and isinstance(least, Parameter):
+            return (
+                f"at_least={_ArcLimits.shown(least)}; a survey arc's least is a whole number, and only an arc that takes "
+                f"all reads a limit from a net parameter"
+            )
+        if arc.does == "read" and most is not None:
+            return (
+                f"at_most={_ArcLimits.shown(most)}; a survey arc reads every token its filter accepts that is left, so it "
+                f"declares no most"
+            )
+        for what, limit in (("at_least", least), ("at_most", most)):
+            if isinstance(limit, Parameter) and not (isinstance(limit.name, str) and limit.name):
+                return (
+                    f"{what}={_ArcLimits.shown(limit)}; a net parameter's name is a string of one character or more"
+                )
+        if isinstance(least, int) and least < 0:
+            return f"at_least={least}; a least is a number of tokens, 0 or more"
+        if isinstance(most, int) and most < 1:
+            return f"at_most={most}; a most is a number of tokens, 1 or more"
+        if isinstance(least, int) and isinstance(most, int) and least > most:
+            return f"at_least={least} above at_most={most}, so nothing could ever move"
+        return None
+
+    @staticmethod
+    def least(arc: InputArc, params: Mapping[str, Any]) -> int:
+        """The fewest tokens one firing moves through ``arc``, a parameter as it stands in
+        ``params``."""
+        return params[arc.at_least.name] if isinstance(arc.at_least, Parameter) else arc.at_least
+
+    @staticmethod
+    def most(arc: InputArc, params: Mapping[str, Any]) -> Optional[int]:
+        """The most tokens one firing moves through ``arc``, as ``least`` reads it; ``None``
+        where it declares none."""
+        return params[arc.at_most.name] if isinstance(arc.at_most, Parameter) else arc.at_most
+
+    @staticmethod
+    def fixed_least(arc: InputArc) -> int:
+        """The least of ``arc`` that no net parameter could lower: 0 where it is one. What no
+        firing could ever meet is judged by it as the net is built."""
+        return 0 if isinstance(arc.at_least, Parameter) else arc.at_least
+
+    @staticmethod
+    def up_to(arc: InputArc) -> str:
+        """The most of ``arc`` after what it takes, for a message: ``, up to 5``."""
+        return "" if arc.at_most is None else f", up to {_ArcLimits.shown(arc.at_most)}"
+
+    @staticmethod
+    def parameters(arc: InputArc) -> tuple[str, ...]:
+        """The net parameters the limits of ``arc`` read, by name, the least's first."""
+        return tuple([limit.name for limit in (arc.at_least, arc.at_most) if isinstance(limit, Parameter)])
+
+    @staticmethod
+    def contradictions(transition: "Transition", params: Mapping[str, Any]) -> list[tuple[tuple[str, ...], str]]:
+        """Why ``params``, a net's parameters, cannot give the limits of the arcs of
+        ``transition`` that read one, each with those it reads: one the net lacks, one that
+        holds no such number, or a least above a most."""
+        found: list[tuple[tuple[str, ...], str]] = []
+        for arc in transition.inputs:
+            named = _ArcLimits.parameters(arc)
+            if not named:
+                continue
+            said, before = f"input arc {arc.name!r} of transition {transition.name!r}", len(found)
+            for what, limit, lowest in (("at_least", arc.at_least, 0), ("at_most", arc.at_most, 1)):
+                if not isinstance(limit, Parameter):
+                    continue
+                reads = f"{said} reads its {what} from parameter {limit.name!r}, which"
+                if limit.name not in params:
+                    found.append(((limit.name,), f"{reads} is no parameter of the net"))
+                elif type(params[limit.name]) is not int or params[limit.name] < lowest:
+                    found.append(((limit.name,), (
+                        f"{reads} holds {JsonWords.of(params[limit.name])}; an {what} is a whole number, {lowest} or more"
+                    )))
+            if len(found) > before:
+                continue
+            least, most = _ArcLimits.least(arc, params), _ArcLimits.most(arc, params)
+            if most is not None and least > most:
+                found.append((named, (
+                    f"{said} has an at_least of {least} above its at_most of {most}, so nothing could ever move"
+                )))
+        return found
 
 
 class ReadOnlyConstants(Mapping[str, Any]):
@@ -5108,7 +5255,7 @@ class Transition(PositionalArgsBaseModel):
                         f"passes on {reach.passes_on}" if reach.passes_on is not None
                         else f"declares {Arcs.count_words(reach)}"
                     )
-                    takes = "every token its filter accepts" if arc.list_of == "all" else f"{arc.list_of} tokens"
+                    takes = f"every token its filter accepts{_ArcLimits.up_to(arc)}" if arc.list_of == "all" else f"{arc.list_of} tokens"
                     raise ValueError(
                         f"{said} {declares}: a reach's number follows an input arc, or passes on, only where its own "
                         f"arc takes exactly one token, and {arc.name!r} takes {takes}"
@@ -6580,7 +6727,7 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_shared_places(self) -> "Net":
-        """Of one transition on one place at most one reset arc and one survey arc
+        """Of one transition on one place at most one arc that takes all and one survey arc
         (``NetCheck.ensure_arcs_may_share_their_places``)."""
         NetCheck.ensure_arcs_may_share_their_places(self)
         return self
@@ -6591,7 +6738,9 @@ class Net(BaseModel):
         (``NetCheck.ensure_filters_are_sound``), each guard of the arcs and
         parameters it names (``NetCheck.ensure_guards_are_sound``), and each priority
         function, timing and the selector of what they ask for
-        (``NetCheck.ensure_priorities_are_sound``)."""
+        (``NetCheck.ensure_priorities_are_sound``). The net has each parameter an arc reads
+        a limit from, which holds one (``NetCheck.ensure_arc_limits_are_sound``)."""
+        NetCheck.ensure_arc_limits_are_sound(self)
         NetCheck.ensure_filters_are_sound(self)
         NetCheck.ensure_guards_are_sound(self)
         NetCheck.ensure_priorities_are_sound(self)
@@ -9802,7 +9951,7 @@ class PlaceLimits:
         if plans is None:
             plans = PlaceLimits._plans(
                 net.transitions, NetOperations.maps(net)[0],
-                {place.name: place for place in net.places if isinstance(place, QuantitativePlace)},
+                {place.name: place for place in net.places if isinstance(place, QuantitativePlace)}, net.params,
             )
             net._limits = plans
         return plans.get(transition.name)
@@ -9810,23 +9959,25 @@ class PlaceLimits:
     @staticmethod
     def _plans(
         transitions: Iterable[Transition], place_nodes: Mapping[PlaceKey, Any],
-        quantities: Mapping[PlaceKey, QuantitativePlace],
+        quantities: Mapping[PlaceKey, QuantitativePlace], params: Mapping[str, Any],
     ) -> dict[str, _Limits]:
-        """``_Limits`` of each of ``transitions`` that a limit bears on, by name."""
+        """``_Limits`` of each of ``transitions`` that a limit bears on, by name, each limit
+        of an arc that is a net parameter read as it stands in ``params``: a set of one that
+        an arc reads has them worked out again (``_Writers.set_param``)."""
         plans: dict[str, _Limits] = {}
         for transition in transitions:
-            found = PlaceLimits._plan_of(transition, place_nodes, quantities)
+            found = PlaceLimits._plan_of(transition, place_nodes, params, quantities)
             if found is not None:
                 plans[transition.name] = found
         return plans
 
     @staticmethod
     def _plan_of(
-        transition: Transition, place_nodes: Mapping[PlaceKey, Any],
+        transition: Transition, place_nodes: Mapping[PlaceKey, Any], params: Mapping[str, Any],
         quantities: Optional[Mapping[PlaceKey, QuantitativePlace]] = None,
     ) -> Optional[_Limits]:
         """``_Limits`` of ``transition``, its places named by ``place_nodes`` and its
-        quantitative places by ``quantities``."""
+        quantitative places by ``quantities``, with its net's ``params``."""
         inputs = [arc for arc in transition.inputs if arc.amount is None]
         outputs = [arc for arc in transition.outputs if arc.amount is None]
         entries: dict[int, tuple[PlaceKey, Place, list[InputArc], list[OutputArc]]] = {}
@@ -9839,7 +9990,7 @@ class PlaceLimits:
             node = place_nodes.get(output.place)
             if isinstance(node, Place) and node.capacity is not None:
                 entries.setdefault(id(node), (output.place, node, [], []))[3].append(output)
-        reaching = PlaceLimits._reaching_of(transition)
+        reaching = PlaceLimits._reaching_of(transition, params)
         at_quantities = len(inputs) < len(transition.inputs) or len(outputs) < len(transition.outputs) or (
             # An inhibitor arc at a place of whole numbers may declare no amount, and an
             # output arc may leave its own to the transition function.
@@ -9863,7 +10014,7 @@ class PlaceLimits:
                 if Arcs.counted_by(output) == arc.name and id(place_nodes.get(output.place)) in made
                 and place_nodes[output.place].capacity is not None and place_nodes[output.place] is not node
             }
-            fed = tuple(PlaceLimits._fed(entry, arc, transition) for entry in feeding.values())
+            fed = tuple(PlaceLimits._fed(entry, arc, transition, params) for entry in feeding.values())
             if own is not None or fed:
                 takes_all.append(_TakeAll(arc, own, fed))
         order = {id(output): position for position, output in enumerate(outputs)}
@@ -9874,7 +10025,7 @@ class PlaceLimits:
         return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching, amounts)
 
     @staticmethod
-    def _fed(entry: _PlaceLimit, arc: InputArc, transition: Transition) -> _Fed:
+    def _fed(entry: _PlaceLimit, arc: InputArc, transition: Transition, params: Mapping[str, Any]) -> _Fed:
         """``entry``'s place as ``arc``, an arc of ``transition`` that takes all, feeds
         it (``_Fed``)."""
         inputs = {each.name: each for each in transition.inputs}
@@ -9888,14 +10039,14 @@ class PlaceLimits:
             took: Optional[int] = None
             if source is not None:
                 weight = Arcs.weight(source)
-                took = source.at_least if weight == "all" else weight
+                took = _ArcLimits.least(source, params) if weight == "all" else weight
             most = Arcs.allows(output, took)[1]
             assert most is not None, "an arc of any number into a place with a capacity is refused at build"
             beside += most
         return _Fed(entry, along, beside)
 
     @staticmethod
-    def _reaching_of(transition: Transition) -> tuple[_Reaching, ...]:
+    def _reaching_of(transition: Transition, params: Mapping[str, Any]) -> tuple[_Reaching, ...]:
         """``transition``'s arcs that take whose reach declares a most for what it
         puts, or a least of 1 or more for what it removes (``_Reaching``). Each
         entry that puts has the room a token's net needs for it: the most, a number
@@ -9924,7 +10075,7 @@ class PlaceLimits:
                 if source is None:
                     most = Arcs.allows(reach)[1]
                 elif source.list_of == "all":
-                    most = Arcs.allows(reach, source.at_least)[0]
+                    most = Arcs.allows(reach, _ArcLimits.least(source, params))[0]
                     follows.append((reach, source))
                 else:
                     most = Arcs.allows(reach, Arcs.weight(source))[1]
@@ -10207,6 +10358,7 @@ class PlaceLimits:
         arc: InputArc,
         counts: Mapping[str, int],
         inputs: Mapping[str, InputArc],
+        params: Mapping[str, Any],
         aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> Optional[_Bound]:
@@ -10216,7 +10368,7 @@ class PlaceLimits:
         bound of ``_bounds``, but that what an arc the function decides takes counts
         as taken from its place, and an output arc whose number follows it as what it
         took; ``None`` where no limit bears on ``arc``. ``inputs`` are the
-        transition's input arcs, by name."""
+        transition's input arcs, by name, and ``params`` its net's parameters."""
         take_all = next((each for each in limits.takes_all if each.arc.name == arc.name), None)
         if take_all is None:
             return None
@@ -10241,7 +10393,7 @@ class PlaceLimits:
                 if source is not None:
                     weight = Arcs.weight(source)
                     number = counts[source.name] if source.name in counts else (
-                        source.at_least if weight == "all" else weight
+                        _ArcLimits.least(source, params) if weight == "all" else weight
                     )
                 most = Arcs.allows(output, number)[1]
                 assert most is not None, "an arc of any number into a place with a capacity is refused at build"
@@ -10471,18 +10623,18 @@ class PlaceLimits:
             inputs = {arc.name: arc for arc in transition._token_inputs}
             if binding_function.call is None:
                 for name in decides:
-                    counts[name] = inputs[name].at_least
+                    counts[name] = _ArcLimits.least(inputs[name], net.params)
                 if binding_function.function == "as_much_as_fits":
                     (name,) = decides
                     counts[name] = BindingFunctions._bounds(
-                        binding_function, inputs[name].at_least, net.params,
+                        binding_function, counts[name], net.params,
                         f"the binding function {binding_function.function!r} of transition {transition.name!r}",
                     )[0]
             fixed = {name: count for name, count in counts.items() if name in decides or inputs[name].list_of != "all"}
             bounds = {}
             for take_all in limits.takes_all:
                 if take_all.arc.name not in decides:
-                    found = PlaceLimits._bound_after(limits, take_all.arc, fixed, inputs)
+                    found = PlaceLimits._bound_after(limits, take_all.arc, fixed, inputs, net.params)
                     if found is not None:
                         bounds[take_all.arc.name] = found
         for reaching in limits.reaching:
@@ -10500,7 +10652,7 @@ class PlaceLimits:
         cut: Optional[_Why] = None
         for name, bound in bounds.items():
             arc = inputs[name]
-            full = counts.get(arc.name, 0)
+            least, full = _ArcLimits.least(arc, net.params), counts.get(arc.name, 0)
             if full <= bound.most:
                 continue
             counts[arc.name] = bound.most
@@ -10508,8 +10660,8 @@ class PlaceLimits:
                 # Counted with what the place's other output arcs carry.
                 room, along, beside = bound.shared
                 why = _Why(bound.place, "room", bound.arc, 0, room, full * along + beside, bound.net)
-                if bound.most < arc.at_least:
-                    return dataclasses.replace(why, needs=arc.at_least * along + beside)
+                if bound.most < least:
+                    return dataclasses.replace(why, needs=least * along + beside)
             elif bound.limit == "room":
                 why = _Why(bound.place, "room", bound.arc, 0, bound.most, full, bound.net)
             else:
@@ -10517,8 +10669,8 @@ class PlaceLimits:
                 own = place_nodes[arc.place]
                 fixed = next((PlaceLimits._fixed(entry) for entry in limits.places if entry.place is own), 0)
                 why = _Why(bound.place, "minimum", bound.arc, own.minimum, PlaceLimits._present(own), full + fixed)
-            if bound.most < arc.at_least:
-                return dataclasses.replace(why, needs=why.needs - full + arc.at_least)
+            if bound.most < least:
+                return dataclasses.replace(why, needs=why.needs - full + least)
             cut = cut or why
         why = PlaceLimits._held_back(limits, counts)
         if why is not None:
@@ -10896,6 +11048,8 @@ class _AmountArcs:
             found.append(f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens")
         if amount != "all" and arc.at_least is not None and (amount is not None or arc.at_least != 0):
             found.append("it declares at_least, which goes with a survey, amount=\"all\"")
+        if arc.at_most is not None:
+            found.append("it declares at_most, which goes with an arc that takes all tokens")
         return found
 
     @staticmethod
@@ -10917,7 +11071,7 @@ class _AmountArcs:
                 "count": arc.count is not None, "filter": arc.filter is not None, "reaches": bool(arc.reaches),
                 "cancels_reserved": arc.cancels_reserved,
             }
-            bounds = {"at_least": arc.at_least not in (None, 0)}
+            bounds = {"at_least": arc.at_least not in (None, 0), "at_most": arc.at_most is not None}
             to_the_function = False
         else:
             of_tokens = {"count": arc.count is not None, "passes_on": arc.passes_on is not None}
@@ -11920,13 +12074,13 @@ class Firable:
 
     **Holding a net still.** While a firable transition waits for a token whose net,
     at any depth, has a firing in flight, the nets the tokens of its oldest binding
-    carry, and those of every token a reset arc's filter over all would be handed,
+    carry, and those of every token a filter over all of an arc that takes all would be handed,
     launch nothing new, at any depth, until the transition has been offered to
     the selector, stops being firable or waits only for firings reserved (``hold``,
     ``holder``), so that a net which never rests cannot keep its token for good. The
     hold lasts while the transition, its tokens come free, waits for a thread in a
     concurrent run. This holds for every input arc that needs its token free: a
-    take, a reset, a read and a survey, which holds the nets of every token it would
+    take, a take of all, a read and a survey, which holds the nets of every token it would
     read. Each choice of the net around them works it out again."""
 
     @staticmethod
@@ -12223,7 +12377,7 @@ class Firable:
     def _hold(net: Net, offer: Offer, record: bool = True) -> dict[str, frozenset[int]]:
         """Record which nets ``net``'s choice holds still (``Net._holding``): those the
         tokens of the oldest binding of each firable transition that waits carry, and
-        those of every token a reset arc's filter over all would be handed
+        those of every token a filter over all of an arc that takes all would be handed
         (``_carried``), where one of those tokens' nets, at any depth, has a firing in
         flight; and, for a transition that held at the choice before and still waits
         for a token a launched firing reads or an abandoned function keeps (``_read``),
@@ -12252,7 +12406,7 @@ class Firable:
     @staticmethod
     def _carried(binding: "Stage1Binding") -> tuple[set[int], bool]:
         """The ``net_id`` of every net carried by the tokens of ``binding`` on its arcs
-        on places of nets, and by every token a reset arc's filter over all would be
+        on places of nets, and by every token a filter over all of an arc that takes all would be
         handed (``HeldTokens.looked_at``), and whether one of those nets, at any depth,
         has a firing in flight."""
         carried: set[int] = set()
@@ -12285,7 +12439,7 @@ class Firable:
     def holder(net: Net) -> Optional[str]:
         """Who holds ``net`` still now (``hold``), in words, or ``None``: a firable
         transition that waits, of a net it is inside, at any depth, whose binding, or
-        a reset arc's filter over all, has a token carrying it or a net it is
+        a filter over all of an arc that takes all, has a token carrying it or a net it is
         inside."""
         EncapsulatedNets.ensure_may_read(net, "reading who holds it")
         found = Firable.holding_it(net)
@@ -12299,7 +12453,7 @@ class Firable:
     def holding_it(net: Net) -> Optional[tuple[str, Net]]:
         """The transition that holds ``net`` still now (``hold``) and the net it is
         in, or ``None``: a firable transition that waits, of a net it is inside, at
-        any depth, whose binding, or a reset arc's filter over all, has a token
+        any depth, whose binding, or a filter over all of an arc that takes all, has a token
         carrying it or a net it is inside. The hold is the nets' own state, whoever
         drives them."""
         EncapsulatedNets.ensure_may_read(net, "reading who holds it")
@@ -12721,6 +12875,8 @@ class KeptAnswers:
                     if node is not None:
                         by_place.setdefault(id(node), {})[transition.name] = None
                     named.update(KeptAnswers._filter_params(arc.filter))
+                    if isinstance(arc.at_least, Parameter) or isinstance(arc.at_most, Parameter):
+                        named.update(_ArcLimits.parameters(arc))
                 for output in transition.outputs:
                     # The room in a place with a capacity bears on the transitions feeding it, and
                     # so does a quantitative place, whose range bounds it.
@@ -16109,6 +16265,12 @@ class _Writers:
     def set_param(net: Net, name: str, value: Any) -> None:
         """Set the parameter ``name`` of ``net`` to ``value``, the net's own (``NetParams.taken``)."""
         typing.cast(ReadOnlyParams, net.params)._set(name, value)
+        if net._limits is not None and any([
+            name in _ArcLimits.parameters(arc)
+            for transition in net.transitions if transition.name in KeptAnswers.index(net).by_param.get(name, ())
+            for arc in transition.inputs
+        ]):
+            net._limits = None  # they read it (``PlaceLimits._plan``)
         KeptAnswers.param(net, name)
 
     @staticmethod
@@ -16991,13 +17153,26 @@ class NetParams:
     ) -> tuple[Any, list[PetritypeError]]:
         """``value`` as the declared parameter ``name`` takes it, for ``act``, a setting
         from outside a firing, and every reason it is refused for, in order: its kind or
-        that it cannot be saved (``taken``), then
+        that it cannot be saved (``taken``), or else each arc whose limits it contradicts
+        (``breaks_limits``), then
         each firing that holds the net or its subnet still (``OutsideWrites.held``)."""
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
         value, unfit = NetParams.taken(net, name, value, act)
-        found: list[PetritypeError] = [] if unfit is None else [unfit]
+        found: list[PetritypeError] = NetParams.breaks_limits(net, {name: value}, act) if unfit is None else [unfit]
         found += OutsideWrites.held(net, act, knob=True, by_control=by_control)
         return value, found
+
+    @staticmethod
+    def breaks_limits(net: Net, values: Mapping[str, Any], act: Optional[str]) -> list[PetritypeError]:
+        """Each arc of ``net`` whose limits its parameters could not give once they held
+        ``values``, set together by ``act``."""
+        params, naming = {**net.params, **values}, KeptAnswers.index(net).by_param
+        reading = {name for value in values for name in naming.get(value, ())}
+        return [
+            _ParamBreaksLimits(next(name for name in read if name in values), transition.name, why, act)
+            for transition in net.transitions if transition.name in reading
+            for read, why in _ArcLimits.contradictions(transition, params) if not values.keys().isdisjoint(read)
+        ]
 
     @staticmethod
     def taken(
@@ -19113,6 +19288,15 @@ class NetCheck:
     """Functions that do not alter the net."""
 
     @staticmethod
+    def ensure_arc_limits_are_sound(net: Net) -> None:
+        """Raise ``ValueError``, telling every reason, where a parameter an input arc reads its
+        ``at_least`` or ``at_most`` from is none of the net's or holds no such limit, or puts
+        a least above a most (``_ArcLimits.contradictions``)."""
+        found = [why for transition in net.transitions for _name, why in _ArcLimits.contradictions(transition, net.params)]
+        if found:
+            raise ValueError("; also, ".join(found))
+
+    @staticmethod
     def ensure_filters_are_sound(net: Net) -> None:
         """Raise ``ValueError`` for an input arc's filter that cannot be asked of
         its place (``petritype.core.keys.Filtering.unfit``): a standard filter
@@ -19457,6 +19641,10 @@ class NetCheck:
             if len(sharing) < 2:
                 continue
             first, second = sorted(sharing, key=left.index)[:2]
+            inputs = {arc.name: arc for arc in transition._token_inputs}
+            each_said = [NetCheck.arc_words(inputs[name]) for name in (first, second)]
+            if all([words.startswith("reset arc ") for words in each_said]):
+                each_said = [f"reset arcs {first!r}", repr(second)]
             binding_function = transition.binding_function
             settle = (
                 f"let its binding function {binding_function.function!r} decide one of them, or both"
@@ -19467,7 +19655,7 @@ class NetCheck:
             )
             assert isinstance(node, Place)
             raise ValueError(
-                f"transition {transition.name!r} leaves reset arcs {first!r} and {second!r} to the default, and output "
+                f"transition {transition.name!r} leaves {' and '.join(each_said)} to the default, and output "
                 f"arcs into {_place_words(output.place)}, which has a capacity of {node.capacity}, follow the numbers "
                 f"of both, so how its room is shared between them is not settled: {settle}"
             )
@@ -19610,6 +19798,8 @@ class NetCheck:
         all, which would choose them too, or a reach entry's number follows it, which
         no level the function is handed judges."""
         name = arc.name
+        if arc.at_most is not None:
+            raise ValueError(f"{said} decides input arc {name!r}, which has an at_most; that is not built yet")
         if arc.filter is not None and arc.filter.over is not None:
             raise ValueError(
                 f"input arc {name!r} of transition {transition.name!r} has the filter over all {arc.filter.function!r}, "
@@ -19654,7 +19844,7 @@ class NetCheck:
         for name in chosen:
             NetCheck._ensure_decided(transition, inputs[name], said)
         if binding_function.function == "as_much_as_fits":
-            BindingFunctions._bounds(binding_function, inputs[chosen[0]].at_least, params, said)
+            BindingFunctions._bounds(binding_function, _ArcLimits.least(inputs[chosen[0]], params), params, said)
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:
@@ -19664,12 +19854,12 @@ class NetCheck:
 
     @staticmethod
     def ensure_arcs_may_share_their_places(net: Net) -> None:
-        """Raise ``ValueError`` for two reset arcs, or two survey arcs, of one
+        """Raise ``ValueError`` for two arcs that take all, or two survey arcs, of one
         transition on one place, naming the transition, the place and the two arcs.
         Any other input arcs share a place, each with tokens of its own: the arcs of
-        a number choose first, then the reset arc takes what they left, then the
+        a number choose first, then the one that takes all takes what they left, then the
         survey arc reads what is left (``Bindings``), so two of one kind would
-        each claim the rest. Two reset arcs its binding function decides may share a
+        each claim the rest. Two that take all, both decided by its binding function, may share a
         place: they are handed the same candidates, and its answer gives each token
         to one of them (``binding_function_rules`` 8). Reported for the first such arc
         in declaration order and the next of its kind on its place, two its binding
@@ -19693,11 +19883,12 @@ class NetCheck:
                 if not pairs:
                     continue
                 first, second = pairs[0]
+                up_to = "" if first.at_most is None and second.at_most is None else ", up to its at_most"
                 raise ValueError(
                     f"transition {transition.name!r} has {NetCheck.arc_words(first)} and "
                     f"{NetCheck.arc_words(second)} on {_named(place)}; of one transition on one place at most "
                     f"one arc takes all and one reads all, since each is given all its filter accepts that the "
-                    f"arcs before it left. Join the two into one arc whose filter accepts what both would, or split "
+                    f"arcs before it left{up_to}. Join the two into one arc whose filter accepts what both would, or split "
                     f"the work between two transitions"
                 )
 
@@ -19705,10 +19896,11 @@ class NetCheck:
     def arc_words(arc: InputArc) -> str:
         """An input arc for a message, by the literature's name for what it does
         and its own: ``reset arc 'orders'``, ``read arc 'unit'``; ``input arc
-        'order'`` for an arc that takes a number."""
+        'order'`` for an arc that takes a number, or all up to a most, since the
+        literature's reset arc takes everything."""
         every = arc.list_of == "all" or arc.amount == "all"
         kind = {
-            "take": "reset arc" if every else "input arc",
+            "take": "reset arc" if every and arc.at_most is None else "input arc",
             "read": "survey arc" if every else "read arc",
             "inhibit": "inhibitor arc",
         }[arc.does]
@@ -19880,11 +20072,17 @@ class NetCheck:
         ]
 
     @staticmethod
-    def requires_presence(arc: InputArc) -> bool:
+    def requires_presence(arc: InputArc, params: Optional[Mapping[str, Any]] = None) -> bool:
         """Whether an input arc holds its transition back until its place has a
         token: true for every arc but one of ``list_of="all"`` with no least, which
-        accepts an empty place, and an inhibitor arc, which waits for fewer."""
-        return arc.does != "inhibit" and (arc.list_of != "all" or arc.at_least > 0)
+        accepts an empty place, and an inhibitor arc, which waits for fewer. A least that
+        is a net parameter is read as it stands in ``params``, the net's, and may be 0
+        without them."""
+        if arc.does == "inhibit":
+            return False
+        if arc.list_of != "all":
+            return True
+        return (_ArcLimits.fixed_least(arc) if params is None else _ArcLimits.least(arc, params)) > 0
 
     @staticmethod
     def inhibits(arc: InputArc, place: Place, params: Mapping[str, Any], answers: Optional[dict] = None) -> bool:
@@ -20105,7 +20303,7 @@ class NetCheck:
                 return
             given = "no annotation" if argument_type is None else _spelt(argument_type)
             handed = (
-                "every token of the place, possibly none" if arc.list_of == "all"
+                f"every token of the place{_ArcLimits.up_to(arc)}, possibly none" if arc.list_of == "all"
                 else f"a list of {arc.list_of} {'token' if arc.list_of == 1 else 'tokens'} of the place"
             )
             raise TypeError(
@@ -20400,7 +20598,7 @@ class NetCheck:
                 took: Optional[int] = None
                 if source is not None:
                     weight = Arcs.weight(source)
-                    took = source.at_least if weight == "all" else weight * least_times
+                    took = _ArcLimits.fixed_least(source) if weight == "all" else weight * least_times
                 most = Arcs.allows(arc, took, times=least_times)[1]
                 mosts.append(0 if most is None else most)
             if sum(mosts) <= place.capacity:
@@ -20422,7 +20620,7 @@ class NetCheck:
         more than the room (``PlaceLimits``), so its transition could never be
         enabled."""
         assert place.capacity is not None
-        if source.at_least <= place.capacity:
+        if _ArcLimits.fixed_least(source) <= place.capacity:
             return
         exact = arc.count is not None or (arc.at_most is None and arc.at_least is None)
         carries = f"carries as many tokens as input arc {source.name!r} takes" if exact else (
@@ -20450,7 +20648,7 @@ class NetCheck:
         number = Arcs.weight(arc)
         if number == "all":
             NetCheck._ensure_could_be_present(
-                f"{said} takes all with at_least={arc.at_least}", transition, place, arc.at_least, place.minimum,
+                f"{said} takes all with at_least={arc.at_least}", transition, place, _ArcLimits.fixed_least(arc), place.minimum,
                 "Declare a smaller least",
             )
             return
@@ -20495,14 +20693,14 @@ class NetCheck:
         multiplied by it (``Batches``); a read arc reads once."""
         by_place: dict[PlaceKey, list[InputArc]] = {}
         for arc in transition._token_inputs:
-            if arc.does != "inhibit" and (Arcs.weight(arc) != "all" or arc.at_least):
+            if arc.does != "inhibit" and (Arcs.weight(arc) != "all" or _ArcLimits.fixed_least(arc)):
                 by_place.setdefault(arc.place, []).append(arc)
         least = Batches.least(transition)  # a batch transition is judged at its least (``Batches``)
         for key, arcs in by_place.items():
             place = _arc_place(places_by_name, key, "Input", transition.name)
             if len(arcs) < 2 or place.capacity is None:
                 continue
-            numbers = [arc.at_least if (weight := Arcs.weight(arc)) == "all" else weight for arc in arcs]
+            numbers = [_ArcLimits.fixed_least(arc) if (weight := Arcs.weight(arc)) == "all" else weight for arc in arcs]
             taken = sum(number for arc, number in zip(arcs, numbers) if arc.does == "take")
             read = sum(number for arc, number in zip(arcs, numbers) if arc.does == "read")
             if all(arc.does == "take" and arc.list_of != "all" for arc in arcs):
@@ -21238,14 +21436,14 @@ class NetCheck:
         that leave their tokens in place are excluded: a read or survey arc moves
         no tokens, so a cycle through one cannot feed itself.
 
-        A reset arc with no least (``list_of="all"``, ``at_least=0``) is excluded
+        An arc that takes all with no least (``list_of="all"``, ``at_least=0``) is excluded
         too, by hand, although it takes: it takes every token, zero or more, so it
         moves nothing guaranteed, and a loop closed only through one cannot keep
         itself going. Each round needs its transition to fire, and that firing is
         paid for by a token it takes through another arc (or the transition is a
         source, which ``assert_no_source_transitions`` names). A transition that
         takes a signal token and empties a queue, with another that puts what it
-        let through back into the queue, closes a loop through the reset arc;
+        let through back into the queue, closes a loop through the arc that takes all;
         every round costs a signal token, so the net still quiesces, and this check
         passes it. The traffic light
         (``examples/arcs_on_empty_places/traffic_light.py``) empties its waiting
@@ -21263,7 +21461,7 @@ class NetCheck:
 
         Passing proves **no token cycles** — not termination. A transition with no
         input arc that takes a token for sure (a source — possibly fed only by arcs
-        that leave their tokens and by reset arcs with no least) can fire
+        that leave their tokens and by arcs that take all with no least) can fire
         forever in a perfectly acyclic net. The static termination condition is
         acyclic *and* every transition consumes: pair this with
         ``assert_no_source_transitions``. Nets that legitimately run forever should
@@ -21314,7 +21512,7 @@ class NetCheck:
         adjacency: dict[tuple, list[tuple]] = {}
         for transition in net.transitions:
             for arc in transition.inputs:
-                if NetCheck.consumes(arc):
+                if NetCheck.consumes(arc, net.params):
                     adjacency.setdefault(("place", arc.place), []).append(("transition", transition.name))
         for transition in net.transitions:
             for arc in transition.outputs:
@@ -21349,10 +21547,10 @@ class NetCheck:
         return paths
 
     @staticmethod
-    def consumes(arc: InputArc) -> bool:
+    def consumes(arc: InputArc, params: Mapping[str, Any]) -> bool:
         """Whether an input arc takes at least one token whenever its transition
-        fires: it takes, and it is not a reset arc with no least."""
-        return arc.does == "take" and NetCheck.requires_presence(arc)
+        fires: it takes, and it does not take all with no least (``requires_presence``)."""
+        return arc.does == "take" and NetCheck.requires_presence(arc, params)
 
     @staticmethod
     def assert_no_source_transitions(net: Net) -> None:
@@ -21364,8 +21562,8 @@ class NetCheck:
         Together with ``assert_acyclic`` this is a static termination proof:
         tokens only flow forward, and every firing consumes at least one.
 
-        A reset arc with no least does not count either, although it takes: it
-        takes every token, zero or more, so it may consume nothing, and a
+        An arc that takes all with no least does not count either, although it takes: it
+        may take none, so it may consume nothing, and a
         transition whose only taking arc is such a one is a source. The traffic
         light's ``Go`` (``examples/arcs_on_empty_places/traffic_light.py``) empties
         ``Waiting`` and only reads ``Light``, so this check names it: unguarded, it
@@ -21378,7 +21576,7 @@ class NetCheck:
         ``RunContext.error_after_n_firings`` or drive them via
         ``run_indefinitely``.
         """
-        sources = [t.name for t in net.transitions if not any(NetCheck.consumes(arc) for arc in t.inputs)]
+        sources = [t.name for t in net.transitions if not any(NetCheck.consumes(arc, net.params) for arc in t.inputs)]
         if sources:
             raise ValueError(
                 "Source transitions (no input arc that takes a token for sure — firing may consume nothing, "
@@ -22183,7 +22381,8 @@ class _Node:
     over as if they had left the place; ``None`` when none is. ``bound`` is the most
     an arc that takes all may take, which a place's limit sets (``PlaceLimits``), and
     ``left`` how many tokens its filter accepted it left behind for it; ``None`` and
-    0 where no limit holds the arc back. Where the room in the nets of the tokens other
+    0 where no limit holds the arc back. ``least`` and ``most`` are the arc's own limits, a net
+    parameter as it stands (``_ArcLimits``). Where the room in the nets of the tokens other
     arcs take bounds it too (``_CarriedRoom``), ``carriers`` is those arcs, by position,
     ``narrow`` works its bound out from what they chose, and ``limit`` is that bound.
     ``room`` passes over a token whose nets have
@@ -22202,7 +22401,7 @@ class _Node:
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
         "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "offered", "answers",
-        "carriers", "narrow", "limit", "refused", "alone",
+        "carriers", "narrow", "limit", "refused", "alone", "least", "most",
     )
 
     def __init__(
@@ -22217,6 +22416,8 @@ class _Node:
     ) -> None:
         self.arc = arc
         self.place = place
+        self.least: int = arc.at_least if type(arc.at_least) is int else _ArcLimits.least(arc, params)
+        self.most: Optional[int] = None if arc.at_most is None else _ArcLimits.most(arc, params)
         self.accepted = _Asks.accepted(answers, arc, place, params)
         self.answers = answers
         self.sharers: tuple[int, ...] = ()
@@ -22346,7 +22547,7 @@ class _Node:
             ]
             if self.read is not None or self.busy:
                 # The filter is handed no token in use: a survey passes over one, and a
-                # reset arc waits for it, since its filter cannot be asked of it.
+                # an arc that takes all waits for it, since its filter cannot be asked of it.
                 in_use = [index for index in free if self.in_use(index)]
                 if in_use and arc.does == "take":
                     self.blocking = tuple(in_use)
@@ -22363,6 +22564,9 @@ class _Node:
         if self.room is not None:
             # A token whose nets have no room for the reach is passed over, as its filter would.
             every = tuple(index for index in every if self.room.fits(index))
+        if self.most is not None and len(every) > self.most:
+            # What is beyond the arc's own most stays, whatever its places' limits.
+            every = _EveryIndex(self.most) if isinstance(every, _EveryIndex) else tuple(every[:self.most])
         if self.bound is not None and len(every) > self.bound:
             # A limit holds the take back: the oldest it may take (``PlaceLimits``).
             self.left = len(every) - self.bound
@@ -22374,7 +22578,7 @@ class _Node:
                     return
             else:
                 every = tuple(index for index in every if not self.in_use(index))
-        if len(every) >= arc.at_least:
+        if len(every) >= self.least:
             yield every
 
     def _looked_up(self) -> _ByKey:
@@ -22414,9 +22618,9 @@ class _Node:
         took a token this one could be given while it could have taken one this
         one cannot, so leaving it one more; where a token in use held back an arc
         that takes all, an arc that could take that token, or, where a limit
-        bounds the take, one that took a token its filter accepts, which could
+        or its own most bounds the take, one that took a token its filter accepts, which could
         leave it an older token in place of the one in use. A survey arc
-        given too few beside a reset arc that no limit cuts short is left the tokens
+        given too few beside a reset arc, no limit cutting its take short, is left the tokens
         the reset arc's filter refuses, and is judged so. Every arc that shares its
         place where one before it takes or reads all, or its filter is over all;
         and, where its token is paired, every one that took a token of its key
@@ -22429,7 +22633,7 @@ class _Node:
         reset = before[0] if len(before) == 1 and before[0].arc.does == "take" else None
         if (
             reset is not None and not tried and Arcs.weight(self.arc) == "all" and (filter is None or filter.over is None)
-            and reset.bound is None and not reset.carriers and reset.room is None and reset.only is None
+            and reset.bound is None and reset.most is None and not reset.carriers and reset.room is None and reset.only is None
             and (reset.accepted.filter is None or reset.accepted.filter.over is None)
         ):
             taken_by_reset = reset._accepted()
@@ -22449,7 +22653,7 @@ class _Node:
             why.on.update([position for position in self.sharers if accepted.intersection(chosen[position])])
         elif tried or self.blocking:
             for position in self.sharers:
-                if (tried or self.bound is not None) and accepted.intersection(chosen[position]):
+                if (tried or self.bound is not None or self.most is not None) and accepted.intersection(chosen[position]):
                     why.on.add(position)
                 else:
                     why.if_it_could_take(position, group[position], accepted if tried else self.blocking)
@@ -22608,7 +22812,8 @@ class Bindings:
     to every arc. There is no cap on the search.
 
     On a place several arcs share, the arcs of a number choose first, in
-    declaration order; then a reset arc is given every token its filter accepts
+    declaration order; then an arc that takes all is given every token its filter accepts,
+    up to its most,
     that none of them chose, and then a survey arc every such token left, whatever
     the order declared (``_order``). An arc of all whose number a reach entry
     follows comes after the arc that reaches too, whose token's nets bound it
@@ -23015,7 +23220,7 @@ class Bindings:
         }
         for node in deciding:
             number, count = Arcs.weight(node.arc), len(handed[node.arc.name])
-            if count < (node.arc.at_least if number == "all" else number) or (
+            if count < (node.least if number == "all" else number) or (
                 number == "all" and count < Bindings._least_of(transition, node.arc, params)
             ):
                 return None
@@ -23033,7 +23238,7 @@ class Bindings:
         chosen: dict[ArgumentName, Sequence[int]] = dict(engine)
         for node in deciding:
             indices = answer[node.arc.name]
-            if len(indices) < node.arc.at_least:
+            if len(indices) < node.least:
                 return None
             chosen[node.arc.name] = indices
             taken.setdefault(id(node.place), set()).update(indices)
@@ -23043,7 +23248,7 @@ class Bindings:
         inputs = {arc.name: arc for arc in transition.inputs}
         for node in following:
             if node.arc.does == "take" and limits is not None:
-                bound = PlaceLimits._bound_after(limits, node.arc, counts, inputs, aside, reserved)
+                bound = PlaceLimits._bound_after(limits, node.arc, counts, inputs, params, aside, reserved)
                 given = bounds.get(node.arc.name) if bounds else None
                 if bound is None or (given is not None and given.most < bound.most):
                     bound = given
@@ -23079,10 +23284,10 @@ class Bindings:
         binding_function = transition.binding_function
         assert binding_function is not None
         if binding_function.function != "as_much_as_fits" or binding_function.call is not None:
-            return arc.at_least
+            return 0
         try:
             return BindingFunctions._least(
-                binding_function, arc.at_least, params,
+                binding_function, 0, params,
                 f"the binding function {binding_function.function!r} of transition {transition.name!r}",
             )
         except Exception as error:
@@ -23114,24 +23319,24 @@ class Bindings:
         assert binding_function is not None
         said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
         inputs = {arc.name: arc for arc in transition.inputs}
-        leasts = {node.arc.name: node.arc.at_least for node in deciding}
+        leasts = {node.arc.name: node.least for node in deciding}
         most: Optional[int] = None
         if binding_function.function == "as_much_as_fits":
             try:
                 leasts[deciding[0].arc.name], most = BindingFunctions._bounds(
-                    binding_function, deciding[0].arc.at_least, params, said,
+                    binding_function, deciding[0].least, params, said,
                 )
             except Exception as error:
                 _Refusals.of_binding(error)
                 raise
         counts: dict[str, int] = {name: len(indices) for name, indices in engine.items()}
-        counts.update({node.arc.name: node.arc.at_least for node in following if node.arc.does == "take"})
+        counts.update({node.arc.name: node.least for node in following if node.arc.does == "take"})
         taking = dict(leasts)
 
         def fits(node: _Node) -> Optional[int]:
             if limits is None:
                 return None
-            bound = PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, aside, reserved)
+            bound = PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, params, aside, reserved)
             return None if bound is None else bound.most
 
         given: dict[int, set[int]] = {id(node.place): set() for node in deciding}
@@ -23468,6 +23673,7 @@ class Bindings:
             if (
                 (held and arc.does == "take" and held.get(id(place))) or (held is not None and place.nested)
                 or (aside and aside.get(id(place))) or bound is not None or room is not None or one is not None
+                or arc.at_most is not None or type(arc.at_least) is not int
             ):
                 if whole is None and held is not None and place.nested and arc.does == "take" \
                         and not arc.cancels_reserved:
@@ -25571,7 +25777,7 @@ class NetOperations:
         params = net_params if net_params is not None else {}
         plan = (
             PlaceLimits._plan(net, transition) if net is not None
-            else PlaceLimits._plan_of(transition, place_names_to_nodes)
+            else PlaceLimits._plan_of(transition, place_names_to_nodes, params)
         )
         limits: Optional[_Limits] = plan if limited else None
         if limits is not None and not PlaceLimits._minimums_kept(transition, limits, aside):
@@ -25680,7 +25886,7 @@ class NetOperations:
             firing_ids.times = binding.times
         limits = (
             PlaceLimits._plan(net, transition) if net is not None
-            else PlaceLimits._plan_of(transition, place_names_to_nodes)
+            else PlaceLimits._plan_of(transition, place_names_to_nodes, net_params or {})
         )
         carried: list[tuple[CarriedPlace, Place, int, Optional[_Why]]] = []
         if limits is not None:
