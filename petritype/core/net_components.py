@@ -4627,10 +4627,49 @@ class _ArcLimits:
         return tuple([limit.name for limit in (arc.at_least, arc.at_most) if isinstance(limit, Parameter)])
 
     @staticmethod
+    def asks_more_than_it_follows(
+        declared: Union[OutputArc, Reach], said: str, followed: InputArc, most: int,
+    ) -> Optional[str]:
+        """Why ``declared``, an output arc or a reach entry named by ``said`` whose tokens or
+        number follow ``followed``, an arc of all that takes at most ``most``, could never be
+        kept to: its least, or its exact count, is above that."""
+        least = declared.count if isinstance(declared.count, int) else declared.at_least
+        if least is None or least <= most:
+            return None
+        return (
+            f"{said} declares {Arcs.count_words(declared)}, and input arc {followed.name!r} takes at most {most}: a "
+            f"least above its most, so no firing can keep to it"
+        )
+
+    @staticmethod
+    def _followed(transition: "Transition", params: Mapping[str, Any]) -> list[tuple[tuple[str, ...], str]]:
+        """Each output arc and reach of ``transition`` that asks for more than the arc of all it
+        follows takes, where that reads its most from a parameter (``asks_more_than_it_follows``)."""
+        inputs = {arc.name: arc for arc in transition.inputs if isinstance(arc.at_most, Parameter)}
+        if not inputs:
+            return []
+        found = []
+        said = f"of transition {transition.name!r}"
+        for declared, named in (
+            *((arc, f"output arc {arc.name!r} {said}") for arc in transition.outputs),
+            *((reach, f"the reach of {reach.place!r} on input arc {arc.name!r} {said}")
+              for arc in transition.inputs for reach in arc.reaches),
+        ):
+            followed = inputs.get(Arcs.counted_by(declared) or declared.passes_on or "")
+            most = None if followed is None else params.get(followed.at_most.name)
+            if followed is None or type(most) is not int or most < 1:  # what holds no such limit is told as that
+                continue
+            why = _ArcLimits.asks_more_than_it_follows(declared, named, followed, most)
+            if why is not None:
+                found.append(((followed.at_most.name,), why))
+        return found
+
+    @staticmethod
     def contradictions(transition: "Transition", params: Mapping[str, Any]) -> list[tuple[tuple[str, ...], str]]:
         """Why ``params``, a net's parameters, cannot give the limits of the arcs of
         ``transition`` that read one, each with those it reads: one the net lacks, one that
-        holds no such number, or a least above a most."""
+        holds no such number, a least above a most, or a most below what an output arc or a
+        reach that follows the arc asks for."""
         found: list[tuple[tuple[str, ...], str]] = []
         for arc in transition.inputs:
             named = _ArcLimits.parameters(arc)
@@ -4654,7 +4693,7 @@ class _ArcLimits:
                 found.append((named, (
                     f"{said} has an at_least of {least} above its at_most of {most}, so nothing could ever move"
                 )))
-        return found
+        return found + _ArcLimits._followed(transition, params)
 
 
 class ReadOnlyConstants(Mapping[str, Any]):
@@ -5309,6 +5348,11 @@ class Transition(PositionalArgsBaseModel):
                 raise ValueError(
                     f"{said} declares {Arcs.count_words(declared)}, a least above its most: no firing can keep to it"
                 )
+        followed = inputs.get(Arcs.counted_by(declared) or declared.passes_on or "")
+        if followed is not None and isinstance(followed.at_most, int):
+            why = _ArcLimits.asks_more_than_it_follows(declared, said, followed, followed.at_most)
+            if why is not None:
+                raise ValueError(why)
         source = inputs.get(declared.passes_on) if declared.passes_on is not None else None
         if source is None:
             return
