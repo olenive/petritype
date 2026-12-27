@@ -47,11 +47,16 @@ What is not built yet, and what happens meanwhile, is rule 44.
    than the difference allowed, one time's amount on a batch transition,
    is compared exactly. A put at a place its firing also takes from,
    fixed or given, is judged by what it adds beyond that take, one
-   time's on a batch transition, and 0 or less always fits. An amount
-   that would leave the place's number as it stood, too small for a
-   float beside it, does not fit there, and is nothing there (rule 9)
-   while that is so. The numbers a place declares are compared
-   exactly. Where a capacity is declared above the minimum, the
+   time's on a batch transition, and 0 or less always fits. Such a put
+   also fits where it is no more than the room that take leaves, the
+   room a binding function is told (rule 27), on a batch transition
+   the whole of its puts beside the whole of its takes; this second
+   comparison is exact, and a put that fits by it alone may add too
+   little to change the place's number, which then stays as it stood.
+   Any other amount that would leave the place's number as it stood,
+   too small for a float beside it, does not fit there, and is nothing
+   there (rule 9) while that is so. The numbers a place declares are
+   compared exactly. Where a capacity is declared above the minimum, the
    difference allowed at those two is less than half of the capacity
    less the minimum, so that no number is the same amount as both
    limits; a place that breaks this is refused as it is declared, with
