@@ -8,6 +8,7 @@ nothing.
 The cellar stands in the tavern, as its subnet or carried by a token there, and the tavern arrives
 on the road of an observed town."""
 
+import asyncio
 import copy
 import gc
 import pickle
@@ -23,6 +24,7 @@ from petritype.core.events import (
 )
 
 from petritype.core.serialisation import NetJson
+from petritype.runtime import Extend, RunContext, Runner, SetTokens
 from tests.test_runner_nested import Harness
 
 pytestmark = pytest.mark.asyncio
@@ -491,11 +493,92 @@ async def test_one_on_a_road_no_one_watched_is_told_whole_once_someone_does(kind
     assert Town().arrives(quiet.leaves()) == contents(net)
 
 
+@pytest.mark.parametrize("told_before", [False, True])
+@pytest.mark.parametrize("kind, how, change", CASES)
+async def test_one_a_firing_around_the_town_took_out_is_told_as_one_taken_out(kind, how, change, told_before):
+    """A world around the town takes the tavern from the town's road, a port, and puts it back."""
+    net = tavern(kind, how)
+    if told_before:
+        NestedNets.put(net, "Till", [8])
+    town = NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
+    heard: list = []
+    NetOperations.observe(
+        town, lambda event, path, _net: heard.append((tuple(step.place for step in path), event)) if path else None,
+    )
+    NestedNets.put(town, "Road", [net])
+
+    def moves(name: str, source: Any, target: Any) -> Transition:
+        return Transition(
+            name, lambda tavern: PassOn(tavern), inline=True, inputs=[Arcs.take("tavern", source)],
+            outputs=[Arcs.output("same", target, passes_on="tavern")],
+        )
+
+    road = Port("Town", "Road")
+    world = NetOperations.build([
+        SubnetPlace("Town", town), Place("Yard", Net, nested=True, stepping="passive"),
+        moves("Leave", road, "Yard"), moves("Come", "Yard", road),
+    ], exposed=True)
+    assert (await NetOperations.fire(world, "Leave")) is not None
+    heard.clear()
+    await CHANGES[change](net)
+    assert heard == [], "out of its hearing"
+    assert (await NetOperations.fire(world, "Come")) is not None
+    assert heard == (to_read_again(net) if told_before else contents(net))
+    assert (await NetOperations.fire(world, "Leave")) is not None
+    heard.clear()
+    assert (await NetOperations.fire(world, "Come")) is not None
+    assert heard == [], "told up to here"
+
+
+def port_town() -> tuple[Net, Net, list]:
+    """A town whose road is a port, the unobserved world around it, and what the town's observer heard
+    of the nets inside the town."""
+    town = NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
+    heard: list = []
+    NetOperations.observe(
+        town, lambda event, path, _net: heard.append((tuple(step.place for step in path), event)) if path else None,
+    )
+    return town, NetOperations.build([SubnetPlace("Town", town)], exposed=True), heard
+
+
+@pytest.mark.parametrize("way", ["put", "command", "set", "replace"])
+async def test_one_put_at_a_port_through_a_net_no_one_watches_is_told_to_the_observer_of_the_subnet(way):
+    town, world, heard = port_town()
+    road, first, second = Port("Town", "Road"), tavern(), tavern()
+    await by_itself(first)
+    await by_itself(second)
+    if way == "put":
+        NestedNets.put(world, road, [first, second])
+    elif way == "replace":
+        [token_id] = NestedNets.put(world, road, [tavern()])
+        assert heard == []
+        NestedNets.replace(world, road, token_id, first)
+    else:
+        ctx = RunContext(net=world, inbox=asyncio.Queue(), strict=True)
+        ctx.inbox.put_nowait((Extend if way == "command" else SetTokens)(road, [first, second]))
+        assert Runner.drain_inbox(ctx) == 1
+    assert heard == [*contents(first), *([] if way == "replace" else contents(second))]
+    heard.clear()
+    plain, _world, told = port_town()
+    NestedNets.put(plain, "Road", [cellar()])
+    assert told == [], "one unchanged since it was built"
+
+
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("how", HOW)
 async def test_one_told_to_another_town_and_unchanged_since_tells_nothing(kind, how):
     net, first = tavern(kind, how), Town()
     await told_of_once(first, net)
+    assert Town().arrives(net) == []
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_nor_does_one_two_towns_heard_of_and_only_one_knows_as_it_stands(kind):
+    net, first, second = cellar(kind), Town(), Town()
+    for town in (first, second):
+        await by_itself_alone(net)
+        assert town.arrives(net) != []
+        town.leaves()
     assert Town().arrives(net) == []
 
 

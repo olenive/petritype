@@ -17202,10 +17202,11 @@ class TokenIds:
     ) -> list[int]:
         """Add ``tokens`` to ``place``, the place ``net`` names ``key``, each as the
         newest with a fresh id from the net that mints them (``minter``) and its
-        ``keys``, and return the ids. Where the net is observed each is added and told
+        ``keys``, and return the ids. Where the net is observed, or a net that arrives is
+        heard (``NetEvents.arrival_heard``), each is added and told
         ``Added`` in turn, so that the net is as each event left it (``NetEvents``)."""
         minter = TokenIds.minter(net, key)
-        if not NetEvents.observed(net):
+        if not NetEvents.arrival_heard(net, key, place):
             return TokenIds._append(minter, place, list(tokens), keys=keys)
         ids: list[int] = []
         with NetEvents.one_change():
@@ -17269,7 +17270,7 @@ class TokenIds:
         if place.nested:
             Containment._left(place, [old])
             Containment._note(TokenIds.minter(net, key), place, [token])
-        if NetEvents.observed(net):
+        if NetEvents.arrival_heard(net, key, place):
             with NetEvents.one_change():
                 NetEvents.tell(net, Mutated(key, token_id))
 
@@ -17421,6 +17422,16 @@ class NetEvents:
         is inside a net, at any depth, that has an observer with ``inside`` or keeps
         its record."""
         return net.record_events or bool(net._observers) or NetEvents._watched_from_around(net)
+
+    @staticmethod
+    def arrival_heard(net: Net, key: PlaceKey, place: Place) -> bool:
+        """Whether something hears of a token that comes through ``net`` to ``place``, which
+        ``net`` names ``key``: ``net`` is observed, or ``place`` is the port of an observed
+        subnet and holds nets. The change is told by ``net`` alone, but a net that arrives
+        in the subnet is told as it is there (``tell_as_it_is``), whoever put it in."""
+        return NetEvents.observed(net) or (
+            place.nested and isinstance(key, Port) and NetEvents.observed(TokenIds.minter(net, key))
+        )
 
     @staticmethod
     def keeping(net: Net) -> bool:
@@ -17597,8 +17608,9 @@ class NetEvents:
                 assert scope is not None
                 scope.extend(raised)
             if announce:
-                for carried in NetEvents._announced(net, event):
-                    NetEvents.tell_as_it_is(carried)
+                pairs = NetEvents._announced(event)
+                if pairs:
+                    NetEvents._tell_arrived(net, pairs)
 
     @staticmethod
     @contextmanager
@@ -17617,21 +17629,26 @@ class NetEvents:
                 each._telling.remove(thread)
 
     @staticmethod
-    def _announced(net: Net, event: Event) -> list[Net]:
-        """The nets carried by the tokens ``event`` announces in a place of ``net``
-        that holds nets: one put or replaced there (``Added``, ``Mutated``), deposited or passed on there
-        (``Landed``), put back there (``Failed``), or every token of a place read
-        again (``Resynced``)."""
+    def _announced(event: Event) -> list[tuple[PlaceKey, Optional[int]]]:
+        """The tokens ``event`` announces, each by its place and id: one put or replaced
+        there (``Added``, ``Mutated``), deposited or passed on there
+        (``Landed``), put back there (``Failed``), or, the id ``None``, every token of a
+        place read again (``Resynced``)."""
         if isinstance(event, (Added, Mutated)):
-            pairs: list[tuple[PlaceKey, Optional[int]]] = [(event.place, event.token_id)]
-        elif isinstance(event, Landed):
-            pairs = [(token.place, token.id) for token in event.produced]
-        elif isinstance(event, Failed):
-            pairs = [(token.place, token.id) for token in event.put_back]
-        elif isinstance(event, Resynced):
-            pairs = [(event.place, None)]
-        else:
-            return []
+            return [(event.place, event.token_id)]
+        if isinstance(event, Landed):
+            return [(token.place, token.id) for token in event.produced]
+        if isinstance(event, Failed):
+            return [(token.place, token.id) for token in event.put_back]
+        if isinstance(event, Resynced):
+            return [(event.place, None)]
+        return []
+
+    @staticmethod
+    def _tell_arrived(net: Net, pairs: Sequence[tuple[PlaceKey, Optional[int]]]) -> None:
+        """Tell each net carried by the tokens ``pairs`` names in the places of ``net`` that
+        hold nets, by place and id or, the id ``None``, all of a place, as it is
+        (``tell_as_it_is``)."""
         carried: list[Net] = []
         for key, token_id in pairs:
             place = net.place_named(key)
@@ -17645,7 +17662,9 @@ class NetEvents:
                 continue
             for token in tokens:
                 carried.extend(Containment.carried(token))
-        return carried
+        with NetEvents.one_change():
+            for each in carried:
+                NetEvents.tell_as_it_is(each)
 
     @staticmethod
     def tell_as_it_is(net: Net) -> None:
@@ -17659,7 +17678,9 @@ class NetEvents:
         no version: nothing changed. A net no
         net around hears is told nothing, and stays as it was told."""
         told = net._told
-        if (not told and net._version == 0) or not NetEvents._watched_from_around(net):
+        if {*told.values()} <= {net._version} and (told or net._version == 0):
+            return  # no net ever told has missed a change, whichever hears now
+        if not NetEvents._watched_from_around(net):
             return
         hearer = NetEvents._hearer(net)
         if hearer is None:
@@ -17901,7 +17922,9 @@ class NetEvents:
         """A firing landed: counted and named in ``net.last_landed``, what it read
         free (``HeldTokens._let_go``), and, where the net is observed, what it wrote
         into the nets it took (``CarriedWrites``), the inner events its transition
-        function caused (``NestedNets``), then its ``Landed``. Every event goes
+        function caused (``NestedNets``), then its ``Landed``. Where the net is not
+        observed, a net the firing put at the port of an observed subnet is told as it is
+        there. Every event goes
         into its record before any observer is called, so an observer that raises
         leaves no record short."""
         if firing_ids.firing is None:
@@ -17916,6 +17939,9 @@ class NetEvents:
         if not NetEvents.observed(net):
             for inner, event in written:
                 NetEvents.call(inner, event, landing_in=net)
+            at_ports = [(token.place, token.id) for token in firing_ids.produced if isinstance(token.place, Port)]
+            if at_ports:  # in a subnet, which may be observed
+                NetEvents._tell_arrived(net, at_ports)
             return
         if NetEvents.keeping(net):
             NestedNets.drain(net)
