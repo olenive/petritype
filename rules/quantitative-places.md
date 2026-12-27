@@ -25,23 +25,32 @@ What is not built yet, and what happens meanwhile, is rule 44.
    capacity less `amount`, less `out`, less `coming`, in that order;
    each 0 where that is below 0. `amount`, `minimum` and `capacity` may
    be below 0, no other figure. A figure past the range is handed as its
-   end. `tolerance` is the place's, none where it declares none; no
-   other figure is widened by it.
-7. A real place may declare a tolerance: a number above 0 in the place's
-   own unit, fixed in its definition and no net parameter. It is less
-   than half of the capacity less the minimum, where a capacity is
-   declared, so that no number is within it of both limits. None is
-   declared by default, and every comparison is then exact. A place of
-   whole numbers has none: money, and anything counted, belong there. A
-   tolerance is for what is measured.
-8. Two numbers whose difference, one subtraction, is no more than the
-   tolerance are the same amount, in every comparison made there: a take
-   against what is available, a put against the room, a read, a survey's
-   `at least`, and a write. An inhibitor enables only where what is
-   present is less than its amount by more than the tolerance. The
-   numbers a place declares are compared exactly.
-9. An amount no more than the tolerance is the same as 0, and so is
-   nothing there:
+   end. `absolute_tolerance` and `relative_tolerance` are the place's, none
+   at a place of whole numbers; no other figure is widened by them.
+7. A real place has two tolerances, fixed in its definition and no net
+   parameters. Its absolute tolerance is an amount in the place's own
+   unit, 0 unless declared and never below 0. Its relative tolerance is
+   a share, one part in a thousand million unless declared, and never
+   declared smaller. So no comparison at a real place is exact. A place
+   of whole numbers has neither and is always exact: money, and
+   anything counted, belong there. A tolerance is for what is measured.
+8. A comparison at a real place allows a difference: the absolute
+   tolerance, plus the relative tolerance times the largest number the
+   comparison uses, each without its sign. Those numbers are the amount
+   asked, what is present, what firings hold there, and the limit
+   compared with. Two numbers whose difference, one subtraction, is no
+   more than that are the same amount, in every comparison made there:
+   a take against what is available, a put against the room, a read, a
+   survey's `at least`, and a write. An inhibitor enables only where
+   what is present is less than its amount by more than that. The
+   numbers a place declares are compared exactly. Where a capacity is
+   declared above the minimum, the difference allowed at those two is
+   less than half of the capacity less the minimum, so that no number
+   is the same amount as both limits; a place that breaks this is
+   refused as it is declared.
+9. Where the absolute tolerance is above 0, an amount no more than it is
+   the same as 0, and so is nothing there. The relative tolerance has no
+   part in this.
    - added or removed from outside, it is refused, `within_tolerance`,
      whatever stands at the place: told alone of the place's own limits
      and reads, and with every reason of another kind, that the place is
@@ -52,21 +61,26 @@ What is not built yet, and what happens meanwhile, is rule 44.
      place, moves nothing, and is no binding where one that moves 0
      would be none.
 
-   A set says what is there and moves no amount, so one within the
-   tolerance of what is present is done. Whether a set leaves less than
-   was present is compared exactly, so that a place below its minimum is
-   not set down a tolerance at a time.
+   A set says what is there and moves no amount, so one that is the same
+   amount as what is present (rule 8) is done. Whether a set leaves less
+   than was present is compared exactly, so that a place below its
+   minimum is not set down a little at a time.
 10. No sum is rounded, but for one that ends at the place's number, and
-    a set: within the tolerance of the minimum or the capacity, on
-    either side, it lands at that limit. A firing that moves nothing
-    there leaves the number as it is. So a firing may be handed 0.1
-    where 0.09999999999999998 stood, and the quantity is conserved only
-    to within the tolerance for each firing.
-11. Where no tolerance is declared and an amount does not fit though it
-    is as close to the figure as rounding leaves two numbers, a relative
-    1e-09, the reason says so. An inhibitor's never does.
+    a set: where it is the same amount as the minimum or the capacity
+    (rule 8), on either side, it lands at that limit. A firing that
+    moves nothing there leaves the number as it is. So a firing may be
+    handed 0.1 where 0.09999999999999998 stood, and the quantity is
+    conserved only to within the difference allowed for each firing.
+11. A place that a firing over time takes from or puts into declares an
+    absolute tolerance above 0, or its net is refused when built. What
+    solves a firing over time uses each place's absolute tolerance as
+    its own there, has a relative accuracy of its own, no finer than the
+    relative tolerance of any place it moves, and counts a level that is
+    the same amount as a limit (rule 8) as at that limit. Not built:
+    rule 44.
 
-Drawn: `tolerance 0.01`, a line among the place's limits.
+Drawn: `absolute tolerance 0.01` and `relative tolerance 1e-06`, each a
+line among the place's limits where it is other than its default.
 
 12. A level made by hand states what is present, and whatever else it
     needs: a figure left out is as at a place that declares nothing and
