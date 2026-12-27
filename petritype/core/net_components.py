@@ -851,7 +851,7 @@ class ReachWithoutMostError(PetritypeError, ValueError):
     """A token arriving in a place, by whatever way in, where an arc that takes from the
     place reaches a place of a net the token carries that has a capacity, and declares
     no most for it, so that a firing could reserve no room there
-    (``NetCheck.ensure_reaches_declare_room``), or a transition function's put into such a
+    (``NetCheck.ensure_reaches_may_enter``), or a transition function's put into such a
     place through such an arc, ``place`` then the place reached. Nothing changed.
 
     Attributes:
@@ -3441,22 +3441,26 @@ class QuantitativePlace(BaseModel):
 
 
 class QuantitativePlaceError(PetritypeError, ValueError):
-    """An act on tokens at a quantitative place, which holds a number and no tokens.
+    """An act on tokens at a quantitative place, which holds a number and no tokens; or a
+    token arriving in a place, by whatever way in, where an arc that takes from there
+    reaches such a place of a net the token carries (``NetCheck.ensure_reaches_may_enter``).
     Nothing changed.
 
     Attributes:
-        place: The place, as the act named it (a ``Port`` pair for a port).
-        act: What was refused, in a few words.
+        place: The quantitative place, as the act (a ``Port`` pair for a port) or the reach
+            named it.
+        act: What was refused, in a few words; ``None`` for a token arriving in any way but
+            a write.
         reason: ``"quantitative_place"``.
     """
 
     reason = "quantitative_place"
 
-    def __init__(self, place: Any, act: str):
+    def __init__(self, place: Any, act: Optional[str], _said: Optional[str] = None):
         self.place = place
         self.act = act
         self._reason = f"{_place_words(place)} is a quantitative place, which holds a number and no tokens"
-        super().__init__(_Refusals.refused_words(act, self._reason))
+        super().__init__(_Refusals.refused_words(act or "", self._reason) if _said is None else _said)
 
 
 class UnfitAmountError(PetritypeError, ValueError):
@@ -3586,7 +3590,7 @@ class _AmountRefusals:
         why = f"firings read {text(reading)} of the {text(present)} that {named} holds" + (
             ", and the amount is set only while none reads it" if sets else f", so {had} may be removed and not {asked}"
         )
-        firing, holder, _cancel_asked = _AmountArcs.reads_most(place)
+        firing, holder, _cancel_asked, _net = _AmountArcs.reads_most(place)
         return AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding, firing, holder)
 
     @staticmethod
@@ -3629,8 +3633,15 @@ class _QuantitativePlaces:
 
     @staticmethod
     def holds(place: QuantitativePlace) -> list[QuantityHold]:
-        """What each firing holds at ``place``, in the order they are added up in."""
+        """What each firing holds at ``place``, in the order they are added up in: at a port those
+        of its own net first and then those of the net around."""
         return [hold for _, hold in sorted(place._holds.items())]
+
+    @staticmethod
+    def held_by(place: QuantitativePlace, side: int) -> list[QuantityHold]:
+        """``holds`` of the firings of one net alone: ``side`` 0 for the net of ``place``, 1 for
+        the net around, across a port (``QuantitativePlace._holds``)."""
+        return [hold for key, hold in sorted(place._holds.items()) if key[0] == side]
 
     @staticmethod
     def totals(place: QuantitativePlace) -> QuantityTotals:
@@ -3704,6 +3715,20 @@ class _QuantitativePlaces:
         """Refuse ``act``, on tokens at ``key`` of ``net``, where that is a quantitative place."""
         if isinstance(net.place_named(key), QuantitativePlace):
             raise QuantitativePlaceError(key, act)
+
+    @staticmethod
+    def named(net: "Net") -> dict[PlaceKey, QuantitativePlace]:
+        """The quantitative places an arc of ``net`` may be on, by the name it gives them: its
+        own, and the ports of its subnets, each by its ``Port`` pair."""
+        found: dict[PlaceKey, QuantitativePlace] = {}
+        for place in net.places:
+            if isinstance(place, QuantitativePlace):
+                found[place.name] = place
+            elif isinstance(place, SubnetPlace):
+                found.update({
+                    Port(place.name, port.name): port for port in place.ports if isinstance(port, QuantitativePlace)
+                })
+        return found
 
     @staticmethod
     def of(net: "Net", within: tuple[str, ...] = ()) -> Iterator[str]:
@@ -10024,7 +10049,7 @@ class PlaceLimits:
         if plans is None:
             plans = PlaceLimits._plans(
                 net.transitions, NetOperations.maps(net)[0],
-                {place.name: place for place in net.places if isinstance(place, QuantitativePlace)}, net.params,
+                {} if all([isinstance(place, Place) for place in net.places]) else _QuantitativePlaces.named(net), net.params,
             )
             net._limits = plans
         return plans.get(transition.name)
@@ -11368,8 +11393,6 @@ class _AmountArcs:
         declared, with its net's ``params``: a batch transition moves fixed amounts, judged at its
         least (``Batches``)."""
         example = "amount=2" if place.kind == "whole" else "amount=2.0"
-        if isinstance(arc.place, Port):
-            return ["an arc of one net on an amount of a net inside it is not built yet"]
         if isinstance(arc, InputArc) and arc.does != "take":
             return _AmountArcs._of_an_arc_that_takes_nothing(arc, place, example)
         found = []
@@ -11852,19 +11875,38 @@ class _AmountArcs:
         totals = ahead.get(id(each.place)) if ahead else None
         if totals is None:
             return _QuantitativePlaces.standing(each.place)
+        if _AmountArcs._before_the_net_around(each):
+            for hold in _QuantitativePlaces.held_by(each.place, 1):
+                totals = QuantityHolds.and_one_more(totals, hold)
         return QuantityLevels.of_totals(each.place._limits, each.place._number, totals)
 
     @staticmethod
     def count(amounts: _Amounts, ahead: dict[int, QuantityTotals]) -> None:
         """Count one more firing as launched in a search for the enabling degree: what it
-        holds at each place, after every firing there, added to the totals in ``ahead``."""
+        holds at each place, after every firing there, added to the totals in ``ahead``. At a port
+        where firings of the net around hold something, a firing of its own net comes before
+        those: ``ahead`` then has the totals of the own net, and ``_standing`` adds the others."""
         for each in amounts.places:
             if each.hold is None:
                 continue
             totals = ahead.get(id(each.place))
-            if totals is None:
+            if totals is None and _AmountArcs._before_the_net_around(each):
+                totals = QuantityHolds.totals(each.place.kind, _QuantitativePlaces.held_by(each.place, 0))
+            elif totals is None:
                 totals = _QuantitativePlaces.totals(each.place)
             ahead[id(each.place)] = QuantityHolds.and_one_more(totals, each.hold)
+
+    @staticmethod
+    def _side(key: PlaceKey) -> int:
+        """Which net's firing names a place ``key``, among those at it: 1 for the net around, which
+        names a port by its pair, 0 for the net the place belongs to."""
+        return 1 if isinstance(key, Port) else 0
+
+    @staticmethod
+    def _before_the_net_around(each: _AmountAt) -> bool:
+        """Whether ``each`` is of the place's own net and firings of the net around hold something
+        there, which are added up after it."""
+        return each.place.port and not _AmountArcs._side(each.key) and any([key[0] for key in each.place._holds])
 
     @staticmethod
     def _unmet(each: _AmountAt, standing: QuantityStanding) -> Optional[_Why]:
@@ -11994,19 +12036,21 @@ class _AmountArcs:
         return _AmountArcs._waiting_for(net, transition) is not None
 
     @staticmethod
-    def reads_most(place: QuantitativePlace) -> tuple[Optional[int], Optional[str], bool]:
-        """The firing that reads the most at ``place``, the lowest id of several: its id, its
-        transition and whether its cancel was asked. Looked for only as a refusal or a waiting
-        answer names it."""
+    def reads_most(place: QuantitativePlace) -> tuple[Optional[int], Optional[str], bool, Optional[Net]]:
+        """The firing that reads the most at ``place``, the lowest id of several, at a port one of
+        its own net before one of the net around: its id, its transition, whether its cancel was
+        asked, and its net. Looked for only as a refusal or a waiting answer names it."""
         best: Optional[tuple[int, int]] = None
         for key, hold in sorted(place._holds.items()):
             if hold.read is not None and (best is None or hold.read > place._holds[best].read):
                 best = key
         owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if best is not None and best[0] and owner is not None:
+            owner = KeptAnswers._around_the_port(owner)
         flight = None if best is None or owner is None else owner._live.get(best[1])
         if best is None or flight is None:
-            return None if best is None else best[1], None, False
-        return best[1], flight.transition.name, flight.cancel_asked
+            return None if best is None else best[1], None, False, owner
+        return best[1], flight.transition.name, flight.cancel_asked, owner
 
     @staticmethod
     def being_read(net: Net, transition: Transition) -> Optional[_InUse]:
@@ -12017,18 +12061,24 @@ class _AmountArcs:
             return None
         each, why = found
         assert why.amount is not None
-        firing, holder, cancel_asked = _AmountArcs.reads_most(each.place)
+        firing, holder, cancel_asked, side = _AmountArcs.reads_most(each.place)
+        side = net if side is None else side
         judged, standing = why.amount.judged, why.amount.standing
         text = functools.partial(QuantityKinds.text, standing.limits.kind)
-        who = (
-            f"firing {firing} of transition {holder!r} reads {text(typing.cast(Quantity, standing.reading))} of the "
-            f"{text(QuantityKinds.within(standing.limits.kind, standing.amount))} that {_place_words(each.key)} holds, "
-            f"until it lands, so {text(judged.had)} may be taken and not the {text(judged.asked)} of input arc {why.arc!r}"
-        )
+
+        def who(name: Callable[[Net], str]) -> str:
+            return (
+                f"firing {firing} of transition {holder!r}{HeldTokens.side_words(net, side, name)} reads "
+                f"{text(typing.cast(Quantity, standing.reading))} of the "
+                f"{text(QuantityKinds.within(standing.limits.kind, standing.amount))} that {_place_words(each.key)} holds, "
+                f"until it lands, so {text(judged.had)} may be taken and not the {text(judged.asked)} of input arc {why.arc!r}"
+            )
+
         rounding = f"{QuantityComparing.rounding_words(judged.asked, judged.had)}. " if judged.rounding else ""
         return _InUse(
-            who, f"{rounding}Fire it again once that firing has landed.", holder or "", firing, carrier=False,
-            place=each.key, cancel_asked=cancel_asked, amount=why,
+            who(_Refusals.library_name), f"{rounding}Fire it again once that firing has landed.", holder or "", firing,
+            carrier=False, place=each.key, way=HeldTokens.way_to(net, each.key, side), who_of=who, cancel_asked=cancel_asked,
+            amount=why,
         )
 
     @staticmethod
@@ -12151,19 +12201,21 @@ class _AmountArcs:
     # --- what a firing holds, from its first moment until it ends ---
 
     @staticmethod
-    def _key(firing_ids: FiringTokenIds) -> tuple[int, int]:
-        """What names a firing among those at a place of its own net (``QuantitativePlace._holds``)."""
+    def _key(firing_ids: FiringTokenIds, each: _AmountAt) -> tuple[int, int]:
+        """What names a firing among those at the place of ``each`` (``QuantitativePlace._holds``)."""
         assert firing_ids.firing is not None
-        return 0, firing_ids.firing
+        return _AmountArcs._side(each.key), firing_ids.firing
 
     @staticmethod
-    def hold(amounts: _Amounts, firing_ids: FiringTokenIds) -> None:
-        """The firing takes ``amounts``, keeps room for what it puts and holds what it reads,
+    def hold(amounts: _Amounts, firing_ids: FiringTokenIds, net: Net) -> None:
+        """The firing of ``net`` takes ``amounts``, keeps room for what it puts and holds what it reads,
         from now on."""
         firing_ids.amounts = amounts
         for each in amounts.places:
             if each.hold is not None:
-                _Writers.hold(each.place, _AmountArcs._key(firing_ids), each.hold)
+                if _AmountArcs._side(each.key):
+                    NetEvents.changed(TokenIds.minter(net, each.key))
+                _Writers.hold(each.place, _AmountArcs._key(firing_ids, each), each.hold)
 
     @staticmethod
     def given(
@@ -12187,7 +12239,7 @@ class _AmountArcs:
             amount = 0 if value is None else value
             arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
             kept, now = each.left[1], _AmountArcs._limits_of(arc, each.place.kind, net.params)
-            fault = _AmountArcs._fault_of(dataclasses.replace(each, left=now), amount, _AmountArcs._key(firing_ids))
+            fault = _AmountArcs._fault_of(dataclasses.replace(each, left=now), amount, _AmountArcs._key(firing_ids, each))
             if fault is None and kept is not None and ArcAmounts.outside(each.place._limits, amount, amount, kept):
                 fault = f"it keeps room for {QuantityKinds.text(each.place.kind, kept)}, the at_most as its first moment had it"
             if fault is None:
@@ -12247,10 +12299,10 @@ class _AmountArcs:
         for each in amounts.places:
             limits, number = each.place._limits, each.place._number
             _Writers.let_go(
-                each.place, _AmountArcs._key(firing_ids),
+                each.place, _AmountArcs._key(firing_ids, each),
                 lambda hold, limits=limits, number=number, put=each.put: QuantityNumbers.landed(limits, number, hold, put),
             )
-        NetEvents.changed(net)
+            NetEvents.changed(TokenIds.minter(net, each.key))
 
     @staticmethod
     def failed(amounts: _Amounts, firing_ids: FiringTokenIds, net: Optional[Net]) -> None:
@@ -12259,11 +12311,11 @@ class _AmountArcs:
         for each in amounts.places:
             limits, number = each.place._limits, each.place._number
             _Writers.let_go(
-                each.place, _AmountArcs._key(firing_ids),
+                each.place, _AmountArcs._key(firing_ids, each),
                 lambda hold, limits=limits, number=number: QuantityNumbers.failed(limits, number, hold),
             )
-        if net is not None:
-            NetEvents.changed(net)
+            if net is not None:
+                NetEvents.changed(TokenIds.minter(net, each.key))
 
     @staticmethod
     def told(amounts: _Amounts) -> tuple[FiringAmount, ...]:
@@ -16985,7 +17037,8 @@ class _Writers:
     @staticmethod
     def hold(place: QuantitativePlace, firing: tuple[int, int], hold: QuantityHold) -> None:
         """From now on ``firing``, by its key among those at ``place`` (``QuantitativePlace._holds``),
-        holds ``hold`` there. The totals kept stand where it comes last."""
+        holds ``hold`` there. The totals kept stand where it comes last. At a port no firing of its
+        own net begins while one of the net around holds something, which holds that net still."""
         last = not place._holds or firing > next(reversed(place._holds))
         totals = QuantityHolds.and_one_more(_QuantitativePlaces.totals(place), hold) if last else None
         place._totals = None if totals is None else (place._holds, totals)
@@ -19170,12 +19223,13 @@ class NestedNets:
     def ensure_nested_token(token: Any, place: Place) -> None:
         """Raise ``TypeError`` naming the place if ``token`` cannot sit in the nested
         ``place`` (``ensure_carries_nets``), and ``ReachWithoutMostError`` where an arc that takes from the place reaches a
-        place of a net it carries that has a capacity and declares no most for it
-        (``NetCheck.ensure_reaches_declare_room``): every way a net arrives in a place
+        place of a net it carries that has a capacity and declares no most for it, or
+        ``QuantitativePlaceError`` where it reaches a quantitative place there
+        (``NetCheck.ensure_reaches_may_enter``): every way a net arrives in a place
         asks this, but the initial marking and a load, which ask that check
         themselves."""
         NestedNets.ensure_carries_nets(token, place)
-        NetCheck.ensure_reaches_declare_room(token, place)
+        NetCheck.ensure_reaches_may_enter(token, place)
 
     @staticmethod
     def ensure_carries_nets(token: Any, place: Place) -> None:
@@ -20691,8 +20745,9 @@ class NetCheck:
         by that port's own ``nested``); the message names the arc, its transition and
         its place. Whether a token's net has the places an arc names is not checked,
         since the nets arrive in tokens as the net runs, but a net in the initial
-        marking whose place an arc reaches with a capacity and no most is refused
-        (``ensure_reaches_declare_room``). What a transition function writes is
+        marking whose place an arc reaches with a capacity and no most, or that is a
+        quantitative place an arc reaches, is refused
+        (``ensure_reaches_may_enter``). What a transition function writes is
         checked as it
         writes: a place of a net it took that its arc does not name is refused
         (``EncapsulatedNets.unreached``)."""
@@ -20707,9 +20762,9 @@ class NetCheck:
                         f"the {said} reaches {[reach.place for reach in arc.reaches]}, but its place holds no nets: "
                         f"reaches names places of the nets a nested place's tokens carry"
                     )
-                if arc.does == "take" and not all(reach.declares_a_most() for reach in arc.reaches):
+                if arc.does == "take":
                     for token in place.tokens:
-                        NetCheck.ensure_reaches_declare_room(token, place, [(arc, transition.name)])
+                        NetCheck.ensure_reaches_may_enter(token, place, [(arc, transition.name)])
 
     @staticmethod
     def ensure_cancels_reserved_is_sound(net: Net) -> None:
@@ -20732,7 +20787,7 @@ class NetCheck:
                     )
 
     @staticmethod
-    def ensure_reaches_declare_room(
+    def ensure_reaches_may_enter(
         token: Any, place: Place, arcs: Optional[Iterable[tuple[InputArc, str]]] = None,
     ) -> None:
         """``ReachWithoutMostError`` for ``token`` arriving in ``place`` where it carries a net
@@ -20740,43 +20795,55 @@ class NetCheck:
         names that place in its reach and declares no most for it, a number or as
         many as an input arc took: a firing could reserve no room there as it takes
         the token. The message names the arc and the place, and says to declare a
-        most. ``arcs`` is each arc that takes from ``place`` with its transition's
+        most. ``QuantitativePlaceError`` where such an arc names a quantitative place of the
+        net, whatever it declares: no transition function changes an amount in a net it takes.
+        ``arcs`` is each arc that takes from ``place`` with its transition's
         name, worked out from the nets the place belongs to where not given, the net
         around a subnet whose port it is among them (``_arcs_taking_from``). A token
-        that carries no net, or no net with a capacity, asks nothing more; a place
+        that carries no net, or no net with a capacity or an amount, asks nothing more; a place
         no reach names, or that has no capacity, asks nothing. It is refused with the
-        first of ``reaches_without_most``."""
-        for refusal in NetCheck.reaches_without_most(token, place, arcs):
+        first of ``reaches_refused``."""
+        for refusal in NetCheck.reaches_refused(token, place, arcs):
             raise refusal
 
     @staticmethod
-    def reaches_without_most(
+    def reaches_refused(
         token: Any, place: Place, arcs: Optional[Iterable[tuple[InputArc, str]]] = None,
         act: Optional[str] = None, key: Optional[PlaceKey] = None,
-    ) -> Iterator[ReachWithoutMostError]:
-        """What ``ensure_reaches_declare_room`` refuses ``token`` for, each arc's entry and
+    ) -> Iterator[Union[ReachWithoutMostError, QuantitativePlaceError]]:
+        """What ``ensure_reaches_may_enter`` refuses ``token`` for, each arc's entry and
         each net it reaches in turn. ``act``, a write (``OutsideWrites``), leads the
         words where given; ``key`` is the place as it named it."""
         at = place.name if key is None else key
         carried = PlaceLimits._carried(token)
         if not carried or not any(
-            isinstance(each, Place) and each.capacity is not None for _name, net in carried for each in net.places
+            isinstance(each, QuantitativePlace) or (isinstance(each, Place) and each.capacity is not None)
+            for _name, net in carried for each in net.places
         ):
             return
         for arc, transition in NetCheck._arcs_taking_from(place) if arcs is None else arcs:
             for entry in arc.reaches:
-                if entry.declares_a_most():
-                    continue
                 for _name, net in carried:
-                    node = PlaceLimits._own_place(net, entry.place)
-                    if node is None or node.capacity is None:
+                    net._ensure_caches()
+                    node = net._places_by_name.get(entry.place)
+                    capacity = node.capacity if isinstance(node, Place) and not entry.declares_a_most() else None
+                    if capacity is None and not isinstance(node, QuantitativePlace):
                         continue
 
-                    def why(there: str, node: Place = node, arc: InputArc = arc, transition: str = transition,
-                            entry: Reach = entry) -> str:
-                        return (
+                    def why(there: str, capacity: Optional[int] = capacity, arc: InputArc = arc,
+                            transition: str = transition, entry: Reach = entry) -> str:
+                        reached = (
                             f"input arc {arc.name!r} of transition {transition!r} takes from {there} and reaches "
-                            f"{_place_words(entry.place)} of that net, which has a capacity of {node.capacity}, and "
+                            f"{_place_words(entry.place)} of that net"
+                        )
+                        if capacity is None:
+                            return (
+                                f"{reached}, a quantitative place, and no transition function changes an amount in a net it "
+                                f"takes. Leave the place out of the reach, and put what is to change it at another place "
+                                f"there, as a token"
+                            )
+                        return (
+                            f"{reached}, which has a capacity of {capacity}, and "
                             f"declares no most for it, so a firing could reserve no room there as it takes the "
                             f"token. Declare a most on the reach, Arcs.reach({entry.place!r}, at_most=n), or as many "
                             f"as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
@@ -20794,9 +20861,11 @@ class NetCheck:
                             f"{why('there')}"
                         )
 
-                    refusal = _Refusals.naming(ReachWithoutMostError(
-                        at, transition, arc.name, entry.place, node.capacity, words(_Refusals.library_name), act,
-                    ), words)
+                    said = words(_Refusals.library_name)
+                    refusal = _Refusals.naming(
+                        QuantitativePlaceError(entry.place, act, said) if capacity is None else
+                        ReachWithoutMostError(at, transition, arc.name, entry.place, capacity, said, act), words,
+                    )
                     refusal._reason_of = reason
                     yield refusal
 
@@ -21102,9 +21171,12 @@ class NetCheck:
     def outputs_of_tokens(transition: Transition, places_by_name: Mapping[Any, Any]) -> tuple[OutputArc, ...]:
         """The output arcs of ``transition`` that carry tokens: neither those of a declared
         amount nor those that leave one, at a quantitative place, to the transition function."""
-        return tuple(
-            arc for arc in transition._token_outputs if not isinstance(places_by_name.get(arc.place), QuantitativePlace)
-        )
+        def of_an_amount(key: PlaceKey) -> bool:
+            holder = places_by_name.get(key.place if isinstance(key, Port) else key)
+            place = holder.port_named(key.port) if isinstance(key, Port) and isinstance(holder, SubnetPlace) else holder
+            return isinstance(place, QuantitativePlace)
+
+        return tuple(arc for arc in transition._token_outputs if not of_an_amount(arc.place))
 
     @staticmethod
     def ensure_outputs_fit_results(transition: Transition, places_by_name: dict) -> None:
@@ -22140,7 +22212,7 @@ class NetCheck:
         refusal = NetCheck.misfit(token, place)
         if refusal is not None:
             raise refusal
-        NetCheck.ensure_reaches_declare_room(token, place)
+        NetCheck.ensure_reaches_may_enter(token, place)
 
     @staticmethod
     def misfit(
@@ -26899,7 +26971,7 @@ class NetOperations:
                 firing_ids.reserved_at = ClockStates.now(net._clock)
                 if amounts is not None:
                     firing_ids.amounts_given = amounts_given
-                    _AmountArcs.hold(amounts, firing_ids)
+                    _AmountArcs.hold(amounts, firing_ids, net)
                 if reserve:
                     NetEvents._record_reserved(net, transition, firing_ids, read_by_arc)
                 else:

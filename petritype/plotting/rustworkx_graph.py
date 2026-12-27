@@ -19,7 +19,7 @@ from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import Parameter
 from petritype.core.net_components import (
     _AmountArcs,
-    Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, QuantitativePlace, Reach, Retries, SubnetPlace,
+    Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, Reach, Retries, SubnetPlace, _QuantitativePlaces,
     Transition,
 )
 from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds
@@ -247,6 +247,6 @@ class RustworkxGraph:
         }
         graph.add_edges_from(RustworkxGraph.arcs(
             net.transitions, place_names_to_indices, transition_names_to_indices,
-            {place.name: place.kind for place in net.places if isinstance(place, QuantitativePlace)},
+            {key: place.kind for key, place in _QuantitativePlaces.named(net).items()},
         ))
         return graph

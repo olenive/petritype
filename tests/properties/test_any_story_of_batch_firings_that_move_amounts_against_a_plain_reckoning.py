@@ -1,7 +1,8 @@
 """Any story of batch firings and single ones at one quantitative place, against a plain reckoning
 that tries each number of times: a batch firing does its transition the most times that fit, with
 the tokens there are, and moves that many times each amount at once; the number is what landed work
-and writes come to, and at rest it never passes a limit."""
+and writes come to, and at rest it never passes a limit. Also where the place is a port, and
+transitions of its own net and of the net around act there."""
 
 import asyncio
 from typing import Any, Optional
@@ -10,7 +11,7 @@ import pytest
 from hypothesis import given, strategies as st
 
 from petritype import (
-    Arcs, NestedNets, NetOperations, Place, QuantitativePlace, Transition, TransitionStatuses,
+    Arcs, NestedNets, NetOperations, Place, Port, QuantitativePlace, SubnetPlace, Transition, TransitionStatuses,
 )
 
 pytestmark = pytest.mark.property
@@ -23,13 +24,19 @@ MOVES = st.lists(st.tuples(
     st.booleans(), st.none() | st.tuples(st.integers(1, 3), st.none() | st.integers(3, 6)),
 ), min_size=1, max_size=3)
 ACTS = st.lists(
-    st.tuples(st.sampled_from(["reserve", "reserve", "land", "cancel", "add", "order"]), st.integers(0, 20)), max_size=14,
+    st.tuples(st.sampled_from(["reserve", "reserve", "reserve", "land", "cancel", "add", "order"]), st.integers(0, 20)), max_size=14,
 )
 
 
 @given(st.sampled_from(["whole", "real"]), st.integers(-20, 5), st.none() | st.integers(9, 30), st.integers(-20, 25), MOVES, ACTS)
 def test_any_story_is_that_of_a_plain_reckoning(kind, minimum, span, start, moves, acts):
     asyncio.run(story(kind, minimum, span, start, moves, acts))
+
+
+@given(st.sampled_from(["whole", "real"]), st.integers(-20, 5), st.none() | st.integers(9, 30), st.integers(-20, 25), MOVES, ACTS,
+       st.lists(st.booleans(), min_size=3, max_size=3))
+def test_any_story_at_a_port_is_that_of_one_place_for_both_nets(kind, minimum, span, start, moves, acts, around):
+    asyncio.run(story(kind, minimum, span, start, moves, acts, around))
 
 
 def most_times(present: int, held: int, reading: int, orders: int, minimum: int, capacity: Optional[int], move: tuple) -> int:
@@ -51,7 +58,10 @@ def most_times(present: int, held: int, reading: int, orders: int, minimum: int,
     return max((times for times in range(least, (400 if most is None else most) + 1) if fits(times)), default=0)
 
 
-async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves: list, acts: list) -> None:
+async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves: list, acts: list,
+                around: Any = None) -> None:
+    """``around``, given, says of each transition whether it is one of the net around, where the
+    place is a port of the net inside, which that net's firings on the port hold still."""
     def number(units: int) -> Any:
         return units if kind == "whole" else units / 8  # exact in a float
 
@@ -74,23 +84,39 @@ async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves:
     def ship(order: list[str], **_: Any) -> None:
         return None
 
-    net = NetOperations.build([
-        QuantitativePlace("Vat", kind, number(present), minimum=number(minimum),
-                          capacity=None if capacity is None else number(capacity)),
-        Place("Orders", str, ["order"] * orders),
-        *(Transition(
+    sides = [around is not None and around[at] for at in range(len(kept))]
+
+    def transition(at: int, vat: Any) -> Transition:
+        take, put, read, at_least, full, token, bounds = kept[at]
+        return Transition(
             f"T{at}", ship if token else pump, inline=True, waits_for_launch=True, auto_concurrency=3,
             inputs=[
-                *([Arcs.take("take", "Vat", amount=number(take))] if take else []),
-                *([Arcs.read("read", "Vat", amount=number(read))] if read else []),
-                *([Arcs.read("rest", "Vat", amount="all", at_least=number(at_least))] if at_least is not None else []),
-                *([Arcs.inhibit("full", "Vat", amount=number(full))] if full is not None else []),
+                *([Arcs.take("take", vat, amount=number(take))] if take else []),
+                *([Arcs.read("read", vat, amount=number(read))] if read else []),
+                *([Arcs.read("rest", vat, amount="all", at_least=number(at_least))] if at_least is not None else []),
+                *([Arcs.inhibit("full", vat, amount=number(full))] if full is not None else []),
                 *([Arcs.take("order", "Orders", list_of=1)] if token else []),
             ],
-            outputs=[Arcs.output("put", "Vat", amount=number(put))] if put else [],
+            outputs=[Arcs.output("put", vat, amount=number(put))] if put else [],
             **({} if bounds is None else {"batch_at_least": bounds[0], "batch_at_most": bounds[1]}),
-        ) for at, (take, put, read, at_least, full, token, bounds) in enumerate(kept)),
+        )
+
+    inner = NetOperations.build([
+        QuantitativePlace("Vat", kind, number(present), minimum=number(minimum), port=True,
+                          capacity=None if capacity is None else number(capacity)),
+        Place("Orders", str, ["order"] * orders),
+        *(transition(at, "Vat") for at, outside in enumerate(sides) if not outside),
     ], exposed=True, record_events=True)
+    outer = NetOperations.build([
+        SubnetPlace("Cellar", inner), Place("Orders", str, ["order"] * orders),
+        *(transition(at, Port("Cellar", "Vat")) for at, outside in enumerate(sides) if outside),
+    ], exposed=True, record_events=True)
+    nets, stocks = [outer if outside else inner for outside in sides], [orders, orders]
+    holds = [outside and any((move[0], move[1], move[2], move[3] is not None)) for outside, move in zip(sides, kept)]
+
+    def held() -> bool:
+        """Whether a firing of the net around holds the net inside still."""
+        return any(holds[each[3]] for each in waiting.values())
 
     def times_now(at: int, present: int, orders: int, under_way: list) -> int:
         held = sum(max(took, put) for took, put, *_ in under_way)
@@ -100,12 +126,12 @@ async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves:
     for act, which in acts:
         if act == "reserve" and kept:
             at = which % len(kept)
-            take, put, read, *_rest, token, bounds = kept[at]
+            net, (take, put, read, *_rest, token, bounds) = nets[at], kept[at]
             running = [each for each in waiting.values() if each[3] == at]
-            times = times_now(at, present, orders, list(waiting.values())) if len(running) < 3 else 0
+            times = times_now(at, present, stocks[sides[at]], list(waiting.values())) if len(running) < 3 else 0
             status = TransitionStatuses.of(net, f"T{at}").enabling
             assert bool(times) == (status.enabling_degree > 0)
-            if not times:
+            if not times or (held() and not sides[at]):
                 continue
             net.drain_events()
             firing = await NetOperations.fire(net, f"T{at}")
@@ -114,37 +140,44 @@ async def story(kind: Any, minimum: int, span: Optional[int], start: int, moves:
             assert [each.amount for each in reserved.amounts] == [
                 *([number(times * take)] if take else []), *([number(read)] if read else []), *([number(times * put)] if put else []),
             ]
-            waiting[firing.id] = times * take, times * put, read, at, times * token
-            present, orders = present - times * take, orders - times * token
+            waiting[int(sides[at]), firing.id] = times * take, times * put, read, at, times * token
+            present -= times * take
+            stocks[sides[at]] -= times * token
         elif act in ("land", "cancel") and waiting:
-            firing_id = sorted(waiting)[which % len(waiting)]
-            took, put, _read, _at, tokens = waiting.pop(firing_id)
+            free = [key for key in sorted(waiting) if key[0] or not held()]
+            key = free[which % len(free)]
+            took, put, _read, at, tokens = waiting.pop(key)
             if act == "cancel":
-                await NetOperations.cancel(net, firing=firing_id)
-                present, orders = present + took, orders + tokens
+                await NetOperations.cancel(nets[at], firing=key[1])
+                present += took
+                stocks[sides[at]] += tokens
             else:
-                assert (await NetOperations.launch(net, firing=firing_id)).outcome.landed
+                assert (await NetOperations.launch(nets[at], firing=key[1])).outcome.landed
                 present += put
-        elif act == "add" and (capacity is None or present + sum(max(each[:2]) for each in waiting.values()) + which + 1 <= capacity):
-            NestedNets.add_amount(net, "Vat", number(which + 1))
+        elif act == "add" and not held() and (
+            capacity is None or present + sum(max(each[:2]) for each in waiting.values()) + which + 1 <= capacity
+        ):
+            NestedNets.add_amount(inner, "Vat", number(which + 1))
             present += which + 1
         elif act == "order":
-            NestedNets.put(net, "Orders", ["order"])
-            orders += 1
-        level = NestedNets.level(net, "Vat")
+            NestedNets.put(outer, "Orders", ["order"])
+            stocks[1] += 1
+        level = NestedNets.level(inner, "Vat")
+        assert NestedNets.level(outer, Port("Cellar", "Vat")) == level
         out = sum(each[0] for each in waiting.values())
         coming = sum(max(each[1] - each[0], 0) for each in waiting.values())
         assert (level.amount, level.out) == (number(present), number(out))
         assert level.coming == (0 if capacity is None else number(coming))
+        assert inner.export_marking()["Vat"] == number(present + out)
         for at, (take, put, read, *_rest, token, _bounds) in enumerate(kept):
-            ahead, left, stock, degree = list(waiting.values()), present, orders, 0
+            ahead, left, stock, degree = list(waiting.values()), present, stocks[sides[at]], 0
             while sum(1 for each in ahead if each[3] == at) < 3:
                 times = times_now(at, left, stock, ahead)
                 if not times:
                     break
                 ahead.append((times * take, times * put, read, at, times * token))
                 left, stock, degree = left - times * take, stock - times * token, degree + 1
-            assert TransitionStatuses.of(net, f"T{at}").enabling.enabling_degree == degree
+            assert TransitionStatuses.of(nets[at], f"T{at}").enabling.enabling_degree == degree
 
 
 @given(st.floats(0.05, 1.0), st.floats(0.05, 1.0), st.none() | st.floats(1e-9, 1e-3), st.integers(1, 3))

@@ -166,16 +166,16 @@ def test_an_input_arc_and_an_output_arc_of_one_name_share_the_place():
     NetOperations.build([vat, Transition("Pour", nothing, inputs=[take], outputs=[Arcs.output("water", "Vat", amount=1)])])
 
 
-def test_an_arc_on_a_port_of_a_net_inside_is_not_built_yet():
+def test_an_arc_on_a_port_of_a_net_inside_is_judged_as_one_on_a_place_of_its_own():
     def cellar() -> Net:
-        return NetOperations.build([QuantitativePlace("Keg", "whole", 3, port=True)])
+        return NetOperations.build([QuantitativePlace("Keg", "whole", 3, port=True, capacity=5)])
 
-    for side in ({"inputs": [Arcs.take("beer", Port("Cellar", "Keg"), amount=1)]},
-                 {"outputs": [Arcs.output("beer", Port("Cellar", "Keg"), amount=1)]}):
-        assert refusal(SubnetPlace("Cellar", cellar()), Transition("Serve", nothing, **side)).endswith(
-            "put arc 'beer' of transition 'Serve' on port 'Keg' of subnet place 'Cellar': an arc of one net on an amount "
-            "of a net inside it is not built yet"
-        )
+    for side in ({"inputs": [Arcs.take("beer", Port("Cellar", "Keg"), amount=6)]},
+                 {"outputs": [Arcs.output("beer", Port("Cellar", "Keg"), amount=6)]}):
+        assert (
+            "put arc 'beer' of transition 'Serve' on port 'Keg' of subnet place 'Cellar': the amount is 6, more than the "
+            "capacity 5 less the minimum 0"
+        ) in refusal(SubnetPlace("Cellar", cellar()), Transition("Serve", nothing, **side))
 
 
 def test_an_arc_of_an_amount_on_a_place_that_is_not_there_is_refused_as_any():

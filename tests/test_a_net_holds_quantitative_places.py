@@ -135,7 +135,8 @@ def test_every_arc_on_a_quantitative_place_is_refused_at_once():
     ) == (
         "input arc 'water' of transition 'Mix' on place 'Water': it declares no amount, and the place holds a number and no "
         "tokens: declare one, amount=2.0; also, input arc 'keg' of transition 'Mix' on port 'Keg' of subnet place 'Cellar': "
-        "an arc of one net on an amount of a net inside it is not built yet; also, output arc 'back' of transition 'Mix' on "
+        "it declares no amount, and the place holds a number and no tokens: declare one, amount=2.0, or amount=\"all\" for a "
+        "survey; also, output arc 'back' of transition 'Mix' on "
         "place 'Water': it declares no amount, and the place holds a number and no tokens: declare one, amount=2.0"
     )
 

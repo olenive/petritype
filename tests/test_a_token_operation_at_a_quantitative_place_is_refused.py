@@ -119,7 +119,7 @@ def test_a_transition_function_s_write_fails_its_try_though_it_catches_the_refus
     net = NetOperations.build([
         Place("Taverns", Net, [inner], nested=True), Place("Paid", Net, nested=True),
         Transition(
-            "Pay", pay, inputs=[Arcs.take("tavern", "Taverns", reaches=[Reach(place="Till", at_most=1)])],
+            "Pay", pay, inputs=[Arcs.take("tavern", "Taverns", reaches=[Reach(place="Orders", at_most=1)])],
             outputs=[Arcs.output("paid", "Paid")], inline=True,
         ),
     ])

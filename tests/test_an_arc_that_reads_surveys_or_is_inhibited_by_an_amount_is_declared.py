@@ -294,13 +294,15 @@ def test_no_number_of_tokens_follows_an_amount_that_is_read():
             Transition("Look", nothing, inputs=[arc], outputs=[Arcs.output("out", "Out", count=Arcs.as_many_as("gauge"))])
 
 
-def test_on_a_port_of_a_net_inside_none_is_built_yet():
-    for arc in (Arcs.read("beer", Port("Cellar", "Keg"), amount=1), Arcs.read("beer", Port("Cellar", "Keg"), amount="all"),
-                Arcs.inhibit("beer", Port("Cellar", "Keg"))):
-        cellar = NetOperations.build([QuantitativePlace("Keg", "whole", 3, port=True)])
-        assert refusal(SubnetPlace("Cellar", cellar), Transition("Serve", nothing, inputs=[arc])).endswith(
-            "an arc of one net on an amount of a net inside it is not built yet"
-        )
+def test_on_a_port_of_a_net_inside_each_is_judged_as_on_a_place_of_its_own():
+    for arc, why in (
+        (Arcs.read("beer", Port("Cellar", "Keg"), amount=6), "the amount is 6, more than the capacity 5: no firing could read it"),
+        (Arcs.read("beer", Port("Cellar", "Keg"), amount="all", at_least=6), "the at_least is 6, more than the capacity 5"),
+        (Arcs.inhibit("beer", Port("Cellar", "Keg"), amount=0.5), "the amount is 0.5"),
+    ):
+        cellar = NetOperations.build([QuantitativePlace("Keg", "whole", 3, port=True, capacity=5)])
+        said = refusal(SubnetPlace("Cellar", cellar), Transition("Serve", nothing, inputs=[arc]))
+        assert f"input arc 'beer' of transition 'Serve' on port 'Keg' of subnet place 'Cellar': {why}" in said
 
 
 def test_the_constructors_say_what_they_take():

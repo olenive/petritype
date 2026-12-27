@@ -170,10 +170,10 @@ def test_a_transition_with_no_function_leaves_nothing_to_one():
         Transition("Pour", None, inputs=[Arcs.take("water", "Vat", amount=1)], outputs=[Arcs.output("mix", "Vat", at_most=2)])
 
 
-# --- what is not built yet ---
+# --- on a batch transition and at a port ---
 
 
-def test_what_is_not_built_yet_says_so():
+def test_on_a_batch_transition_it_is_refused():
     assert refusal(QuantitativePlace("Vat", "whole"), Place("Orders", str), Transition(
         "Pour", lambda orders: None, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
         outputs=[Arcs.output("mix", "Vat", at_most=1)],
@@ -181,9 +181,12 @@ def test_what_is_not_built_yet_says_so():
         "output arc 'mix' of transition 'Pour' on place 'Vat': it leaves its amount to the transition function, and a batch "
         "transition moves fixed amounts, each multiplied by its times: declare a number, amount=2"
     )
-    inner = NetOperations.build([QuantitativePlace("Keg", "whole", port=True)])
-    assert "an arc of one net on an amount of a net inside it is not built yet" in refusal(
-        SubnetPlace("Cellar", inner), Transition("Pour", gives, outputs=[Arcs.output("mix", Port("Cellar", "Keg"), at_most=1)]),
+
+
+def test_at_a_port_of_a_net_inside_it_is_judged_as_at_a_place_of_its_own():
+    inner = NetOperations.build([QuantitativePlace("Keg", "whole", port=True, capacity=4)])
+    assert "port 'Keg' of subnet place 'Cellar': the at_most is 5, more than the capacity 4" in refusal(
+        SubnetPlace("Cellar", inner), Transition("Pour", gives, outputs=[Arcs.output("mix", Port("Cellar", "Keg"), at_most=5)]),
     )
 
 

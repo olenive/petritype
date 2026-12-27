@@ -1051,7 +1051,7 @@ class NetJson:
             if place.nested and decoded:
                 for token in decoded:
                     # A net arriving where an arc reaches it with room it cannot reserve is refused.
-                    found.add(found.nets, within, *NetCheck.reaches_without_most(token, place, act=act))
+                    found.add(found.nets, within, *NetCheck.reaches_refused(token, place, act=act))
                 found.add(found.nets, within, *Containment.in_two_places(decoded, act, place, found.entering))
             plan[name] = (decoded, keys)
             # Restored below a minimum or not, never over a capacity (``PlaceLimits``). The marking is

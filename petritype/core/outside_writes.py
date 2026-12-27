@@ -183,7 +183,7 @@ class OutsideWrites:
         found += failures
         if place.nested:
             for token in fitting:
-                found += NetCheck.reaches_without_most(token, place, act=act, key=key)
+                found += NetCheck.reaches_refused(token, place, act=act, key=key)
             if write.firing is not None:
                 return found, keys, fitting
             leaving: set[int] = set()
