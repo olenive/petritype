@@ -560,11 +560,13 @@ class _AtEvent:
     whether the connection's filter keeps it as it stood, where a filter covers its net
     (``Owner._judged``); and the tokens a ``reserved`` or ``launched`` took or read, where
     it holds room in, or was held back by, a place of a net one of them carries, which
-    names that net (``Owner._named``). Each by place and id."""
+    names that net (``Owner._named``). Each by place and id. And whether the transition of
+    a firing that ended has no transition function, so that no time was spent in one (§7.1)."""
 
     placed: dict[tuple[PlaceKey, int], _AsPlaced] = field(default_factory=dict)
     kept: dict[tuple[PlaceKey, int], bool] = field(default_factory=dict)
     values: dict[tuple[PlaceKey, int], Any] = field(default_factory=dict)
+    no_function: bool = False
 
 
 @dataclass
@@ -3825,7 +3827,8 @@ class Owner:
                 path = Paths.of_steps(event.path)
                 if inner is not None:
                     inner.last_path = path
-                notification = self._notification(inner, said, _at_event(at_events, said))
+                at = _at_event(at_events, said)
+                notification = self._notification(inner, said, at)
                 if inner is not None:
                     if notification.moves_stamp:
                         inner.marking_stamp += 1
@@ -3833,7 +3836,7 @@ class Owner:
                             touch(across)
                     notification.marking_stamp = inner.marking_stamp
                     touch(inner)
-                self._note(inner, event.nested_id, path, said, notification)
+                self._note(inner, event.nested_id, path, said, notification, at)
                 # The wrapper carries the loaded net's stamp, moved when the event
                 # changed one of its port places.
                 out.lines.append(wire.NestedEvent(
@@ -3842,13 +3845,14 @@ class Owner:
                 ).line())
             else:
                 said = event
-                notification = self._notification(outer, event, _at_event(at_events, event))
+                at = _at_event(at_events, event)
+                notification = self._notification(outer, event, at)
                 if notification.moves_stamp:
                     outer.marking_stamp += 1
                     notification.marking_stamp = outer.marking_stamp
                     for across in self._cross(outer, notification, self._changes(None, event)):
                         touch(across)
-                self._note(outer, None, (), event, notification)
+                self._note(outer, None, (), event, notification, at)
                 out.lines.append(notification.line())
             moment = notes.pop(id(said), None)
             if moment is not None and moment[0] is said:
@@ -4006,10 +4010,12 @@ class Owner:
         """What the line of ``event``, an event of ``net``, tells, read as ``net`` stands
         at it (``_AtEvent``), for ``_flush`` to tell it by: each token a ``Landed``,
         ``Added`` or ``Mutated`` names, and the tokens a ``Reserved`` or ``Launched`` took
-        or read where it names a place of a net one of them carries. Nothing for any
-        other event."""
+        or read where it names a place of a net one of them carries; and that a firing which
+        ended had no transition function. Nothing for any other event."""
         at: Optional[_AtEvent] = None
-        if isinstance(event, (core_events.Landed, core_events.Added, core_events.Mutated)):
+        if isinstance(event, (core_events.Landed, core_events.Failed)) and self._runs_nothing(net, event.transition):
+            at = _AtEvent(no_function=True)  # it produced no token
+        elif isinstance(event, (core_events.Landed, core_events.Added, core_events.Mutated)):
             if isinstance(event, core_events.Landed):
                 pairs = [(token.place, token.id) for token in event.produced]
             else:
@@ -4036,6 +4042,12 @@ class Owner:
             at = _AtEvent(values=_firing_values(net, event.firing))
         if at is not None:
             self._loaded.at_events[id(event)] = (event, at)
+
+    @staticmethod
+    def _runs_nothing(net: Net, transition: str) -> bool:
+        """Whether the transition of ``net`` with this name has no transition function."""
+        declared = net.transition_named(transition)
+        return declared is not None and declared.function is None
 
     def _judged(self, net: Net, key: PlaceKey, token: Any, kept: Optional[dict]) -> Optional[bool]:
         """Whether the connection's filter keeps ``token``, resting in the place ``key``
@@ -4126,13 +4138,14 @@ class Owner:
 
     def _note(
         self, record: Optional[_NetRecord], net_id: Optional[int], path: tuple[wire.PathStep, ...], event,
-        notification: wire.Notification,
+        notification: wire.Notification, at: Optional[_AtEvent],
     ) -> None:
         """Keep a firing as its lines tell it: from its ``launched``, what it took and
         read, the time and its net (``_Flying``); at its ``landed`` or ``failed``, its
-        log entry, progress and its end for the answers that wait for it
-        (``_Loaded.ends``), and, for a firing whose function runs on, what it took and
-        read until that function's ``function_returned`` (``_Loaded.keeping``)."""
+        log entry, its time 0 where ``at`` says that no transition function ran, progress
+        and its end for the answers that wait for it (``_Loaded.ends``), and, for a firing
+        whose function runs on, what it took and read until that function's
+        ``function_returned`` (``_Loaded.keeping``)."""
         loaded = self._loaded
         clock = (record.net if record is not None else loaded.outer.net)._clock
         if isinstance(event, core_events.Reserved):
@@ -4197,7 +4210,8 @@ class Owner:
             loaded.keeping[key] = flying  # what it holds changes again at its function's return
         landed = isinstance(event, core_events.Landed)
         started = flying.launched_at if flying is not None else ClockStates.now(clock)
-        took = 0.0 if flying is None else max(0.0, (clock.source.elapsed() - flying.elapsed) * 1000.0)
+        nothing_ran = at is not None and at.no_function
+        took = 0.0 if flying is None or nothing_ran else max(0.0, (clock.source.elapsed() - flying.elapsed) * 1000.0)
         if landed:
             assert isinstance(notification, wire.Landed)
             loaded.ends[key] = {
@@ -4221,7 +4235,7 @@ class Owner:
             due_at=_maybe_iso(flying.due_at) if flying is not None else None,
             deadline_at=_maybe_iso(flying.deadline_at) if flying is not None else None,
             times=flying.times if flying is not None else None,
-            duration_ms=event.duration_ms if isinstance(event, core_events.Landed) else took,
+            duration_ms=notification.duration_ms if isinstance(notification, wire.Landed) else took,
             outcome="landed" if landed else "failed",
             consumed=_log_tokens(flying.consumed if flying is not None else []),
             produced=_log_tokens(event.produced) if isinstance(event, core_events.Landed) else [],
@@ -4410,7 +4424,7 @@ class Owner:
                 firing=event.firing, transition=event.transition,
                 produced=[self._produced(record, token, placed.get((token.place, token.id))) for token in produced],
                 amounts=Amounts.now(event.amounts),
-                duration_ms=event.duration_ms,
+                duration_ms=0.0 if at is not None and at.no_function else event.duration_ms,
                 note=event.note,
                 **stamp,
             )

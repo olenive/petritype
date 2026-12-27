@@ -149,6 +149,48 @@ def test_a_log_entry_lists_the_amounts_and_no_level():
         assert wire.LogEntry.model_validate(entry).wire() == entry
 
 
+def test_a_firing_with_no_transition_function_took_no_time():
+    """In its ``landed`` and in the log, one launched at once, one reserved first and one cancelled."""
+    fire, log = ("fire", {"transition": "Pump"}), ("get_log", {})
+    firing, read = served(pump(), fire, log)
+    [landed], [entry] = told(firing, "landed"), result(read)["entries"]
+    assert (written(landed["duration_ms"]), written(entry["duration_ms"])) == ("0.0", "0.0")
+    for ending, outcome in (("launch", "landed"), ("cancel", "failed")):
+        *_lines, read = served(pump(waits_for_launch=True), fire, (ending, {"transition": "Pump"}), log)
+        [entry] = result(read)["entries"]
+        assert (entry["outcome"], written(entry["duration_ms"])) == (outcome, "0.0")
+
+
+def test_a_firing_with_a_transition_function_tells_the_time_it_took():
+    for inline in (True, False):
+        firing, read = served(pump(function=lambda **_: None, inline=inline), ("fire", {"transition": "Pump", "wait": True}), ("get_log", {}))
+        [landed], [entry] = told(firing, "landed"), result(read)["entries"]
+        assert landed["duration_ms"] == entry["duration_ms"] > 0
+
+
+def quay() -> Net:
+    """A barge whose net empties its bilge and reserves a flush of its tank, which the crane cancels as it lifts the barge."""
+    barge = NetOperations.build([
+        QuantitativePlace("Bilge", "real", 1.0), QuantitativePlace("Tank", "real", 1.0), move("Empty", Arcs.take("water", "Bilge", amount=1)),
+        waiting("Flush", Arcs.take("rest", "Tank", amount=0.5)),
+    ], template="Barge", exposed=True)
+    return NetOperations.build([
+        Place("Quay", Net, [barge], nested=True, stepping="inner_first"),
+        move("Lift", Arcs.take("barge", "Quay", cancels_reserved=True), function=lambda barge: None, inline=True, waits_for_launch=True),
+    ])
+
+
+def test_a_firing_with_no_transition_function_in_a_net_inside_took_no_time():
+    firing, launching, read = served(
+        quay, ("start", {}), ("launch", {"transition": "Lift"}), ("get_log", {}),
+    )
+    inner = [line["event"] for lines in (firing, launching) for line in told(lines, "nested")]
+    landed = [each["params"] for each in inner if each["method"] == "landed"]
+    assert landed and {written(each["duration_ms"]) for each in landed} == {"0.0"}
+    entries = [(each["transition"], each["outcome"], written(each["duration_ms"])) for each in result(read)["entries"] if "path" in each]
+    assert ("Empty", "landed", "0.0") in entries and ("Flush", "failed", "0.0") in entries
+
+
 def test_a_net_of_tokens_says_nothing_of_amounts():
     net = factory(Place("Orders", str, ["tea"]), move("Serve", Arcs.take("order", "Orders"), function=lambda order: None))
     lines, read = served(net, ("fire", {"transition": "Serve", "wait": True}), ("get_log", {}))
