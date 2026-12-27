@@ -256,12 +256,17 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     `cut_to_limits(f)`, which takes `f` as `function` does,
     `as_much_as_fits(arc)`, `declaration_order(*arcs)` or
     `even_shares(*arcs)`. A limit of an arc is an `int` or a
-    `Parameter`: `Arcs.take(..., list_of="all", at_least=1,
-    at_most=Parameter("load"))`. Each argument of a designer's carries a
-    type hint, read with `typing.get_type_hints` when the net is built,
-    a type alias and `Annotated` looked through: `Candidates[T]`, or
-    `Candidates`, says it decides that arc, and any other hint is not
-    checked.
+    `Parameter`:
+    `Arcs.take(..., list_of="all", at_least=1, at_most=Parameter("load"))`.
+    An amount is named by a string,
+    `Arcs.take(..., amount="extent", at_most=2.0)`, its limits numbers
+    of the place's kind, and given by it, `as_much_as_fits("extent")`.
+    Each argument of a designer's carries a type hint, read with
+    `typing.get_type_hints` when the net is built, a type alias and
+    `Annotated` looked through: `Candidates[T]`, or `Candidates`, says
+    it decides that arc. For an arc at a quantitative place the hint is
+    `AmountArc`, `AmountArc[float]` at a real one, or `Any`. Any other
+    is not checked.
     - Refused when the net is built: an argument with no hint, hints
       that cannot be read, and a `functools.partial` or a callable
       object, whose hints the library does not read.
@@ -271,17 +276,20 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     that cannot be changed of the tokens themselves, as a guard is
     handed them, oldest first, with `.level`, a frozen `Level`, which is
     `Level[int]`, and `.at_least` and `.at_most`, the latter `None` for
-    none. It answers `None` where nothing can move, or a `dict` by arc
-    name: for each arc it decides a list of the tokens the arc takes,
-    `[]` for none, each known by identity among those it was handed, as
-    a filter over all's are. Where one object stands there several
-    times, each time it is given, along any arc, is the oldest of its
-    tokens not yet given. The arcs are read in the order declared: where
-    an object was changed between two puts and an arc declared later has
-    a filter that accepts only its older token, the answer is refused as
-    one token for two arcs, so declare that arc first. An answer that is
-    neither, or gives an arc what is no collection, raises `TypeError`,
-    and an error of `enabling.md` 19 `ValueError`, as it is asked.
+    none. For an arc at a quantitative place it is handed an `AmountArc`
+    (30), its `arc_amount` `None` for an amount not settled yet. It
+    answers `None` where nothing can move, or a `dict` by name: each
+    amount it gives, a number, and for each arc it decides a list of the
+    tokens the arc takes, `[]` for none, each known by identity among
+    those it was handed, as a filter over all's are. Where one object
+    stands there several times, each time it is given, along any arc, is
+    the oldest of its tokens not yet given. The arcs are read in the
+    order declared: where an object was changed between two puts and an
+    arc declared later has a filter that accepts only its older token,
+    the answer is refused as one token for two arcs, so declare that arc
+    first. An answer that is neither, or gives an arc what is no
+    collection, raises `TypeError`, and an error of `enabling.md` 19
+    `ValueError`, as it is asked.
 
 ## A refused write
 
@@ -345,11 +353,12 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     and `AmountRemoved`. The errors are `UnfitAmountError`,
     `WithinToleranceError`, `AmountBeingReadError`, `PlaceFullError` and
     `BelowMinimumError`. What is not built yet (`quantitative-places.md`
-    40) raises `NotImplementedError` at the protocol runner, and
+    44) raises `NotImplementedError` at the protocol runner, and
     `ValueError` for an arc as the net is built. An arc there is
     `Arcs.take(name, place, amount=0.5)`,
     `Arcs.output(name, place, amount=0.5)`, `Arcs.read` with a number or
     `amount="all"`, a survey, or `Arcs.inhibit`. A transition with no
     transition function is `Transition(name, None, ...)`. What a
-    function is handed for one is an `AmountArc`, with `arc_amount` and
-    `level`; at a real place an `AmountArc[float]`.
+    function is handed for one is an `AmountArc`, with `arc_amount`,
+    `level`, `at_least` and `at_most`, the last `None` for none; at a
+    real place an `AmountArc[float]`.

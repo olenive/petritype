@@ -161,7 +161,15 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A transition that moves amounts needs no transition function.** `Transition("Drain", None, inputs=[Arcs.take("water", "Tank", amount=1)])` takes no thread, and its firing lands within the call that launches it, as an inline one does. It may take and read tokens, and read, survey and be inhibited by amounts. It cannot fail, so whatever goes with a function is refused beside it, every reason told, and so is a launch value. `Transition.function` may now be `None`.
 
-- **A transition function gives the amount an output arc puts.** `Arcs.output("dissolved", "Water", at_least=0.1, at_most=2.0)` leaves it to the function, which returns `Results(dissolved=0.5)`. A firing keeps room for the most until it lands, and what the function does not use is then free. An amount of another kind or outside the limits fails the firing. `at_most="any"` goes into a place with no capacity. `Launched` tells the most and `Landed` what was given.
+- **A transition function gives the amount an output arc puts.** `Arcs.output("dissolved", "Water", at_least=0.1, at_most=2.0)` leaves it to the function, which returns `Results(dissolved=0.5)`. A firing keeps room for the most until it lands, and what the function does not use is then free. An amount of another kind or outside the limits fails the firing. `at_most="any"` goes into a place with no capacity. `Launched` tells the most and `Landed` what was given. Either limit may be a net parameter.
+
+- **A binding function gives an amount that arcs name.** `Arcs.take("acid", "Acid", amount="extent", at_most=1.0)` and `Arcs.output("water", "Dissolved", amount="extent")` move one amount, which the transition's binding function gives by its name, `{"extent": 0.5}`, in one answer with the tokens it decides. Such an arc may declare `at_least` and `at_most`, each a number or a net parameter. An answer below a least moves nothing; one above a most, or past what a place allows, holds the transition back, and `held_back` tells the limit, the amount asked and the figure it was compared with. The function is handed an `AmountArc` for each arc there that it names, whose `arc_amount` is `None` for an amount not settled yet. A guard, a priority and the transition function may ask for an amount by its name.
+
+- **`AmountArc` has the arc's `at_least` and `at_most`**, 0 and `None` where it declares none.
+
+- **`BindingFunctions.as_much_as_fits("extent")` gives an amount**, the largest that fits at every arc that names it, within their limits, and `cut_to_limits(f)` cuts an amount down to the smallest `at_most` of the arcs that share it.
+
+- **An output arc, or a reach, that asks for more tokens than the arc of all it follows ever takes is refused** when the net is built: `at_least=5, at_most=Arcs.as_many_as("cases")` where `cases` has `at_most=3`. Every firing would have failed.
 
 - **A net with quantitative places is saved, loaded, copied and pickled.** A marking gives each one's number, `{"Water": 1.5}`, exactly. A saved form or a marking that leaves one out is refused with `IncompleteSaveError`.
 

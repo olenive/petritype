@@ -1,12 +1,6 @@
 # Quantitative places
 
-Built so far: the place itself, the arithmetic of its tolerance, writes
-from outside, saving, arcs that take, put, read, survey or are inhibited
-by a fixed amount or leave what they put to the transition function, and
-transitions with no transition function. Amounts that a binding function
-gives and its wire forms are not built: rule 40 says what happens
-meanwhile, and what the other rules say of them comes true as they are
-built.
+What is not built yet, and what happens meanwhile, is rule 44.
 
 1. A quantitative place, our own name, holds one number in place of
    tokens. The number is whole, a 64-bit signed integer, or real, a
@@ -112,12 +106,14 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     is refused. A duplicate has the number a save writes.
 19. No transition function changes an amount in a net it took.
 20. An arc that takes from a quantitative place or puts into one carries
-    a fixed amount, its weight, but for an output arc of rule 36: a
-    number of the place's kind, above 0, and no net parameter. It
-    declares nothing of what goes with tokens. One transition has at
-    most one arc of each kind (take, read, survey, inhibitor, output) at
-    one such place, and an input arc and an output arc of one name share
-    it. No number of tokens follows an amount, nor the reverse.
+    a fixed amount, its weight, but for an output arc of rule 36 and an
+    arc of rule 40: a number of the place's kind, above 0, and no net
+    parameter. It declares no limits, since it always moves exactly
+    that. It declares nothing of what goes with tokens. One transition
+    has at most one arc of each kind (take, read, survey, inhibitor,
+    output) at one such place, and an input arc and an output arc of one
+    name share it. No number of tokens follows an amount, nor the
+    reverse.
 21. Refused when the net is built, telling every reason: an arc that
     breaks rule 20, an amount at a place of tokens, one the tolerance
     covers (rule 9), one above the capacity less the minimum, compared
@@ -127,9 +123,9 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     arc that breaks rule 36.
 22. A transition is enabled only while its amounts fit: a take is no
     more than `available`, and a put no more than `room` once the
-    firing's own take there has gone. It is judged before a designer's
-    function is asked, and a guard that names an amount that does not
-    fit is not asked.
+    firing's own take there has gone. Fixed amounts are judged before a
+    designer's function is asked, and a function that names an amount
+    that does not fit is not asked.
 23. From its first moment a firing's takes are out and room is kept for
     its puts, the most of one left to the transition function, in each
     place the put less its take there, never below 0. So it stays
@@ -150,13 +146,20 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     A take that reads forbid beside the minimum is told every reason:
     the minimum, its own transition's read, then the most that other
     firings read.
-27. A guard, a priority function and the transition function may name an
-    input arc on a quantitative place that takes, reads or surveys, and
-    are then handed what it takes, reads or surveys with the level of
-    the place: as the transition's own arcs there leave it, its take
-    gone from `amount`, its put counted in `coming`, its read counted in
+27. A guard, a priority function, the binding function and the
+    transition function may name an input arc on a quantitative place
+    that takes, reads or surveys, and the binding function an output arc
+    there too. They are then handed what it takes, reads, surveys or
+    puts, its `at least` and `at most`, 0 and none where it declares
+    none, a net parameter as its value, and the level of the place: as
+    the transition's own arcs there leave it, its take gone from
+    `amount`, its put counted in `coming`, its read counted in
     `reading`. The transition function is handed it as it stood at the
-    firing's first moment, for every try.
+    firing's first moment, for every try. For the binding function an
+    amount it gives, or one left to the transition function, has no
+    number yet, and the level leaves out one it gives. The other three
+    may name an amount the binding function gave, and are handed the
+    number.
 28. What a firing moves or reads is told when it is reserved, or
     launched, and when it lands or fails: each amount taken, read or put
     with its arc, its place, which of these, and the level as that
@@ -198,21 +201,25 @@ Drawn: a read's and an inhibitor's amount as a take's; a survey's square
 at the place, hollow, or filled with its `at least` beside it.
 
 36. An output arc may leave its amount to the transition function. It
-    then declares a most, a number, or any where the place has no
-    capacity, and may declare a least, 0 unless given, numbers of the
-    place's kind and no net parameters. The least is 0 or more and no
-    more than the most; the most is above 0, more than the tolerance,
-    and no more than the capacity less the minimum. Beside such an arc a
-    transition declares no placement function.
+    then always declares a most, a number, or any where the place has no
+    capacity, and may declare a least, 0 unless given. Each number is of
+    the place's kind or a net parameter that holds one. The least is 0
+    or more and no more than the most; the most is above 0, more than
+    the tolerance, and no more than the capacity less the minimum; a
+    parameter set or loaded that would break this is refused. Beside
+    such an arc a transition declares no placement function.
 37. The most counts as the arc's put until the firing lands: room is
-    kept for it, none for any. What the function does not use is free as
-    the firing lands.
+    kept for it, as it stands at the firing's first moment, none for
+    any. What the function does not use is free as the firing lands.
 38. The transition function gives the amount by the arc's name, never by
     type. An arc left out puts nothing. An amount of another kind, below
     0, or outside the arc's limits fails the firing as it lands,
     whatever tries remain (`arcs.md` 23), and so does one that would
-    pass the range where the most is any. The limits are compared as
-    rule 8 has it, but exactly for an amount no more than the tolerance.
+    pass the range where the most is any. A limit that is a net
+    parameter is read as the firing lands, and one set higher meanwhile
+    lets it put no more than it keeps room for. The limits are compared
+    as rule 8 has it, but exactly for an amount no more than the
+    tolerance.
 39. A transition may have no transition function where it takes or puts
     an amount, has no output arc of tokens, leaves no amount to a
     function and declares no reach. It may take and read tokens. Refused
@@ -227,9 +234,44 @@ Drawn: at the place end of an arc of rule 36 its least and its most,
 `0..2` or `0..any`. The box of a transition with no transition function
 names none.
 
-40. Until they are built: an amount a binding function gives or is
-    handed, limits on an arc's amount, one on a batch transition and one
-    at a port of a net inside are refused when the net is built; and a
-    net that holds a quantitative place is not served by the protocol
+40. An arc that takes or puts may name its amount. Its transition's one
+    binding function then gives that amount at each firing
+    (`enabling.md` 16 to 23), and arcs of one transition that name one
+    amount move the same. The name is that of no input arc or constant
+    of the transition and of no net parameter, and not `all`, `any` or
+    `firing`. Such an arc may declare an `at least`, 0 unless declared,
+    and an `at most`, none unless declared, the least and the most that
+    one firing may move through it: each a number of the place's kind or
+    a net parameter, read as it stands.
+41. Refused when the net is built, telling every reason:
+    - a named amount no binding function gives, and one at places of two
+      kinds;
+    - an `at least` below 0; an `at most` of 0 or less, or that the
+      tolerance covers; either above the capacity less the minimum;
+    - limits of the arcs that share an amount that cannot all be met.
+
+    A parameter set or loaded that would cause one of the last two is
+    refused at once. An `at least` that is a parameter is not compared
+    with the capacity.
+42. An amount given is judged against every limit and never adjusted.
+    Below the `at least` of an arc that moves it, nothing can move.
+    Above an `at most`, or past what its place allows, it holds the
+    transition back, and the state tells what rule 26 lists, an arc's
+    limit before a place's. A take is no more than `available`, and so
+    never waits for a read; a put, less a take there that is given too,
+    is no more than `room`. An amount no more than its place's tolerance
+    is compared exactly.
+43. A firing that would move nothing is no binding: one that takes no
+    token, whose every amount is nothing at its place (rule 9), and that
+    has no output arc of tokens and none of rule 36.
+
+Drawn: at the place end of an arc of rule 40 the amount's name, and with
+an `at least` above 0 or an `at most` both limits, `extent 0..5`,
+`extent 2..any`; a net parameter in angle brackets, there and at an arc
+of rule 36.
+
+44. Until they are built: an amount on a batch transition and one at a
+    port of a net inside are refused when the net is built; and a net
+    that holds a quantitative place is not served by the protocol
     runner. Each is refused in one sentence that names the place, and
     nothing is left out in silence.
