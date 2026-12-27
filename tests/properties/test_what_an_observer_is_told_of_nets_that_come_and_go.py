@@ -238,16 +238,41 @@ SPOTS = ["the road", "an inn that hears", "an inn that records", "an inn no one 
     min_size=1, max_size=10,
 ))
 def test_what_it_wrote_down_holds_of_a_net_others_heard_of_too(story):
-    asyncio.run(moved_about(story))
+    asyncio.run(moved_about(story, by_firing=False))
 
 
-async def moved_about(story: list[tuple[str, str]]) -> None:
+@given(story=st.lists(
+    st.tuples(st.sampled_from(["the road", *SPOTS]), st.sampled_from(["Drink", "Drink inside", "refill", "empty"])),
+    min_size=1, max_size=10,
+))
+def test_what_it_wrote_down_holds_of_a_net_a_firing_moved_and_wrote_into(story):
+    asyncio.run(moved_about(story, by_firing=True))
+
+
+def bring(source: str, target: str) -> Transition:
+    """It takes the cart from ``source``, puts a bottle into it and passes it on to ``target``."""
+    def function(cart: Net) -> PassOn:
+        NestedNets.put(cart, "Bottles", [9])
+        return PassOn(cart)
+
+    return firing(
+        f"{source} to {target}", Arcs.take("cart", Port(source, "Road"), reaches=[Reach(place="Bottles", count=1)]),
+        function=function, waits=True, outputs=[Arcs.output("same", Port(target, "Road"), passes_on="cart")],
+    )
+
+
+async def moved_about(story: list[tuple[str, str]], by_firing: bool) -> None:
     """A cart with a crate in its hold moves between the road of the observed town, inns that stand on no
-    road and a town with an observer of its own, and changes at each stop."""
+    road and a town with an observer of its own, and changes at each stop. It is moved by hand, or
+    ``by_firing``, by one of a world around them all that no one observes, which writes into it too."""
     def spot() -> Net:
-        return NetOperations.build([Place("Road", Net, nested=True, stepping="passive")], exposed=True)
+        return NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
 
     spots = {name: spot() for name in SPOTS}
+    world = NetOperations.build([
+        *(SubnetPlace(name, each) for name, each in spots.items()),
+        *(bring(source, target) for source in SPOTS for target in SPOTS if source != target),
+    ], exposed=True) if by_firing else None
     told: list[Told] = []
     NetOperations.observe(spots["the road"], lambda event, path, net: told.append((path, event, net)))
     NetOperations.observe(spots["an inn that hears"], lambda *_told: None)
@@ -263,7 +288,11 @@ async def moved_about(story: list[tuple[str, str]]) -> None:
         told.clear()
         if act == at:
             continue
-        if act in SPOTS:
+        if act in SPOTS and world is not None:
+            assert (await NetOperations.fire(world, f"{at} to {act}")) is not None
+            assert (await NetOperations.launch(world, f"{at} to {act}")) is not None
+            at = act
+        elif act in SPOTS:
             [cart] = NestedNets.take(spots[at], "Road")
             NestedNets.put(spots[act], "Road", [cart])
             at = act
@@ -282,7 +311,8 @@ async def moved_about(story: list[tuple[str, str]]) -> None:
             if there.net_id not in notes.knows:
                 # Unchanged since it was built, or since another heard of it: only that it came is told. One
                 # that is empty as it first comes has nothing to tell.
-                assert act == "the road" and (len(told) == 1 or not any(own_places(there).values()))
+                # One that a firing wrote into did change, so all of it is told.
+                assert act == "the road" and (len(told) == 1 and not by_firing or not any(own_places(there).values()))
                 notes.read(there)
             holds = own_places(there)
             assert {key: notes.holds.get(key, set()) for key in holds} == holds

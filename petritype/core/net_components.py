@@ -7330,7 +7330,8 @@ class FiringTokenIds:
     is in flight (``Firable``). ``to_tell`` is its ``Launched``, or its ``Reserved``, made only
     where its net is observed and told once the launch, or the reservation, is done,
     and ``write_events`` the ``Removed`` and ``Added`` of its writes, each with the
-    net written, told as it lands (``NetEvents``). ``net`` and ``transition`` are
+    net written and the ids of the nets that one was inside before the landing, told as
+    it lands (``NetEvents``). ``net`` and ``transition`` are
     the net the firing is in and its transition's name, and ``within`` the firing
     whose transition function launched it, if one did: its function changes no net
     of their trees but the nets its firing took
@@ -7405,7 +7406,7 @@ class FiringTokenIds:
     running: Optional["_Running"] = None
     priority: float = 0.0
     to_tell: Optional[Union[Launched, Reserved]] = None
-    write_events: list[tuple["Net", Event]] = field(default_factory=list)
+    write_events: list[tuple["Net", Event, frozenset[int]]] = field(default_factory=list)
     net: Optional["Net"] = field(default=None, repr=False, compare=False)
     transition: str = ""
     within: Optional["FiringTokenIds"] = field(default=None, repr=False, compare=False)
@@ -17511,6 +17512,15 @@ class NetEvents:
                 hearer = inner
 
     @staticmethod
+    def _arrives(net: Net, before: frozenset[int]) -> bool:
+        """Whether ``net``, which a landing firing wrote into, comes with that landing to
+        where it is heard: the net that hears of it now (``_hearer``) is none of those of
+        the ids ``before``, the nets it was inside until then. It is then told as it
+        is (``tell_as_it_is``), what the firing wrote included."""
+        hearer = NetEvents._hearer(net)
+        return hearer is not None and hearer.net_id not in before
+
+    @staticmethod
     def tell(net: Net, event: Event) -> None:
         """Keep ``event`` in the net's record (``keep``), then call its observers
         (``call``). The caller makes the event only where ``observed`` says."""
@@ -17528,14 +17538,16 @@ class NetEvents:
                 NetEvents.tell(net, Resynced(place.name))
 
     @staticmethod
-    def keep(net: Net, event: Event) -> None:
-        """Keep ``event`` in the net's record, while ``record_events`` is on, and for
-        the nets around it while one of them keeps its record, which gathers it into its
+    def keep(net: Net, event: Event, around: bool = True) -> None:
+        """Keep ``event`` in the net's record, while ``record_events`` is on, and, with
+        ``around``, for the nets around it while one of them keeps its record, which gathers it into its
         own (``NestedNets.drain``). An inner net's own switch is its own:
         the switch of a net around it neither turns it on nor off. Each net between is told
         of up to its version, the event being of a net inside it."""
         if net.record_events:
             net._events.append(event)
+        if not around:
+            return
         below, records = NetEvents._below_a_record(net)
         if records is not None:
             net._lifting.append(event)
@@ -17568,8 +17580,10 @@ class NetEvents:
             inside = private["_inside"]
 
     @staticmethod
-    def call(net: Net, event: Event, announce: bool = True, landing_in: Optional[Net] = None) -> None:
-        """Call every observer of the net with ``event``, then every observer with
+    def call(
+        net: Net, event: Event, announce: bool = True, landing_in: Optional[Net] = None, around: bool = True,
+    ) -> None:
+        """Call every observer of the net with ``event``, then, with ``around``, every observer with
         ``inside`` of each net it is inside, outward, with the way down to it. Each is
         called though one before it failed (``_call_each``); what those attached with
         ``stop_on_failure`` raised goes to the change being made (``one_change``). A net
@@ -17583,7 +17597,7 @@ class NetEvents:
         with NetEvents.one_change():
             raised: list[Exception] = []
             own = net._observers
-            watched = NetEvents._watched_from_around(net)
+            watched = around and NetEvents._watched_from_around(net)
             with NetEvents._telling(net, landing_in) if own or watched else nullcontext():
                 if own:
                     NetEvents._call_each(net, own, False, event, (), net, raised)
@@ -17922,7 +17936,9 @@ class NetEvents:
         """A firing landed: counted and named in ``net.last_landed``, what it read
         free (``HeldTokens._let_go``), and, where the net is observed, what it wrote
         into the nets it took (``CarriedWrites``), the inner events its transition
-        function caused (``NestedNets``), then its ``Landed``. Where the net is not
+        function caused (``NestedNets``), then its ``Landed``. What it wrote into a net
+        that arrives with this landing (``_arrives``) is told by that net's own observers
+        and record alone, since the nets around are told the whole of it. Where the net is not
         observed, a net the firing put at the port of an observed subnet is told as it is
         there. Every event goes
         into its record before any observer is called, so an observer that raises
@@ -17934,11 +17950,15 @@ class NetEvents:
         _Writers.field(net, "last_landed", transition_name)
         HeldTokens._let_go(net, firing_ids)
         written, firing_ids.write_events = firing_ids.write_events, []
-        for inner, event in written:
-            NetEvents.keep(inner, event)
+        stays = {
+            id(inner): not NetEvents._arrives(inner, before)
+            for inner, before in {id(inner): (inner, before) for inner, _event, before in written}.values()
+        }
+        for inner, event, _before in written:
+            NetEvents.keep(inner, event, around=stays[id(inner)])
         if not NetEvents.observed(net):
-            for inner, event in written:
-                NetEvents.call(inner, event, landing_in=net)
+            for inner, event, _before in written:
+                NetEvents.call(inner, event, announce=stays[id(inner)], landing_in=net, around=stays[id(inner)])
             at_ports = [(token.place, token.id) for token in firing_ids.produced if isinstance(token.place, Port)]
             if at_ports:  # in a subnet, which may be observed
                 NetEvents._tell_arrived(net, at_ports)
@@ -17954,8 +17974,8 @@ class NetEvents:
             amounts=() if firing_ids.amounts is None else _AmountArcs.told(firing_ids.amounts),
         )
         NetEvents.keep(net, landed)
-        for inner, event in written:
-            NetEvents.call(inner, event, landing_in=net)
+        for inner, event, _before in written:
+            NetEvents.call(inner, event, announce=stays[id(inner)], landing_in=net, around=stays[id(inner)])
         NetEvents.call(net, landed)
 
     @staticmethod
@@ -25688,7 +25708,12 @@ class CarriedWrites:
         told by the net written, ``Removed`` and ``Added`` under the place as the
         write named it, where that net is observed: kept on the firing
         (``write_events``), each with the firing's id, and told as it lands, once its
-        outputs are placed too (``NetEvents._record_landed``)."""
+        outputs are placed too (``NetEvents._record_landed``), with the nets the net
+        written was inside before any of the writes, one of which may move it."""
+        before = {
+            id(write.net): frozenset([net.net_id for net in Containment.noted_around(write.net)])
+            for write, _place, _deposited in plan
+        }
         for write, place, deposited in plan:
             told = NetEvents.observed(write.net)
             if write.removed:
@@ -25696,13 +25721,17 @@ class CarriedWrites:
             for token_id in write.removed:
                 _Writers.remove(place, [place._token_ids.index(token_id)])
                 if told:
-                    firing_ids.write_events.append((write.net, Removed(write.place, token_id, firing_ids.firing)))
+                    firing_ids.write_events.append(
+                        (write.net, Removed(write.place, token_id, firing_ids.firing), before[id(write.net)]),
+                    )
             if deposited:
                 keys = list(write.keys) if place.keys else None
                 minter = TokenIds.minter(write.net, write.place)
                 for token_id in TokenIds._append(minter, place, deposited, keys=keys):
                     if told:
-                        firing_ids.write_events.append((write.net, Added(write.place, token_id, firing_ids.firing)))
+                        firing_ids.write_events.append(
+                            (write.net, Added(write.place, token_id, firing_ids.firing), before[id(write.net)]),
+                        )
 
 
 @dataclass
