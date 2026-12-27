@@ -7,7 +7,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Level, Net, NetOperations, Parameter, Place, Placement, Placements, Port, QuantitativePlace,
+    Arcs, BindingFunctions, Level, Net, NetOperations, Place, Placement, Placements, Port, QuantitativePlace,
     Results, SubnetPlace, Transition,
 )
 
@@ -94,15 +94,6 @@ def test_what_goes_with_tokens_is_refused_beside_it():
         ]),
     )
     assert passes.endswith("it declares passes_on, which goes with tokens")
-
-
-def test_a_limit_is_no_net_parameter():
-    for declared in ({"at_most": Parameter("most")}, {"at_least": Parameter("most"), "at_most": 2}):
-        [name] = [name for name, value in declared.items() if isinstance(value, Parameter)]
-        with pytest.raises(ValueError, match=(
-            f"output arc 'mix' to 'Vat' has the net parameter 'most' for its {name}: an output arc declares a number of its own"
-        )):
-            Arcs.output("mix", "Vat", **declared)
 
 
 def test_a_float_is_no_limit_of_a_number_of_tokens():

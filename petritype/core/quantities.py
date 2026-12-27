@@ -709,36 +709,45 @@ class ArcAmounts:
         )
 
     @staticmethod
-    def left_contradictions(place: str, limits: QuantityLimits, at_least: Any, at_most: Any) -> tuple[str, ...]:
+    def left_contradictions(
+        place: str, limits: QuantityLimits, at_least: Any, at_most: Any, least_from: str = "", most_from: str = "",
+    ) -> tuple[str, ...]:
         """Why no arc into the place named ``place``, of ``limits``, may leave its amount to the
         transition function from ``at_least``, ``None`` for 0, to ``at_most``, a number or
         ``"any"``, every reason in words. Each is a number of the place's kind; the least is 0 or
         more; the most is above 0, more than the place's tolerance and no more than the capacity
         less the minimum, since a firing reserves room for it, and ``"any"`` only where no
         capacity is declared; and the least is no more than the most. The numbers are compared
-        exactly, as every figure declared is."""
+        exactly, as every figure declared is. ``least_from`` and ``most_from`` name the net
+        parameter each was read from, ``""`` for none."""
         kind, text = limits.kind, QuantityKinds.text
-        least = None if at_least is None else ArcAmounts._no_number(kind, at_least, "the at_least")
+        the_least, the_most = [
+            f"the {name} from parameter {read!r}" if read else f"the {name}"
+            for name, read in (("at_least", least_from), ("at_most", most_from))
+        ]
+        least = None if at_least is None else ArcAmounts._no_number(kind, at_least, the_least)
         if at_least is not None and least is None and at_least < 0:
-            least = f"the at_least is {text(kind, at_least)}: an arc puts 0 or more"
-        if at_most == "any":
+            least = f"{the_least} is {text(kind, at_least)}: an arc puts 0 or more"
+        if at_most == "any" and not most_from:
             most = None if limits.capacity is None else (
                 f"the at_most is \"any\", and the place has a capacity of {text(kind, limits.capacity)}: a firing keeps "
                 f"room for the most its transition function may give, so declare a number"
             )
         else:
-            most = ArcAmounts._no_number(kind, at_most, "the at_most")
+            most = ArcAmounts._no_number(kind, at_most, the_most)
             if most is None and at_most <= 0:
-                most = f"the at_most is {text(kind, at_most)}: an arc's most is above 0"
+                most = f"{the_most} is {text(kind, at_most)}: an arc's most is above 0"
             elif most is None and limits.tolerance is not None and QuantityComparing.nothing(limits.tolerance, at_most):
-                most = QuantityComparing.nothing_words(place, at_most, limits.tolerance, "the at_most")
+                most = QuantityComparing.nothing_words(place, at_most, limits.tolerance, the_most)
             elif most is None:
                 most = ArcAmounts._more_than_the_limits_leave(
-                    limits, at_most, "the at_most", "it would fit only while the place stands below its minimum",
+                    limits, at_most, the_most, "it would fit only while the place stands below its minimum",
                 )
         found = [why for why in (least, most) if why is not None]
         if not found and at_least is not None and at_most != "any" and at_least > at_most:
-            found.append(f"the at_least is {text(kind, at_least)}, above the at_most {text(kind, at_most)}")
+            found.append(
+                f"{the_least} is {text(kind, at_least)}, above {the_most}{',' if most_from else ''} {text(kind, at_most)}"
+            )
         return tuple(found)
 
     @staticmethod

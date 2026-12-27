@@ -16,6 +16,7 @@ from petritype.core.data_structures import (
 )
 from petritype.core.binding_functions import BindingFunctions
 from petritype.core.events import PlaceKey, Port
+from petritype.core.filters import Parameter
 from petritype.core.net_components import (
     Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, QuantitativePlace, Reach, Retries, SubnetPlace,
     Transition,
@@ -154,8 +155,8 @@ class RustworkxGraph:
                 elif isinstance(arc, OutputArc) and arc.at_most is not None and arc.place in (kinds or {}):
                     settled = functools.partial(QuantityKinds.settled, (kinds or {})[arc.place])
                     arc = arc.model_copy(update={
-                        "at_least": settled(typing.cast(Quantity, arc.at_least or 0)),
-                        "at_most": "any" if arc.at_most == "any" else settled(typing.cast(Quantity, arc.at_most)),
+                        name: limit if limit == "any" or isinstance(limit, Parameter) else settled(typing.cast(Quantity, limit))
+                        for name, limit in (("at_least", arc.at_least or 0), ("at_most", arc.at_most))
                     })
                 if isinstance(arc, OutputArc):
                     passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None

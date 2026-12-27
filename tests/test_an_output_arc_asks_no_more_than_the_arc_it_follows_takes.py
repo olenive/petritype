@@ -55,3 +55,26 @@ def test_where_the_most_is_a_net_parameter_the_net_is_refused_and_so_is_a_set_th
         NetParams.set(net, "load", 3)
     assert net.params["load"] == 6
     NetParams.set(net, "load", 5)
+
+
+def test_a_parameter_that_holds_no_such_most_is_told_as_that_alone():
+    with pytest.raises(ValueError) as refused:
+        loading(Parameter("load"), {"load": 0}, **NEW)
+    assert "an at_most is a whole number, 1 or more" in str(refused.value) and "keep to it" not in str(refused.value)
+
+
+def test_a_reach_is_judged_by_the_parameter_too():
+    def fill(cases: list[int], van: Net) -> None:
+        return None
+
+    with pytest.raises(ValueError, match=re.escape(
+        "the reach of 'Hold' on input arc 'van' of transition 'Load' declares 5..as many as cases, " + WHY,
+    )):
+        inner = NetOperations.build([Place("Hold", int, port=True)])
+        NetOperations.build([
+            Place("Shelf", int), Place("Yard", Net, [inner], nested=True),
+            Transition("Load", fill, inputs=[
+                Arcs.take("cases", "Shelf", list_of="all", at_most=Parameter("load")),
+                Arcs.take("van", "Yard", reaches=[Arcs.reach("Hold", **NEW)]),
+            ]),
+        ], params={"load": 3})

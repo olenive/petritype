@@ -3755,7 +3755,7 @@ OutputCount = Union[StrictInt, AsManyAs]
 # An output arc's most: a number, any number, or as many as an input arc took.
 OutputMost = Union[StrictInt, Literal["any"], AsManyAs]
 # The same of an arc that may stand on a quantitative place, where a real number serves.
-OutputArcMost = Union[StrictInt, StrictFloat, Literal["any"], AsManyAs]
+OutputArcMost = Union[StrictInt, StrictFloat, Literal["any"], AsManyAs, Parameter]
 
 
 class Reach(BaseModel):
@@ -4179,7 +4179,7 @@ class OutputArc(BaseModel):
       declares ``at_least`` and ``at_most`` instead leaves its amount to the transition
       function, which gives it by the arc's name (``Results``), a number from the least, 0
       unless given, to the most, a number, or ``"any"`` where the place declares no
-      capacity. Room for the most is kept from the firing's first moment, and what the
+      capacity; either may be a net parameter (``Parameter``). Room for the most is kept from the firing's first moment, and what the
       function does not use is free as the firing lands (``_AmountArcs``).
 
     An arc that declares none of these carries exactly one token for each firing.
@@ -4197,22 +4197,12 @@ class OutputArc(BaseModel):
     name: str
     place: PlaceKey
     count: Optional[OutputCount] = None
-    # A float only at a quantitative place: one at a place of tokens is refused as the net is built.
-    at_least: Optional[Union[StrictInt, StrictFloat]] = None
+    # A float or a net parameter only at a quantitative place: one at a place of tokens is refused as
+    # the net is built.
+    at_least: Optional[Union[StrictInt, StrictFloat, Parameter]] = None
     at_most: Optional[OutputArcMost] = None
     passes_on: Optional[str] = None
     amount: Any = None
-
-    @field_validator("at_least", "at_most", mode="before")
-    @classmethod
-    def _a_limit(cls, value: Any, info: ValidationInfo) -> Any:
-        """A net parameter is refused with what to write."""
-        if isinstance(value, Parameter):
-            raise ValueError(
-                f"output arc {info.data.get('name')!r} to {_named(info.data.get('place', ''))} has the net parameter "
-                f"{value.name!r} for its {info.field_name}: an output arc declares a number of its own"
-            )
-        return value
 
     @model_validator(mode="after")
     def _sound(self) -> "OutputArc":
@@ -4359,8 +4349,8 @@ class Arcs:
         place: PlaceKey,
         *,
         count: Optional[Union[int, AsManyAs]] = None,
-        at_least: Optional[Union[int, float]] = None,
-        at_most: Optional[Union[int, float, Literal["any"], AsManyAs]] = None,
+        at_least: Optional[Union[int, float, Parameter]] = None,
+        at_most: Optional[Union[int, float, Literal["any"], AsManyAs, Parameter]] = None,
         passes_on: Optional[str] = None,
         amount: Optional[Union[int, float]] = None,
     ) -> OutputArc:
@@ -4378,7 +4368,9 @@ class Arcs:
         the amount to the transition function, which gives it by ``name``,
         ``Results(mix=0.3)``, from ``at_least``, 0 unless given, to ``at_most``, a number, or
         ``"any"`` where the place declares no capacity: ``Arcs.output("mix", "Tank",
-        at_most=2.0)``. The firing keeps room for the most until it lands."""
+        at_most=2.0)``. The firing keeps room for the most until it lands. Either limit may be a
+        net parameter, ``Parameter("load")``, read as it stands at the firing's first moment, for
+        the room, and as the firing lands, for what the function gave."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
             amount=amount,
@@ -4505,7 +4497,9 @@ class Arcs:
         one with a least alone ``2..any``, and one that states a removal and no put
         ``0``."""
 
-        def words(value: Union[int, str, AsManyAs]) -> str:
+        def words(value: Any) -> str:
+            if isinstance(value, Parameter):
+                return f"<{value.name}>"
             return f"as many as {value.arc}" if isinstance(value, AsManyAs) else str(value)
 
         if isinstance(arc, Reach) and not arc.states_a_put() and arc.states_a_removal():
@@ -4513,7 +4507,7 @@ class Arcs:
         if arc.count is not None:
             return words(arc.count)
         if arc.at_most is not None:
-            return f"{0 if arc.at_least is None else arc.at_least}..{words(arc.at_most)}"
+            return f"{0 if arc.at_least is None else words(arc.at_least)}..{words(arc.at_most)}"
         if arc.passes_on is not None:
             most = f"as many as {arc.passes_on}"
             return most if arc.at_least is None else f"{arc.at_least}..{most}"
@@ -4599,16 +4593,21 @@ class _ArcLimits:
         return None
 
     @staticmethod
+    def value(limit: Any, params: Mapping[str, Any]) -> Any:
+        """``limit`` as declared, a net parameter as it stands in ``params``."""
+        return params[limit.name] if isinstance(limit, Parameter) else limit
+
+    @staticmethod
     def least(arc: InputArc, params: Mapping[str, Any]) -> int:
         """The fewest tokens one firing moves through ``arc``, a parameter as it stands in
         ``params``."""
-        return params[arc.at_least.name] if isinstance(arc.at_least, Parameter) else arc.at_least
+        return _ArcLimits.value(arc.at_least, params)
 
     @staticmethod
     def most(arc: InputArc, params: Mapping[str, Any]) -> Optional[int]:
         """The most tokens one firing moves through ``arc``, as ``least`` reads it; ``None``
         where it declares none."""
-        return params[arc.at_most.name] if isinstance(arc.at_most, Parameter) else arc.at_most
+        return _ArcLimits.value(arc.at_most, params)
 
     @staticmethod
     def fixed_least(arc: InputArc) -> int:
@@ -4622,7 +4621,7 @@ class _ArcLimits:
         return "" if arc.at_most is None else f", up to {_ArcLimits.shown(arc.at_most)}"
 
     @staticmethod
-    def parameters(arc: InputArc) -> tuple[str, ...]:
+    def parameters(arc: Union[InputArc, OutputArc]) -> tuple[str, ...]:
         """The net parameters the limits of ``arc`` read, by name, the least's first."""
         return tuple([limit.name for limit in (arc.at_least, arc.at_most) if isinstance(limit, Parameter)])
 
@@ -4634,7 +4633,7 @@ class _ArcLimits:
         number follow ``followed``, an arc of all that takes at most ``most``, could never be
         kept to: its least, or its exact count, is above that."""
         least = declared.count if isinstance(declared.count, int) else declared.at_least
-        if least is None or least <= most:
+        if not isinstance(least, int) or least <= most:
             return None
         return (
             f"{said} declares {Arcs.count_words(declared)}, and input arc {followed.name!r} takes at most {most}: a "
@@ -5342,7 +5341,7 @@ class Transition(PositionalArgsBaseModel):
                     f"{what}=Arcs.as_many_as({value.arc!r}): a passed-on {kind}'s number can follow only the arc "
                     f"it passes on. Declare Arcs.as_many_as({declared.passes_on!r}) or a fixed number"
                 )
-        if declared.passes_on is None and isinstance(declared.at_most, AsManyAs) and declared.at_least is not None:
+        if declared.passes_on is None and isinstance(declared.at_most, AsManyAs) and isinstance(declared.at_least, int):
             most = Arcs.weight(inputs[declared.at_most.arc])
             if most != "all" and declared.at_least > most:
                 raise ValueError(
@@ -10044,7 +10043,7 @@ class PlaceLimits:
             # output arc may leave its own to the transition function.
             bool(quantities) and any([arc.place in quantities for arc in (*inputs, *outputs)])
         )
-        amounts = _AmountArcs.of(transition, quantities or {}) if at_quantities else None
+        amounts = _AmountArcs.of(transition, quantities or {}, params) if at_quantities else None
         # Any other arc is given no more than its most: by the search, or a standard function.
         mosts = PlaceLimits._mosts_judged(transition, params) if any([arc.at_most is not None for arc in inputs]) else ()
         if not entries and not reaching and amounts is None and not mosts:
@@ -10985,11 +10984,14 @@ class _AmountArcs:
                     elif isinstance(arc, OutputArc):
                         found.extend(
                             f"{said}: the {name} is {limit!r}, a float, and the place holds tokens, whose number is an int"
+                            if isinstance(limit, float) else
+                            f"{said}: the {name} is the net parameter {limit.name!r}, and the place holds tokens: an "
+                            f"output arc of tokens declares a number of its own"
                             for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most))
-                            if isinstance(limit, float)
+                            if isinstance(limit, (float, Parameter))
                         )
                     continue
-                reasons = _AmountArcs._of_the_arc(arc, place, transition.batch)
+                reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition.batch)
                 if reasons:
                     unsound.add(arc.place)
                 elif way == "input":
@@ -11121,9 +11123,11 @@ class _AmountArcs:
         return found
 
     @staticmethod
-    def _of_the_arc(arc: Union[InputArc, OutputArc], place: QuantitativePlace, batch: bool = False) -> list[str]:
+    def _of_the_arc(
+        arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any], batch: bool = False,
+    ) -> list[str]:
         """Why ``arc``, of a transition that fires in batches where ``batch``, may not stand on
-        ``place``, a quantitative place, as declared."""
+        ``place``, a quantitative place, as declared, with its net's ``params``."""
         example = "amount=2" if place.kind == "whole" else "amount=2.0"
         if isinstance(arc.place, Port):
             return ["an arc of one net on an amount of a net inside it is not built yet"]
@@ -11146,7 +11150,7 @@ class _AmountArcs:
             bounds = {"at_least": arc.at_least is not None, "at_most": arc.at_most is not None}
             to_the_function = arc.amount is None and any(bounds.values())
         if to_the_function:
-            found.extend(_AmountArcs._of_an_amount_left(arc, place))
+            found.extend(why for _read, why in _AmountArcs._of_the_limits(arc, place, params))
             if batch:
                 found.append("an amount on a batch transition is not built yet")
         elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
@@ -11171,12 +11175,52 @@ class _AmountArcs:
         return found
 
     @staticmethod
-    def _of_an_amount_left(arc: OutputArc, place: QuantitativePlace) -> list[str]:
-        """Why ``arc``, into ``place``, a quantitative place, may not leave its amount to the
-        transition function between the limits it declares."""
+    def _of_the_limits(
+        arc: OutputArc, place: QuantitativePlace, params: Mapping[str, Any],
+    ) -> list[tuple[tuple[str, ...], str]]:
+        """Why the limits that ``arc`` declares, whose amount on ``place``, a quantitative place,
+        is chosen at each firing, are none, a net parameter as it stands in ``params``: each
+        reason with the parameters the limits read."""
+        read = _ArcLimits.parameters(arc)
+        lacking = [
+            (read, f"the {name} is read from parameter {limit.name!r}, which is no parameter of the net")
+            for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most))
+            if isinstance(limit, Parameter) and limit.name not in params
+        ]
+        if lacking:
+            return lacking
         if isinstance(arc.at_most, AsManyAs):
-            return [f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens"]
-        return list(ArcAmounts.left_contradictions(place.name, place._limits, arc.at_least, arc.at_most))
+            return [(read, f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens")]
+        found = ArcAmounts.left_contradictions(
+            place.name, place._limits, _ArcLimits.value(arc.at_least, params), _ArcLimits.value(arc.at_most, params),
+            *(limit.name if isinstance(limit, Parameter) else "" for limit in (arc.at_least, arc.at_most)),
+        )
+        return [(read, why) for why in found]
+
+    @staticmethod
+    def limits_broken(
+        net: Net, transition: Transition, params: Mapping[str, Any],
+    ) -> list[tuple[tuple[str, ...], str]]:
+        """Why ``params``, a net's parameters, cannot give the limits of the arcs of
+        ``transition`` whose amount is chosen at each firing and that read one, each reason with
+        those read, as ``_ArcLimits.contradictions`` tells of arcs of tokens."""
+        found: list[tuple[tuple[str, ...], str]] = []
+        for arc in transition.outputs:
+            place = net.place_named(arc.place)
+            if _ArcLimits.parameters(arc) and isinstance(place, QuantitativePlace):
+                said = f"output arc {arc.name!r} of transition {transition.name!r} on {_place_words(arc.place)}"
+                found.extend((read, f"{said}: {why}") for read, why in _AmountArcs._of_the_limits(arc, place, params))
+        return found
+
+    @staticmethod
+    def _limits_of(
+        arc: OutputArc, kind: QuantityKind, params: Mapping[str, Any],
+    ) -> tuple[Quantity, Optional[Quantity]]:
+        """The least and the most of ``arc``, whose amount at a place of ``kind`` is chosen at
+        each firing, a net parameter as it stands in ``params``; the most ``None`` for none."""
+        least, most = _ArcLimits.value(arc.at_least, params), _ArcLimits.value(arc.at_most, params)
+        settled = functools.partial(QuantityKinds.settled, kind)
+        return settled(least or 0), None if most is None or most == "any" else settled(most)
 
     @staticmethod
     def _of_the_result(arc: OutputArc, transition: Transition, gives_tokens: bool) -> list[str]:
@@ -11257,10 +11301,13 @@ class _AmountArcs:
     # --- what a transition moves, from the structure ---
 
     @staticmethod
-    def of(transition: Transition, quantities: Mapping[PlaceKey, QuantitativePlace]) -> Optional[_Amounts]:
+    def of(
+        transition: Transition, quantities: Mapping[PlaceKey, QuantitativePlace], params: Mapping[str, Any],
+    ) -> Optional[_Amounts]:
         """What a firing of ``transition`` does at quantitative places, ``quantities`` by the
         name its arcs give them; ``None`` where none of its arcs is on one. Each amount is
-        settled as its place's kind keeps it."""
+        settled as its place's kind keeps it, and a limit that is a net parameter read as it
+        stands in ``params``."""
         at: dict[str, dict[PlaceKey, Any]] = {kind: {} for kind in ("take", "put", "read", "survey", "inhibitor")}
         for arc in (*transition.inputs, *transition.outputs):
             # An inhibitor arc at a place of whole numbers may declare no amount.
@@ -11275,7 +11322,7 @@ class _AmountArcs:
                 if arc is None:
                     return None, None
                 if kind == "put" and arc.amount is None:  # left to the transition function: the most it may give
-                    number = None if arc.at_most == "any" else arc.at_most
+                    number = _AmountArcs._limits_of(arc, place.kind, params)[1]
                 else:
                     number = arc.at_least if kind == "survey" else 1 if arc.amount is None else arc.amount
                 return None if number is None else QuantityKinds.settled(place.kind, number), arc.name
@@ -11285,7 +11332,7 @@ class _AmountArcs:
             holds = take is not None or put_arc is not None or read is not None
             putting = at["put"].get(key)
             left = None if putting is None or putting.amount is not None else (
-                QuantityKinds.settled(place.kind, putting.at_least or 0), put,
+                _AmountArcs._limits_of(putting, place.kind, params)
             )
             places[key] = _AmountAt(
                 key, place, take, take_arc, read, read_arc, put, put_arc, survey_arc, at_least, inhibitor, inhibitor_arc, left,
@@ -11571,14 +11618,16 @@ class _AmountArcs:
 
     @staticmethod
     def given(
-        transition: Transition, amounts: _Amounts, results: Union[Results, Placement], firing_ids: FiringTokenIds,
+        transition: Transition, amounts: _Amounts, results: Union[Results, Placement], firing_ids: FiringTokenIds, net: Net,
     ) -> tuple[Results, _Amounts]:
         """What the transition function of ``transition`` gave along the arcs that leave their
         amount to it (``_Amounts.left``), judged: the rest of ``results``, its tokens, and
         ``amounts`` with each such put as it was given. An arc left out, or given ``None``, puts
         nothing. ``ValueError``, telling every arc at fault, for what is no number of the place's
         kind, below 0, or outside the arc's limits (``ArcAmounts.outside``), and, where the most
-        is any, for more than the place has room for."""
+        is any, for more than the place has room for. A limit that is a net parameter is read as
+        it stands now. One set higher since the firing's first moment lets it put no more than it
+        keeps room for."""
         assert isinstance(results, Results), "a placement function beside such an arc is refused as the net is built"
         by_arc = dict(results.by_arc)
         faults, put = [], {}
@@ -11587,11 +11636,15 @@ class _AmountArcs:
                 continue
             value = by_arc.pop(each.put_arc, None)
             amount = 0 if value is None else value
-            fault = _AmountArcs._fault_of(each, amount, _AmountArcs._key(firing_ids))
+            arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
+            kept, now = each.left[1], _AmountArcs._limits_of(arc, each.place.kind, net.params)
+            fault = _AmountArcs._fault_of(dataclasses.replace(each, left=now), amount, _AmountArcs._key(firing_ids))
+            if fault is None and kept is not None and ArcAmounts.outside(each.place._limits, amount, amount, kept):
+                fault = f"it keeps room for {QuantityKinds.text(each.place.kind, kept)}, the at_most as its first moment had it"
             if fault is None:
                 put[each.key] = dataclasses.replace(each, put=QuantityKinds.settled(each.place.kind, amount))
                 continue
-            least, most = (QuantityKinds.text(each.place.kind, limit) if limit is not None else "any" for limit in each.left)
+            least, most = (QuantityKinds.text(each.place.kind, limit) if limit is not None else "any" for limit in now)
             shown = "nothing" if value is None else _short_repr(value)
             faults.append(
                 f"output arc {each.put_arc!r} to {_place_words(each.key)} declares {least}..{most} for each firing, and "
@@ -12946,6 +12999,8 @@ class KeptAnswers:
                     if isinstance(arc.at_least, Parameter) or isinstance(arc.at_most, Parameter):
                         named.update(_ArcLimits.parameters(arc))
                 for output in transition.outputs:
+                    if isinstance(output.at_least, Parameter) or isinstance(output.at_most, Parameter):
+                        named.update(_ArcLimits.parameters(output))
                     # The room in a place with a capacity bears on the transitions feeding it, and
                     # so does a quantitative place, whose range bounds it.
                     node = place_nodes.get(output.place) or net.place_named(output.place)
@@ -16336,7 +16391,7 @@ class _Writers:
         if net._limits is not None and any([
             name in _ArcLimits.parameters(arc)
             for transition in net.transitions if transition.name in KeptAnswers.index(net).by_param.get(name, ())
-            for arc in transition.inputs
+            for arc in (*transition.inputs, *transition.outputs)
         ]):
             net._limits = None  # they read it (``PlaceLimits._plan``)
         KeptAnswers.param(net, name)
@@ -17239,7 +17294,8 @@ class NetParams:
         return [
             _ParamBreaksLimits(next(name for name in read if name in values), transition.name, why, act)
             for transition in net.transitions if transition.name in reading
-            for read, why in _ArcLimits.contradictions(transition, params) if not values.keys().isdisjoint(read)
+            for read, why in (*_ArcLimits.contradictions(transition, params), *_AmountArcs.limits_broken(net, transition, params))
+            if not values.keys().isdisjoint(read)
         ]
 
     @staticmethod
@@ -26774,7 +26830,7 @@ class NetOperations:
         try:
             results = ResultsByArc.of(transition, result, place_names_to_nodes)
             if amounts is not None and left:
-                results, amounts = _AmountArcs.given(transition, amounts, results, firing_ids)
+                results, amounts = _AmountArcs.given(transition, amounts, results, firing_ids, net)
             NetOperations._add_tokens_to_places(
                 results=results,
                 outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
@@ -26813,7 +26869,7 @@ class NetOperations:
         try:
             results = ResultsByArc.of(transition, result, place_names_to_nodes)
             if amounts is not None and left:
-                results, _ = _AmountArcs.given(transition, amounts, results, firing_ids)
+                results, _ = _AmountArcs.given(transition, amounts, results, firing_ids, net)
             NetOperations._add_tokens_to_places(
                 results=results,
                 outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
