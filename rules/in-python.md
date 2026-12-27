@@ -54,7 +54,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 6. A transition function returns `Results(arc=value, ...)`, by output
    arc name, or any other value, given by type along the one output arc
    whose place it lands in. An arc left out that must carry a token
-   fails the firing.
+   fails the firing. Along an arc that leaves its amount to the
+   function, `Arcs.output(name, place, at_least=0.1, at_most=2.0)`, the
+   value is that amount, a number, and an arc left out or given `None`
+   puts nothing.
 
    A placement function, where the transition has one, is handed what
    the transition function returns as its one argument, and answers the
@@ -328,24 +331,25 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     where a float holds it exactly. `tolerance=0.01`, by keyword, is a
     real place's alone, and `Level.tolerance` has it; how close rounding
     leaves two numbers is `math.isclose` with its own default.
-    `NestedNets.level` reads its level:
-    a `Level[int]`, which plain `Level` is too, or a `Level[float]` at
-    a real place. A level made by hand requires `amount` alone, the
-    others by keyword, `room=None` being one left out. It is refused
-    with one `ValidationError`, its reasons joined by `; also, `, what
-    pydantic itself refuses told before them. Figures of the other kind
-    are refused, and so is a net whose binding function asks for a
-    `Level[float]` of a place of tokens. An act on tokens at a
-    quantitative place raises `QuantitativePlaceError`.
-    `NestedNets.add_amount`, `remove_amount` and `set_amount` write one,
-    and the commands are `AddAmount`, `RemoveAmount` and `SetAmount`. An
-    observer is told `AmountAdded` and `AmountRemoved`. The errors are
-    `UnfitAmountError`, `WithinToleranceError`, `AmountBeingReadError`,
-    `PlaceFullError` and `BelowMinimumError`. What is not built yet
-    (`quantitative-places.md` 36) raises `NotImplementedError` at the
-    protocol runner, and `ValueError` for an arc as the net is built. An
-    arc there is `Arcs.take(name, place, amount=0.5)`,
+    `NestedNets.level` reads its level: a `Level[int]`, which plain
+    `Level` is too, or a `Level[float]` at a real place. A level made by
+    hand requires `amount` alone, the others by keyword, `room=None`
+    being one left out. It is refused with one `ValidationError`, its
+    reasons joined by `; also, `, what pydantic itself refuses told
+    before them. Figures of the other kind are refused, and so is a net
+    whose binding function asks for a `Level[float]` of a place of
+    tokens. An act on tokens at a quantitative place raises
+    `QuantitativePlaceError`. `NestedNets.add_amount`, `remove_amount`
+    and `set_amount` write one, and the commands are `AddAmount`,
+    `RemoveAmount` and `SetAmount`. An observer is told `AmountAdded`
+    and `AmountRemoved`. The errors are `UnfitAmountError`,
+    `WithinToleranceError`, `AmountBeingReadError`, `PlaceFullError` and
+    `BelowMinimumError`. What is not built yet (`quantitative-places.md`
+    40) raises `NotImplementedError` at the protocol runner, and
+    `ValueError` for an arc as the net is built. An arc there is
+    `Arcs.take(name, place, amount=0.5)`,
     `Arcs.output(name, place, amount=0.5)`, `Arcs.read` with a number or
-    `amount="all"`, a survey, or `Arcs.inhibit`. What a function is
-    handed for one is an `AmountArc`, with `arc_amount` and `level`; at
-    a real place an `AmountArc[float]`.
+    `amount="all"`, a survey, or `Arcs.inhibit`. A transition with no
+    transition function is `Transition(name, None, ...)`. What a
+    function is handed for one is an `AmountArc`, with `arc_amount` and
+    `level`; at a real place an `AmountArc[float]`.

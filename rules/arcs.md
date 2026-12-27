@@ -132,8 +132,8 @@ arc is neither named nor counted.
     it fits; or a placement function says what goes along which output
     arc and in what order. A value given by type that fits two output
     arcs is refused when the net is built where the function's type
-    shows it, else as the firing lands. A transition with no output arc
-    returns nothing.
+    shows it, else as the firing lands. A transition with no output arc,
+    or none but arcs that put a fixed amount, returns nothing.
 
     A placement function is handed only what the transition function
     returned, and reads and changes no net. It answers an ordered list
@@ -152,7 +152,8 @@ arc is neither named nor counted.
     - an exact count: a number of 1 or more (the arc weight), or as many
       as a named input arc took; or
     - a range: a least, 0 unless given, and a most, which is a number,
-      any, or as many as a named input arc took.
+      any, or as many as a named input arc took. At a quantitative place
+      a range is of the amount (`quantitative-places.md` 36).
 18. It may pass on the tokens one named input arc took: all of them,
     unless it declares a least alone, its most then being as many as
     that arc took, or a count or range of its own.
