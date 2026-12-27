@@ -353,8 +353,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     and `AmountRemoved`. The errors are `UnfitAmountError`,
     `WithinToleranceError`, `AmountBeingReadError`, `PlaceFullError` and
     `BelowMinimumError`. What is not built yet (`quantitative-places.md`
-    44) raises `NotImplementedError` at the protocol runner, and
-    `ValueError` for an arc as the net is built. An arc there is
+    44) raises `NotImplementedError` at the protocol runner. A net whose
+    quantitative place a reach names is refused with
+    `QuantitativePlaceError`. An arc there is
     `Arcs.take(name, place, amount=0.5)`,
     `Arcs.output(name, place, amount=0.5)`, `Arcs.read` with a number or
     `amount="all"`, a survey, or `Arcs.inhibit`. A transition with no

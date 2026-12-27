@@ -104,7 +104,11 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
     added. A load restores it as written, below a minimum or not, never
     over the capacity, compared exactly. A save that leaves a number out
     is refused. A duplicate has the number a save writes.
-19. No transition function changes an amount in a net it took.
+19. No transition function changes an amount in a net it took or reads.
+    So a net is refused as it arrives where an arc that takes it reaches
+    a quantitative place in it (`nets-inside-nets.md` 19). The function
+    reads its levels as it reads its places, and a key worked out from
+    the net is worked out again as an amount in it changes.
 20. An arc that takes from a quantitative place or puts into one carries
     a fixed amount, its weight, but for an output arc of rule 36 and an
     arc of rule 40: a number of the place's kind, above 0, and no net
@@ -149,7 +153,8 @@ Drawn: `tolerance 0.01`, a line among the place's limits.
 27. A guard, a priority function, the binding function and the
     transition function may name an input arc on a quantitative place
     that takes, reads or surveys, and the binding function an output arc
-    there too. They are then handed what it takes, reads, surveys or
+    there too; but not the guard of a batch transition (`firing.md` 34).
+    They are then handed what it takes, reads, surveys or
     puts, its `at least` and `at most`, 0 and none where it declares
     none, a net parameter as its value, and the level of the place: as
     the transition's own arcs there leave it, its take gone from
@@ -181,7 +186,7 @@ Drawn: at the arc's place end the amount, nothing for 1.
     transition is enabled with degree 0, waiting for a free token
     (`enabling.md` 8). A fire of it by name is refused,
     `amount_being_read`, naming the firing that reads the most, the
-    lowest id of several.
+    lowest id of several, at a port one of the port's own net first.
 33. A survey arc, of all, holds nothing and refuses no write. It hands
     what is present at the firing's first moment less the firing's own
     take and read there. It may declare an `at least`, a number of the
@@ -270,8 +275,25 @@ an `at least` above 0 or an `at most` both limits, `extent 0..5`,
 `extent 2..any`; a net parameter in angle brackets, there and at an arc
 of rule 36.
 
-44. Until they are built: an amount on a batch transition and one at a
-    port of a net inside are refused when the net is built; and a net
-    that holds a quantitative place is not served by the protocol
-    runner. Each is refused in one sentence that names the place, and
-    nothing is left out in silence.
+44. Until they are built: a net that holds a quantitative place is not
+    served by the protocol runner, which refuses it in one sentence that
+    names the place; and no transition may be declared `continuous`, to
+    fire a fraction of a time at places of reals.
+45. On a batch transition (`firing.md` 29 to 35) every arc of an amount
+    moves a fixed one, for one time. A firing of `times` times moves
+    that much multiplied by `times`, one multiplication for each arc,
+    judged, held, told and landed as one take or one put; a read and an
+    inhibitor act once, and a survey hands what every time leaves.
+    `times` is the most for which this whole firing fits, compared as
+    rule 8 has it, together with what the tokens allow, and no more than
+    2^63 - 1. When the net is built, rule 21 is judged with takes and
+    puts multiplied by the least of the batch.
+46. At a real place that a batch firing both takes from and puts into,
+    rounding may let more times fit where fewer do not. What fits is
+    then found by halving the range, so `times` may be less than the
+    most there, but is at least the least of the batch where that fits.
+47. A quantitative place that is a port has one number, for the firings
+    of its own net and of the net around alike. An arc of the net around
+    acts on it as on a place of its own net, and holds the net inside
+    still, one that surveys included and an inhibitor arc not
+    (`nets-inside-nets.md` 5).
