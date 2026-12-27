@@ -3459,6 +3459,8 @@ class QuantitativePlaceError(PetritypeError, ValueError):
         self.place = place
         self.act = act
         self._reason = f"{_place_words(place)} is a quantitative place, which holds a number and no tokens"
+        # Whether it refuses a token arriving, whose net has the place, rather than an act at it.
+        self._arrives = _said is not None
         super().__init__(_Refusals.refused_words(act or "", self._reason) if _said is None else _said)
 
 

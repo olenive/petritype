@@ -69,6 +69,8 @@ class ErrorCode(StrEnum):
     # present than before and fewer than the place's minimum (§3, §6.4, §6.6).
     PLACE_FULL = "place_full"
     BELOW_MINIMUM = "below_minimum"
+    # An amount added or removed that is no more than its place's tolerance, and so nothing there.
+    WITHIN_TOLERANCE = "within_tolerance"
     # The refusals of a launch (``fire``, ``step``, ``start``, a ``press`` that fires), in
     # the library's order (§3, §6.3).
     FUNCTION_STILL_RUNNING = "function_still_running"
@@ -76,6 +78,9 @@ class ErrorCode(StrEnum):
     NOT_ENABLED = "not_enabled"
     OUTRANKED = "outranked"
     TOKENS_BEING_READ = "tokens_being_read"
+    # The same of an amount: a take that waits for a read to end, and a removal or a set that
+    # would leave less than is read (§3, §5.2, §6.4).
+    AMOUNT_BEING_READ = "amount_being_read"
     CARRIER_BUSY = "carrier_busy"
     WAITING_FOR_THREAD = "waiting_for_thread"
     THREAD_UNAVAILABLE = "thread_unavailable"

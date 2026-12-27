@@ -23,7 +23,7 @@ import runpy
 import pytest
 from pydantic import BaseModel
 
-from petritype import Guards, ManualTime, PassOn, Priorities, Results, petri_net
+from petritype import Guards, ManualTime, PassOn, Priorities, QuantitativePlace, Results, petri_net
 from petritype.core.net_components import (
     Key,
     Arcs,
@@ -1659,7 +1659,7 @@ def desk():
     """A run fires ``Move`` until ``In`` is empty, reserves ``Sign``, and idles."""
     return NetOperations.build([
         Place("Shelf", int, [1]), Place("In", int, [2], port=True), Place("Out", int),
-        Place("Forms", int, [4]), Place("Signed", int),
+        Place("Forms", int, [4]), Place("Signed", int), QuantitativePlace("Till", "whole", 20, port=True),
         Transition("Move", judged, inline=True, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
         Transition("Sign", judged, inline=True, inputs=[Arcs.take("x", "Forms")],
                    outputs=[Arcs.output("y", "Signed")], waits_for_launch=True),
@@ -1676,6 +1676,7 @@ ANSWERED = [
     ("set_param", {"param": "offset", "value": 1}), ("advance", {"by": 1}), ("set_clock_rate", {"rate": 0}),
     ("get_state", {}), ("get_place_tokens", {"place": "Shelf"}), ("get_token", {"id": "1"}), ("get_log", {}),
     ("query", {}), ("distinct", {"key": "size"}), ("set_filter", {}),
+    ("remove_amount", {"place": "Till", "amount": 5}), ("set_amount", {"place": "Till", "amount": 5}),
 ]
 
 

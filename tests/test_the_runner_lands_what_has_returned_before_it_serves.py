@@ -200,6 +200,7 @@ REQUESTS: list[tuple[str, dict, bool]] = [
     ("switch_on", {"transition": "Ring"}, False), ("switch_off", {"transition": "Wrap"}, False),
     ("set_param", {"param": "volume", "value": 7}, False),
     ("advance", {"by": 5}, False), ("set_clock_rate", {"rate": 0}, False),
+    ("remove_amount", {"place": "Bells", "amount": 1}, True), ("set_amount", {"place": "Bells", "amount": 1}, True),
     ("shutdown", {}, False), ("whistle", {}, True),
 ]
 NAMED = [f"{method} {' '.join(str(each) for each in params.values())}".strip() for method, params, _refused in REQUESTS]

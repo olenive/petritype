@@ -50,10 +50,10 @@ async def highest(h: Harness, viewer: str) -> int:
     return line["error"].get("data", {"last_applied": 0})["last_applied"]
 
 
-async def test_the_driving_requests_are_the_fifteen_that_change_the_net_or_whether_it_runs():
+async def test_the_driving_requests_are_the_seventeen_that_change_the_net_or_whether_it_runs():
     assert DRIVING == {
         "load", "reset", "start", "stop", "fire", "step", "launch", "cancel", "inject", "switch_on", "switch_off",
-        "set_param", "press", "advance", "set_clock_rate",
+        "set_param", "press", "advance", "set_clock_rate", "remove_amount", "set_amount",
     }
     assert DRIVING < METHODS
 

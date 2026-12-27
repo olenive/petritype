@@ -115,7 +115,7 @@ from petritype.core.net_components import (
     _QuantitativePlaces,
 )
 from petritype.core.outside_writes import OutsideWrites
-from petritype.core.quantities import QuantityKinds
+from petritype.core.quantities import QuantityKinds, WrittenAmounts
 
 JSON_SCALARS = (bool, int, float, str)
 # What pydantic writes in place of half a character in the key of a dict.
@@ -715,7 +715,7 @@ class NetJson:
                 marking[place.name] = [NetJson._saved(place.subnet, (*within, place.name), refusals)]
                 continue
             if isinstance(place, QuantitativePlace):
-                marking[place.name] = _QuantitativePlaces.saved(place)
+                marking[place.name] = WrittenAmounts.written(place.kind, _QuantitativePlaces.saved(place))
                 continue
             if not JsonForm.place_type(place.type):
                 error = TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
@@ -968,7 +968,8 @@ class NetJson:
         """Why ``entry`` is none a marking gives ``place``, in words, or ``None`` where it is one:
         a list of tokens, or at a quantitative place a number of its kind."""
         if isinstance(place, QuantitativePlace):
-            return QuantityKinds.contradiction(place.kind, entry, f"the number of {place.name!r}")
+            read = WrittenAmounts.read(place.kind, entry)
+            return QuantityKinds.contradiction(place.kind, read, f"the number of {place.name!r}")
         return None if isinstance(entry, list) else (
             f"the tokens of {place.name!r} must be a list, not {type(entry).__name__}"
         )
@@ -1033,7 +1034,7 @@ class NetJson:
                     continue
             if isinstance(place, QuantitativePlace):
                 if name in marking:  # else the marking is malformed, a reason of its own
-                    plan[name] = QuantityKinds.settled(place.kind, marking[name])
+                    plan[name] = QuantityKinds.settled(place.kind, WrittenAmounts.read(place.kind, marking[name]))
                     past = _AmountRefusals.of_a_load(place, plan[name], act)
                     if past is not None:
                         found.add(found.limits, within, past)

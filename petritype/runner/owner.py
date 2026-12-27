@@ -136,6 +136,7 @@ from petritype.core.net_components import (
     KeptAnswers,
     AbandonedFunction,
     AbandonedFunctions,
+    AmountBeingReadError,
     BeingReadError,
     BelowMinimumError,
     CarrierBusyError,
@@ -194,8 +195,10 @@ from petritype.core.net_components import (
     FunctionStillRunningError,
     ThreadUnavailableError,
     TransitionFailedError,
+    UnfitAmountError,
     UnknownTransitionError,
     WaitingForThreadError,
+    WithinToleranceError,
     _AmountArcs,
     _LaterWords,
     _QuantitativePlaces,
@@ -217,7 +220,8 @@ from petritype.runner.translate import (
     StrictJson, Tokens, Topologies, TypeNames, WireFilters, WireTimes,
 )
 from petritype.runtime import (
-    Cancel, Command, Extend, Fire, Launch as LaunchCommand, Remove, Replace, RunContext, Runner, SetParam, SetTokens,
+    AddAmount, Cancel, Command, Extend, Fire, Launch as LaunchCommand, Remove, RemoveAmount, Replace, RunContext, Runner, SetAmount,
+    SetParam, SetTokens,
     SwitchOff, SwitchOn, _asked, by_control,
 )
 
@@ -232,7 +236,7 @@ METHODS = frozenset({
     "describe", "load", "get_state", "get_place_tokens", "get_token", "fire", "step", "launch", "cancel", "start",
     "stop",
     "reset", "inject", "switch_on", "switch_off", "set_param", "get_log", "shutdown",
-    "query", "distinct", "set_filter", "press", "advance", "set_clock_rate",
+    "query", "distinct", "set_filter", "press", "advance", "set_clock_rate", "remove_amount", "set_amount",
 })
 
 # Methods that act on the outer net alone (§12.3); a ``path`` or ``nested_id`` on them is refused.
@@ -244,7 +248,7 @@ OUTER_ONLY = frozenset({
 # The driving requests, those that change the net or whether it runs, which a viewer may number (§6.7).
 DRIVING = frozenset({
     "load", "reset", "start", "stop", "fire", "step", "launch", "cancel", "inject", "switch_on", "switch_off",
-    "set_param", "press", "advance", "set_clock_rate",
+    "set_param", "press", "advance", "set_clock_rate", "remove_amount", "set_amount",
 })
 # The longest ``viewer`` and the highest ``request_number``, the last whole number every JSON reader keeps
 # exactly; and of how many viewers, the last to have a request applied, the numbers are kept (§6.7).
@@ -257,11 +261,17 @@ WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
     (EncapsulatedNetError, ErrorCode.ENCAPSULATED_NET),
     (InFlightError, ErrorCode.CARRIER_BUSY),
     (BeingReadError, ErrorCode.TOKENS_BEING_READ),
+    (AmountBeingReadError, ErrorCode.AMOUNT_BEING_READ),
     (HeldByFiringError, ErrorCode.HELD_BY_FIRING),
     (PlaceFullError, ErrorCode.PLACE_FULL),
     (BelowMinimumError, ErrorCode.BELOW_MINIMUM),
+    (WithinToleranceError, ErrorCode.WITHIN_TOLERANCE),
+    (QuantitativePlaceError, ErrorCode.QUANTITATIVE_PLACE),
     (NoSuchTokenError, ErrorCode.UNKNOWN_TOKEN),
-    ((ParamTypeMismatchError, ParamNotSerializableError, _ParamBreaksLimits), ErrorCode.INVALID_PARAMS),
+    (
+        (ParamTypeMismatchError, ParamNotSerializableError, _ParamBreaksLimits, UnfitAmountError),
+        ErrorCode.INVALID_PARAMS,
+    ),
     ((TypeMismatchError, KeyFailedError, NetInTwoPlacesError, ReachWithoutMostError), ErrorCode.INVALID_TOKEN),
 )
 
@@ -276,6 +286,7 @@ REFUSALS: tuple[tuple[type, ErrorCode], ...] = (
     (NotDueError, ErrorCode.NOT_DUE),
     (OutrankedError, ErrorCode.OUTRANKED),
     (TokensBeingReadError, ErrorCode.TOKENS_BEING_READ),
+    (AmountBeingReadError, ErrorCode.AMOUNT_BEING_READ),
     (CarrierBusyError, ErrorCode.CARRIER_BUSY),
     (WaitingForThreadError, ErrorCode.WAITING_FOR_THREAD),
     (ThreadUnavailableError, ErrorCode.THREAD_UNAVAILABLE),
@@ -1630,18 +1641,18 @@ class Owner:
         node = record.place_nodes.get(key) if record is not None else None
         return Keys.kept_for(node, token) if node is not None else None
 
-    def _place_key(self, record: _NetRecord, place: str, port: Optional[str]) -> PlaceKey:
+    def _place_key(self, record: _NetRecord, place: str, port: Optional[str], act: Optional[str] = None) -> PlaceKey:
         """The place a request names by ``place`` and ``port`` (§12.7): a place of
         ``record`` by its name, or a port of one of its subnet places by the pair. A
         subnet place named without a ``port`` is ``invalid_params``, since it holds
         no tokens of its own; a place the net does not have, a ``port`` its subnet
         place does not have, and a ``port`` beside a place that is not a subnet
         place are ``unknown_place``; and a quantitative place, asked for its tokens, is
-        ``quantitative_place``."""
+        ``quantitative_place``, naming ``act``, what is asked, when given."""
         node = record.net.place_named(place)
         key = place if port is None else Port(place, port)
         if isinstance(record.net.place_named(key), QuantitativePlace):
-            raise _of_tokens(key)
+            raise _of_tokens(key, None if act is None else f"{act} at {_place_words(key)}")
         if port is None:
             if isinstance(node, SubnetPlace):
                 raise ProtocolError(
@@ -2687,6 +2698,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         wait = _flag(params, "wait")
         record = self._target(params)
+        _ensure_handed(record.net, name, firing, value)
         handle = await self._launching(
             Launching.act(name, firing),
             lambda own: Launching.launch(record.net, name, firing=firing, value=value, own=own), out,
@@ -3332,13 +3344,17 @@ class Owner:
         the token refuses it with ``place_full``, and a net a firing holds
         (``NetOperations.net_held_by``) with ``held_by_firing``. Every reason that holds is
         told, the first leading: a token that does not decode, the net's definition, the
-        place's room, what a firing holds (§3, §6.4)."""
+        place's room, what a firing holds (§3, §6.4).
+
+        ``inject {place, port?, amount}`` adds an amount to a quantitative place (``_write_amount``)."""
         place = _string(params, "place")
         port = _optional_string(params, "port")
+        if "token" not in params and self._holds_an_amount(params):
+            return self._write_amount(request_id, params, "an inject", AddAmount, "injected", out)
         if "token" not in params:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, 'inject needs a "token"')
         record = self._target(params)
-        key = self._place_key(record, place, port)
+        key = self._place_key(record, place, port, "an inject")
         node = record.place_nodes[key]
         if not record.serializable[key]:
             raise ProtocolError(
@@ -3368,12 +3384,63 @@ class Owner:
         ), None)
         if added is None:
             raise ProtocolError(ErrorCode.INTERNAL, "the token was added without an event")
-        injected = {"status": "injected", "id": str(added.token_id), "marking_stamp": record.marking_stamp}
+        self._written(request_id, record, {"status": "injected", "id": str(added.token_id)}, out)
+
+    def _written(self, request_id: str, record: _NetRecord, done: dict, out: Outgoing) -> None:
+        """The answer to a write from outside that was ``done`` in the net of ``record``, with that
+        net's own stamp, and its ``path`` and ``nested_id`` when it is a net inside (§12.3)."""
+        done["marking_stamp"] = record.marking_stamp
         if not record.is_outer:
-            # A result about an inner net names it (§12.3), the stamp its own.
-            injected["path"] = Paths.to_wire(self._path_of(record))
-            injected["nested_id"] = str(record.nested_id)
-        self._result(request_id, injected, out)
+            done["path"] = Paths.to_wire(self._path_of(record))
+            done["nested_id"] = str(record.nested_id)
+        self._result(request_id, done, out)
+
+    def _holds_an_amount(self, params: dict) -> bool:
+        """Whether the net ``params`` address has a quantitative place, so that an ``inject``
+        without a token may be of an amount."""
+        try:
+            return bool(_QuantitativePlaces.named(self._target(params).net))
+        except ProtocolError:
+            return False
+
+    def _remove_amount(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``remove_amount {place, port?, amount}`` (§6.4): take an amount from a quantitative place."""
+        self._write_amount(request_id, params, "a remove_amount", RemoveAmount, "removed", out)
+
+    def _set_amount(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``set_amount {place, port?, amount}`` (§6.4): make what is present there the number given."""
+        self._write_amount(request_id, params, "a set_amount", SetAmount, "set", out)
+
+    def _write_amount(
+        self, request_id: str, params: dict, name: str, command: type[Union[AddAmount, RemoveAmount, SetAmount]], done: str,
+        out: Outgoing,
+    ) -> None:
+        """Write the number of a quantitative place from outside every net, by ``command``: at the
+        places where ``inject`` puts a token and no other, whole or refused whole, every reason told
+        in the order of §3. ``name`` is the request in a few words, and ``done`` its status.
+        ``invalid_params`` for a place of tokens, for no ``amount``, and for one that is no number the
+        place takes."""
+        place = _string(params, "place")
+        port = _optional_string(params, "port")
+        record = self._target(params)
+        key: PlaceKey = place if port is None else Port(place, port)
+        node = record.net.place_named(key)
+        act = f"{name} at {_place_words(key)}"
+        if not isinstance(node, QuantitativePlace):
+            self._place_key(record, place, port)  # no place, or a subnet place named alone
+            what = ', and an inject there needs a "token"' if command is AddAmount else ""
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(_QuantitativePlaces.of_tokens(key, act, what)))
+        if "amount" not in params:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'{act} needs an "amount"')
+        try:
+            self._apply(record, command(place=key, amount=WrittenAmounts.read(node.kind, params["amount"])))
+        except PetritypeError as error:
+            refused = self._write_refused(error, name if isinstance(error, EncapsulatedNetError) else act)
+            if refused is None:
+                raise
+            raise refused from error
+        self._flush(out)
+        self._written(request_id, record, {"status": done}, out)
 
     async def _press(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``press {control, value?}`` (§6.6): run one of the net's declared controls.
@@ -3425,6 +3492,7 @@ class Owner:
                     return _cancelling(outer.net, cancel.transition, cancel.firing, own)
             else:
                 launch = command
+                _ensure_handed(outer.net, launch.transition, launch.firing, launch.value)
 
                 def call(own: _OwnChange) -> Awaitable[Optional[Firing]]:
                     return Launching.launch(
@@ -3470,8 +3538,10 @@ class Owner:
         ``invalid_params``, as for ``set_param``. A command of a shape the engine takes
         in no case, tokens that are no list or a token named by what is no id, is the
         control's own error: ``internal``."""
-        if isinstance(command, (Extend, SetTokens, Remove, Replace)):
+        if isinstance(command, (Extend, SetTokens, Remove, Replace, AddAmount, RemoveAmount, SetAmount)):
             key = command.place
+            if key in _QuantitativePlaces.named(record.net):
+                return  # the engine judges a command for tokens there, and one for an amount
             if key not in record.place_nodes:
                 if isinstance(key, str) and isinstance(record.net.place_named(key), SubnetPlace):
                     raise ProtocolError(
@@ -3481,6 +3551,8 @@ class Owner:
                     )
                 where = _place_words(key) if isinstance(key, (str, Port)) else f"place {key!r}"
                 raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"{act} is refused: the net has no {where}")
+            if isinstance(command, (AddAmount, RemoveAmount, SetAmount)):
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, str(_QuantitativePlaces.of_tokens(key, act)))
             if isinstance(command, (Extend, SetTokens)):
                 if not isinstance(command.tokens, list):
                     raise ProtocolError(
@@ -3510,7 +3582,9 @@ class Owner:
         ``invalid_token``, and a value not of a parameter's kind ``invalid_params``.
         ``None`` for any other error, which is ``internal``."""
         # The library's act names the place, where what holds the place's token or net is told.
-        placed = isinstance(error, HeldByFiringError) and isinstance(command, (Extend, SetTokens, Remove, Replace))
+        placed = isinstance(error, HeldByFiringError) and isinstance(
+            command, (Extend, SetTokens, Remove, Replace, AddAmount, RemoveAmount, SetAmount),
+        )
         return self._write_refused(error, f"{act} at {_place_words(command.place)}" if placed else act)
 
     def _write_refused(self, error: Exception, act: str) -> Optional[ProtocolError]:
@@ -4592,10 +4666,12 @@ def _amounts_of(net: Net, firing: int) -> Optional[list[wire.FiringAmount]]:
     return None if amounts is None else Amounts.moved(_AmountArcs.told(amounts))
 
 
-def _of_tokens(key: PlaceKey) -> ProtocolError:
-    """The refusal of a request for the tokens of the quantitative place ``key`` (§3)."""
+def _of_tokens(key: PlaceKey, act: Optional[str] = None) -> ProtocolError:
+    """The refusal of ``act``, on tokens at the quantitative place ``key``, or, without it, of a
+    request for the tokens there (§3)."""
     return ProtocolError(
-        ErrorCode.QUANTITATIVE_PLACE, str(QuantitativePlaceError(key, f"asking for the tokens of {_place_words(key)}")),
+        ErrorCode.QUANTITATIVE_PLACE,
+        str(QuantitativePlaceError(key, f"asking for the tokens of {_place_words(key)}" if act is None else act)),
     )
 
 
@@ -4739,6 +4815,15 @@ def _descend(net: Net, step: wire.PathStep) -> Net:
     return nets[step.net]
 
 
+def _ensure_handed(net: Net, transition: Optional[str], firing: Optional[int], value: Any) -> None:
+    """Refuse with ``invalid_params`` a launch that hands a value to a firing with no transition
+    function to hand it to (``Launching.ensure_handed``)."""
+    try:
+        Launching.ensure_handed(net, transition, firing, value)
+    except ValueError as error:
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
+
+
 def _unread(net: Net, key: PlaceKey, place: Place, given: Any, why: str) -> PetritypeError:
     """The refusal of an ``inject`` of ``given`` at ``key`` of ``net``, which does not decode
     to a token of ``place``, ``why`` saying so, telling every other reason the write would
@@ -4751,7 +4836,10 @@ def _unread(net: Net, key: PlaceKey, place: Place, given: Any, why: str) -> Petr
 
 def _write_code(error: Exception) -> Optional[ErrorCode]:
     """The code a refused write is answered with for the reason ``error`` (§3), or
-    ``None`` for an error that is no refusal of a write."""
+    ``None`` for an error that is no refusal of a write. A token that may not arrive, since an
+    arc reaches a quantitative place of a net it carries, is an ``invalid_token``."""
+    if isinstance(error, QuantitativePlaceError) and error._arrives:
+        return ErrorCode.INVALID_TOKEN
     return next((code for refusal, code in WRITE_REFUSALS if isinstance(error, refusal)), None)
 
 
