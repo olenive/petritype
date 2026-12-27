@@ -1269,6 +1269,13 @@ class Level(Wire):
     reading: Optional[_Amount] = None
 
 
+class FiringAmountNow(FiringAmount):
+    """A ``FiringAmount`` as an event of its firing tells it (§7.1), with ``level``, what its place
+    holds once the event is done, so that no reader adds or subtracts."""
+
+    level: Level
+
+
 class PlaceMarking(Wire):
     """``count`` is every token present; ``matching`` how many the connection's filter
     keeps (§13.4), present only while a filter is set; ``out`` and ``coming``, on a
@@ -1513,7 +1520,7 @@ class DistinctResult(Wire):
 class FiringEntry(Wire):
     """One firing in the answer to ``fire``, ``step`` or a ``press`` (§6.3): its id and
     transition, ``path`` and ``nested_id`` for a firing in a net inside, and, once it
-    has ended as the answer is written, ``status`` with ``produced`` and ``note`` as its
+    has ended as the answer is written, ``status`` with ``produced``, ``amounts`` and ``note`` as its
     ``landed`` told them, or with ``kind`` and ``error`` as its ``failed`` did; and
     ``cancel_asked``, present only as true, for one under way whose cancel was asked."""
 
@@ -1523,6 +1530,7 @@ class FiringEntry(Wire):
     nested_id: Optional[str] = None
     status: Optional[Literal["landed", "failed"]] = None
     produced: Optional[list["ProducedToken"]] = None
+    amounts: Optional[list[FiringAmountNow]] = None
     note: Optional[str] = None
     kind: Optional[Literal[
         "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
@@ -1575,7 +1583,8 @@ class LogToken(Wire):
 class LogEntry(Wire):
     """One ``get_log`` entry (§8): ``outcome`` ``"landed"`` or ``"failed"``, the
     tokens the firing took (``consumed``) and placed (``produced``), and the ``note``
-    of a firing that landed with one; ``due_at``, ``deadline_at`` and ``times`` as its
+    of a firing that landed with one; ``amounts``, what it moved and read at quantitative places;
+    ``due_at``, ``deadline_at`` and ``times`` as its
     ``reserved`` or ``launched`` told them."""
 
     seq: int
@@ -1589,6 +1598,7 @@ class LogEntry(Wire):
     outcome: Literal["landed", "failed"]
     consumed: list[LogToken]
     produced: list[LogToken]
+    amounts: Optional[list[FiringAmount]] = None
     note: Optional[str] = None
     error: Optional[str] = None
     path: Optional[list[PathStep]] = None
@@ -1667,7 +1677,8 @@ class Reserved(PortChange):
     """A firing reserved (§7.1): its tokens taken, its transition function waiting
     for a launch. Shaped as ``launched``, ``reserved_at`` the time of its
     reservation, the one its ``reserved`` entry gives (§5.2), with its ``times``,
-    ``room_reserved`` and ``left_behind`` as that entry has them."""
+    ``room_reserved`` and ``left_behind`` as that entry has them, and ``amounts``, each with the
+    level it leaves."""
 
     method: ClassVar[str] = "reserved"
     moves_stamp: ClassVar[bool] = True
@@ -1679,6 +1690,7 @@ class Reserved(PortChange):
     tokens: list[LaunchedToken]
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
+    amounts: Optional[list[FiringAmountNow]] = None
     times: Optional[int] = None
 
 
@@ -1688,7 +1700,7 @@ class Launched(PortChange):
     launch, the one its ``in_flight`` entry gives (§5.2); ``tokens`` the tokens it
     took, absent for a firing that was reserved, whose ``reserved`` told them;
     ``times``, ``room_reserved`` and ``left_behind`` as its ``in_flight`` entry has
-    them, absent likewise for a firing that was reserved; and ``launch_value``, the
+    them, and ``amounts``, each with the level it leaves, absent likewise for a firing that was reserved; and ``launch_value``, the
     value its launch handed it, present when there was one."""
 
     method: ClassVar[str] = "launched"
@@ -1702,13 +1714,15 @@ class Launched(PortChange):
     tokens: Optional[list[LaunchedToken]] = None
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
+    amounts: Optional[list[FiringAmountNow]] = None
     times: Optional[int] = None
     launch_value: Optional[Union[bool, int, float, str]] = None
 
 
 class Landed(PortChange):
     """A firing landed: its transition function returned and its outputs are placed.
-    ``note`` is the note it handed back, absent when it set none (§7.1)."""
+    ``note`` is the note it handed back, absent when it set none (§7.1), and ``amounts`` what it
+    moved and read, each with the level its landing leaves."""
 
     method: ClassVar[str] = "landed"
     moves_stamp: ClassVar[bool] = True
@@ -1716,6 +1730,7 @@ class Landed(PortChange):
     firing: int
     transition: str
     produced: list[ProducedToken]
+    amounts: Optional[list[FiringAmountNow]] = None
     duration_ms: float
     note: Optional[str] = None
 
@@ -1728,7 +1743,8 @@ class Failed(PortChange):
     not be placed), ``"timed_out"`` (its real-time limit was reached),
     ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its transition
     function was cancelled, or let go of); the tokens it took are back, in
-    ``put_back``. ``abandoned``, present only as true, says its function, abandoned,
+    ``put_back``, and what it took of an amount is back too, ``amounts`` telling each with the
+    level that leaves. ``abandoned``, present only as true, says its function, abandoned,
     has not returned."""
 
     method: ClassVar[str] = "failed"
@@ -1742,6 +1758,7 @@ class Failed(PortChange):
     ]
     error: str
     put_back: list[PutBackToken]
+    amounts: Optional[list[FiringAmountNow]] = None
     abandoned: Optional[bool] = None
 
 
@@ -1821,6 +1838,34 @@ class Removed(PortChange):
     port: Optional[str] = None
     id: str
     firing: Optional[int] = None
+
+
+class AmountAdded(PortChange):
+    """An amount arrived at a quantitative place from outside a firing (§7.1): the place, the
+    ``amount``, and ``level``, what the place holds once the write is done. A set of the number is
+    told as what was present ``amount_removed`` and the number set ``amount_added``, each with the
+    level the set leaves; either amount may then be 0 or below."""
+
+    method: ClassVar[str] = "amount_added"
+    moves_stamp: ClassVar[bool] = True
+
+    place: str
+    port: Optional[str] = None
+    amount: _Amount
+    level: Level
+
+
+class AmountRemoved(PortChange):
+    """An amount was removed from a quantitative place from outside a firing (§7.1), its fields
+    as in ``AmountAdded``."""
+
+    method: ClassVar[str] = "amount_removed"
+    moves_stamp: ClassVar[bool] = True
+
+    place: str
+    port: Optional[str] = None
+    amount: _Amount
+    level: Level
 
 
 class Mutated(PortChange):

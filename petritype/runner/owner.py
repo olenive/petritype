@@ -4126,7 +4126,10 @@ class Owner:
         took = 0.0 if flying is None else max(0.0, (clock.source.elapsed() - flying.elapsed) * 1000.0)
         if landed:
             assert isinstance(notification, wire.Landed)
-            loaded.ends[key] = {"status": "landed", "produced": notification.produced, "note": notification.note}
+            loaded.ends[key] = {
+                "status": "landed", "produced": notification.produced, "amounts": notification.amounts,
+                "note": notification.note,
+            }
             if record is not None:
                 # Progress is per net (§5.4): the net that fired counts it, and no net
                 # around it does (the engine's ``FiringCounts`` and ``last_landed`` of that net).
@@ -4148,6 +4151,7 @@ class Owner:
             outcome="landed" if landed else "failed",
             consumed=_log_tokens(flying.consumed if flying is not None else []),
             produced=_log_tokens(event.produced) if isinstance(event, core_events.Landed) else [],
+            amounts=Amounts.moved(event.amounts),
             note=event.note if isinstance(event, core_events.Landed) else None,
             error=notification.error if isinstance(notification, wire.Failed) else None,
             path=list(path) if inner else None,
@@ -4175,8 +4179,8 @@ class Owner:
                     stamps[key.place] = subnet.marking_stamp
                     across.append(subnet)
             elif outer_stamp is None and record.parent is not None:
-                node = record.place_nodes.get(key)
-                if node is not None and node.port:
+                node = record.net.place_named(key)
+                if isinstance(node, (Place, QuantitativePlace)) and node.port:
                     record.parent.marking_stamp += 1
                     outer_stamp = record.parent.marking_stamp
                     across.insert(0, record.parent)
@@ -4304,12 +4308,12 @@ class Owner:
                 return wire.Reserved(
                     firing=event.firing, transition=event.transition, reserved_at=_iso(event.reserved_at),
                     due_at=_maybe_iso(event.due_at), times=event.times, tokens=tokens, room_reserved=room,
-                    left_behind=left, **stamp,
+                    left_behind=left, amounts=Amounts.now(event.amounts), **stamp,
                 )
             return wire.Launched(
                 firing=event.firing, transition=event.transition, launched_at=_iso(event.launched_at),
                 due_at=_maybe_iso(event.due_at), deadline_at=_maybe_iso(event.deadline_at), times=event.times,
-                tokens=tokens, room_reserved=room, left_behind=left,
+                tokens=tokens, room_reserved=room, left_behind=left, amounts=Amounts.now(event.amounts),
                 launch_value=LaunchValues.to_wire(event.launch_value), **stamp,
             )
         if isinstance(event, core_events.Launched):
@@ -4331,6 +4335,7 @@ class Owner:
             return wire.Landed(
                 firing=event.firing, transition=event.transition,
                 produced=[self._produced(record, token, placed.get((token.place, token.id))) for token in produced],
+                amounts=Amounts.now(event.amounts),
                 duration_ms=event.duration_ms,
                 note=event.note,
                 **stamp,
@@ -4350,6 +4355,7 @@ class Owner:
                 firing=event.firing, transition=event.transition, kind=event.kind,
                 error=self._failure(event, event.error),
                 put_back=[wire.PutBackToken(arc=token.arc, **_where(token.place), id=str(token.id)) for token in put_back],
+                amounts=Amounts.now(event.amounts),
                 abandoned=True if event.abandoned else None,
                 **stamp,
             )
@@ -4392,6 +4398,8 @@ class Owner:
                     return wire.Hidden(kind="removed", **_where(event.place), **stamp)
                 owner(event.place).visible.discard(event.token_id)
             return wire.Removed(**_where(event.place), id=str(event.token_id), firing=event.firing, **stamp)
+        if isinstance(event, (core_events.AmountAdded, core_events.AmountRemoved)):
+            return Amounts.written(event, stamp)
         if isinstance(event, core_events.Switched):
             return wire.Switched(transition=event.transition, switched_on=event.switched_on, **stamp)
         if isinstance(event, core_events.ParamChanged):
@@ -4813,12 +4821,19 @@ def _changed_by(event) -> tuple[PlaceKey, ...]:
     event's net names them: a ``Reserved``, or a ``Launched`` that tells its tokens, the
     places it took from (a read changes nothing; a reserved firing's launch nothing);
     a ``Landed`` the places it produced into; a ``Failed`` the places it
-    put back what it took into; an ``Added``, ``Removed`` or ``Mutated`` its place."""
+    put back what it took into; an ``Added``, ``Removed`` or ``Mutated`` its place, and so an
+    ``AmountAdded`` or ``AmountRemoved``. Each moment of a firing changes too the level of every
+    quantitative place it tells an amount of, one it only reads there included."""
     if isinstance(event, (core_events.Launched, core_events.Reserved)):
-        return tuple(token.place for token in event.tokens or () if token.does == "take")
+        return (
+            *(token.place for token in event.tokens or () if token.does == "take"), *(each.place for each in event.amounts),
+        )
     if isinstance(event, (core_events.Landed, core_events.Failed)):
-        return tuple(token.place for token in (event.produced if isinstance(event, core_events.Landed) else event.put_back))
-    if isinstance(event, (core_events.Added, core_events.Removed, core_events.Mutated)):
+        moved = event.produced if isinstance(event, core_events.Landed) else event.put_back
+        return (*(token.place for token in moved), *(each.place for each in event.amounts))
+    if isinstance(event, (
+        core_events.Added, core_events.Removed, core_events.Mutated, core_events.AmountAdded, core_events.AmountRemoved,
+    )):
         return (event.place,)
     return ()
 

@@ -716,6 +716,24 @@ class Amounts:
         return [wire.FiringAmount(**Amounts._along(each)) for each in amounts] or None
 
     @staticmethod
+    def now(amounts: Sequence[core_events.FiringAmount]) -> Optional[list[wire.FiringAmountNow]]:
+        """What a firing moves and reads, as an event of it tells it (§7.1): each with its place's
+        level as the event leaves it; ``None`` for nothing."""
+        return [wire.FiringAmountNow(**Amounts._along(each), level=Amounts.level(each.level)) for each in amounts] or None
+
+    @staticmethod
+    def written(
+        event: Union[core_events.AmountAdded, core_events.AmountRemoved], stamp: dict[str, Any],
+    ) -> Union[wire.AmountAdded, wire.AmountRemoved]:
+        """An amount added or removed from outside a firing, as its notification (§7.1)."""
+        place, port = Places.split(event.place)
+        kind = wire.AmountAdded if isinstance(event, core_events.AmountAdded) else wire.AmountRemoved
+        return kind(
+            place=place, port=port, amount=WrittenAmounts.written(event.level._kind, event.amount),
+            level=Amounts.level(event.level), **stamp,
+        )
+
+    @staticmethod
     def _along(told: core_events.FiringAmount) -> dict[str, Any]:
         """The arc, its place, what it does and how much, of one amount a firing moves or reads."""
         place, port = Places.split(told.place)
