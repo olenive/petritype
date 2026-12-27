@@ -17,17 +17,18 @@ import types
 import typing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Callable, Literal, Mapping, Optional, Union
+from typing import Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
 from pydantic import BaseModel
 
 from petritype.core import serialisation as _serialisation
+from petritype.core import events as core_events
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
-from petritype.core.binding_functions import BindingFunctions
+from petritype.core.binding_functions import BindingFunctions, Level
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
-    Arcs, AsManyAs, Containment, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
+    Arcs, AsManyAs, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
@@ -464,15 +465,7 @@ class Serializable:
 
     @staticmethod
     def decode(place_type: Any, payload: Any) -> Any:
-        """The token of ``place_type`` that ``payload`` decodes to; a ``ValueError`` too for one that
-        carries a net the wire does not send yet, so that it enters no net."""
-        token = JsonForm.decode(place_type, payload)
-        for inner in Containment.carried(token):
-            try:
-                Topologies.ensure_each_is_sent(inner)
-            except NotImplementedError as error:
-                raise ValueError(str(error)) from error
-        return token
+        return JsonForm.decode(place_type, payload)
 
 
 @dataclass(frozen=True)
@@ -700,6 +693,38 @@ class Controls:
         raise ProtocolError(ErrorCode.INTERNAL, f"the control has an unknown kind {kind!r}")
 
 
+class Amounts:
+    """Functions that put the numbers of a quantitative place on the wire (PROTOCOL.md §5.3)."""
+
+    @staticmethod
+    def level(level: Union[Level[int], Level[float]]) -> wire.Level:
+        """A quantitative place's level as a marking and an event carry it: ``coming`` where the
+        place declares a capacity, and ``reading`` where something is read there. What is available
+        and what room there is follow from these and the place's limits (§5.1)."""
+        def number(figure: Optional[Quantity]) -> Any:
+            return None if figure is None else WrittenAmounts.written(level._kind, figure)
+
+        return wire.Level(
+            amount=number(level.amount), out=number(level.out),
+            coming=None if level.capacity is None else number(level.coming), reading=number(level.reading),
+        )
+
+    @staticmethod
+    def moved(amounts: Sequence[core_events.FiringAmount]) -> Optional[list[wire.FiringAmount]]:
+        """What a firing moves and reads, as its entry in a state and in the log lists it (§5.2,
+        §8), without the levels, which the marking tells; ``None`` for nothing."""
+        return [wire.FiringAmount(**Amounts._along(each)) for each in amounts] or None
+
+    @staticmethod
+    def _along(told: core_events.FiringAmount) -> dict[str, Any]:
+        """The arc, its place, what it does and how much, of one amount a firing moves or reads."""
+        place, port = Places.split(told.place)
+        return {
+            "arc": told.arc, "place": place, "port": port, "does": told.does,
+            "amount": WrittenAmounts.written(told.level._kind, told.amount),
+        }
+
+
 class Topologies:
     """Functions that read a net's shape (PROTOCOL.md §5.1)."""
 
@@ -720,14 +745,6 @@ class Topologies:
                     raise ValueError(f"a place style names {name!r}, a {kind} place, which holds no tokens to fill it")
                 styled.style = wire.PlaceStyle(fill=getattr(style, "fill", None))
         topology.controls = controls or None
-
-    @staticmethod
-    def ensure_each_is_sent(net: Net) -> None:
-        """Refuse ``net`` where it, or a net inside it at any depth, is one the wire does not
-        send yet (``of``)."""
-        _QuantitativePlaces.ensure_built_for(net, "sending over the wire")
-        for _step, inner in NestedNets.walk(net):
-            Topologies.ensure_each_is_sent(inner)
 
     @staticmethod
     def runs(transition: Transition) -> Literal["thread", "inline", "async", "none"]:

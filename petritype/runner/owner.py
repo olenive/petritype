@@ -146,6 +146,7 @@ from petritype.core.net_components import (
     EncapsulatedNetError,
     FiringCounts,
     FiringIds,
+    HeldBack,
     HeldByFiringError,
     HeldTokens,
     InFlightError,
@@ -171,6 +172,8 @@ from petritype.core.net_components import (
     FiringReserved,
     PlaceFullError,
     PlaceLimits,
+    QuantitativePlace,
+    QuantitativePlaceError,
     Holder,
     ThreadLimits,
     Transition,
@@ -193,13 +196,16 @@ from petritype.core.net_components import (
     TransitionFailedError,
     UnknownTransitionError,
     WaitingForThreadError,
+    _AmountArcs,
     _LaterWords,
+    _QuantitativePlaces,
     _Refusals,
     _RunWatch,
     _place_words,
     Within,
 )
 from petritype.core.keys import Filtering, Keys, Query
+from petritype.core.quantities import WrittenAmounts
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
 from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, Waits
@@ -207,7 +213,7 @@ from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
 from petritype.runner.translate import (
-    JSON_SCALARS, ConnectionFilter, Controls, Fills, Labels, LaunchValues, NetNames, Paths, Places, Serializable,
+    JSON_SCALARS, Amounts, ConnectionFilter, Controls, Fills, Labels, LaunchValues, NetNames, Paths, Places, Serializable,
     StrictJson, Tokens, Topologies, TypeNames, WireFilters, WireTimes,
 )
 from petritype.runtime import (
@@ -1451,7 +1457,6 @@ class Owner:
         try:
             if threads is not None:
                 ThreadLimits.set(net, threads)
-            Topologies.ensure_each_is_sent(net)
             outer = self._new_net(net, self.marking_stamp)
             # What the entry declares beside the net: its controls and place styles (§5.1).
             controls = NetEntries.controls(entry)
@@ -1538,7 +1543,6 @@ class Owner:
         shows its ports whichever net it is. A synchronous transition function
         runs on a thread unless its transition declares it inline, so user code
         blocks the loop the owner is driven from only where the net says so."""
-        Topologies.ensure_each_is_sent(net)
         topology = Topologies.of(net)
         # Every place the net's transitions reach, its subnets' ports by their pairs.
         place_nodes = MapPlaceNames.to_places(net)
@@ -1632,8 +1636,12 @@ class Owner:
         subnet place named without a ``port`` is ``invalid_params``, since it holds
         no tokens of its own; a place the net does not have, a ``port`` its subnet
         place does not have, and a ``port`` beside a place that is not a subnet
-        place are ``unknown_place``."""
+        place are ``unknown_place``; and a quantitative place, asked for its tokens, is
+        ``quantitative_place``."""
         node = record.net.place_named(place)
+        key = place if port is None else Port(place, port)
+        if isinstance(record.net.place_named(key), QuantitativePlace):
+            raise _of_tokens(key)
         if port is None:
             if isinstance(node, SubnetPlace):
                 raise ProtocolError(
@@ -1655,8 +1663,17 @@ class Owner:
 
     def _place_names(self, record: _NetRecord) -> set[PlaceKey]:
         """What a filter's or ``distinct``'s ``places`` may name in ``record``: its
-        places, subnet places among them, and the ports of its subnet places."""
-        return set(record.place_nodes) | {place.name for place in record.net.places}
+        places, subnet places among them, and the ports of its subnet places; a quantitative
+        place is known, and refused as such (``_ensure_of_tokens``)."""
+        return {*record.place_nodes, *(place.name for place in record.net.places), *_QuantitativePlaces.named(record.net)}
+
+    @staticmethod
+    def _ensure_of_tokens(record: _NetRecord, places: Optional[Sequence[PlaceKey]]) -> None:
+        """Refuse with ``quantitative_place`` a request for tokens whose ``places`` name a
+        quantitative one; one that names no place passes it by."""
+        for key in places or ():
+            if isinstance(record.net.place_named(key), QuantitativePlace):
+                raise _of_tokens(key)
 
     def _know_new(self) -> None:
         """Take the ``enabled`` baseline of every inner net, at any depth, that the
@@ -1953,13 +1970,20 @@ class Owner:
                 tokens=view.entries(0, limit),
             )
 
-        places: dict[str, Union[wire.PlaceMarking, wire.SubnetMarking]] = {}
+        def at_port(name: str, port: Union[Place, QuantitativePlace]) -> Union[wire.PlaceMarking, wire.Level]:
+            if isinstance(port, QuantitativePlace):
+                return Amounts.level(_QuantitativePlaces.level(port))
+            return marking_of(snapshot.places[Port(name, port.name)])
+
+        places: dict[str, Union[wire.PlaceMarking, wire.SubnetMarking, wire.Level]] = {}
         for place in record.net.places:
-            if isinstance(place, SubnetPlace):
+            if isinstance(place, QuantitativePlace):
+                places[place.name] = Amounts.level(_QuantitativePlaces.level(place))
+            elif isinstance(place, SubnetPlace):
                 # The place holds no tokens of its own: its subnet, and its ports (§12.7).
                 places[place.name] = wire.SubnetMarking(
                     subnet=snapshot.subnets[place.name],
-                    ports={port.name: marking_of(snapshot.places[Port(place.name, port.name)]) for port in place.ports},
+                    ports={port.name: at_port(place.name, port) for port in place.ports},
                 )
             else:
                 places[place.name] = marking_of(snapshot.places[place.name])
@@ -2045,7 +2069,9 @@ class Owner:
         else:
             if found.kind == "free_token":
                 said.transition, said.use = found.transition, found.use
-            if found.token is not None:  # else the net asked itself is held
+                if found.amount is not None:
+                    said.amount = wire.WaitingAmount(**_where(found.amount.place), amount=found.amount.amount)
+            if found.token is not None:  # else an amount is waited for, or the net asked itself is held
                 said.token = token(found.token.place, found.token.id)
             said.holder = self._waiting_holder(found.holder, where, around)
         return said
@@ -2186,6 +2212,7 @@ class Owner:
             # A place by name or a port by {"place", "port"}; a subnet place named
             # alone selects nothing, since it holds no tokens (§12.7).
             places = WireFilters.places(places, self._place_names(record), '"places"')
+            self._ensure_of_tokens(record, places)
         values = Query.distinct(record.net, key, places)
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
             marking_stamp=record.marking_stamp, **self._run_told(), key=key, values=values,
@@ -2208,6 +2235,8 @@ class Owner:
         comparison on true or false, a value of another kind, a parameter the net
         does not have."""
         chosen = WireFilters.connection_filter(params, self._place_names(record))
+        if chosen is not None:
+            self._ensure_of_tokens(record, chosen.places)
         if chosen is None or chosen.filter is None:
             return chosen
         for key, place in record.place_nodes.items():
@@ -2230,7 +2259,7 @@ class Owner:
             return
         visible: dict[int, tuple[str, Any]] = {}
         for place in record.net.places:
-            if isinstance(place, SubnetPlace) or not record.filter.covers(place.name):
+            if not isinstance(place, Place) or not record.filter.covers(place.name):
                 continue
             ids = place.token_ids
             for index, token in enumerate(place.tokens):
@@ -2285,7 +2314,7 @@ class Owner:
         snapshot's count agrees with its ports."""
         subnet = self._subnet_of(record, place.name)
         inside = sum(len(node.tokens) for node in subnet.net.places if isinstance(node, Place) and not node.port)
-        at_ports = sum(views[Port(place.name, port.name)].count for port in place.ports)
+        at_ports = sum(views[Port(place.name, port.name)].count for port in place.ports if isinstance(port, Place))
         return wire.SubnetEntry(
             nested_id=str(subnet.nested_id), path=list(self._path_of(subnet)), template=subnet.net.template,
             marking_stamp=subnet.marking_stamp, count=inside + at_ports,
@@ -2337,7 +2366,8 @@ class Owner:
                 firing=reservation.firing, reserved_at=_iso(reservation.reserved_at),
                 due_at=_maybe_iso(reservation.due_at), times=reservation.times,
                 tokens=self._firing_tokens(record, reservation.tokens, reservation.values, reservation.keys, views),
-                room_reserved=room, left_behind=left, cancel_asked=reservation.cancel_asked or None,
+                room_reserved=room, left_behind=left, amounts=_amounts_of(net, reservation.firing),
+                cancel_asked=reservation.cancel_asked or None,
             ))
         for firing in NetOperations.firings_in_flight(net):
             flying.setdefault(firing.transition, []).append(self._in_flight(record, firing, views))
@@ -2387,7 +2417,8 @@ class Owner:
             firing=firing.firing, launched_at=_iso(firing.launched_at),
             due_at=_maybe_iso(firing.due_at), deadline_at=_maybe_iso(firing.deadline_at), times=firing.times,
             tokens=self._firing_tokens(record, firing.tokens, firing.values, firing.keys, views),
-            room_reserved=room, left_behind=left, try_number=firing.try_number if firing.try_number > 1 else None,
+            room_reserved=room, left_behind=left, amounts=_amounts_of(record.net, firing.firing),
+            try_number=firing.try_number if firing.try_number > 1 else None,
             cancel_asked=firing.cancel_asked or None,
         )
 
@@ -2470,7 +2501,8 @@ class Owner:
         enabled back, by name, those it holds back alone: read from ``statuses``
         (``TransitionStatus.held_back``), which the one reading of a state worked
         out. A guard or a filter that raises shows nothing, as it shows the transition
-        not enabled."""
+        not enabled. At a quantitative place each tells its numbers and every further reason
+        (``_held_back_at``)."""
         found: dict[str, wire.HeldBack] = {}
         for name, status in statuses.items():
             why = status.held_back
@@ -2478,8 +2510,26 @@ class Owner:
                 continue
             named = self._named(record, why.place, {})
             if named is not None:
-                found[name] = wire.HeldBack(limit=why.limit, arc=why.arc, **named)
+                found[name] = self._held_back_at(record, why, named)
         return found
+
+    @staticmethod
+    def _held_back_at(record: _NetRecord, why: HeldBack, named: dict) -> wire.HeldBack:
+        """One transition's ``held_back`` (§5.2), its place ``named``: the limit, the arc and the
+        place, and at a quantitative place the numbers too, as the library compared them."""
+        place = None if isinstance(why.place, CarriedPlace) else record.net.place_named(why.place)
+        if not isinstance(place, QuantitativePlace):
+            return wire.HeldBack(limit=why.limit, arc=why.arc, **named)
+
+        def told(each: HeldBack) -> wire.HeldBack:
+            asked, had = (
+                None if number is None else WrittenAmounts.written(place.kind, number) for number in (each.asked, each.had)
+            )
+            return wire.HeldBack(
+                limit=each.limit, arc=each.arc, **named, asked=asked, had=had, rounding=True if each.rounding else None,
+                also=[told(further) for further in each.also] or None,
+            )
+        return told(why)
 
     def _firing_tokens(
         self, record: _NetRecord, launched: tuple[LaunchedToken, ...], values: tuple[Any, ...],
@@ -4526,6 +4576,21 @@ def _holders(holders: tuple[Holder, ...], loaded: Optional[Net]) -> Optional[lis
     ] or None
 
 
+def _amounts_of(net: Net, firing: int) -> Optional[list[wire.FiringAmount]]:
+    """What firing ``firing`` of ``net``, reserved, in flight or between tries, moves and reads
+    at quantitative places, as its entry in a state lists it (§5.2); ``None`` for nothing."""
+    flight = net._live.get(firing)
+    amounts = None if flight is None else flight.firing_ids.amounts
+    return None if amounts is None else Amounts.moved(_AmountArcs.told(amounts))
+
+
+def _of_tokens(key: PlaceKey) -> ProtocolError:
+    """The refusal of a request for the tokens of the quantitative place ``key`` (§3)."""
+    return ProtocolError(
+        ErrorCode.QUANTITATIVE_PLACE, str(QuantitativePlaceError(key, f"asking for the tokens of {_place_words(key)}")),
+    )
+
+
 def _outranked_by(status: TransitionStatus) -> Optional[wire.OutrankedBy]:
     """What outranks a transition as the wire tells it (§5.2, §7.2), the library's
     reading (``TransitionStatus.outranked_by``)."""
@@ -4654,7 +4719,7 @@ def _descend(net: Net, step: wire.PathStep) -> Net:
         return place.subnet
     if isinstance(place, SubnetPlace):
         raise LookupError(f"place {step.place!r} is a subnet place, whose step names the place alone")
-    if not place.nested:
+    if not isinstance(place, Place) or not place.nested:
         raise LookupError(f"place {step.place!r} holds no nets")
     token_id = _token_id(step.token)
     found = [] if token_id is None else list(Within.resting(place, (token_id,)))

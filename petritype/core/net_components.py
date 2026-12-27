@@ -3325,8 +3325,7 @@ class QuantitativePlace(BaseModel):
     An arc on one moves an amount, a fixed one or one that its transition's binding function
     gives (``Arcs.take``): ``Arcs.take("syrup", "Vat", amount=0.5)`` takes it as a
     firing starts and ``Arcs.output("mix", "Tank", amount=0.5)`` puts it as the firing lands,
-    room for it kept until then. A net that holds one is not sent by the protocol runner yet,
-    which refuses it."""
+    room for it kept until then."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -3729,27 +3728,6 @@ class _QuantitativePlaces:
                     Port(place.name, port.name): port for port in place.ports if isinstance(port, QuantitativePlace)
                 })
         return found
-
-    @staticmethod
-    def of(net: "Net", within: tuple[str, ...] = ()) -> Iterator[str]:
-        """Each quantitative place of ``net`` and of its subnets, at any depth, in words:
-        ``'Keg'``, or ``'Keg' of subnet place 'Cellar'``."""
-        for place in net.places:
-            if isinstance(place, QuantitativePlace):
-                yield repr(place.name) + "".join(f" of subnet place {name!r}" for name in reversed(within))
-            elif isinstance(place, SubnetPlace):
-                yield from _QuantitativePlaces.of(place.subnet, (*within, place.name))
-
-    @staticmethod
-    def ensure_built_for(net: "Net", act: str) -> None:
-        """Refuse ``act`` on ``net`` as a whole, which would leave out what its quantitative
-        places hold, with ``NotImplementedError``: it is not built for them yet."""
-        found = list(_QuantitativePlaces.of(net))
-        if found:
-            raise NotImplementedError(
-                f"{act} is not built yet for a net with a quantitative place, whose number would be left out: this "
-                f"one has {', '.join(found)}"
-            )
 
 
 def _attribute(name: str) -> Callable[[Any], Any]:

@@ -228,6 +228,11 @@ def changed(where: str, name: str, **fields: Any) -> dict:
     ("arcs", "water", {"at_most": 2.0}, "input arc 'water' has a fixed amount and at_most"),
     ("arcs", "bran", {"at_most": 2.0}, "input arc 'bran' surveys and has at_most"),
     ("arcs", "in", {"at_least": 3.0}, "input arc 'in' has at_least 3.0 above at_most 2.0"),
+    ("arcs", "in", {"at_least": -1.0}, "input arc 'in' has at_least -1.0; a least is 0 or more"),
+    ("arcs", "in", {"at_most": 0.0}, "input arc 'in' has at_most 0.0; a most is above 0"),
+    ("arcs", "flour", {"at_least": 1.5, "at_most": 1.25}, "output arc 'flour' has at_least 1.5 above at_most 1.25"),
+    ("arcs", "flour", {"at_most": 0.0}, "output arc 'flour' has at_most 0.0; a most is above 0"),
+    ("arcs", "flour", {"at_least": -1.0}, "output arc 'flour' has at_least -1.0; a least is 0 or more"),
     ("arcs", "in", {"at_most": "any"}, "input arc 'in' has at_most \"any\""),
     ("arcs", "flour", {"at_most": None}, "output arc 'flour' carries a range without both at_least and at_most"),
     ("transitions", "Rinse", {"real_time_limit": 300.0}, "no transition function"),
@@ -241,6 +246,21 @@ def test_a_reader_refuses_what_no_net_declares(where, name, fields, why):
     with pytest.raises(ValidationError) as refused:
         wire.Topology.model_validate(changed(where, name, **fields))
     assert why in str(refused.value)
+
+
+def test_a_reader_judges_an_arc_on_a_port_by_the_port():
+    cellar = build(QuantitativePlace("Keg", "whole", 1, port=True), template="Cellar")
+    told = sent(build(SubnetPlace("Cellar", cellar), move("Pour", Arcs.take("beer", Port("Cellar", "Keg"), amount=1))))
+    told["arcs"][0]["amount"] = 1.5
+    with pytest.raises(ValidationError, match="input arc 'beer': the amount is 1.5, a float, not a whole number"):
+        wire.Topology.model_validate(told)
+
+
+def test_an_arc_that_takes_all_tokens_counts_them_in_whole_numbers():
+    arc = {"name": "x", "place": "In", "transition": "T", "direction": "in", "does": "take", "list_of": "all"}
+    for limits in ({"at_least": 0.5}, {"at_least": 0, "at_most": 1.5}):
+        with pytest.raises(ValidationError, match="input arc 'x' has a limit that is no whole number; tokens are counted"):
+            wire.Arc.model_validate({**arc, **limits})
 
 
 def test_a_capacity_of_nothing_is_still_refused_at_a_place_of_tokens():

@@ -58,6 +58,8 @@ class ErrorCode(StrEnum):
     UNKNOWN_CONTROL = "unknown_control"
     NOT_SERIALIZABLE = "not_serializable"
     INVALID_TOKEN = "invalid_token"
+    # An act on tokens at a quantitative place, which holds a number (§3, §6.4, §13.3).
+    QUANTITATIVE_PLACE = "quantitative_place"
     # An ``inject`` from outside an encapsulated net at a place that is not one of its ports
     # (§3, §6.4, §12.7).
     ENCAPSULATED_NET = "encapsulated_net"
@@ -1087,6 +1089,18 @@ class LeftBehind(Wire):
     limit: str
 
 
+class FiringAmount(Wire):
+    """An amount a firing moves along one arc, or reads and holds until it ends (§5.2, §8): the
+    arc, its place, ``port`` beside it for a port, ``does``, ``"take"``, ``"read"`` or ``"put"``, and
+    the ``amount``, a number of the place's kind."""
+
+    arc: str
+    place: str
+    port: Optional[str] = None
+    does: Literal["take", "read", "put"]
+    amount: _Amount
+
+
 class HeldBack(Wire):
     """Why a limit alone holds a transition back, which has the tokens for a
     firing (§5.2, §7.2): which limit, as in ``LeftBehind``, or ``"at_most"``, an arc's own,
@@ -1094,13 +1108,23 @@ class HeldBack(Wire):
     whose limit it is, the input arc for a minimum or an arc's own, the output arc for room, the
     reaching input arc for room in a carried net; and the place, named as in
     ``RoomReserved``, a carried net's the net of the oldest token that arc would
-    take. No numbers: the marking and the topology hold them."""
+    take. No numbers of a place of tokens: the marking and the topology hold them.
+
+    At a quantitative place, ``asked``, the amount asked, and ``had``, the figure it was compared
+    with; ``rounding``, present only as true, where rounding alone stands between the two; and
+    ``also``, every further reason that the same take does not fit, in the same form, absent
+    where there is none. There ``limit`` may be ``"read"``, what other firings read, and in
+    ``also`` ``"own_read"`` too, what the transition itself reads."""
 
     limit: str
     arc: str
     place: str
     port: Optional[str] = None
     nested_id: Optional[str] = None
+    asked: Optional[_Amount] = None
+    had: Optional[_Amount] = None
+    rounding: Optional[Literal[True]] = None
+    also: Optional[list["HeldBack"]] = None
 
 
 class FiringReserved(Wire):
@@ -1108,8 +1132,8 @@ class FiringReserved(Wire):
     for, and ``times``, for a batch firing, how many times it does its transition
     (§5.2). One firing of a transition reserved and not launched (§5.2): its id, when it
     was reserved, every token it took or reads, and, each when not empty, the room it
-    reserved (``room_reserved``) and what its arcs that take all left behind
-    (``left_behind``); and ``cancel_asked``, present only as true, once its cancel was asked."""
+    reserved (``room_reserved``), what its arcs that take all left behind
+    (``left_behind``) and what it moves and reads at quantitative places (``amounts``); and ``cancel_asked``, present only as true, once its cancel was asked."""
 
     firing: int
     reserved_at: str
@@ -1118,13 +1142,15 @@ class FiringReserved(Wire):
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
+    amounts: Optional[list[FiringAmount]] = None
     cancel_asked: Optional[bool] = None
 
 
 class FiringInFlight(Wire):
     """``due_at`` and ``times`` as in ``FiringReserved``, and ``deadline_at``, its net-time deadline,
     where its transition declares one (§5.2). One firing of a transition in flight (§5.2): its id, when it launched,
-    every token it took or reads, and ``room_reserved``, ``left_behind`` and ``cancel_asked`` as in ``FiringReserved``;
+    every token it took or reads, and ``room_reserved``, ``left_behind``, ``amounts`` and ``cancel_asked`` as in
+    ``FiringReserved``;
     ``try_number``, the number of its try in flight, where it is above 1."""
 
     firing: int
@@ -1135,6 +1161,7 @@ class FiringInFlight(Wire):
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
+    amounts: Optional[list[FiringAmount]] = None
     try_number: Optional[int] = None
     cancel_asked: Optional[bool] = None
 
@@ -1152,6 +1179,7 @@ class FiringBetweenTries(Wire):
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
+    amounts: Optional[list[FiringAmount]] = None
     cancel_asked: Optional[bool] = None
     try_number: int
     next_try_at: str
@@ -1228,6 +1256,19 @@ class Token(Wire):
     held_by: Optional[list[HeldBy]] = None
 
 
+class Level(Wire):
+    """What a quantitative place holds (§5.3), its entry in a marking and in each event that
+    changes it: ``amount``, what is present; ``out``, what firings took from it; ``coming``, the
+    room they reserved in it beyond that, on a place that declares a capacity and on no other; and
+    ``reading``, the most that one of them reads there, absent where none does. Each is a number
+    of the place's kind, a port's counting the firings of both nets."""
+
+    amount: _Amount
+    out: _Amount
+    coming: Optional[_Amount] = None
+    reading: Optional[_Amount] = None
+
+
 class PlaceMarking(Wire):
     """``count`` is every token present; ``matching`` how many the connection's filter
     keeps (§13.4), present only while a filter is set; ``out`` and ``coming``, on a
@@ -1256,14 +1297,18 @@ class SubnetEntry(Wire):
 
 class SubnetMarking(Wire):
     """A subnet place's entry in ``marking.places`` (§5.3, §12.7): its subnet,
-    and each port's ``count``, ``matching`` and ``tokens`` as a place has them."""
+    and each port's ``count``, ``matching`` and ``tokens`` as a place has them, or its
+    ``Level``."""
 
     subnet: SubnetEntry
-    ports: dict[str, PlaceMarking]
+    ports: dict[str, Union[PlaceMarking, Level]]
 
 
 class Marking(Wire):
-    places: dict[str, Union[PlaceMarking, SubnetMarking]]
+    """Each place's entry by its name (§5.3): a place's tokens, a subnet place's subnet and
+    ports, or a quantitative place's ``Level``."""
+
+    places: dict[str, Union[PlaceMarking, SubnetMarking, Level]]
 
 
 class Progress(Wire):
@@ -1323,6 +1368,16 @@ class WaitingToken(Wire):
     id: str
 
 
+class WaitingAmount(Wire):
+    """The amount a ``waiting`` names in place of a token (§5): its ``place``, ``port`` beside
+    it for a port of one of the net's subnet places, and the ``amount`` the transition would
+    take."""
+
+    place: str
+    port: Optional[str] = None
+    amount: _Amount
+
+
 class WaitingHolder(Wire):
     """The firing that holds a token a ``waiting`` names, has the thread one of kind
     ``thread`` waits for, or holds the net what one of kind ``clock`` names is due in
@@ -1343,7 +1398,8 @@ class WaitingHolder(Wire):
 class Waiting(Wire):
     """What a net waits for (§5): the library's answer, one of six ``kind``s, with
     ``words`` for people and the fields its kind carries; one of kind ``held`` with no
-    ``token`` speaks of the net asked itself. ``path`` and ``nested_id``,
+    ``token`` speaks of the net asked itself, and one of kind ``free_token`` names an ``amount``
+    in place of a ``token`` where what other firings read leaves too little to take. ``path`` and ``nested_id``,
     of the net it is about when that is not the loaded net, are from the loaded net
     down, whichever net was asked; an instant is written as the wire writes one."""
 
@@ -1358,6 +1414,7 @@ class Waiting(Wire):
     switched_off: Optional[bool] = None
     clock: Optional["Waiting"] = None
     token: Optional[WaitingToken] = None
+    amount: Optional[WaitingAmount] = None
     use: Optional[Literal["take", "read", "handed", "at_place"]] = None
     holder: Optional[WaitingHolder] = None
 
