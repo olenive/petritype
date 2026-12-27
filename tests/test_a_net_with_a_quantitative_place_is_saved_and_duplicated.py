@@ -129,7 +129,7 @@ def test_a_real_number_comes_back_to_the_last_bit(number):
 
 def test_a_number_within_the_tolerance_of_a_limit_comes_back_as_it_is():
     def build(amount: float = 0.0) -> Net:
-        return NetOperations.build([QuantitativePlace("Vat", "real", amount, capacity=1.0, tolerance=0.1)], exposed=True)
+        return NetOperations.build([QuantitativePlace("Vat", "real", amount, capacity=1.0, absolute_tolerance=0.1)], exposed=True)
 
     net = build(0.95)
     assert net.export_marking() == {"Vat": 0.95}
@@ -294,7 +294,7 @@ def test_a_number_over_the_capacity_is_refused_and_one_at_it_loaded(place, over,
 
 
 def test_a_capacity_is_compared_exactly_with_a_number_loaded_whatever_the_tolerance():
-    net = NetOperations.build([QuantitativePlace("Vat", "real", capacity=1.0, tolerance=0.1)], exposed=True)
+    net = NetOperations.build([QuantitativePlace("Vat", "real", capacity=1.0, absolute_tolerance=0.1)], exposed=True)
     assert isinstance(refused(lambda: net.import_marking({"Vat": 1.05}), net), PlaceFullError)
 
 

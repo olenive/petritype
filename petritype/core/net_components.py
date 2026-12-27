@@ -1084,8 +1084,6 @@ class PlaceFullError(PetritypeError, ValueError):
             flight or between tries hold there.
         present: The tokens present.
         adding: How many the write would add.
-        rounding: Whether only rounding stands between the amount and the room
-            (``QuantityComparing.fails_by_rounding``), at a quantitative place alone.
 
     At a quantitative place each figure is a number of the place's kind: ``capacity`` the end
     of the range where the place declares none, and ``adding`` the amount added or, of a set or
@@ -1094,7 +1092,7 @@ class PlaceFullError(PetritypeError, ValueError):
 
     def __init__(
         self, act: str, place: Any, capacity: Quantity, held: Quantity, present: Quantity, adding: Quantity, *,
-        _why: Optional[str] = None, _rounding: bool = False,
+        _why: Optional[str] = None,
     ):
         self.act = act
         self.place = place
@@ -1103,7 +1101,6 @@ class PlaceFullError(PetritypeError, ValueError):
         self.held: Any = held
         self.present: Any = present
         self.adding: Any = adding
-        self.rounding = _rounding
         if _why is not None:  # at a quantitative place (``_AmountRefusals``)
             self._reason = _why
             super().__init__(_Refusals.refused_words(act, _why))
@@ -1131,14 +1128,13 @@ class BelowMinimumError(PetritypeError, ValueError):
         present: The tokens present.
         left: How many the write would leave.
         why: What follows, for a transition function's writes: when they are judged.
-        rounding: As for ``PlaceFullError``.
 
     At a quantitative place each figure is a number of the place's kind.
     """
 
     def __init__(
         self, act: str, place: Any, minimum: Quantity, present: Quantity, left: Quantity, why: Optional[str] = None, *,
-        _why: Optional[str] = None, _rounding: bool = False,
+        _why: Optional[str] = None,
     ):
         self.act = act
         self.place = place
@@ -1146,7 +1142,6 @@ class BelowMinimumError(PetritypeError, ValueError):
         self.present: Any = present
         self.left: Any = left
         self.why = why
-        self.rounding = _rounding
         if _why is not None:  # at a quantitative place (``_AmountRefusals``)
             self._reason = _why
             super().__init__(_Refusals.refused_words(act, _why))
@@ -2798,7 +2793,7 @@ def _tokens_words(place: Optional[str], act: str) -> str:
 # (``Place.__setattr__``, ``SubnetPlace.__setattr__``).
 _PLACE_FIXED = frozenset({"name", "type", "nested", "keys", "port", "capacity", "minimum", "group"})
 _SUBNET_PLACE_FIXED = frozenset({"name", "subnet", "group"})
-_QUANTITATIVE_PLACE_FIXED = frozenset({"name", "kind", "amount", "capacity", "minimum", "tolerance", "port", "group"})
+_QUANTITATIVE_PLACE_FIXED = frozenset({"name", "kind", "amount", "capacity", "minimum", "absolute_tolerance", "relative_tolerance", "port", "group"})
 
 
 def _place_fixed_words(kind: str, place: Any, attribute: str, act: str) -> str:
@@ -3308,16 +3303,18 @@ class QuantitativePlace(BaseModel):
     definition and never net parameters. Either may be below 0, the minimum no more than
     the capacity. Its number as built is within the capacity, and may be below the minimum.
 
-    ``tolerance``, of a real place alone and none unless declared, is a number of the place's
-    own unit: two amounts no more than it apart are then the same amount there. Without one
-    every comparison is exact, and 0.1 + 0.2 does not fit where 0.3 does. It is above 0 and less
-    than half of the capacity less the minimum. A tolerance is for what is measured. With one the
-    number may be off by up to the tolerance for each firing, since a firing may be handed 0.1
-    where 0.09999999999999998 stood, so the quantity is conserved only to within it. An amount
-    no more than the tolerance is nothing there, and is refused where it is added, removed or
-    declared on an arc: declare one well below the smallest amount that moves. Money, and
-    anything counted, belong in whole units, cents or millilitres, at a ``"whole"`` place,
-    which is always exact.
+    A real place always has two tolerances. ``absolute_tolerance`` is a number of the place's own
+    unit, 0 unless declared, and ``relative_tolerance`` a share, 1e-09, one part in a thousand
+    million, unless declared, and never less. Two amounts there that differ by no more than the
+    first, plus the second times the largest number their comparison uses, are the same amount:
+    0.1 + 0.2 fits where 0.3 does. What ends the same amount as the minimum or the capacity ends
+    at it, so a firing may be handed 0.1 where 0.09999999999999998 stood, and the quantity is
+    conserved only to within that difference for each firing. At the two limits it is less than
+    half of the capacity less the minimum. An amount no more than the absolute tolerance is
+    nothing there, and is refused where it is added, removed or declared on an arc: declare one
+    well below the smallest amount that moves. A tolerance is for what is measured. Money, and
+    anything counted, belong in whole units, cents or millilitres, at a ``"whole"`` place, which
+    is always exact, and where both are ``None``.
 
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
@@ -3334,7 +3331,8 @@ class QuantitativePlace(BaseModel):
     amount: Quantity = 0
     capacity: Optional[Quantity] = None
     minimum: Quantity = 0
-    tolerance: Optional[Quantity] = None
+    absolute_tolerance: Optional[Quantity] = None
+    relative_tolerance: Optional[Quantity] = None
     port: bool = False
     group: Optional[str] = None
     # The ``net_id`` of the net it belongs to (``Place._net``).
@@ -3361,13 +3359,14 @@ class QuantitativePlace(BaseModel):
         *,
         capacity: Optional[Quantity] = None,
         minimum: Quantity = 0,
-        tolerance: Optional[Quantity] = None,
+        absolute_tolerance: Optional[Quantity] = None,
+        relative_tolerance: Optional[Quantity] = None,
         port: bool = False,
         group: Optional[str] = None,
     ) -> None:
         super().__init__(
-            name=name, kind=kind, amount=amount, capacity=capacity, minimum=minimum, tolerance=tolerance, port=port,
-            group=group,
+            name=name, kind=kind, amount=amount, capacity=capacity, minimum=minimum,
+            absolute_tolerance=absolute_tolerance, relative_tolerance=relative_tolerance, port=port, group=group,
         )
 
     @model_validator(mode="before")
@@ -3375,12 +3374,12 @@ class QuantitativePlace(BaseModel):
     def _declares_what_it_may(cls, values: Any) -> Any:
         """Refuses a declaration that contradicts itself, every reason at once
         (``QuantityPlaces.contradictions``), then an unfit name of its own or its group's,
-        and settles its numbers as its kind keeps them."""
+        and settles its numbers as its kind keeps them, a tolerance not declared as its default."""
         if not isinstance(values, dict):
             return values
         name, kind = values.get("name"), values.get("kind")
-        numbers = {"amount": values.get("amount", 0), "minimum": values.get("minimum", 0),
-                   "capacity": values.get("capacity"), "tolerance": values.get("tolerance")}
+        numbers = {"amount": values.get("amount", 0), "minimum": values.get("minimum", 0)}
+        numbers.update({name: values.get(name) for name in ("capacity", "absolute_tolerance", "relative_tolerance")})
         found = list(QuantityPlaces.contradictions(kind, **numbers))
         for given, what in ((name, "it"), (values.get("group"), "its group")):
             why = Characters.unfit_name(given, what)
@@ -3388,8 +3387,10 @@ class QuantitativePlace(BaseModel):
                 found.append(why)
         if found:
             raise ValueError(f"quantitative place {name!r}: {'; also, '.join(found)}")
+        kind = typing.cast(QuantityKind, kind)
+        defaults = QuantityPlaces.tolerances(kind)
         settled = {
-            each: value if value is None else QuantityKinds.settled(typing.cast(QuantityKind, kind), value)
+            each: defaults.get(each) if value is None else QuantityKinds.settled(kind, value)
             for each, value in numbers.items()
         }
         return {**values, **settled}
@@ -3397,7 +3398,8 @@ class QuantitativePlace(BaseModel):
     def model_post_init(self, context: Any, /) -> None:
         self._number = self.amount
         self._limits = QuantityLimits(
-            kind=self.kind, minimum=self.minimum, capacity=self.capacity, tolerance=self.tolerance,
+            kind=self.kind, minimum=self.minimum, capacity=self.capacity,
+            absolute_tolerance=self.absolute_tolerance, relative_tolerance=self.relative_tolerance,
         )
 
     def __setattr__(self, name: str, value: Any) -> None:
@@ -3484,7 +3486,7 @@ class UnfitAmountError(PetritypeError, ValueError):
 
 class WithinToleranceError(PetritypeError, ValueError):
     """An amount added to a quantitative place or removed from it that is no more than the
-    place's tolerance, and so is nothing there. It is told alone of what the place itself refuses
+    place's absolute tolerance, and so is nothing there. It is told alone of what the place itself refuses
     for, its limits and what is being read there, and with every reason of another kind, that
     the place is no port, say (``PetritypeError.also``). Nothing changed.
 
@@ -3492,17 +3494,17 @@ class WithinToleranceError(PetritypeError, ValueError):
         place: The place, as the write named it (a ``Port`` pair for a port).
         act: What was refused, in a few words.
         amount: The amount given.
-        tolerance: The place's tolerance.
+        absolute_tolerance: The place's absolute tolerance.
         reason: ``"within_tolerance"``.
     """
 
     reason = "within_tolerance"
 
-    def __init__(self, place: Any, act: str, amount: Quantity, tolerance: Quantity, why: str):
+    def __init__(self, place: Any, act: str, amount: Quantity, absolute_tolerance: Quantity, why: str):
         self.place = place
         self.act = act
         self.amount = amount
-        self.tolerance = tolerance
+        self.absolute_tolerance = absolute_tolerance
         self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
 
@@ -3519,7 +3521,6 @@ class AmountBeingReadError(PetritypeError, ValueError):
         amount: The amount removed or taken, or the number set.
         present: What is present.
         reading: The most that is being read.
-        rounding: As for ``PlaceFullError``.
         firing: The id of the firing that reads the most, the lowest of several.
         holder: That firing's transition.
         transition: The transition named by a ``fire``; ``None`` for a write.
@@ -3530,15 +3531,13 @@ class AmountBeingReadError(PetritypeError, ValueError):
 
     def __init__(
         self, place: Any, act: str, amount: Quantity, present: Quantity, reading: Quantity, why: str,
-        rounding: bool = False, firing: Optional[int] = None, holder: Optional[str] = None,
-        transition: Optional[str] = None,
+        firing: Optional[int] = None, holder: Optional[str] = None, transition: Optional[str] = None,
     ):
         self.place = place
         self.act = act
         self.amount = amount
         self.present = present
         self.reading = reading
-        self.rounding = rounding
         self.firing = firing
         self.holder = holder
         self.transition = transition
@@ -3560,7 +3559,6 @@ class _AmountRefusals:
         named, kind, limits = _place_words(key), place.kind, standing.limits
         text = functools.partial(QuantityKinds.text, kind)
         asked, had, present = text(refusal.asked), text(refusal.had), QuantityKinds.within(kind, standing.amount)
-        rounding = f". {QuantityComparing.rounding_words(refusal.asked, refusal.had)}" if refusal.rounding else ""
         if refusal.reason == "within_tolerance":
             words = QuantityComparing.nothing_words(place.name, refusal.asked, refusal.had)
             return WithinToleranceError(key, act, refusal.asked, refusal.had, words)
@@ -3576,23 +3574,20 @@ class _AmountRefusals:
                 past = f"{text(amount)} is above it" if not held else f"{text(amount)}{held}, comes to {asked}"
                 why = f"{_AmountRefusals._most(named, limits).removesuffix(',')}, and {past}"
             return PlaceFullError(
-                act, key, QuantityLevels.top(limits), stays, present, amount, _why=why + rounding, _rounding=refusal.rounding,
-            )
+                act, key, QuantityLevels.top(limits), stays, present, amount, _why=why)
         if refusal.reason == "below_minimum":
             why = f"{named} keeps {text(limits.minimum)} and holds {text(present)}" + (
                 f", and {asked} is less than both" if sets else f", so {had} may be removed and not {asked}"
             )
             left = amount if sets else QuantityKinds.within(kind, present - amount)
-            return BelowMinimumError(
-                act, key, limits.minimum, present, left, _why=why + rounding, _rounding=refusal.rounding,
-            )
+            return BelowMinimumError(act, key, limits.minimum, present, left, _why=why)
         reading = standing.reading
         assert reading is not None
         why = f"firings read {text(reading)} of the {text(present)} that {named} holds" + (
             ", and the amount is set only while none reads it" if sets else f", so {had} may be removed and not {asked}"
         )
         firing, holder, _cancel_asked, _net = _AmountArcs.reads_most(place)
-        return AmountBeingReadError(key, act, amount, present, reading, why + rounding, refusal.rounding, firing, holder)
+        return AmountBeingReadError(key, act, amount, present, reading, why, firing, holder)
 
     @staticmethod
     def of_a_load(place: "QuantitativePlace", number: Quantity, act: str) -> Optional[PlaceFullError]:
@@ -9765,8 +9760,7 @@ class HeldBack(BaseModel):
     the transition's own take there has gone. An amount that a binding function gives is so told,
     and one above the ``at_most`` of an arc that moves it, an input arc or an output arc, with that
     arc. A take so given waits for no read, so what other firings read there may hold it back alone,
-    ``"read"``. ``rounding`` is whether only rounding stands
-    between the two (``QuantityComparing.fails_by_rounding``). ``also`` is every further
+    ``"read"``. ``also`` is every further
     reason that the same take does not fit, what is being read there, which holds a
     transition back beside a minimum: ``limit`` is then ``"own_read"``, what the
     transition itself reads there, or ``"read"``, the most that other firings read, and
@@ -9779,7 +9773,6 @@ class HeldBack(BaseModel):
     place: Union[str, Port, CarriedPlace]
     asked: Optional[Quantity] = None
     had: Optional[Quantity] = None
-    rounding: bool = False
     also: tuple["HeldBack", ...] = ()
 
 
@@ -10422,7 +10415,7 @@ class PlaceLimits:
             amount=amount, out=out, coming=coming, minimum=place.minimum, capacity=capacity,
             available=max(amount - place.minimum, 0),
             room=None if capacity is None else max(capacity - amount - out - coming, 0),
-            reading=None, tolerance=None,
+            reading=None, absolute_tolerance=None, relative_tolerance=None,
         )
 
     @staticmethod
@@ -10638,7 +10631,7 @@ class PlaceLimits:
             numbers = {"asked": why.needs, "had": why.keeps} if why.limit == "at_most" else {}
             return HeldBack(limit=why.limit, arc=why.arc, place=why.place, **numbers)
         first, *further = [
-            HeldBack(limit=limit, arc=why.arc, place=why.place, asked=judged.asked, had=judged.had, rounding=judged.rounding)
+            HeldBack(limit=limit, arc=why.arc, place=why.place, asked=judged.asked, had=judged.had)
             for limit, judged in ((why.limit, why.amount.judged), *((each.by, each) for each in why.amount.further))
         ]
         return first.model_copy(update={"also": tuple(further)}) if further else first
@@ -11772,10 +11765,7 @@ class _AmountArcs:
             for arc in named.arcs:
                 if arc.most is None or ArcAmounts.outside(arc.limits, amount, amount, arc.most) is None:
                     continue
-                judged = QuantityHeldBack(
-                    by="at_most", asked=amount, had=arc.most,
-                    rounding=QuantityComparing.fails_by_rounding(arc.limits, amount, arc.most),
-                )
+                judged = QuantityHeldBack(by="at_most", asked=amount, had=arc.most)
                 each = next(each for each in amounts.places if each.key == arc.key)
                 short = _AmountShort(judged, _AmountArcs._standing(each, ahead), puts=arc.puts)
                 return _Why(arc.key, "at_most", arc.arc, arc.most, arc.most, amount, amount=short)
@@ -12056,9 +12046,8 @@ class _AmountArcs:
                 f"until it lands, so {text(judged.had)} may be taken and not the {text(judged.asked)} of input arc {why.arc!r}"
             )
 
-        rounding = f"{QuantityComparing.rounding_words(judged.asked, judged.had)}. " if judged.rounding else ""
         return _InUse(
-            who(_Refusals.library_name), f"{rounding}Fire it again once that firing has landed.", holder or "", firing,
+            who(_Refusals.library_name), "Fire it again once that firing has landed.", holder or "", firing,
             carrier=False, place=each.key, way=HeldTokens.way_to(net, each.key, side), who_of=who, cancel_asked=cancel_asked,
             amount=why,
         )
@@ -12077,7 +12066,7 @@ class _AmountArcs:
         return AmountBeingReadError(
             found.place, act, judged.asked, QuantityKinds.within(standing.limits.kind, standing.amount),
             typing.cast(Quantity, standing.reading), f"{_AmountArcs.waiting_words(transition.name, found.who)}. {found.why}",
-            judged.rounding, found.firing, found.holder, transition.name,
+            found.firing, found.holder, transition.name,
         )
 
     @staticmethod
@@ -12123,7 +12112,7 @@ class _AmountArcs:
                 f"{_AmountRefusals._most(named, limits)} and holds {present}{own}{_AmountRefusals._under_way(standing)}, "
                 f"so it has room for {had} and not for the {asked} of output arc {why.arc!r}"
             )
-        return said + (f". {QuantityComparing.rounding_words(judged.asked, judged.had)}" if judged.rounding else "")
+        return said
 
     # --- what a function is handed ---
 
@@ -12257,18 +12246,19 @@ class _AmountArcs:
                 "to let it put less, declare a lower at_least, 0 for nothing" if passed == "at_least"
                 else "to let it put more, declare a higher at_most"
             )
-            rounding = QuantityComparing.fails_by_rounding(limits, amount, asked)
-            return f"{how} (Arcs.output)" + (f". {QuantityComparing.rounding_words(amount, asked)}" if rounding else "")
+            return f"{how} (Arcs.output)"
         if most is not None:
             return None
         # No room was kept. What the firing took there counts as gone, asked only where it matters.
-        if QuantityComparing.no_more(limits.tolerance, amount, QuantityLevels.room(_QuantitativePlaces.standing(each.place))):
+        standing = _QuantitativePlaces.standing(each.place)
+        if amount <= QuantityLevels.room(standing):
             return None
         holds = each.place._holds
         own, others = holds[firing], [hold for key, hold in sorted(holds.items()) if key != firing]
         number = each.place._number if own.before_set else QuantityKinds.step(kind, each.place._number - own.take)
-        room = QuantityLevels.room(QuantityLevels.of_totals(limits, number, QuantityHolds.totals(kind, others)))
-        if QuantityComparing.no_more(limits.tolerance, amount, room):
+        standing = QuantityLevels.of_totals(limits, number, QuantityHolds.totals(kind, others))
+        room = QuantityLevels.room(standing)
+        if QuantityJudging.within_the_room(standing, amount, room, amount):
             return None
         return (
             f"{_AmountRefusals._most(_place_words(each.key), limits)} and has room for {QuantityKinds.text(kind, room)}"
@@ -19856,7 +19846,7 @@ class NestedNets:
         (``PetritypeError.also``), in the order of a put's (``AmountWrites``): what is no such
         number, ``UnfitAmountError``; ``EncapsulatedNetError``; ``PlaceFullError`` for more than
         the room, what firings took and the room they reserved counted; then what a firing holds.
-        An amount no more than the place's tolerance is nothing there: ``WithinToleranceError``,
+        An amount no more than the place's absolute tolerance is nothing there: ``WithinToleranceError``,
         in place of what the place's own limits and reads would say. ``KeyError`` for a place the
         net does not have, ``ValueError`` for a place of tokens. A transition
         function changes no amount in a net it took: its firing's try fails, though it catches

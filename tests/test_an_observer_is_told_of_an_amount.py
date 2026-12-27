@@ -64,7 +64,7 @@ def test_what_was_present_leaves_out_what_firings_took():
 
 
 def test_the_number_told_of_a_set_is_the_one_the_place_keeps():
-    net = NetOperations.build([QuantitativePlace("Vat", "real", capacity=2.0, tolerance=0.1)], exposed=True, record_events=True)
+    net = NetOperations.build([QuantitativePlace("Vat", "real", capacity=2.0, absolute_tolerance=0.1)], exposed=True, record_events=True)
     NestedNets.set_amount(net, "Vat", 2.05)
     assert [each.amount for each in net.drain_events()] == [0.0, 2.0]
 

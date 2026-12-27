@@ -336,10 +336,10 @@ async def test_of_a_named_put_beside_a_named_take_the_put_less_the_take_is_compa
         "Swirl", None, binding_function=BindingFunctions.function(swirl),
         inputs=[Arcs.take("out", "Mix", amount="t")], outputs=[Arcs.output("back", "Mix", amount="x")],
     )], params={"by": 0.2})
-    assert held_back(net, "Swirl") == HeldBack(
-        limit="room", arc="back", place="Mix", asked=0.20000000000000004, had=0.2, rounding=True,
-    ), "a step missed by adding"
+    assert held_back(net, "Swirl") is None, "0.20000000000000004 is the 0.2 there is room for"
     assert seen == [(0.3, 0.2)]
+    NetParams.set(net, "by", 0.25)
+    assert held_back(net, "Swirl") == HeldBack(limit="room", arc="back", place="Mix", asked=0.24999999999999997, had=0.2)
     NetParams.set(net, "by", 0.125)
     await NetOperations.fire(net, "Swirl")
     assert amount(net, "Mix") == pytest.approx(0.425)
@@ -387,7 +387,7 @@ async def test_none_moves_nothing_and_neither_does_a_firing_whose_every_amount_i
     for gives in (None, {"x": 0}):
         net = drawing(giving(gives))
         assert enabling(net) == (False, 0) and held_back(net) is None
-    net = drawing(giving({"x": 0.05}), 5, kind="real", limits={"tolerance": 0.1}, tank={"tolerance": 0.1})
+    net = drawing(giving({"x": 0.05}), 5, kind="real", limits={"absolute_tolerance": 0.1}, tank={"absolute_tolerance": 0.1})
     assert enabling(net) == (False, 0), "each amount is nothing at its own place"
 
 
@@ -701,19 +701,20 @@ async def test_a_run_moves_what_the_function_gives_within_the_room_on_threads_to
 
 
 async def test_an_amount_is_judged_with_its_place_s_tolerance_and_one_that_covers_it_exactly():
-    near = {"tolerance": 0.1}
+    near = {"absolute_tolerance": 0.1}
     assert enabling(drawing(giving({"x": 1.05}), 1, kind="real", limits=near)) == (True, 1)
     assert enabling(drawing(giving({"x": 1.05}), 5, {"at_most": 1}, kind="real", limits=near)) == (True, 1)
     assert enabling(drawing(giving({"x": 0.95}), 5, {"at_least": 1}, kind="real", limits=near)) == (True, 1)
     small = drawing(giving({"x": 0.05}), 0, kind="real", limits=near)
     assert held_back(small) == HeldBack(limit="minimum", arc="vat", place="Vat", asked=0.05, had=0.0), "nothing out of nothing"
-    full = drawing(giving({"x": 0.05}), 5, kind="real", tank={"amount": 1.0, "capacity": 1.0, "tolerance": 0.1})
+    full = drawing(giving({"x": 0.05}), 5, kind="real", tank={"amount": 1.0, "capacity": 1.0, "absolute_tolerance": 0.1})
     assert held_back(full) == HeldBack(limit="room", arc="tank", place="Tank", asked=0.05, had=0.0)
 
 
-async def test_what_rounding_alone_holds_back_says_so():
-    net = drawing(giving({"x": 0.1 + 0.2}), 5, {"at_most": 0.3}, kind="real")
-    assert held_back(net) == HeldBack(limit="at_most", arc="vat", place="Vat", asked=0.30000000000000004, had=0.3, rounding=True)
+async def test_rounding_alone_holds_nothing_back():
+    assert held_back(drawing(giving({"x": 0.1 + 0.2}), 5, {"at_most": 0.3}, kind="real")) is None
+    net = drawing(giving({"x": 0.301}), 5, {"at_most": 0.3}, kind="real")
+    assert held_back(net) == HeldBack(limit="at_most", arc="vat", place="Vat", asked=0.301, had=0.3)
 
 
 # --- drawn ---

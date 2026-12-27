@@ -146,7 +146,7 @@ without parsing `message`:
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject` or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
-| `within_tolerance` | an amount added or removed is no more than its place's tolerance, and so nothing there (§6.4) |
+| `within_tolerance` | an amount added or removed is no more than its place's absolute tolerance, and so nothing there (§6.4) |
 | `amount_being_read` | a write would leave a quantitative place less than a firing reads there, or would set its number while one reads it (§6.4); or a `fire` or press of a transition whose take waits for such a read to end (§5.2) |
 | `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function, where it is and why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
@@ -185,7 +185,7 @@ soon does:
    names included, `invalid_token`; a parameter's value of another kind,
    or one that has no JSON form it reads back from, and an amount that is no
    number the place takes, `invalid_params`; an amount within the place's
-   tolerance, `within_tolerance`, told in place of what the place's limits
+   absolute tolerance, `within_tolerance`, told in place of what the place's limits
    and reads would say;
 3. the net's definition does not let the write in, `encapsulated_net`: the
    place is not a port, then each encapsulated net around, the nearest first;
@@ -473,16 +473,18 @@ once per generation and lays it out.
   `{name, type_name, subnet: true, ports, stepping, group?}`, with its port
   places listed in `ports` (§12.7). A **quantitative place**, which holds one
   number in place of tokens (`rules/quantitative-places.md`), is `{name,
-  quantity, port?, capacity?, minimum?, tolerance?, group?}`: `quantity`,
-  the kind of its number, `"whole"` or `"real"`; `capacity`, `minimum`,
-  where it is other than 0, and `tolerance`, on a real place alone, each
-  where declared, in numbers of that kind (§2). Its capacity may be 0, and
+  quantity, port?, capacity?, minimum?, absolute_tolerance?,
+  relative_tolerance?, group?}`: `quantity`, the kind of its number,
+  `"whole"` or `"real"`; `capacity`, where declared, and `minimum`, where
+  it is other than 0; and `absolute_tolerance` and `relative_tolerance`,
+  both on every real place, declared or not, and neither on a whole one,
+  each in numbers of that kind (§2). Its capacity may be 0, and
   either limit below 0. It carries nothing that goes with tokens. A reader
   refuses one whose limits contradict each other. `Vat`, with a real number,
   beside a place of whole ones:
 
   ```json TopologyQuantitativePlace
-  {"name": "Vat", "quantity": "real", "capacity": 10.0, "minimum": 0.5, "tolerance": 0.001}
+  {"name": "Vat", "quantity": "real", "capacity": 10.0, "minimum": 0.5, "absolute_tolerance": 0.001, "relative_tolerance": 1e-09}
   {"name": "Till", "quantity": "whole", "port": true, "minimum": -20}
   ```
 - `transitions[]`: `name`; `detail?`, a free object of runtime-specific
@@ -931,8 +933,7 @@ once per generation and lays it out.
   the topology hold them. `{"limit": "room", "arc": "lifted", "place":
   "Crane"}`. At a quantitative place it adds `asked`, the amount asked, and
   `had`, the figure it was compared with: what the minimum leaves, the room,
-  or the arc's own `at_most`, there an output arc's too; `rounding`, `true`
-  where rounding alone stands between the two, absent otherwise; and `also`,
+  or the arc's own `at_most`, there an output arc's too; and `also`,
   every further reason the same take does not fit, in the same form, absent
   where there is none. Its `limit` may also be `"read"`, what other firings
   read there, and in `also` `"own_read"`, what the transition itself reads.
@@ -2080,7 +2081,7 @@ enforces that by its own means (§13.4).
   the error of a write refused for several reasons tells the others in
   `data` (§3); a saved net gives `stepping` and may give
   `built_with` (§12.5); and a net may hold quantitative places: a place's
-  `quantity` and `tolerance`, an arc's `amount` and its limits, `runs`
+  `quantity`, `absolute_tolerance` and `relative_tolerance`, an arc's `amount` and its limits, `runs`
   `"none"` with no `real_time_limit`, `amount` in place of the `arc` of
   `as_much_as_fits` (§5.1), a level in a marking (§5.3), `amounts` on a
   firing's entries, lines, answers and log entry (§5.2, §6.3, §7.1, §8),

@@ -73,14 +73,11 @@ async def test_the_end_of_the_range_holds_a_put_back_as_a_capacity_does():
     assert words.startswith("place 'Tank' may hold at most 9223372036854775807, the end of the range of a whole number, and")
 
 
-async def test_rounding_alone_is_told_and_a_tolerance_named():
-    net = net_of(QuantitativePlace("Vat", "real", 0.3, minimum=0.1), takes=[("syrup", "Vat", 0.2)])
+async def test_the_figure_compared_with_is_told_as_it_is():
+    net = net_of(QuantitativePlace("Vat", "real", 0.3, minimum=0.1), takes=[("syrup", "Vat", 0.201)])
     held_back, words = await told(net)
-    assert held_back.rounding and held_back.had == 0.19999999999999998
-    assert words.endswith(
-        ". 0.2 and 0.19999999999999998 are as close as rounding leaves them, and this place compares them exactly: a "
-        "tolerance declared on it would take them as the same amount"
-    )
+    assert (held_back.asked, held_back.had) == (0.201, 0.19999999999999998)
+    assert words.endswith("so 0.19999999999999998 may be taken and not the 0.201 of input arc 'syrup'")
 
 
 async def test_a_minimum_goes_before_room_and_each_in_the_order_declared():
@@ -124,7 +121,7 @@ async def test_of_a_limit_on_tokens_and_one_on_an_amount_one_is_told_and_a_short
 
 async def test_a_reason_of_a_place_of_tokens_has_no_figures():
     held_back = HeldBack(limit="minimum", arc="order", place="Orders")
-    assert (held_back.asked, held_back.had, held_back.rounding) == (None, None, False)
+    assert (held_back.asked, held_back.had) == (None, None)
 
 
 async def test_a_guard_and_a_binding_function_are_asked_what_would_hold_it_back_without_the_amount():

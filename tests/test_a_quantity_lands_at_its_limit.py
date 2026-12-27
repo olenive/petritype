@@ -2,7 +2,7 @@
 outside, and what a save writes.
 
 A landing changes the number once, less the take and then plus the put; a failure leaves it.
-A sum that rounding alone would carry past a limit ends at the limit. What was taken before a
+A sum that rounding alone parts from a limit, on either side, ends at the limit. What was taken before a
 set comes back, added, if its firing fails. A write is refused whole, every reason told
 (``QuantityNumbers``, ``QuantityWrites``)."""
 
@@ -89,7 +89,7 @@ def test_ten_takes_of_a_tenth_in_flight_at_once():
     number = 1.0
     for _ in range(10):
         number = QuantityNumbers.landed(place, number, tenth)
-    assert number == 1.3877787807814457e-16
+    assert number == 0.0, "1.3877787807814457e-16 is what rounding left of nothing"
 
 
 def test_a_put_beside_a_fixed_take_lands_at_the_capacity():
@@ -102,16 +102,18 @@ def test_a_put_beside_a_fixed_take_lands_at_the_capacity():
     assert QuantityNumbers.landed(mix, 0.3, of_firing("real", 0.1, room), room) == 0.5
 
 
-def test_a_put_beside_a_named_take_that_its_function_made_by_adding_misses_by_a_step():
+def test_a_put_beside_a_named_take_that_its_function_made_by_adding_fits_though_it_is_a_step_more():
     mix = standing(limits("real", 0, 0.5), 0.3)
     handed = QuantityLevels.level(mix)
     assert (handed.available, handed.room) == (0.3, 0.2)
     assert QuantityJudging.take(mix, 0.1) == ()
-    (held_back,) = QuantityJudging.put(mix, 0.1 + 0.2, named_take=0.1)
-    assert (held_back.by, held_back.asked, held_back.had) == ("room", 0.20000000000000004, 0.2)
+    assert (0.1 + 0.2) - 0.1 == 0.20000000000000004
+    assert QuantityJudging.put(mix, 0.1 + 0.2, named_take=0.1) == ()
+    (held_back,) = QuantityJudging.put(mix, 0.301, named_take=0.1)
+    assert (held_back.by, held_back.asked, held_back.had) == ("room", 0.301 - 0.1, 0.2)
 
 
-def test_the_order_firings_land_in_can_change_a_real_number_by_a_step():
+def test_the_order_firings_land_in_can_change_a_real_number_by_a_step_and_not_what_fits():
     vessel, puts = limits("real", 0, 1), [0.3, 0.2, 0.1]
     holds = [of_firing("real", put=put) for put in puts]
     assert (level(vessel, 0.0, holds).coming, level(vessel, 0.0, holds).room) == (0.6, 0.4)
@@ -123,15 +125,15 @@ def test_the_order_firings_land_in_can_change_a_real_number_by_a_step():
         return number, level(vessel, number).room, QuantityJudging.put(standing(vessel, number), 0.4) == ()
 
     assert landed_in(puts) == (0.6, 0.4, True)
-    assert landed_in(puts[::-1]) == (0.6000000000000001, 0.3999999999999999, False)
+    assert landed_in(puts[::-1]) == (0.6000000000000001, 0.3999999999999999, True)
 
 
-def test_a_landing_may_end_a_step_short_of_the_limit_it_was_handed():
-    """Only what rounding would carry past a limit is moved to it."""
+def test_a_landing_that_rounding_leaves_a_step_short_of_the_capacity_lands_at_it():
     place = limits("real", 0, 0.9)
     room = level(place, 0.2).room
     assert room == 0.7
-    assert QuantityNumbers.landed(place, 0.2, of_firing("real", put=room), room) == 0.8999999999999999
+    assert 0.2 + room == 0.8999999999999999
+    assert QuantityNumbers.landed(place, 0.2, of_firing("real", put=room), room) == 0.9
 
 
 def test_a_landing_lifts_to_the_minimum_only_a_place_it_took_from():
@@ -193,9 +195,8 @@ def test_a_set_adds_what_is_out_and_then_what_is_coming_to_the_number_set():
     place = limits("real", 0, 0.6)
     holds = [of_firing("real", take=0.2), of_firing("real", put=0.3)]
     assert (0.1 + 0.2) + 0.3 == 0.6000000000000001 and 0.1 + (0.2 + 0.3) == 0.6
-    assert QuantityWrites.set_to(place, 0.2, holds, 0.1) == QuantityWrite(number=None, refused=(
-        QuantityRefusal(reason="place_full", asked=0.6000000000000001, had=0.6, rounding=True),
-    ))
+    assert QuantityWrites.set_to(place, 0.2, holds, 0.1) == done(0.1), "the same amount as the capacity"
+    assert QuantityWrites.set_to(place, 0.2, holds, 0.2) == refused(("place_full", (0.2 + 0.2) + 0.3, 0.6))
 
 
 def test_a_set_past_the_range_is_refused_where_no_capacity_is_declared():
@@ -215,11 +216,11 @@ def test_a_set_below_the_minimum_may_raise_a_place_that_stands_lower():
 
 def test_a_set_to_what_is_present_is_done_though_that_shows_a_step_below_the_minimum():
     """What is present may show a step past a limit while a firing is out, and a set to it is
-    not less than before."""
+    not less than before. It is the same amount as the minimum, and so sets that."""
     place, out = limits("real", -0.1, 1), of_firing("real", take=0.30000000000000004)
     assert QuantityJudging.take(standing(place, 0.2), 0.30000000000000004) == ()
     assert level(place, 0.2, [out]).amount == -0.10000000000000003
-    assert QuantityWrites.set_to(place, 0.2, [out], -0.10000000000000003) == done(-0.10000000000000003)
+    assert QuantityWrites.set_to(place, 0.2, [out], -0.10000000000000003) == done(-0.1)
     assert QuantityNumbers.landed(place, 0.2, out) == -0.1
 
 

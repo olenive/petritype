@@ -805,14 +805,16 @@ class Topologies:
         place: QuantitativePlace, port: bool = False, group: Optional[str] = None,
     ) -> wire.TopologyQuantitativePlace:
         """A quantitative place as the topology lists it (§5.1): the kind of its number, and each
-        limit it declares, the minimum where it is other than 0, in numbers of that kind;
+        limit it declares, the minimum where it is other than 0, and a real one's two tolerances, in
+        numbers of that kind;
         ``port`` and ``group`` as for ``place``."""
         def number(declared: Optional[Quantity]) -> Optional[Quantity]:
             return None if declared is None else WrittenAmounts.written(place.kind, declared)
 
         return wire.TopologyQuantitativePlace(
             name=place.name, quantity=place.kind, port=True if port else None, capacity=number(place.capacity),
-            minimum=number(place.minimum or None), tolerance=number(place.tolerance), group=group,
+            minimum=number(place.minimum or None), absolute_tolerance=number(place.absolute_tolerance),
+            relative_tolerance=number(place.relative_tolerance), group=group,
         )
 
     @staticmethod

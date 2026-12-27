@@ -69,7 +69,7 @@ class ErrorCode(StrEnum):
     # present than before and fewer than the place's minimum (§3, §6.4, §6.6).
     PLACE_FULL = "place_full"
     BELOW_MINIMUM = "below_minimum"
-    # An amount added or removed that is no more than its place's tolerance, and so nothing there.
+    # An amount added or removed that is no more than its place's absolute tolerance, and so nothing there.
     WITHIN_TOLERANCE = "within_tolerance"
     # The refusals of a launch (``fire``, ``step``, ``start``, a ``press`` that fires), in
     # the library's order (§3, §6.3).
@@ -375,16 +375,18 @@ _Amount = Union[StrictInt, StrictFloat]
 class TopologyQuantitativePlace(Tolerant):
     """A quantitative place (§5.1), which holds one number in place of tokens: ``quantity``, the
     kind of its number, ``"whole"`` or ``"real"``; ``capacity`` where it declares one, ``minimum``
-    where that is other than 0, and ``tolerance`` where a real one declares it, each a number of
-    that kind; ``port`` and ``group`` as on a ``TopologyPlace``. It carries nothing that goes with
-    tokens. One whose limits contradict each other is refused."""
+    where that is other than 0, and ``absolute_tolerance`` and ``relative_tolerance``, both of
+    every real one and neither of a whole one, each a number of that kind; ``port`` and ``group``
+    as on a ``TopologyPlace``. It carries nothing that goes with tokens. One whose limits
+    contradict each other, or a real one that leaves out a tolerance, is refused."""
 
     name: str
     quantity: QuantityKind
     port: Optional[bool] = None
     capacity: Optional[_Amount] = None
     minimum: Optional[_Amount] = None
-    tolerance: Optional[_Amount] = None
+    absolute_tolerance: Optional[_Amount] = None
+    relative_tolerance: Optional[_Amount] = None
     group: Optional[str] = None
 
     @model_validator(mode="after")
@@ -392,13 +394,17 @@ class TopologyQuantitativePlace(Tolerant):
         kept = [name for name in _PLACE_OF_TOKENS if name in (self.model_extra or {})]
         if kept:
             raise ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}")
-        for name in ("capacity", "minimum", "tolerance"):
+        for name in ("capacity", "minimum", "absolute_tolerance", "relative_tolerance"):
             setattr(self, name, WrittenAmounts.read(self.quantity, getattr(self, name)))
         found = QuantityPlaces.limits_contradiction(
-            self.quantity, 0 if self.minimum is None else self.minimum, self.capacity, self.tolerance,
+            self.quantity, 0 if self.minimum is None else self.minimum, self.capacity, self.absolute_tolerance,
+            self.relative_tolerance,
         )
         if found is not None:
             raise ValueError(f"quantitative place {self.name!r}: {found}")
+        missing = [name for name in ("absolute_tolerance", "relative_tolerance") if getattr(self, name) is None]
+        if self.quantity == "real" and missing:
+            raise ValueError(f"quantitative place {self.name!r}: a real place carries its {' and its '.join(missing)}")
         return self
 
 
@@ -1116,8 +1122,7 @@ class HeldBack(Wire):
     take. No numbers of a place of tokens: the marking and the topology hold them.
 
     At a quantitative place, ``asked``, the amount asked, and ``had``, the figure it was compared
-    with; ``rounding``, present only as true, where rounding alone stands between the two; and
-    ``also``, every further reason that the same take does not fit, in the same form, absent
+    with; and ``also``, every further reason that the same take does not fit, in the same form, absent
     where there is none. There ``limit`` may be ``"read"``, what other firings read, and in
     ``also`` ``"own_read"`` too, what the transition itself reads."""
 
@@ -1128,7 +1133,6 @@ class HeldBack(Wire):
     nested_id: Optional[str] = None
     asked: Optional[_Amount] = None
     had: Optional[_Amount] = None
-    rounding: Optional[Literal[True]] = None
     also: Optional[list["HeldBack"]] = None
 
 

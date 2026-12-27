@@ -1,5 +1,5 @@
 """The topology of a net with quantitative places (PROTOCOL.md §5.1): each such place by its
-``quantity``, its limits and its tolerance; each arc there by its ``amount`` or the limits it
+``quantity``, its limits and its tolerances; each arc there by its ``amount`` or the limits it
 declares; a transition with no transition function, ``"runs": "none"``; and a binding function that
 gives an amount. A reader takes each form back as it was sent, and refuses what is none."""
 
@@ -59,10 +59,13 @@ def written(value: Any) -> str:
 
 
 @pytest.mark.parametrize("declared, told", [
-    (QuantitativePlace("Water", "real", 1.5), {"quantity": "real"}),
+    (QuantitativePlace("Water", "real", 1.5),
+     {"quantity": "real", "absolute_tolerance": 0.0, "relative_tolerance": 1e-9}),
     (QuantitativePlace("Water", "whole", 3), {"quantity": "whole"}),
-    (QuantitativePlace("Water", "real", capacity=2, minimum=0.5, tolerance=0.01),
-     {"quantity": "real", "capacity": 2.0, "minimum": 0.5, "tolerance": 0.01}),
+    (QuantitativePlace("Water", "real", capacity=2, minimum=0.5, absolute_tolerance=0.01),
+     {"quantity": "real", "capacity": 2.0, "minimum": 0.5, "absolute_tolerance": 0.01, "relative_tolerance": 1e-9}),
+    (QuantitativePlace("Water", "real", relative_tolerance=1e-6),
+     {"quantity": "real", "absolute_tolerance": 0.0, "relative_tolerance": 1e-6}),
     (QuantitativePlace("Water", "whole", 0, capacity=0, minimum=-30, port=True, group="Tanks"),
      {"quantity": "whole", "port": True, "capacity": 0, "minimum": -30, "group": "Tanks"}),
 ])
@@ -76,7 +79,9 @@ def test_a_port_that_holds_an_amount_is_listed_in_its_subnet_place():
         SubnetPlace("Cellar", cellar), QuantitativePlace("Glass", "real"),
         move("Pour", Arcs.take("beer", Port("Cellar", "Keg"), amount=1), Arcs.output("glass", "Glass", amount=1)),
     )
-    assert written(place(net, "Cellar")["ports"]) == written([{"name": "Keg", "quantity": "real", "capacity": 2.0}])
+    assert written(place(net, "Cellar")["ports"]) == written([{
+        "name": "Keg", "quantity": "real", "capacity": 2.0, "absolute_tolerance": 0.0, "relative_tolerance": 1e-9,
+    }])
     assert written(arc(net, "beer")) == written({"port": "Keg", "does": "take", "amount": 1.0})
 
 
@@ -197,7 +202,7 @@ def test_a_batch_transition_tells_the_amounts_of_one_time():
 
 
 def test_a_reader_takes_the_topology_back_as_it_was_sent():
-    for net in (mill(), build(QuantitativePlace("Water", "real", capacity=2, minimum=-1, tolerance=0.5))):
+    for net in (mill(), build(QuantitativePlace("Water", "real", capacity=2, minimum=-1, absolute_tolerance=0.5))):
         assert written(wire.Topology.model_validate(sent(net)).wire()) == written(sent(net))
 
 
@@ -219,7 +224,9 @@ def test_a_reader_takes_a_real_however_it_is_spelt():
 @pytest.mark.parametrize("text", ["123456789012345680000", "9007199254740993", "1.2345678901234568e+20", "1e-7", "-0"])
 def test_a_real_is_read_as_the_number_nearest_to_its_text(text):
     """JavaScript writes the real 1.2345678901234568e+20 so, in digits that no real holds exactly."""
-    read = wire.TopologyQuantitativePlace.model_validate({"name": "Sea", "quantity": "real", "minimum": json.loads(text)})
+    read = wire.TopologyQuantitativePlace.model_validate({
+        "name": "Sea", "quantity": "real", "minimum": json.loads(text), "absolute_tolerance": 0, "relative_tolerance": 1e-9,
+    })
     assert isinstance(read.minimum, float) and read.minimum == float(text)
 
 
@@ -238,7 +245,11 @@ def changed(where: str, name: str, **fields: Any) -> dict:
     ("places", "Water", {"quantity": "litres"}, "'whole' or 'real'"),
     ("places", "Water", {"minimum": 11.0}, "the minimum 11.0 is above the capacity 10.0"),
     ("places", "Till", {"capacity": 2.5}, "the capacity is 2.5, a float, not a whole number"),
-    ("places", "Till", {"tolerance": 0.5}, "only a real place may declare one"),
+    ("places", "Till", {"absolute_tolerance": 0.5}, "only a real place may declare one"),
+    ("places", "Water", {"relative_tolerance": None}, "a real place carries its relative_tolerance"),
+    ("places", "Water", {"absolute_tolerance": None, "relative_tolerance": None, "tolerance": 0.5},
+     "a real place carries its absolute_tolerance and its relative_tolerance"),
+    ("places", "Water", {"relative_tolerance": 1e-10}, "the relative tolerance is 1e-10: it is no less than 1e-09"),
     ("places", "Water", {"type_name": "int"}, "a quantitative place carries no type_name"),
     ("places", "Water", {"serializable": True}, "a quantitative place carries no serializable"),
     ("arcs", "water", {"list_of": 1}, "input arc 'water' carries an amount and list_of"),

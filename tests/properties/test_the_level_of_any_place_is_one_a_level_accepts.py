@@ -215,7 +215,7 @@ def test_the_level_of_a_place_of_tokens_is_the_one_counted_and_one_a_level_accep
                     (shape["minimum"], shape["capacity"]["Stock"]), (shape["minimum"], shape["capacity"]["Box"]), (0, None),
                 ]
                 for level in levels:
-                    assert level.reading is None and level.tolerance is None
+                    assert level.reading is None and level.absolute_tolerance is None
                     assert_accepted(level)
 
     asyncio.run(go())

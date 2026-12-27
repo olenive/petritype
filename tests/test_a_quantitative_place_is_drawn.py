@@ -28,9 +28,10 @@ def net_of(*given, exposed: bool = False, **declared):
 @pytest.mark.parametrize("given, declared, label", [
     (("Water", "real", 1.2), {"capacity": 2.0, "minimum": 0.5}, "Water\nreal\ncapacity 2.0\nkeeps 0.5\n1.2"),
     (("Escaped", "real", 1e16), {}, "Escaped\nreal\n1e+16"),
-    (("Syrup", "real", 0.7), {"tolerance": 0.000001}, "Syrup\nreal\ntolerance 1e-06\n0.7"),
-    (("Water", "real", 1.2), {"capacity": 2.0, "minimum": 0.5, "tolerance": 0.01},
-     "Water\nreal\ncapacity 2.0\nkeeps 0.5\ntolerance 0.01\n1.2"),
+    (("Syrup", "real", 0.7), {"relative_tolerance": 0.000001}, "Syrup\nreal\nrelative tolerance 1e-06\n0.7"),
+    (("Syrup", "real", 0.7), {"absolute_tolerance": 0, "relative_tolerance": 1e-9}, "Syrup\nreal\n0.7"),
+    (("Water", "real", 1.2), {"capacity": 2.0, "minimum": 0.5, "absolute_tolerance": 0.01},
+     "Water\nreal\ncapacity 2.0\nkeeps 0.5\nabsolute tolerance 0.01\n1.2"),
     (("Account", "whole", -20), {"capacity": 0, "minimum": -500}, "Account\nwhole\ncapacity 0\nkeeps -500\n-20"),
     (('A "tall" one', "whole", 0), {}, 'A \\"tall\\" one\nwhole\n0'),
 ])
@@ -91,7 +92,7 @@ def test_a_filter_hides_no_number():
 
 def test_a_port_s_cell_on_a_subnet_place_shows_its_kind_and_number():
     """Its limits are its own net's drawing to show, as a token place's are."""
-    keg = QuantitativePlace("Keg", "real", 1.5, capacity=2.0, minimum=0.5, tolerance=0.01, port=True)
+    keg = QuantitativePlace("Keg", "real", 1.5, capacity=2.0, minimum=0.5, absolute_tolerance=0.01, port=True)
     cellar = NetOperations.build([keg, Place("Orders", str, ["ale"], port=True)])
     net = NetOperations.build([SubnetPlace("Cellar", cellar)])
     assert NodeLabel.subnet_place(net.places[0]) == "{Cellar|{<port0> Keg\\nreal\\n1.5|<port1> Orders\\n1}}"

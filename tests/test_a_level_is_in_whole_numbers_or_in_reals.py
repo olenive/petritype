@@ -19,9 +19,10 @@ from petritype import (
 
 SHELF = {
     "amount": 3, "out": 0, "coming": 1, "minimum": 0, "capacity": 5, "available": 3, "room": 1, "reading": None,
-    "tolerance": None,
+    "absolute_tolerance": None, "relative_tolerance": None,
 }
 KEG = {name: None if figure is None else float(figure) for name, figure in SHELF.items()}
+KEG.update(absolute_tolerance=0.0, relative_tolerance=1e-9)
 
 type Reals = Level[float]
 Some = TypeVar("Some")

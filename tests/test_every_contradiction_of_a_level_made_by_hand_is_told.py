@@ -58,12 +58,13 @@ def test_a_level_is_refused_as_a_place_is_with_every_reason_in_one_sentence():
 
 def test_every_reason_is_told_in_the_order_of_the_checks():
     assert told(Level[float], {
-        "room": 9.0, "available": 4.0, "tolerance": 1.0, "capacity": 5.0, "minimum": 4.0, "coming": -1.0, "amount": 6.0,
+        "room": 9.0, "available": 4.0, "absolute_tolerance": 1.0, "capacity": 5.0, "minimum": 4.0, "coming": -1.0, "amount": 6.0,
     }) == [
         f"a level says that what is coming is -1.0: {BELOW}",
         "a level of 6.0 present is over its capacity of 5.0",
-        "a level says that the tolerance 1.0 is not less than half the difference between the capacity 5.0 and the "
-        "minimum 4.0, so that one number could be within it of both limits",
+        "a level says that the absolute tolerance 1.0 and the relative tolerance 1e-09 allow a difference of 1.000000005 at "
+        "the capacity 5.0 and the minimum 4.0, which is not less than half of what lies between them, so that one number "
+        "could be the same amount as both",
         "a level of 6.0 present and minimum 4.0 has 2.0 available, what is present above its minimum, not 4.0",
     ]
     assert told(Level, {"amount": 3, "coming": 1, "minimum": 1, "available": 3, "room": 1}) == [
@@ -75,7 +76,7 @@ def test_every_reason_is_told_in_the_order_of_the_checks():
 
 def test_every_figure_refused_for_itself_is_told_in_the_order_of_the_figures():
     assert told(Level[float], {
-        "tolerance": -0.5, "reading": math.inf, "room": 1, "available": -2.0, "minimum": math.nan, "out": -1.0,
+        "relative_tolerance": 1e-10, "absolute_tolerance": -0.5, "reading": math.inf, "room": 1, "available": -2.0, "minimum": math.nan, "out": -1.0,
         "amount": 1.5,
     }) == [
         f"a level says that what is out is -1.0: {BELOW}",
@@ -83,7 +84,8 @@ def test_every_figure_refused_for_itself_is_told_in_the_order_of_the_figures():
         f"a level says that what is available is -2.0: {BELOW}",
         f"a level of 1.5 present says that the room is 1: {ONE_KIND}",
         f"a level says that what is being read is inf: {FINITE}",
-        f"a level says that the tolerance is -0.5: {BELOW}",
+        f"a level says that the absolute tolerance is -0.5: {BELOW}",
+        "a level says that the relative tolerance is 1e-10: it is no less than 1e-09",
     ]
 
 
@@ -100,10 +102,10 @@ def test_every_figure_refused_for_itself_is_told_in_the_order_of_the_figures():
      ["a level without a capacity has a room of 1: room is under a capacity alone"]),
     ({"amount": 1, "coming": -1, "capacity": 5, "room": 1}, f"a level says that what is coming is -1: {BELOW}", []),
     # The minimum judges no capacity, tolerance nor what is available.
-    ({"amount": 1.0, "minimum": math.inf, "capacity": 5.0, "tolerance": 4.0, "available": 9.0},
+    ({"amount": 1.0, "minimum": math.inf, "capacity": 5.0, "absolute_tolerance": 4.0, "available": 9.0},
      f"a level says that the minimum is inf: {FINITE}", []),
     # A capacity refused is a capacity: nothing is said of a level without one.
-    ({"amount": 1.0, "coming": 1.0, "capacity": math.nan, "room": 1.0, "tolerance": 4.0},
+    ({"amount": 1.0, "coming": 1.0, "capacity": math.nan, "room": 1.0, "absolute_tolerance": 4.0},
      f"a level says that the capacity is nan: {FINITE}", []),
     ({"amount": 1.0, "reading": -1.0, "available": 9.0}, f"a level says that what is being read is -1.0: {BELOW}", []),
     # What is available and the room, refused, are not compared with what they would be.
@@ -120,7 +122,7 @@ def test_a_figure_refused_for_itself_judges_no_other(figures, first, others):
     # More present than the capacity: present and out are then more too.
     ({"amount": 6, "out": 1, "capacity": 5}, "a level of 6 present is over its capacity of 5"),
     # A minimum above the capacity leaves nothing between them for a tolerance to be half of.
-    ({"amount": 1.0, "minimum": 7.0, "capacity": 5.0, "tolerance": 0.5},
+    ({"amount": 1.0, "minimum": 7.0, "capacity": 5.0, "absolute_tolerance": 0.5},
      "a level of capacity 5.0 and minimum 7.0: no minimum is above the capacity"),
 ])
 def test_a_reason_that_follows_from_one_told_is_not_told(figures, words):
@@ -128,9 +130,9 @@ def test_a_reason_that_follows_from_one_told_is_not_told(figures, words):
     assert told(made, figures) == [words]
 
 
-def test_a_tolerance_of_0_is_told_whatever_the_limits():
-    assert told(Level[float], {"amount": 1.0, "minimum": 7.0, "capacity": 5.0, "tolerance": 0.0})[1:] == [
-        "a level says that the tolerance is 0.0: it is above 0",
+def test_a_relative_tolerance_no_place_may_declare_is_told_whatever_the_limits():
+    assert told(Level[float], {"amount": 1.0, "minimum": 7.0, "capacity": 5.0, "relative_tolerance": 0.0})[1:] == [
+        "a level says that the relative tolerance is 0.0: it is no less than 1e-09",
     ]
 
 
@@ -145,7 +147,7 @@ def test_a_figure_that_only_disagrees_with_another_still_judges_the_rest():
 
 class TestFiguresOfTheOtherKind:
     def test_a_level_whose_figures_are_all_of_the_other_kind_is_refused_for_its_kind_alone(self):
-        figures = {"amount": 3.0, "out": -1.0, "minimum": 7.0, "capacity": 2.0, "tolerance": 0.5}
+        figures = {"amount": 3.0, "out": -1.0, "minimum": 7.0, "capacity": 2.0, "absolute_tolerance": 0.5}
         assert told(Level, figures) == [AS_REALS]
         assert told(Level[float], {"amount": 3, "out": -1, "minimum": 7, "capacity": 2}) == [AS_WHOLE]
 
@@ -169,9 +171,13 @@ class TestFiguresOfTheOtherKind:
 
     @pytest.mark.parametrize("tolerance", [1, 0.5, -1])
     def test_a_tolerance_in_whole_numbers_is_told_once_and_before_the_figures(self, tolerance):
-        assert told(Level, {"amount": 6, "out": -1, "capacity": 5, "tolerance": tolerance}) == [
-            f"a level in whole numbers has a tolerance of {tolerance}: only one in reals may have one",
+        assert told(Level, {"amount": 6, "out": -1, "capacity": 5, "absolute_tolerance": tolerance}) == [
+            f"a level in whole numbers has an absolute tolerance of {tolerance}: only one in reals may have one",
             f"a level says that what is out is -1: {BELOW}", "a level of 6 present is over its capacity of 5",
+        ]
+        assert told(Level, {"amount": 6, "absolute_tolerance": tolerance, "relative_tolerance": tolerance}) == [
+            f"a level in whole numbers has {which} tolerance of {tolerance}: only one in reals may have one"
+            for which in ("an absolute", "a relative")
         ]
 
     def test_a_number_too_long_to_write_out_hides_no_other_reason(self):
@@ -244,7 +250,8 @@ class TestWhatPydanticRefuses:
 
 def test_a_level_that_was_not_checked_as_it_was_made_tells_every_reason_too():
     unchecked = Level.model_construct(
-        amount=6, out=-1, coming=0, minimum=0, capacity=5, available=6, room=None, reading=None, tolerance=None,
+        amount=6, out=-1, coming=0, minimum=0, capacity=5, available=6, room=None, reading=None, absolute_tolerance=None,
+        relative_tolerance=None,
     )
     with pytest.raises(ValidationError) as refused:
         Level.model_validate(unchecked)

@@ -81,9 +81,9 @@ async def test_a_take_is_out_and_a_put_coming_until_the_firing_lands_once():
 @pytest.mark.parametrize("kind, present, limits, amount, fits", [
     ("whole", 5, {"minimum": 2}, 3, True), ("whole", 5, {"minimum": 2}, 4, False),
     ("whole", 100, {"minimum": -500}, 600, True), ("whole", 100, {"minimum": -500}, 601, False),
-    ("real", 0.3, {"minimum": 0.1}, 0.19999999999999998, True), ("real", 0.3, {"minimum": 0.1}, 0.2, False),
-    ("real", 0.3, {"minimum": 0.1, "tolerance": 1e-6}, 0.2, True),
-    ("real", 1.0, {"tolerance": 0.25}, 1.25, True), ("real", 1.0, {"tolerance": 0.25}, 1.2500000000000002, False),
+    ("real", 0.3, {"minimum": 0.1}, 0.19999999999999998, True), ("real", 0.3, {"minimum": 0.1}, 0.2, True),
+    ("real", 0.3, {"minimum": 0.1}, 0.200001, False), ("real", 0.3, {"minimum": 0.1, "relative_tolerance": 1e-5}, 0.200001, True),
+    ("real", 1.0, {"absolute_tolerance": 0.25}, 1.25, True), ("real", 1.0, {"absolute_tolerance": 0.25}, 1.25001, False),
 ])
 async def test_a_take_fits_up_to_what_is_available(kind, present, limits, amount, fits):
     net = NetOperations.build([QuantitativePlace("Vat", kind, present, **limits), moves("Take", ("Vat", amount))])
@@ -100,10 +100,10 @@ async def test_a_take_fits_up_to_what_is_available(kind, present, limits, amount
 @pytest.mark.parametrize("kind, present, limits, amount, fits", [
     ("whole", 5, {"capacity": 8}, 3, True), ("whole", 5, {"capacity": 8}, 4, False),
     ("whole", 2**63 - 3, {}, 2, True), ("whole", 2**63 - 3, {}, 3, False),
-    ("real", 0.3, {"capacity": 0.9}, 0.6000000000000001, True), ("real", 0.3, {"capacity": 0.9}, 0.6000000000000002, False),
-    ("real", 0.9, {"capacity": 1.0}, 0.1, False), ("real", 0.9, {"capacity": 1.0, "tolerance": 1e-6}, 0.1, True),
-    ("real", 1.0, {"capacity": 2.0, "tolerance": 0.25}, 1.25, True),
-    ("real", 1.0, {"capacity": 2.0, "tolerance": 0.25}, 1.2500000000000002, False),
+    ("real", 0.3, {"capacity": 0.9}, 0.6000000000000001, True), ("real", 0.3, {"capacity": 0.9}, 0.600001, False),
+    ("real", 0.9, {"capacity": 1.0}, 0.1, True), ("real", 0.9, {"capacity": 1.0, "relative_tolerance": 1e-5}, 0.100001, True),
+    ("real", 1.0, {"capacity": 2.0, "absolute_tolerance": 0.25}, 1.25, True),
+    ("real", 1.0, {"capacity": 2.0, "absolute_tolerance": 0.25}, 1.25001, False),
 ])
 async def test_a_put_fits_up_to_the_room(kind, present, limits, amount, fits):
     net = NetOperations.build([QuantitativePlace("Tank", kind, present, **limits), moves("Put", put=("Tank", amount))])
@@ -288,13 +288,13 @@ async def test_ten_takes_of_a_tenth_at_once_land_one_after_another():
     assert figures(net, "Vat")[:2] == (1.1102230246251565e-16, 0.9999999999999999)
     for _ in range(10):
         await NetOperations.launch(net, "Sip")
-    assert figures(net, "Vat")[0] == 1.3877787807814457e-16
+    assert figures(net, "Vat")[0] == 0.0
 
 
 @pytest.mark.parametrize("order, amount, room, enabled", [
-    (("A", "B", "C"), 0.6, 0.4, True), (("C", "B", "A"), 0.6000000000000001, 0.3999999999999999, False),
+    (("A", "B", "C"), 0.6, 0.4, True), (("C", "B", "A"), 0.6000000000000001, 0.3999999999999999, True),
 ])
-async def test_the_order_firings_land_in_may_change_a_real_by_a_step(order, amount, room, enabled):
+async def test_the_order_firings_land_in_may_change_a_real_by_a_step_and_not_what_fits(order, amount, room, enabled):
     net = NetOperations.build([
         QuantitativePlace("Vessel", "real", capacity=1.0),
         *(waits(name, put=("Vessel", put)) for name, put in (("A", 0.3), ("B", 0.2), ("C", 0.1))),

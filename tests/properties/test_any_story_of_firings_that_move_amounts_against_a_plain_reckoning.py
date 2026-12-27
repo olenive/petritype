@@ -213,7 +213,7 @@ def test_a_real_at_rest_never_passes_a_limit_and_is_what_exact_sums_give_but_for
 
 async def at_rest(take: float, put: float, times: int, tolerance: Optional[float], random: Any) -> None:
     net = NetOperations.build([
-        QuantitativePlace("Vat", "real", 2.0, minimum=0.1, capacity=2.3, tolerance=tolerance),
+        QuantitativePlace("Vat", "real", 2.0, minimum=0.1, capacity=2.3, absolute_tolerance=tolerance),
         *(Transition(name, function, waits_for_launch=True, auto_concurrency=times, **arcs) for name, function, arcs in (
             ("Drain", lambda: None, {"inline": True, "inputs": [Arcs.take("take", "Vat", amount=take)]}),
             ("Fill", None, {"outputs": [Arcs.output("put", "Vat", amount=put)]}),

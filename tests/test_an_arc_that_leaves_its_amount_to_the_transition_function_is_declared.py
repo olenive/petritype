@@ -43,7 +43,7 @@ def refused(kind: Any = "whole", function: Any = gives, outputs: Any = (), limit
     ("whole", {"at_most": 5}, None), ("whole", {"at_least": 5, "at_most": 5}, None), ("whole", {"at_least": 0, "at_most": 1}, None),
     ("real", {"at_most": 0.25}, None), ("real", {"at_least": 1, "at_most": 1.5}, None),
     ("whole", {"at_most": "any"}, {}), ("real", {"at_least": 0.5, "at_most": "any"}, {}), ("real", {"at_most": 1e300}, {}),
-    ("real", {"at_least": 0.05, "at_most": 0.11}, {"tolerance": 0.1}), ("whole", {"at_most": 7}, {"minimum": -5, "capacity": 2}),
+    ("real", {"at_least": 0.05, "at_most": 0.11}, {"absolute_tolerance": 0.1}), ("whole", {"at_most": 7}, {"minimum": -5, "capacity": 2}),
 ])
 def test_a_least_and_a_most_within_the_limits_are_declared(kind, declared, limits):
     arc = built(kind, limits=limits, **declared).transitions[0].outputs[0]
@@ -69,8 +69,8 @@ KEEPS = "a firing keeps room for the most its transition function may give, so d
     ("real", {"at_least": 1.5, "at_most": 1.0}, None, "the at_least is 1.5, above the at_most 1.0"),
     ("real", {"at_least": 8.5, "at_most": 7.5}, None,
      f"the at_most is 7.5, more than the capacity 6.0 less the minimum 1.0: {NEVER}"),
-    ("real", {"at_most": 0.1}, {"tolerance": 0.1},
-     "the at_most 0.1 is no more than the tolerance 0.1 of quantitative place 'Vat', and so is nothing there"),
+    ("real", {"at_most": 0.1}, {"absolute_tolerance": 0.1},
+     "the at_most 0.1 is no more than the absolute tolerance 0.1 of quantitative place 'Vat', and so is nothing there"),
 ])
 def test_what_no_firing_could_put_is_refused(kind, declared, limits, words):
     assert refused(kind, limits=limits, **declared) == words

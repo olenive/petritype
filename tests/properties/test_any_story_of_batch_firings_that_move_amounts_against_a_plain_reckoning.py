@@ -187,8 +187,8 @@ def test_a_batch_of_real_amounts_never_passes_a_limit_and_fits_no_more_times(tak
 
 async def at_rest(take: float, put: float, tolerance: Optional[float], least: int) -> None:
     net = NetOperations.build([
-        QuantitativePlace("Vat", "real", 4.2, minimum=0.1, tolerance=tolerance),
-        QuantitativePlace("Tank", "real", 0.3, capacity=5.1, tolerance=tolerance),
+        QuantitativePlace("Vat", "real", 4.2, minimum=0.1, absolute_tolerance=tolerance),
+        QuantitativePlace("Tank", "real", 0.3, capacity=5.1, absolute_tolerance=tolerance),
         Transition("Pour", None, batch_at_least=least, inputs=[Arcs.take("take", "Vat", amount=take)],
                    outputs=[Arcs.output("put", "Tank", amount=put)]),
     ], record_events=True)

@@ -29,7 +29,7 @@ def test_it_is_given_a_name_a_kind_and_a_number_and_the_rest_by_keyword():
         "name", "kind", "amount",
     ]
     assert [name for name, each in parameters.items() if each.kind is each.KEYWORD_ONLY] == [
-        "capacity", "minimum", "tolerance", "port", "group",
+        "capacity", "minimum", "absolute_tolerance", "relative_tolerance", "port", "group",
     ]
 
 

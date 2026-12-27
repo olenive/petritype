@@ -6,12 +6,12 @@ Usage, from the repository root::
 
     uv run python tests/write_quantity_vectors.py
 
-The file is the same at every run: the cases are the figures of worked examples, then random
-ones from a fixed seed, then those of a place's tolerance, made the same way with the next
-seed, then those of what a tolerance may be and of an amount no more than it, by hand, then
-those of a level made by hand, the last of them random ones with the seed after, then those
-added since (``Later``), at the end. ``tests/test_the_quantity_vectors_are_current.py`` holds
-it to that.
+The file is the same at every run: the cases are the figures of worked examples, then
+random ones from a fixed seed, then those of a place's tolerances, made the same way
+with the next seed, then those of what a tolerance may be and of an amount no more than
+it, by hand, then those of a level made by hand, the last of them random ones with the
+seed after, then those added since (``Later``), at the end, the last of them random ones
+with the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -19,13 +19,14 @@ bits, the sign first, and its text, so that no reader needs an exact parser of f
 absent amount, capacity or figure is ``null``.
 
 A *place* is ``{"minimum", "capacity", "number", "holds"}``, each hold ``{"take", "coming",
-"read", "before_set"}``, in the order they are added in. Where the place declares a
-tolerance it has ``"tolerance"`` too, and so have a declaration, a landing, a failure and
-the level it answers; where none is written there is none. The questions:
+"read", "before_set"}``, in the order they are added in. A real place has its
+``"absolute_tolerance"`` and its ``"relative_tolerance"`` too, always both, and so have a
+landing and a failure there; a whole one has neither. The questions:
 
 - ``number``: is ``offered`` a number of the kind? ``null``, or the number as it is kept.
   ``offered`` is ``{"int": digits}``, ``{"float": real}`` or ``{"bool": true}``.
-- ``declaration``: may a place have this ``minimum``, ``capacity`` and initial ``amount``?
+- ``declaration``: may a place have this ``minimum``, ``capacity``, initial ``amount`` and
+  tolerances, each ``null`` where it declares none?
 - ``text``: ``number`` in writing.
 - ``total``: ``amounts`` added up.
 - ``hold``: what a firing with this ``take``, ``put`` and ``read`` holds.
@@ -42,24 +43,21 @@ the level it answers; where none is written there is none. The questions:
 - ``save``: the number a save of ``place`` writes.
 - ``add``, ``remove`` and ``set``, of ``asked`` at ``place``: ``{"number", "refused"}``, the
   number after it, or ``null`` and every reason, ``{"reason", "asked", "had"}``.
-- ``compare``: of ``first`` and ``second``, with ``tolerance`` or ``null``, whether the
-  first is ``no_more`` than the second, whether it is ``less``, and whether they are the
-  ``same`` amount.
-- ``fails_by_rounding``: whether only rounding stands between ``asked``, which does not fit,
-  and ``had``, at a place with ``tolerance`` or ``null``.
+- ``compare``: of ``first`` and ``second``, in a comparison that uses ``numbers``, at a place
+  of these tolerances: the difference ``allowed``, whether the first is ``no_more`` than the
+  second, whether it is ``less``, and whether they are the ``same`` amount.
+- ``arc_limits``: which limit of its arc, from ``at_least`` to ``at_most``, ``null`` for any,
+  ``asked``, that a function gave, passes: ``"at_least"``, ``"at_most"`` or ``null``.
 - ``times``: the most times, up to ``limit``, for which a batch firing fits at every one of
   ``places``, each ``{"place", "take", "put", "read", "at_least"}``, one time's amounts.
-- ``fixed_amount``: may an arc declare the fixed amount ``asked``, above 0, at a place with
-  ``tolerance`` or ``null``?
-- ``moves_nothing``: does a firing that takes and puts ``amounts`` move no amount? Each is
-  ``{"kind", "tolerance", "amount"}``, the first two those of its place, and ``kind`` is the
-  first one's.
-- ``level_by_hand``: the level made by hand with the ``figures`` stated, any of the nine but
-  what is present left out: ``{"level", "refused"}``, its nine figures, each worked out
+- ``fixed_amount``: may an arc declare the fixed amount ``asked``, above 0, at a place of
+  these tolerances?
+- ``moves_nothing``: does a firing that takes and puts ``amounts`` move no amount? Each has
+  the ``kind`` and the tolerances of its place and its ``amount``, and ``kind`` is the first
+  one's.
+- ``level_by_hand``: the level made by hand with the ``figures`` stated, any of the ten but
+  what is present left out: ``{"level", "refused"}``, its ten figures, each worked out
   where it was left out, and no reason; or ``null`` and every reason in words, in order.
-
-From the case named "a tolerance: two numbers" on, every reason also has ``"rounding"``, the
-answer to ``fails_by_rounding`` for its two figures; the cases before it leave it out.
 """
 
 import json
@@ -103,9 +101,17 @@ class Written:
 
     @staticmethod
     def limits(limits: QuantityLimits) -> dict[str, Any]:
-        """A place's limits, with its tolerance only where it declares one."""
+        """A place's limits, with its tolerances where it is a real one."""
         written = {"minimum": Written.number(limits.minimum), "capacity": Written.number(limits.capacity)}
-        return written if limits.tolerance is None else {**written, "tolerance": Written.number(limits.tolerance)}
+        return {**written, **Written.tolerances(limits)} if limits.kind == "real" else written
+
+    @staticmethod
+    def tolerances(limits: QuantityLimits) -> dict[str, Any]:
+        """The tolerances of a place, ``null`` both at a whole one."""
+        return {
+            "absolute_tolerance": Written.number(limits.absolute_tolerance),
+            "relative_tolerance": Written.number(limits.relative_tolerance),
+        }
 
     @staticmethod
     def place(place: Place) -> dict[str, Any]:
@@ -113,17 +119,6 @@ class Written:
         return {
             **Written.limits(limits), "number": Written.number(number), "holds": [Written.fields(hold) for hold in holds],
         }
-
-    @staticmethod
-    def without_rounding(case: Case) -> Case:
-        """``case`` as it was written before a reason told of rounding."""
-        answer = case["answer"]
-        reasons = answer if isinstance(answer, list) else []
-        if isinstance(answer, dict):
-            reasons = answer.get("held_back") or answer.get("refused") or []
-        for reason in reasons:
-            del reason["rounding"]
-        return case
 
     @staticmethod
     def offered(value: Any) -> dict[str, Any]:
@@ -142,33 +137,42 @@ class Asked:
         return {"question": "number", "kind": kind, "offered": Written.offered(offered), "answer": answer}
 
     @staticmethod
-    def declaration(kind: Any, minimum: Any, capacity: Any, amount: Any, tolerance: Any = None) -> Case:
-        fits = not QuantityPlaces.contradictions(kind, amount, minimum, capacity, tolerance)
+    def declaration(kind: Any, minimum: Any, capacity: Any, amount: Any, absolute: Any = None, relative: Any = None) -> Case:
+        fits = not QuantityPlaces.contradictions(kind, amount, minimum, capacity, absolute, relative)
         return {
             "question": "declaration", "kind": kind, "minimum": Written.number(minimum),
             "capacity": Written.number(capacity), "amount": Written.number(amount),
-            **({} if tolerance is None else {"tolerance": Written.number(tolerance)}), "answer": fits,
+            "absolute_tolerance": Written.number(absolute), "relative_tolerance": Written.number(relative), "answer": fits,
         }
 
     @staticmethod
-    def compare(kind: Any, tolerance: Any, first: Any, second: Any) -> Case:
+    def at(kind: Any, tolerances: Any) -> QuantityLimits:
+        """A place of ``kind`` that declares ``tolerances``: an absolute one, both, or ``None``."""
+        absolute, relative = tolerances if isinstance(tolerances, tuple) else (tolerances, None)
+        return QuantityLimits(kind=kind, absolute_tolerance=absolute, relative_tolerance=relative)
+
+    @staticmethod
+    def compare(kind: Any, tolerances: Any, first: Any, second: Any, *others: Any) -> Case:
+        """The numbers the comparison uses are ``others``, or, with none, the two compared."""
+        limits, numbers = Asked.at(kind, tolerances), others or (first, second)
         answer = {
-            "no_more": QuantityComparing.no_more(tolerance, first, second),
-            "less": QuantityComparing.less(tolerance, first, second),
-            "same": QuantityComparing.same(tolerance, first, second),
+            "allowed": Written.number(QuantityComparing.allowed(limits, numbers)),
+            "no_more": QuantityComparing.no_more(limits, first, second, numbers),
+            "less": QuantityComparing.less(limits, first, second, numbers),
+            "same": QuantityComparing.same(limits, first, second, numbers),
         }
         return {
-            "question": "compare", "kind": kind, "tolerance": Written.number(tolerance),
-            "first": Written.number(first), "second": Written.number(second), "answer": answer,
+            "question": "compare", "kind": kind, **Written.tolerances(limits), "first": Written.number(first),
+            "second": Written.number(second), "numbers": [Written.number(number) for number in numbers], "answer": answer,
         }
 
     @staticmethod
-    def fails_by_rounding(kind: Any, tolerance: Any, asked: Any, had: Any) -> Case:
-        limits = QuantityLimits(kind=kind, tolerance=tolerance)
+    def arc_limits(kind: Any, tolerances: Any, asked: Any, at_least: Any, at_most: Any) -> Case:
+        limits = Asked.at(kind, tolerances)
         return {
-            "question": "fails_by_rounding", "kind": kind, "tolerance": Written.number(tolerance),
-            "asked": Written.number(asked), "had": Written.number(had),
-            "answer": QuantityComparing.fails_by_rounding(limits, asked, had),
+            "question": "arc_limits", "kind": kind, **Written.tolerances(limits), "asked": Written.number(asked),
+            "at_least": Written.number(at_least), "at_most": Written.number(at_most),
+            "answer": ArcAmounts.outside(limits, asked, at_least, at_most),
         }
 
     @staticmethod
@@ -185,19 +189,18 @@ class Asked:
         }
 
     @staticmethod
-    def fixed_amount(kind: Any, tolerance: Any, asked: Any) -> Case:
-        limits = QuantityLimits(kind=kind, tolerance=tolerance)
+    def fixed_amount(kind: Any, tolerances: Any, asked: Any) -> Case:
+        limits = Asked.at(kind, tolerances)
         return {
-            "question": "fixed_amount", "kind": kind, "tolerance": Written.number(tolerance),
+            "question": "fixed_amount", "kind": kind, **Written.tolerances(limits),
             "asked": Written.number(asked), "answer": ArcAmounts.contradiction("Syrup", limits, asked) is None,
         }
 
     @staticmethod
     def moves_nothing(*amounts: tuple[Any, Any, Any]) -> Case:
-        moved = [(QuantityLimits(kind=kind, tolerance=tolerance), amount) for kind, tolerance, amount in amounts]
+        moved = [(Asked.at(kind, tolerances), amount) for kind, tolerances, amount in amounts]
         each = [
-            {"kind": kind, "tolerance": Written.number(tolerance), "amount": Written.number(amount)}
-            for kind, tolerance, amount in amounts
+            {"kind": limits.kind, **Written.tolerances(limits), "amount": Written.number(amount)} for limits, amount in moved
         ]
         return {
             "question": "moves_nothing", "kind": amounts[0][0], "amounts": each, "answer": ArcAmounts.move_nothing(moved),
@@ -227,11 +230,8 @@ class Asked:
     @staticmethod
     def level(place: Place, take: Any = None, put: Any = None, read: Any = None) -> Case:
         left = QuantityLevels.as_own_arcs_leave(QuantityLevels.standing(*place), take, put, read)
-        figures = Written.fields(QuantityLevels.level(left))
-        if figures["tolerance"] is None:
-            del figures["tolerance"]
         return Asked._at(
-            "level", place, figures,
+            "level", place, Written.fields(QuantityLevels.level(left)),
             own={"take": Written.number(take), "put": Written.number(put), "read": Written.number(read)},
         )
 
@@ -344,8 +344,13 @@ class Examples:
     @staticmethod
     def place(
         kind: Any, number: Any, *holds: QuantityHold, minimum: Any = 0, capacity: Any = None, tolerance: Any = None,
+        relative: Any = None,
     ) -> Place:
-        return QuantityLimits(kind=kind, minimum=minimum, capacity=capacity, tolerance=tolerance), number, holds
+        """A place whose absolute tolerance is ``tolerance`` and whose relative one is ``relative``."""
+        limits = QuantityLimits(
+            kind=kind, minimum=minimum, capacity=capacity, absolute_tolerance=tolerance, relative_tolerance=relative,
+        )
+        return limits, number, holds
 
     @staticmethod
     def every() -> list[Case]:
@@ -417,7 +422,7 @@ class Examples:
 
 
 class Tolerances:
-    """Functions that give the cases of a place's tolerance: those worked by hand, each with
+    """Functions that give the cases of a place's tolerances: those worked by hand, each with
     a name, and random ones, drawn about the figure where the answer turns."""
 
     @staticmethod
@@ -426,13 +431,13 @@ class Tolerances:
         inf, largest, top = math.inf, sys.float_info.max, 2**63 - 1
         up, down = (lambda number: math.nextafter(number, inf)), (lambda number: math.nextafter(number, -inf))
         small, eight, short, tenth = 1e-6, 0.7999999999999999, 0.09999999999999992, of("real", 0.1)
-        vat = QuantityLimits(kind="real", minimum=1.0, capacity=3.0, tolerance=0.125)
-        account = QuantityLimits(kind="real", minimum=-3.0, capacity=-1.0, tolerance=0.125)
-        syrup = QuantityLimits(kind="real", tolerance=small)
-        below = QuantityLimits(kind="real", minimum=5.0, tolerance=0.125)
+        vat = QuantityLimits(kind="real", minimum=1.0, capacity=3.0, absolute_tolerance=0.125)
+        account = QuantityLimits(kind="real", minimum=-3.0, capacity=-1.0, absolute_tolerance=0.125)
+        syrup = QuantityLimits(kind="real", absolute_tolerance=small)
+        below = QuantityLimits(kind="real", minimum=5.0, absolute_tolerance=0.125)
         [taken] = QuantityHolds.as_a_set_leaves([of("real", 1.0)])
         reading = of("real", None, None, 0.75)
-        huge = QuantityLimits(kind="real", capacity=1e16, tolerance=1.5)
+        huge = QuantityLimits(kind="real", capacity=1e16, absolute_tolerance=1.5)
         apart = [
             (0.5, 1.0, 1.5), (0.5, 1.5, 1.0), (0.5, 1.0, up(1.5)), (0.5, 1.0, down(1.5)), (down(0.5), 1.0, 1.5),
             (up(0.5), 1.0, 1.5), (0.5, up(1.5), 1.0), (0.5, -1.5, -1.0), (0.25, -1.5, -1.0), (0.5, -0.25, 0.25),
@@ -484,9 +489,9 @@ class Tolerances:
                    Asked.land(syrup, 0.09999999999999998, tenth), Asked.land(syrup, 0.10000000000000003, tenth),
                    Asked.land(vat, 2.9375, of("real", None, None, 1.0)),
                    Asked.land(vat, 2.9375, of("real", None, 0.5), 0.0),
-                   Asked.land(QuantityLimits(kind="real", capacity=0.9, tolerance=1e-9), 0.2, of("real", None, 0.7), 0.7),
+                   Asked.land(QuantityLimits(kind="real", capacity=0.9, absolute_tolerance=1e-9), 0.2, of("real", None, 0.7), 0.7),
                    Asked.land(huge, 1e16, of("real", 2.0)),
-                   Asked.land(QuantityLimits(kind="real", tolerance=1e300), 1.7e308, of("real", None, 1.0), 1.0)),
+                   Asked.land(QuantityLimits(kind="real", absolute_tolerance=1e300), 1.7e308, of("real", None, 1.0), 1.0)),
             *named("a tolerance: what comes back after a set",
                    *(ask for number in (1.9375, 2.0625, 1.5)
                      for ask in (Asked.fail(vat, number, taken), Asked.save((vat, number, (taken,))))),
@@ -502,12 +507,6 @@ class Tolerances:
                    Asked.write("remove", at("real", 0.3, minimum=0.1), 0.2),
                    Asked.write("set", at("real", 0.4, minimum=0.1), down(0.1)),
                    Asked.write("remove", at("whole", 2**53), 2**53 + 1)),
-            *named("a tolerance: as close as rounding leaves them", *(
-                Asked.fails_by_rounding("real", t, asked, had) for t, asked, had in (
-                    (None, 0.1, short), (small, 0.1, short), (None, 0.8, eight), (None, 1.0000000009, 1.0),
-                    (None, 1.000000001, 1.0),
-                    (None, 1.0000000011, 1.0), (None, -1.0, -1.000000001), (None, 1e-17, 0.0), (None, 0.1, 0.0999))),
-                   Asked.fails_by_rounding("whole", None, 10**12 + 1, 10**12)),
             *named("a tolerance: a batch's times", *Tolerances.batches()),
         ]
 
@@ -540,14 +539,14 @@ class Tolerances:
 
     @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
-        """One case of each question of an amount at a real place with a tolerance, each amount
-        drawn within a few steps of where it stops fitting or stops landing at a limit."""
+        """One case of each question of an amount at a real place that declares an absolute tolerance,
+        each amount drawn within a few steps of where it stops fitting or stops landing at a limit."""
         tolerance = chooser.choice([1e-9, 1e-6, 0.001])
 
         def place() -> Place:
             minimum, number, capacity = sorted(chooser.sample(range(-90, 91), 3))
             limits = QuantityLimits(
-                kind="real", minimum=minimum / 10, capacity=capacity / 10, tolerance=tolerance,
+                kind="real", minimum=minimum / 10, capacity=capacity / 10, absolute_tolerance=tolerance,
             )
             holds = [
                 QuantityHolds.of_firing("real", *(chooser.choice([None, 0.1, 0.2]) for _ in range(2)))
@@ -556,7 +555,7 @@ class Tolerances:
             return limits, number / 10, tuple(holds)
 
         def about(figure: float, *signs: int) -> float:
-            """``figure`` moved by the tolerance, up or down, and by up to two steps."""
+            """``figure`` moved by the absolute tolerance, up or down, and by up to two steps."""
             moved = figure + chooser.choice(signs or (-1, 1)) * tolerance
             for _ in range(chooser.randint(0, 2)):
                 moved = math.nextafter(moved, chooser.choice([-math.inf, math.inf]))
@@ -605,7 +604,7 @@ class WithinTolerance:
         largest = sys.float_info.max
         spans = [(0.0, 2.0, 1.0), (0.5, 2.0, 0.75), (-3.0, -1.0, 1.0), (-1.0, 1.0, 1.0), (0.1, 0.4, (0.4 - 0.1) / 2),
                  (0.0, 1e300, 5e299), (0.0, 1e-300, 5e-301), (-largest, largest, largest / 2)]
-        half = QuantityLimits(kind="real", capacity=1.0, tolerance=math.nextafter(0.5, 0))
+        half = QuantityLimits(kind="real", capacity=1.0, absolute_tolerance=0.5 - 2e-9)
         reading, busy = of("real", None, None, 2.0), of("real", 1.0, 3.0)
         places = [
             at("real", 2.0, capacity=4.0, tolerance=0.25), at("real", 0.0, capacity=4.0, tolerance=0.25),
@@ -623,7 +622,7 @@ class WithinTolerance:
                    *(Asked.land(half, 0.0, of("real", None, put), put) for put in about(0.5))),
             *named("a tolerance: an amount that is nothing, added or removed", *(
                 Asked.write(question, place, asked) for place in places for question in ("add", "remove")
-                for asked in about(place[0].tolerance or 0.0)),
+                for asked in about(place[0].absolute_tolerance or 0.0)),
                    *(Asked.write(question, at("real", 0.0, tolerance=0.1), 0.05) for question in ("add", "remove")),
                    *(Asked.write(question, at("real", 1.0), 5e-324) for question in ("add", "remove"))),
             *named("a tolerance: a set to about what is present", *(
@@ -658,11 +657,122 @@ class Later:
             *Examples.named("by hand: minus zero is kept as zero", by_hand("real", amount=-0.0),
                             by_hand("real", **dict.fromkeys(figures, -0.0)),
                             by_hand("real", amount=1.0, minimum=-0.0, capacity=1.0, room=-0.0),
-                            by_hand("real", amount=-0.0, minimum=-0.0, available=1.0, tolerance=-0.0)),
+                            by_hand("real", amount=-0.0, minimum=-0.0, available=1.0, absolute_tolerance=-0.0)),
             # Two shortest texts are as close to each of these: Python writes the one whose last digit is even.
             *Examples.named("text: a real halfway between two shortest texts", *(Asked.text("real", value) for value in (
                 1010791494722.40625, 80268389491067.125, 233115890514796.125, 1690060720831323.25))),
+            *Later.both(),
         ]
+
+    @staticmethod
+    def both() -> list[Case]:
+        """Those of what the absolute and the relative tolerance allow together."""
+        named, at, of, compare = Examples.named, Examples.place, QuantityHolds.of_firing, Asked.compare
+        largest, top, about = sys.float_info.max, 2**63 - 1, WithinTolerance.about
+        fine, coarse = (0.0, 1e-9), (0.25, 0.125)
+        huge, tank = 1e12, at("real", 1e12, capacity=1e12)
+        out, coming, reads = of("real", huge), of("real", None, huge), of("real", None, None, 5.0)
+        full, turned = at("real", 0.4, capacity=0.4), {"take": 0.1, "put": 0.1}
+        dose, vat = at("real", 4e-10, capacity=4e-10), QuantityLimits(kind="real", capacity=0.7)
+        kept = at("real", 2.1, of("real", None, 0.1 + 2.1 * 1e-9), capacity=2.1, tolerance=0.1)
+        return [
+            *named("both tolerances: two numbers", *(compare("real", coarse, first, 2.0) for first in about(1.5)),
+                   compare("real", coarse, -2.0, -1.5), compare("real", (1.875, 0.125), -1.0, 1.0),
+                   compare("real", fine, 0.1 + 0.2, 0.3), compare("real", fine, 0.3, 0.3000001),
+                   compare("real", fine, 1.0, 1.5, 1e9), compare("real", fine, 1.0, 2.5, 1e9, -1.0),
+                   compare("real", (largest, 0.5), largest, -largest), compare("real", (0.0, 0.5), 0.0, 1.0, math.pi, largest)),
+            *named("both tolerances: declared", *(
+                Asked.declaration("real", minimum, capacity, minimum, *tolerances) for minimum, capacity, tolerances in (
+                    (0.0, None, (0.0, 1e-9)), (0.0, None, (0.0, math.nextafter(1e-9, 0))), (0.0, None, (0.0, 0.0)),
+                    (0.0, None, (0.0, math.nextafter(1.0, 0))), (0.0, None, (0.0, 1.0)), (0.0, None, (-5e-324, None)),
+                    (0.0, 2.0, (None, 0.5)), (0.0, 2.0, (None, 0.25)), (0.0, 0.0, (5.0, 0.5)), (1e12, 1e12, (None, None)),
+                    (1e9, 1e9 + 2.0, (None, None)), (1e9, 1e9 + 3.0, (None, None)))),
+                   Asked.declaration("whole", 0, None, 0, None, 0.5)),
+            *named("both tolerances: the numbers a comparison uses", Asked.take(at("real", huge, out), 1.0),
+                   Asked.take(at("real", 5.0, minimum=5.0, capacity=huge), 0.001),
+                   Asked.take(at("real", 10.0, reads, minimum=-huge), 5.001), Asked.take(at("real", -huge, minimum=-huge), 1.0),
+                   Asked.put(at("real", 0.0, coming, capacity=huge), 1.0), Asked.put(tank, 1.0), Asked.put(tank, 1001.0),
+                   *(Asked.put(at("real", 1.0, capacity=2.0, tolerance=0.25), asked) for asked in (1.250000001, 1.25001)),
+                   *(ask(at("real", 0.5, tolerance=0.25), 0.75001) for ask in (Asked.read, Asked.survey, Asked.inhibitor)),
+                   Asked.put(at("real", -1.0, capacity=0.0), huge + 2.0, None, huge),
+                   Asked.put(at("real", 4.0, minimum=-huge, capacity=4.0), 0.001),
+                   Asked.read(at("real", 5.0, minimum=-huge, capacity=huge), 5.001), Asked.survey(tank, 1.0, huge),
+                   Asked.inhibitor(at("real", QuantityHolds.total("real", [0.1] * 8)), 0.8),
+                   Asked.as_much_as_fits([(at("real", 0.3 - 0.2), True, False)], 0.1, None),
+                   Asked.as_much_as_fits([(at("real", 0.3 - 0.2), True, False)], 0.1001, None)),
+            *named("both tolerances: a tank of a million million", *(
+                Asked.write("add", at("real", number, capacity=huge), 0.001) for number in (0.0, huge - 5000.0, huge)),
+                   *(Asked.write("remove", tank, asked) for asked in (0.001, 999.0, 1001.0, huge - 500.0, huge - 1500.0)),
+                   Asked.write("remove", at("real", 0.0, capacity=huge), 0.001), Asked.write("set", tank, huge - 500.0)),
+            *named("both tolerances: amounts near one in ten thousand million", Asked.take(dose, 1e-10), Asked.put(dose, 1e-10),
+                   Asked.put(dose, 1e-10, 1e-10), Asked.write("remove", dose, 4e-10), Asked.write("remove", dose, 4.001e-10)),
+            *named("both tolerances: every figure 0", Asked.take(at("real", 0.0, capacity=0.0), 5e-324),
+                   Asked.put(at("real", 0.0, capacity=0.0), 5e-324), Asked.write("set", at("real", 0.0, capacity=0.0), 0.0)),
+            *named("both tolerances: a landing", Asked.land(vat, 0.7, of("real", 0.1, 0.1), 0.1),
+                   Asked.land(vat, 0.7 - 0.6, of("real", 0.1)), Asked.land(vat, 0.1 * 3, of("real", None, 0.4), 0.4),
+                   Asked.land(QuantityLimits(kind="real", capacity=huge), 0.0, of("real", None, 0.001), 0.001)),
+            *named("both tolerances: a batch's times", *(Asked.times(limit, (full, turned)) for limit in range(1, 6)),
+                   *(Asked.times(limit, (kept, turned)) for limit in range(1, 7)),
+                   Asked.times(top, (at("real", 1e9), {"take": 1.0})), Asked.times(top, (at("real", 1e9), {"take": 1e-3}))),
+            *named("both tolerances: the limits of an arc", *(Asked.arc_limits(*case) for case in (
+                ("real", None, 0.1 + 0.2, 0.0, 0.3), ("real", None, 0.301, 0.0, 0.3), ("real", None, 0.7999999999999999, 0.8, None),
+                ("real", None, 0.0, 0.0, None), ("real", None, 0.0, 5e-324, None), ("real", coarse, 0.25, 0.25000000000000006, None),
+                ("real", coarse, 0.5, 0.8, 1.0), ("real", coarse, 1.4, 0.0, 1.0), ("real", coarse, 1.5, 0.0, 1.0),
+                ("whole", None, 3, 0, 3), ("whole", None, 4, 0, 3), ("whole", None, 0, 1, None)))),
+            *named("both tolerances: by hand", Asked.level_by_hand("real", amount=1.0, relative_tolerance=1e-6),
+                   Asked.level_by_hand("real", amount=1.0, absolute_tolerance=0.0, relative_tolerance=1e-9),
+                   Asked.level_by_hand("real", amount=1.0, relative_tolerance=1e-10),
+                   Asked.level_by_hand("real", amount=1.0, absolute_tolerance=-1.0, relative_tolerance=1.0),
+                   Asked.level_by_hand("real", amount=1e9, minimum=1e9, capacity=1e9 + 2.0),
+                   Asked.level_by_hand("whole", amount=1, absolute_tolerance=1, relative_tolerance=0.5)),
+        ]
+
+    @staticmethod
+    def round(chooser: random.Random) -> Iterator[Case]:
+        """One case of each question of an amount at a real place with both tolerances, each amount
+        drawn within a few steps of where what they allow ends."""
+        def place() -> Place:
+            minimum, number, capacity = sorted(chooser.sample(range(-90, 91), 3))
+            limits = QuantityLimits(
+                kind="real", minimum=minimum / 10, capacity=capacity / 10,
+                absolute_tolerance=chooser.choice([0.0, 0.0, 1e-6]), relative_tolerance=chooser.choice([1e-9, 1e-9, 1e-4]),
+            )
+            some = [None, 0.1, 0.2]
+            holds = (QuantityHolds.of_firing("real", chooser.choice(some), chooser.choice(some)),) * chooser.randint(0, 2)
+            return limits, number / 10, holds
+
+        def edge(limits: QuantityLimits, figure: float, *used: float, below: bool = False) -> float:
+            """The number that is just as far from ``figure`` as itself and those ``used`` allow, moved by up
+            to two steps."""
+            found = figure
+            for _ in range(4):
+                allowed = QuantityComparing.allowed(limits, (*used, found))
+                found = figure - allowed if below else figure + allowed
+            for _ in range(chooser.randint(0, 2)):
+                found = math.nextafter(found, chooser.choice([-math.inf, math.inf]))
+            return found
+
+        for question in ("take", "remove"):
+            there = place()
+            standing = QuantityLevels.standing(*there)
+            asked = edge(there[0], QuantityLevels.available(standing), standing.amount, standing.out, there[0].minimum)
+            yield Asked.take(there, asked) if question == "take" else Asked.write("remove", there, max(asked, 0.1))
+        for question in ("put", "add"):
+            there = place()
+            standing = QuantityLevels.standing(*there)
+            used = (standing.amount, standing.out, standing.coming, there[0].capacity or 0.0)
+            asked = edge(there[0], QuantityLevels.room(standing), *used)
+            yield Asked.put(there, asked) if question == "put" else Asked.write("add", there, max(asked, 0.1))
+        for ask in (Asked.read, Asked.survey, Asked.inhibitor):
+            there = place()
+            standing = QuantityLevels.standing(*there)
+            yield ask(there, edge(there[0], standing.amount, standing.amount, standing.out))
+        (limits, number, _), below = place(), chooser.random() < 0.5
+        top = limits.capacity or 0.0
+        put = edge(limits, top, number, top - number, below=below) - number
+        yield Asked.land(limits, number, QuantityHolds.of_firing("real", None, put), put)
+        there = (limits, number, ())
+        yield Asked.write("set", there, edge(limits, limits.minimum, below=below))
 
 
 class ByHand:
@@ -672,7 +782,7 @@ class ByHand:
     def every() -> list[Case]:
         named, by_hand = Examples.named, Asked.level_by_hand
         low, top, largest = -(2**63), 2**63 - 1, sys.float_info.max
-        syrup = {"amount": 1.5, "minimum": 0.5, "capacity": 2.0, "tolerance": 0.01}
+        syrup = {"amount": 1.5, "minimum": 0.5, "capacity": 2.0, "absolute_tolerance": 0.01}
         shelf = {"amount": 3, "out": 1, "coming": 2, "minimum": 1, "capacity": 8, "available": 1, "room": 2, "reading": 2}
         keg = {name: float(figure) for name, figure in shelf.items()}
         return [
@@ -714,16 +824,16 @@ class ByHand:
                    by_hand("whole", amount=3, capacity=5, room=1), by_hand("real", amount=1.5, capacity=2.0, room=0.25),
                    by_hand("whole", amount=3, room=1), by_hand("whole", amount=3, coming=1),
                    by_hand("whole", amount=4, out=2, capacity=5), by_hand("whole", amount=-10, capacity=-5),
-                   by_hand("real", amount=1.0, tolerance=0.0), by_hand("real", amount=1.0, tolerance=-0.5),
-                   by_hand("real", amount=1.0, capacity=2.0, tolerance=1.0),
+                   by_hand("real", amount=1.0, absolute_tolerance=0.0), by_hand("real", amount=1.0, absolute_tolerance=-0.5),
+                   by_hand("real", amount=1.0, capacity=2.0, absolute_tolerance=1.0),
                    by_hand("whole", amount=-(2**63), out=top - 1, minimum=-(2**63), capacity=top, room=5)),
             *named("by hand: every reason, in order", by_hand("whole", amount=6, minimum=7, capacity=5),
                    by_hand("whole", amount=3, coming=1, minimum=1, available=3, room=1),
                    by_hand("whole", amount=6, capacity=5, room=1),
                    by_hand("real", amount=6.0, coming=-1.0, minimum=4.0, capacity=5.0, available=4.0, room=9.0,
-                           tolerance=1.0),
+                           absolute_tolerance=1.0),
                    by_hand("real", amount=1.5, out=-1.0, minimum=nan, available=-2.0, room=-0.5, reading=inf,
-                           tolerance=-0.5)),
+                           absolute_tolerance=-0.5)),
             *named("by hand: a figure refused for itself judges no other",
                    by_hand("whole", amount=6, out=-1, capacity=5), by_hand("whole", amount=6, out=-1, capacity=5, room=1),
                    by_hand("whole", amount=4, out=-1, capacity=5, room=1), by_hand("whole", amount=1, coming=-1, room=1),
@@ -732,12 +842,12 @@ class ByHand:
                    by_hand("whole", amount=1, reading=-1, available=9),
                    by_hand("real", amount=nan, capacity=5.0, available=1.0, room=1.0),
                    by_hand("real", amount=nan, minimum=7.0, capacity=5.0),
-                   by_hand("real", amount=1.0, minimum=inf, capacity=5.0, tolerance=4.0, available=9.0),
-                   by_hand("real", amount=1.0, minimum=-inf, capacity=5.0, tolerance=0.0),
-                   by_hand("real", amount=1.0, coming=1.0, capacity=nan, room=1.0, tolerance=4.0)),
+                   by_hand("real", amount=1.0, minimum=inf, capacity=5.0, absolute_tolerance=4.0, available=9.0),
+                   by_hand("real", amount=1.0, minimum=-inf, capacity=5.0, absolute_tolerance=0.0),
+                   by_hand("real", amount=1.0, coming=1.0, capacity=nan, room=1.0, absolute_tolerance=4.0)),
             *named("by hand: a reason that follows from one told", by_hand("whole", amount=6, out=1, capacity=5),
-                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, tolerance=0.5),
-                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, tolerance=0.0)),
+                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, absolute_tolerance=0.5),
+                   by_hand("real", amount=1.0, minimum=7.0, capacity=5.0, absolute_tolerance=0.0)),
         ]
 
     @staticmethod
@@ -746,7 +856,7 @@ class ByHand:
         where none may be, so that most have a reason or two."""
         figures = {"amount": Drawn.number(chooser, kind, -1)}
         names = ["out", "coming", "minimum", "capacity", "available", "room", "reading"]
-        for name in names + ["tolerance"] * (kind == "real"):
+        for name in names + ["absolute_tolerance"] * (kind == "real"):
             if chooser.random() < 0.5:
                 figures[name] = Drawn.number(chooser, kind, -1)
         return Asked.level_by_hand(kind, **figures)
@@ -823,12 +933,14 @@ class Vectors:
     def cases() -> list[Case]:
         chooser = random.Random(SEED)
         drawn = [case for _ in range(7) for kind in ("real", "real", "whole") for case in Drawn.round(chooser, kind)]
-        first = [Written.without_rounding(case) for case in (*Examples.every(), *drawn)]
+        first = [*Examples.every(), *drawn]
         chooser = random.Random(SEED + 1)
         drawn = [case for _ in range(12) for case in Tolerances.round(chooser)]
         chooser = random.Random(SEED + 2)
         by_hand = [ByHand.drawn(chooser, kind) for _ in range(15) for kind in ("real", "whole")]
-        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *Later.every()]
+        chooser = random.Random(SEED + 3)
+        later = [*Later.every(), *(case for _ in range(8) for case in Later.round(chooser))]
+        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later]
 
     @staticmethod
     def text() -> str:

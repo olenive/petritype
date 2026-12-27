@@ -23,20 +23,20 @@ def share_by_room(acid: Level[float], water: Level[float]) -> Optional[dict[str,
     return {"extent": extent, "into_water": into_water, "into_air": extent - into_water}
 
 
-syrup = QuantitativePlace("Syrup", "real", 0.7, tolerance=0.000001)
-assert_type(syrup.tolerance, Optional[Union[int, float]])
+syrup = QuantitativePlace("Syrup", "real", 0.7, absolute_tolerance=0.000001)
+assert_type(syrup.absolute_tolerance, Optional[Union[int, float]])
 
 building = NetOperations.build([SubnetPlace("Lab", lab())])
 read = NestedNets.level(building, Port("Lab", "Water"))
 assert_type(read, Union[Level[int], Level[float]])
 assert_type(read.amount, Union[int, float])
-assert_type(read.tolerance, Union[int, float, None])
+assert_type(read.absolute_tolerance, Union[int, float, None])
 water: Level[float] = read
 half_full = water.capacity is not None and water.amount < water.capacity / 2
 share_by_room(water, water)
 
 # A level made by hand states what is present, and whatever else a test is about.
-tank = Level[float](amount=1.5, minimum=0.5, capacity=2.0, tolerance=0.01)
+tank = Level[float](amount=1.5, minimum=0.5, capacity=2.0, absolute_tolerance=0.01)
 assert_type(tank.available, float)
 assert_type(tank.room, Optional[float])
 crate = Level(amount=3)
@@ -49,4 +49,4 @@ Level(amount=3, room="none")  # pyright: ignore[reportArgumentType]
 plain: Level = read  # pyright: ignore[reportAssignmentType]
 QuantitativePlace("Acid", "liquid")  # pyright: ignore[reportArgumentType]
 QuantitativePlace("Acid", "real", 1.0, 2.0)  # pyright: ignore[reportCallIssue]
-QuantitativePlace("Syrup", "real", tolerance="a little")  # pyright: ignore[reportArgumentType]
+QuantitativePlace("Syrup", "real", absolute_tolerance="a little")  # pyright: ignore[reportArgumentType]

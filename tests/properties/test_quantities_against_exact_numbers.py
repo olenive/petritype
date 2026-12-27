@@ -152,11 +152,15 @@ def test_no_figure_but_what_is_present_and_the_limits_is_below_0_and_none_passes
             assert QuantityKinds.contradiction(kind, figure) is None and type(figure) is type(level.amount)
 
 
+def more_than_allowed(limits: QuantityLimits, *numbers: float) -> float:
+    """An amount well above the difference allowed in a comparison of ``numbers`` at a real place."""
+    return 1e-8 * (1 + sum(map(abs, numbers)) + abs(limits.minimum) + abs(limits.capacity or 0.0))
+
+
 @example((QuantityLimits(kind="real", minimum=0.1), 0.7))
 @given(places())
 def test_a_take_of_exactly_what_is_available_fits_and_lands_at_the_minimum(place):
-    """To the last bit for a whole number. A real lands at the minimum, or a step above it
-    where rounding fell short, never below."""
+    """To the last bit for a whole number. A real lands at the minimum too."""
     limits, number = place
     standing = QuantityLevels.standing(limits, number)
     available = QuantityLevels.available(standing)
@@ -167,17 +171,15 @@ def test_a_take_of_exactly_what_is_available_fits_and_lands_at_the_minimum(place
         assert landed == limits.minimum
         assert QuantityJudging.take(standing, available + 1)
     else:
-        assert limits.minimum <= landed
-        assert landed - limits.minimum <= step_at(number, limits.minimum, available)
-        assert QuantityJudging.take(standing, math.nextafter(available, math.inf))
+        assert landed == limits.minimum
+        assert QuantityJudging.take(standing, available + more_than_allowed(limits, number))
 
 
 @example((QuantityLimits(kind="real", capacity=0.9), 0.3))
 @example((QuantityLimits(kind="real", capacity=0.9), 0.2))
 @given(places().filter(lambda place: place[0].capacity is not None))
 def test_a_put_of_exactly_the_room_fits_and_lands_at_the_capacity(place):
-    """To the last bit for a whole number. A real lands at the capacity, or a step below it
-    where rounding fell short, never above."""
+    """To the last bit for a whole number. A real lands at the capacity too."""
     limits, number = place
     capacity: Any = limits.capacity
     standing = QuantityLevels.standing(limits, number)
@@ -189,9 +191,8 @@ def test_a_put_of_exactly_the_room_fits_and_lands_at_the_capacity(place):
         assert landed == capacity
         assert QuantityJudging.put(standing, room + 1)
     else:
-        assert landed <= capacity
-        assert capacity - landed <= step_at(number, capacity, room)
-        assert QuantityJudging.put(standing, math.nextafter(room, math.inf))
+        assert landed == capacity
+        assert QuantityJudging.put(standing, room + more_than_allowed(limits, number))
 
 
 @given(st.data(), held_places(), held_places())
@@ -205,7 +206,10 @@ def test_as_much_as_fits_is_the_largest_amount_that_fits_at_every_arc(data, sour
     fits = NamedAmounts.as_much_as_fits(places, most=most)
     assert fits is not None
     assert QuantityJudging.take(first, fits) == () and QuantityJudging.put(second, fits) == ()
-    more = fits + 1 if kind == "whole" else math.nextafter(fits, math.inf)
+    more = fits + 1 if kind == "whole" else fits + max(
+        more_than_allowed(limits, number, *(hold.take + hold.coming for hold in holds))
+        for limits, number, holds in (source, target)
+    )
     assert fits == most or QuantityJudging.take(first, more) or QuantityJudging.put(second, more)
     assert NamedAmounts.as_much_as_fits(places, least=fits, most=max(most, fits) if most else None) == fits
     assert NamedAmounts.as_much_as_fits(places, least=more) in (None, NamedAmounts.as_much_as_fits(places))
@@ -214,7 +218,8 @@ def test_as_much_as_fits_is_the_largest_amount_that_fits_at_every_arc(data, sour
 @given(st.data(), places() | places(wide=True))
 def test_whatever_is_judged_to_fit_ends_within_the_limits_and_near_the_exact_number(data, place):
     """A story of up to 18 acts at one place. ``exact`` is the number no rounding would touch,
-    and ``steps`` the most rounding may have moved the kept one from it. ``lowest`` is the
+    and ``steps`` the most sums whose rounding, and whose landing at a limit, may have moved
+    the kept one from it. ``lowest`` is the
     minimum, or a number a step below it that a set took from what was present: while a
     firing is out what is present may show a step past a limit, and a set to no less than
     is present is not refused."""
@@ -227,7 +232,11 @@ def test_whatever_is_judged_to_fit_ends_within_the_limits_and_near_the_exact_num
 
     def close(kept: Any) -> None:
         assert lowest <= kept <= QuantityLevels.top(limits)
-        assert abs(Fraction(kept) - exact) <= steps * Fraction(step_at(*scale)) if kind == "real" else kept == exact
+        if kind == "whole":
+            assert kept == exact
+            return
+        allowed = Fraction(1e-9) * Fraction(max(map(abs, scale)))
+        assert abs(Fraction(kept) - exact) <= steps * (Fraction(step_at(*scale)) + allowed)
 
     def part_of(figure: Any) -> Any:
         """None, a quarter to all, or now and then any amount, which may well not fit."""
@@ -279,13 +288,14 @@ def test_whatever_is_judged_to_fit_ends_within_the_limits_and_near_the_exact_num
             write = QuantityWrites.set_to(limits, number, held, value)
             assert (write.number is None) == bool(write.refused)
             if write.number is not None:
-                number, exact = write.number, Fraction(value)
-                assert number == value
-                lowest = min(limits.minimum, value)
+                number = write.number
+                exact = Fraction(number)
+                assert number == value or kind == "real" and number in (limits.minimum, limits.capacity)
+                lowest = min(limits.minimum, number)
                 assert limits.minimum - lowest <= (len(held) + 3) * step_at(*scale)
                 scale.append(value)
                 holds = list(zip(QuantityHolds.as_a_set_leaves(held), [put for _, put in holds]))
-                assert QuantityLevels.standing(limits, number, [hold for hold, _ in holds]).amount == value
+                assert QuantityLevels.standing(limits, number, [hold for hold, _ in holds]).amount == number
         close(number)
 
 

@@ -83,8 +83,8 @@ def degree(net: Net, name: str = "Bottle") -> tuple[bool, int]:
 
 
 @pytest.mark.parametrize("kind, present, limits, amount, times, left", [
-    ("real", 0.7, {}, 0.1, 6, 0.7 - 6 * 0.1), ("real", 0.7, {"tolerance": 0.000001}, 0.1, 7, 0.0),
-    ("whole", 700, {}, 100, 7, 0), ("real", 0.3, {}, 0.1, 2, 0.3 - 0.2),
+    ("real", 0.7, {}, 0.1, 7, 0.0), ("real", 0.7, {"minimum": 0.05}, 0.1, 6, 0.7 - 6 * 0.1),
+    ("whole", 700, {}, 100, 7, 0), ("real", 0.3, {}, 0.1, 3, 0.0),
     ("whole", 10, {"minimum": 1}, 2, 4, 2), ("whole", -20, {"minimum": -30}, 3, 3, -29),
     ("whole", 2**63 - 1, {}, 1, 2**63 - 1, 0),
 ])
@@ -266,8 +266,8 @@ async def test_a_failure_gives_every_amount_back_and_every_try_moves_the_same():
     net.drain_events()
     await NetOperations.fire(net, "Bottle", wait=True)
     launched, *_, failed = net.drain_events()
-    assert launched.times == 6 and [each.amount for each in failed.amounts] == [6 * 0.1, 6 * 0.2]
-    assert tried == [(6 * 0.1, 6)] * 2
+    assert launched.times == 7 and [each.amount for each in failed.amounts] == [7 * 0.1, 7 * 0.2]
+    assert tried == [(7 * 0.1, 7)] * 2
     assert figures(net, "Syrup") == (0.7, 0, 0) and figures(net, "Crates") == (0.0, 0, 0)
 
 
@@ -285,8 +285,8 @@ async def test_what_rounding_would_carry_past_the_capacity_lands_at_it():
     assert await fire(net) == 3 and figures(net, "Crates") == (0.9, 0, 0)
 
 
-async def test_at_a_full_place_given_back_what_is_taken_a_firing_always_fits():
-    """Rounding lets 1, 3 and 5 times fit there and not 2 or 4, and what fits is found by halving."""
+async def test_at_a_full_place_given_back_what_is_taken_every_order_is_done():
+    """What rounding leaves of 2 or 4 times is those times, so it holds none back."""
     def stir(order: list[str], syrup: AmountArc[float]) -> None:
         return None
 
@@ -295,8 +295,8 @@ async def test_at_a_full_place_given_back_what_is_taken_a_firing_always_fits():
             "Bottle", ORDER, take(0.1), put(0.1, "Syrup"), function=stir,
         ))
         times = await fire(net)
-        assert times == {5: 3}.get(waiting_orders, 1) and figures(net, "Syrup")[0] <= 2.1
-        assert len(net.place("Orders").tokens) == waiting_orders - times
+        assert times == waiting_orders and figures(net, "Syrup")[0] == 2.1
+        assert net.place("Orders").tokens == ()
 
 
 async def test_where_rounding_lets_the_least_miss_and_more_times_fit_more_are_done():
@@ -321,8 +321,8 @@ async def test_its_enabling_degree_counts_batch_firings():
     assert degree(net) == (True, 1), "room for 3 slips, 2 of them kept for the first firing"
 
 
-@pytest.mark.parametrize("waiting_orders, times", [(6, [2, 2, 2]), (5, [2, 2])])
-async def test_tokens_that_rounding_leaves_out_of_one_batch_are_there_for_the_next(waiting_orders, times):
+@pytest.mark.parametrize("waiting_orders, times", [(6, [6]), (5, [5]), (1, [])])
+async def test_rounding_leaves_no_token_out_of_a_batch(waiting_orders, times):
     def stir(order: list[str], syrup: AmountArc[float]) -> None:
         return None
 
@@ -332,7 +332,7 @@ async def test_tokens_that_rounding_leaves_out_of_one_batch_are_there_for_the_ne
     found, told = degree(net), []
     while degree(net)[1]:
         told.append(await fire(net))
-    assert found == (True, len(told)) and told == times
+    assert found == (bool(told), len(told)) and told == times
 
 
 async def test_a_batch_whose_least_fits_but_for_what_others_read_waits():
@@ -370,7 +370,7 @@ async def test_a_large_batch_costs_the_library_what_a_small_one_does(kind, monke
     fits, asked = BatchAmounts.fits, []
     monkeypatch.setattr(BatchAmounts, "fits", staticmethod(lambda place, times: (asked.append(times), fits(place, times))[1]))
     counted = []
-    for present in (10, 10**6, 10**9):
+    for present in (10, 10**6, 10**8):
         net = build(syrup(present, kind), QuantitativePlace("Crates", kind, 0, capacity=10**10), batch("Bottle", take(1), put(2)))
         KeptAnswers.check(net, False)
         asked.clear()

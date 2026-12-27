@@ -39,7 +39,7 @@ def test_reals_halfway_between_two_shortest_texts_end_the_file():
         1010791494722.40625: "1010791494722.4062", 80268389491067.125: "80268389491067.12",
         233115890514796.125: "233115890514796.12", 1690060720831323.25: "1690060720831323.2",
     }
-    assert cases[-4:] == [
+    assert [case for case in cases if case.get("name") == "text: a real halfway between two shortest texts"] == [
         {"name": "text: a real halfway between two shortest texts", "question": "text", "kind": "real",
          "number": number, "answer": text}
         for number, text in halfway.items()
@@ -52,11 +52,11 @@ def test_reals_halfway_between_two_shortest_texts_end_the_file():
 
 def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
-    assert 300 <= len(cases) <= 1000
+    assert 300 <= len(cases) <= 1200
     asked = Counter((case["question"], case["kind"]) for case in cases)
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
-        "as_much_as_fits", "land", "fail", "save", "add", "remove", "set", "compare", "fails_by_rounding", "times",
+        "as_much_as_fits", "land", "fail", "save", "add", "remove", "set", "compare", "arc_limits", "times",
         "fixed_amount", "moves_nothing", "level_by_hand",
     }
     assert set(asked) == {(question, kind) for question in questions for kind in ("whole", "real")}
@@ -92,11 +92,11 @@ def test_a_level_made_by_hand_is_refused_in_the_words_of_the_file():
     assert refused >= 30
 
 
-def test_every_question_a_tolerance_bears_on_is_asked_with_one_and_answered_both_ways():
+def test_every_question_a_tolerance_bears_on_is_asked_with_an_absolute_one_and_answered_both_ways():
     asked: dict[str, set[bool]] = {}
     for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
         place = case.get("place", case)
-        if place.get("tolerance") is None:
+        if not place.get("absolute_tolerance"):
             continue
         answer = case["answer"]
         if case["question"] in ("add", "remove", "set", "survey"):
@@ -110,32 +110,39 @@ def test_every_question_a_tolerance_bears_on_is_asked_with_one_and_answered_both
 
 
 def test_two_numbers_are_compared_as_exact_ones_are_but_for_one_rounding():
-    """As a second library may check itself, with exact fractions."""
+    """As a second library may check itself, with exact fractions: what is allowed is rounded at its
+    multiplication and at its addition, and the difference compared with it once."""
     compared = 0
     for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
-        if case["question"] != "compare" or max(abs(case["first"]), abs(case["second"])) > 1e300:
+        if case["question"] != "compare" or max(map(abs, case["numbers"])) > 1e300:
             continue
-        apart, tolerance = Fraction(case["first"]) - Fraction(case["second"]), Fraction(case["tolerance"] or 0)
-        no_more = apart <= tolerance
-        assert case["answer"] == {"no_more": no_more, "less": -apart > tolerance, "same": abs(apart) <= tolerance}
+        answer = case["answer"]
+        exact = Fraction(case["absolute_tolerance"] or 0) + Fraction(case["relative_tolerance"] or 0) * max(
+            abs(Fraction(number)) for number in case["numbers"]
+        )
+        assert abs(Fraction(answer["allowed"]) - exact) <= exact * Fraction(1, 2**52) + Fraction(5e-324)
+        apart, allowed = Fraction(case["first"] - case["second"]), Fraction(answer["allowed"])
+        assert answer == {
+            "allowed": answer["allowed"], "no_more": apart <= allowed, "less": -apart > allowed, "same": abs(apart) <= allowed,
+        }
         compared += 1
     assert compared >= 25
 
 
-def test_an_amount_is_nothing_up_to_its_places_tolerance_as_exact_numbers_are_compared():
+def test_an_amount_is_nothing_up_to_its_places_absolute_tolerance_as_exact_numbers_are_compared():
     """As a second library may check itself, with exact fractions, in every question that asks it."""
     asked = Counter()
     for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
         question, answer = case["question"], case["answer"]
         if question in ("add", "remove"):
-            tolerance = case["place"].get("tolerance")
+            tolerance = case["place"].get("absolute_tolerance")
             told = [reason["reason"] for reason in answer["refused"]]
             answer, moved = told == ["within_tolerance"], [(tolerance, case["asked"])]
             assert answer == ("within_tolerance" in told)
         elif question == "fixed_amount":
-            answer, moved = not answer, [(case["tolerance"], case["asked"])]
+            answer, moved = not answer, [(case["absolute_tolerance"], case["asked"])]
         elif question == "moves_nothing":
-            moved = [(each["tolerance"], each["amount"]) for each in case["amounts"]]
+            moved = [(each["absolute_tolerance"], each["amount"]) for each in case["amounts"]]
         else:
             continue
         assert answer == all(Fraction(amount) <= Fraction(tolerance or 0) for tolerance, amount in moved)
@@ -152,11 +159,12 @@ def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():
             continue
         place = case["place"]
         limits = QuantityLimits(
-            kind=case["kind"], minimum=place["minimum"], capacity=place["capacity"], tolerance=place.get("tolerance"),
+            kind=case["kind"], minimum=place["minimum"], capacity=place["capacity"],
+            absolute_tolerance=place.get("absolute_tolerance"), relative_tolerance=place.get("relative_tolerance"),
         )
         standing = QuantityLevels.standing(limits, place["number"], [QuantityHold(**hold) for hold in place["holds"]])
         left = QuantityLevels.as_own_arcs_leave(standing, **case["own"])
-        assert QuantityLevels.level(left).model_dump() == {"tolerance": None, **case["answer"]}
+        assert QuantityLevels.level(left).model_dump() == case["answer"]
         assert case["answer"]["out"] == min(
             QuantityHolds.total(case["kind"], [hold["take"] for hold in place["holds"]]),
             1.7976931348623157e308 if case["kind"] == "real" else 2**63 - 1,
@@ -173,10 +181,11 @@ def test_what_a_level_made_by_hand_leaves_out_is_what_a_plain_reckoning_gives():
             continue
         stated, level = case["figures"], case["answer"]["level"]
         assert set(level) == {
-            "amount", "out", "coming", "minimum", "capacity", "available", "room", "reading", "tolerance",
+            "amount", "out", "coming", "minimum", "capacity", "available", "room", "reading", "absolute_tolerance",
+            "relative_tolerance",
         }
         assert stated.items() <= level.items()
-        for name in ("out", "coming", "minimum", "capacity", "reading", "tolerance"):
+        for name in ("out", "coming", "minimum", "capacity", "reading", "absolute_tolerance", "relative_tolerance"):
             assert level[name] == stated.get(name, 0 if name in ("out", "coming", "minimum") else None)
         floor = level["minimum"] if level["reading"] is None else max(level["minimum"], level["reading"])
         assert level["available"] == min(max(level["amount"] - floor, 0), ends[1])

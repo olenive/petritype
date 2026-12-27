@@ -86,9 +86,9 @@ async def no_binding(net: Net, name: str) -> None:
 
 @pytest.mark.parametrize("kind, present, limits, amount, enables", [
     ("whole", 5, {}, 5, True), ("whole", 4, {}, 5, False), ("whole", 5, {"minimum": 4}, 5, True),
-    ("whole", 5, {"minimum": 9}, 5, True), ("real", 0.3, {}, 0.3, True), ("real", 0.3, {}, 0.30000000000000004, False),
-    ("real", 0.29999999999999993, {"tolerance": 0.01}, 0.3, True), ("real", 0.5, {"tolerance": 0.25}, 0.75, True),
-    ("real", 0.49999999999999994, {"tolerance": 0.25}, 0.75, False),
+    ("whole", 5, {"minimum": 9}, 5, True), ("real", 0.3, {}, 0.3, True), ("real", 0.3, {}, 0.300001, False),
+    ("real", 0.29999999999999993, {}, 0.3, True), ("real", 0.5, {"absolute_tolerance": 0.25}, 0.75, True),
+    ("real", 0.49999, {"absolute_tolerance": 0.25}, 0.75, False),
 ])
 async def test_a_read_enables_while_at_least_its_amount_is_present_whatever_the_minimum(kind, present, limits, amount, enables):
     net = NetOperations.build([QuantitativePlace("Vat", kind, present, **limits), move("Look", read(amount))])
@@ -123,7 +123,7 @@ async def test_a_read_is_held_from_the_firing_s_first_moment_until_it_ends(kind,
 
 
 async def test_a_read_that_ends_leaves_a_number_near_a_limit_as_it_is():
-    net = NetOperations.build([QuantitativePlace("Vat", "real", 1.875, capacity=2.0, tolerance=0.25), move("Look", read(1.0))])
+    net = NetOperations.build([QuantitativePlace("Vat", "real", 1.875, capacity=2.0, absolute_tolerance=0.25), move("Look", read(1.0))])
     await fire(net, "Look")
     assert NestedNets.level(net, "Vat").amount == 1.875
 
@@ -217,7 +217,7 @@ async def test_a_take_that_fits_but_for_a_read_waits_and_launches_when_the_read_
     assert (refusal.reason, refusal.transition, refusal.holder, refusal.firing) == ("amount_being_read", "Pour", "High", second), (
         "the firing that reads most, the lowest id of several"
     )
-    assert (refusal.place, refusal.amount, refusal.present, refusal.reading, refusal.rounding) == ("Vat", 3, 6, 5, False)
+    assert (refusal.place, refusal.amount, refusal.present, refusal.reading) == ("Vat", 3, 6, 5)
     words = (
         f"transition 'Pour' waits for a read to end: firing {second} of transition 'High' reads 5 of the 6 that place 'Vat' "
         f"holds, until it lands, so 1 may be taken and not the 3 of input arc 'taken'"
@@ -260,14 +260,23 @@ async def test_a_net_says_that_it_waits_for_an_amount_being_read():
     assert NestedNets.level(net, "Vat").amount == 0, "once the read ended both takes went"
 
 
-async def test_a_waiting_take_that_only_rounding_stands_between_says_so_and_the_firing_its_cancel():
+async def test_a_take_that_rounding_alone_parts_from_what_a_read_leaves_does_not_wait():
     net = NetOperations.build([
-        QuantitativePlace("Vat", "real", 0.3), move("Look", read(0.1), waits=True, auto_concurrency=1), move("Pour", take(0.2)),
+        QuantitativePlace("Vat", "real", 0.3), move("Look", read(0.1), waits=True, auto_concurrency=1), move("Sip", take(0.2)),
+    ])
+    await fire(net, "Look")
+    assert NestedNets.level(net, "Vat").available == 0.19999999999999998
+    await fire(net, "Sip")
+    assert NestedNets.level(net, "Vat").amount == 0.3 - 0.2
+
+
+async def test_a_take_that_waits_for_a_read_by_more_than_rounding_tells_the_firing_its_cancel():
+    net = NetOperations.build([
+        QuantitativePlace("Vat", "real", 0.3), move("Look", read(0.1), waits=True, auto_concurrency=1), move("Pour", take(0.201)),
     ])
     [reader] = await fire(net, "Look")
-    with pytest.raises(AmountBeingReadError, match="0.2 and 0.19999999999999998 are as close as rounding leaves them.*Fire it") as refused:
+    with pytest.raises(AmountBeingReadError, match="so 0.19999999999999998 may be taken and not the 0.201 of input arc 'taken'. Fire it"):
         await fire(net, "Pour")
-    assert refused.value.rounding
     net._live[reader].cancel = True
     waiting = NetOperations.waiting(net)
     assert isinstance(waiting, FreeTokenWaiting) and waiting.holder.cancel_asked
@@ -359,8 +368,9 @@ async def test_a_survey_hands_what_the_firing_s_own_take_and_read_leave_and_hold
 @pytest.mark.parametrize("kind, present, limits, at_least, enables", [
     ("whole", 3, {}, 3, True), ("whole", 2, {}, 3, False), ("whole", 0, {}, None, True), ("whole", 0, {}, 0, True),
     ("whole", -500, {"minimum": -500}, None, True), ("whole", -500, {"minimum": -500}, 0, False),
-    ("whole", -500, {"minimum": -500}, -500, True), ("real", 0.3, {}, 0.30000000000000004, False),
-    ("real", 0.5, {"tolerance": 0.25}, 0.75, True), ("real", 0.49999999999999994, {"tolerance": 0.25}, 0.75, False),
+    ("whole", -500, {"minimum": -500}, -500, True), ("real", 0.3, {}, 0.300001, False),
+    ("real", 0.3, {}, 0.30000000000000004, True),
+    ("real", 0.5, {"absolute_tolerance": 0.25}, 0.75, True), ("real", 0.49999, {"absolute_tolerance": 0.25}, 0.75, False),
 ])
 async def test_a_survey_enables_while_it_hands_at_least_its_least(kind, present, limits, at_least, enables):
     handed: list[Any] = []
@@ -402,8 +412,8 @@ async def test_a_balance_below_0_is_surveyed_once_a_take_has_gone():
 
 @pytest.mark.parametrize("kind, present, limits, amount, enables", [
     ("whole", 0, {}, None, True), ("whole", 1, {}, None, False), ("whole", 3, {}, 4, True), ("whole", 4, {}, 4, False),
-    ("whole", -3, {"minimum": -5}, 1, True), ("real", 1.4999999999999998, {}, 1.5, True), ("real", 1.5, {}, 1.5, False),
-    ("real", 1.25, {"tolerance": 0.25}, 1.5, False), ("real", 1.2499999999999998, {"tolerance": 0.25}, 1.5, True),
+    ("whole", -3, {"minimum": -5}, 1, True), ("real", 1.499999, {}, 1.5, True), ("real", 1.4999999999999998, {}, 1.5, False),
+    ("real", 1.25, {"absolute_tolerance": 0.25}, 1.5, False), ("real", 1.24999, {"absolute_tolerance": 0.25}, 1.5, True),
 ])
 async def test_an_inhibitor_enables_while_less_than_its_amount_is_present(kind, present, limits, amount, enables):
     net = NetOperations.build([

@@ -105,7 +105,7 @@ def test_a_sum_that_rounding_would_carry_past_a_limit_ends_at_the_limit():
 
 
 def test_with_a_tolerance_an_amount_as_much_as_fits_is_done_and_ends_at_the_limit():
-    net = real(0.7, capacity=1.0, tolerance=0.001)
+    net = real(0.7, capacity=1.0, absolute_tolerance=0.001)
     NestedNets.remove_amount(net, "Water", 0.7005)
     assert now(net, "Water") == 0.0
     NestedNets.add_amount(net, "Water", 1.0005)
@@ -190,38 +190,41 @@ def test_a_guard_that_reads_an_amount_in_a_carried_net_is_asked_again():
 def test_one_step_past_a_limit_of_a_whole_place_is_refused(write, amount, error, words):
     refusal = refused(write, whole(3, capacity=5, minimum=1), "Till", amount)
     name = NAMES[WRITES.index(write)]
-    assert type(refusal) is error and refusal.also == () and refusal.rounding is False
+    assert type(refusal) is error and refusal.also == ()
     assert str(refusal) == f"{name} at place 'Till' is refused: place 'Till' {words}"
 
 
 @pytest.mark.parametrize("write, amount, error, words", [
-    (NestedNets.add_amount, math.nextafter(0.5, 1), PlaceFullError,
-     "has a capacity of 2.0 and holds 1.5, so it has room for 0.5 and not for 0.5000000000000001"),
-    (NestedNets.remove_amount, math.nextafter(1.0, 2), BelowMinimumError,
-     "keeps 0.5 and holds 1.5, so 1.0 may be removed and not 1.0000000000000002"),
-    (NestedNets.set_amount, math.nextafter(2.0, 3), PlaceFullError,
-     "has a capacity of 2.0, and 2.0000000000000004 is above it"),
-    (NestedNets.set_amount, math.nextafter(0.5, 0), BelowMinimumError,
-     "keeps 0.5 and holds 1.5, and 0.49999999999999994 is less than both"),
+    (NestedNets.add_amount, 0.500001, PlaceFullError,
+     "has a capacity of 2.0 and holds 1.5, so it has room for 0.5 and not for 0.500001"),
+    (NestedNets.remove_amount, 1.000001, BelowMinimumError,
+     "keeps 0.5 and holds 1.5, so 1.0 may be removed and not 1.000001"),
+    (NestedNets.set_amount, 2.000001, PlaceFullError, "has a capacity of 2.0, and 2.000001 is above it"),
+    (NestedNets.set_amount, 0.499999, BelowMinimumError, "keeps 0.5 and holds 1.5, and 0.499999 is less than both"),
 ])
-def test_one_step_past_a_limit_of_a_real_place_is_refused_and_told_as_rounding(write, amount, error, words):
+def test_more_than_rounding_past_a_limit_of_a_real_place_is_refused(write, amount, error, words):
     refusal = refused(write, real(1.5, capacity=2.0, minimum=0.5), "Water", amount)
-    assert type(refusal) is error and refusal.rounding is True
-    figures = {PlaceFullError: 0.5 if write is NestedNets.add_amount else 2.0, BelowMinimumError: 1.0 if write is NestedNets.remove_amount else 0.5}
-    assert str(refusal).endswith(
-        f"place 'Water' {words}. {amount} and {figures[error]} are as close as rounding leaves them, and this place "
-        f"compares them exactly: a tolerance declared on it would take them as the same amount"
-    )
+    assert type(refusal) is error and str(refusal).endswith(f"place 'Water' {words}")
+
+
+@pytest.mark.parametrize("write, amount, limit", [
+    (NestedNets.add_amount, math.nextafter(0.5, 1), 2.0), (NestedNets.remove_amount, math.nextafter(1.0, 2), 0.5),
+    (NestedNets.set_amount, math.nextafter(2.0, 3), 2.0), (NestedNets.set_amount, math.nextafter(0.5, 0), 0.5),
+])
+def test_one_step_past_a_limit_of_a_real_place_lands_at_the_limit(write, amount, limit):
+    net = real(1.5, capacity=2.0, minimum=0.5)
+    write(net, "Water", amount)
+    assert NestedNets.level(net, "Water").amount == limit
 
 
 @pytest.mark.parametrize("write, fits", [
     (NestedNets.add_amount, 0.75), (NestedNets.remove_amount, 1.25), (NestedNets.set_amount, 2.25),
 ])
-def test_one_step_past_the_tolerance_is_refused(write, fits):
-    limits = {"capacity": 2.0, "minimum": 0.5, "tolerance": 0.25}
+def test_more_than_the_tolerances_allow_is_refused(write, fits):
+    limits = {"capacity": 2.0, "minimum": 0.5, "absolute_tolerance": 0.25}
     write(real(1.5, **limits), "Water", fits)
-    refusal = refused(write, real(1.5, **limits), "Water", math.nextafter(fits, 3))
-    assert isinstance(refusal, (PlaceFullError, BelowMinimumError)) and refusal.rounding is False
+    refusal = refused(write, real(1.5, **limits), "Water", fits + 1e-6)
+    assert isinstance(refusal, (PlaceFullError, BelowMinimumError))
 
 
 def test_the_fields_of_a_refusal_are_the_place_s_figures():
@@ -270,7 +273,7 @@ def test_an_amount_added_or_removed_is_above_0(write, amount, net, place):
 
 def syrup(**declared: Any) -> Net:
     """``Syrup`` stands full, so that any more is past its room."""
-    return of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, tolerance=0.1, port=True), **declared)
+    return of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, absolute_tolerance=0.1, port=True), **declared)
 
 
 def kinds(refusal: Any) -> list[type]:
@@ -283,9 +286,9 @@ def test_an_amount_no_more_than_the_tolerance_is_told_alone_among_the_place_s_ow
     holds(net, "Syrup", taste={"read": 2.0})
     refusal = refused(write, net, "Syrup", 0.1)
     assert kinds(refusal) == [WithinToleranceError] and refusal.reason == "within_tolerance"
-    assert (refusal.place, refusal.amount, refusal.tolerance) == ("Syrup", 0.1, 0.1)
+    assert (refusal.place, refusal.amount, refusal.absolute_tolerance) == ("Syrup", 0.1, 0.1)
     assert str(refusal) == (
-        f"{NAMES[WRITES.index(write)]} at place 'Syrup' is refused: the amount 0.1 is no more than the tolerance 0.1 of "
+        f"{NAMES[WRITES.index(write)]} at place 'Syrup' is refused: the amount 0.1 is no more than the absolute tolerance 0.1 of "
         f"quantitative place 'Syrup', and so is nothing there"
     )
     assert WithinToleranceError not in kinds(refused(write, net, "Syrup", 0.25))
@@ -296,7 +299,7 @@ def test_an_amount_no_more_than_the_tolerance_is_told_alone_among_the_place_s_ow
 @pytest.mark.parametrize("held", [True, False])
 def test_an_amount_within_the_tolerance_is_told_with_each_reason_of_another_kind(write, exposed, held):
     """That the place is no port of an encapsulated net, and that a firing holds the net."""
-    inner = of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, tolerance=0.1), exposed=exposed)
+    inner = of(QuantitativePlace("Syrup", "real", 2.0, capacity=2.0, minimum=1.0, absolute_tolerance=0.1), exposed=exposed)
     net = of(
         Place("Jars", Net, [inner], nested=True), Place("Sold", Net, nested=True),
         Transition(
@@ -315,7 +318,7 @@ def test_an_amount_within_the_tolerance_is_told_with_each_reason_of_another_kind
 @pytest.mark.parametrize("held", [True, False])
 def test_it_is_told_with_the_encapsulated_net_around_and_the_firing_that_holds_the_subnet(held):
     inside = of(
-        QuantitativePlace("Syrup", "real", 1.0, tolerance=0.1, port=True), Place("Taps", str, ["left"], port=True),
+        QuantitativePlace("Syrup", "real", 1.0, absolute_tolerance=0.1, port=True), Place("Taps", str, ["left"], port=True),
         exposed=False,
     )
     net = of(
@@ -334,7 +337,7 @@ def test_it_is_told_with_the_encapsulated_net_around_and_the_firing_that_holds_t
 
 
 def test_a_set_within_the_tolerance_of_what_is_present_is_done():
-    net = real(1.0, tolerance=0.1)
+    net = real(1.0, absolute_tolerance=0.1)
     NestedNets.set_amount(net, "Water", 1.05)
     assert now(net, "Water") == 1.05
 
@@ -543,7 +546,7 @@ def test_a_subnet_held_still_by_a_firing_at_its_port_is_not_written():
 
 
 def test_a_place_below_its_minimum_is_not_set_down_a_tolerance_at_a_time():
-    net = real(0.625, minimum=1.0, tolerance=0.25)
+    net = real(0.625, minimum=1.0, absolute_tolerance=0.25)
     assert isinstance(refused(NestedNets.set_amount, net, "Water", 0.5), BelowMinimumError)
     NestedNets.set_amount(net, "Water", 0.625)
     assert now(net, "Water") == 0.625

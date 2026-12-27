@@ -21,7 +21,7 @@ from petritype.core.net_components import (
 from petritype.core.filters import Filter, Guard, Parameter
 from petritype.core.timings import Timing
 from petritype.core.priorities import Priority
-from petritype.core.quantities import QuantityKinds, QuantityLevels
+from petritype.core.quantities import QuantityKinds, QuantityLevels, QuantityPlaces
 from petritype.core.keys import Filtering, Keys
 from petritype.core.relationship_graph_components import (
     FunctionToTypeEdges, TypeToFunctionEdges, TypeToTypeEdges
@@ -184,8 +184,9 @@ class NodeLabel:
     @staticmethod
     def quantity_lines(node: QuantitativePlace, limits: bool = True) -> list[str]:
         """What a quantitative place's label says under its name, a line each: its kind,
-        ``whole`` or ``real``; with ``limits``, ``capacity 2.0``, ``keeps 0.5`` and
-        ``tolerance 1e-06``, each only where declared; and the number present, or, at a place with a capacity where firings
+        ``whole`` or ``real``; with ``limits``, ``capacity 2.0`` and ``keeps 0.5``, each only where
+        declared, and ``absolute tolerance 0.01`` and ``relative tolerance 1e-06``, each only where it is
+        other than its default; and the number present, or, at a place with a capacity where firings
         hold some out or have room coming, ``1.2 here, 0.5 out, 0.3 coming``, a part that is
         0 left out. A real is written as Python's ``repr`` writes it."""
         def text(number: Any) -> str:
@@ -197,8 +198,10 @@ class NodeLabel:
             lines.append(f"capacity {text(node.capacity)}")
         if limits and node.minimum:
             lines.append(f"keeps {text(node.minimum)}")
-        if limits and node.tolerance is not None:
-            lines.append(f"tolerance {text(node.tolerance)}")
+        for name, default in QuantityPlaces.tolerances(node.kind).items() if limits else ():
+            tolerance = getattr(node, name)
+            if tolerance != default:
+                lines.append(f"{name.replace('_', ' ')} {text(tolerance)}")
         if node.capacity is not None and (level.out or level.coming):
             parts = [(level.amount, "here"), (level.out, "out"), (level.coming, "coming")]
             lines.append(", ".join(f"{text(number)} {word}" for number, word in parts if number))

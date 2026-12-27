@@ -115,7 +115,7 @@ async def test_what_is_put_back_where_it_is_taken_sets_no_bound():
 
 
 async def test_with_a_tolerance_the_least_is_judged_with_that_of_the_place_that_bounds_the_amount():
-    near = {"tolerance": 0.1}
+    near = {"absolute_tolerance": 0.1}
     net = moving({"at_least": 1}, vat=0.95, kind="real", limits=near)
     await NetOperations.fire(net, wait=True)
     assert amounts(net) == (0.0, 0.95), "the answer is the figure itself"

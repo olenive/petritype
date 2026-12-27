@@ -42,7 +42,7 @@ def pressing(command: Any) -> ControlSpec:
 })
 def works() -> Net:
     return NetOperations.build([
-        QuantitativePlace("Tank", "real", 1.5, capacity=4, minimum=1, tolerance=0.01), QuantitativePlace("Till", "whole", 20),
+        QuantitativePlace("Tank", "real", 1.5, capacity=4, minimum=1, absolute_tolerance=0.01), QuantitativePlace("Till", "whole", 20),
         Place("Orders", str), waiting("Look", Arcs.read("till", "Till", amount=18), function=lambda till: None),
         move("Pay", Arcs.take("till", "Till", amount=5)), waiting("Dole", Arcs.take("till", "Till", amount=1)),
     ], exposed=True)

@@ -1,7 +1,6 @@
 """How many times a batch firing may carry by the amounts its arcs move: the most for which
 the whole firing fits, each arc's amount multiplied once by the times (``BatchAmounts``)."""
 
-import math
 
 import pytest
 
@@ -13,8 +12,8 @@ of_firing = QuantityHolds.of_firing
 TOP = 2**63 - 1
 
 
-def at(kind, number, *holds, minimum=0, capacity=None, tolerance=None, **arcs) -> BatchAmountsAt:
-    limits = QuantityLimits(kind=kind, minimum=minimum, capacity=capacity, tolerance=tolerance)
+def at(kind, number, *holds, minimum=0, capacity=None, absolute_tolerance=None, **arcs) -> BatchAmountsAt:
+    limits = QuantityLimits(kind=kind, minimum=minimum, capacity=capacity, absolute_tolerance=absolute_tolerance)
     return BatchAmountsAt(standing=QuantityLevels.standing(limits, number, holds), **arcs)
 
 
@@ -31,10 +30,11 @@ def test_what_several_times_come_to_is_one_multiplication():
 
 def test_syrup_a_tenth_at_a_time():
     """0.7 for 7 bottles of 0.1, which come to 0.7000000000000001."""
-    assert most(at("real", 0.7, take=0.1)) == 6
-    assert most(at("real", 0.7, take=0.1, tolerance=0.000001)) == 7
+    assert most(at("real", 0.7, take=0.1)) == 7
+    assert most(at("real", 0.6999, take=0.1)) == 6
+    assert most(at("real", 0.6999, take=0.1, absolute_tolerance=0.001)) == 7
     assert most(at("whole", 700, take=100)) == 7
-    assert most(at("real", 0.3, take=0.1)) == 2
+    assert most(at("real", 0.3, take=0.1)) == 3
 
 
 def test_syrup_and_crates():
@@ -66,10 +66,10 @@ def test_a_put_is_judged_beside_what_the_whole_take_leaves():
 
 
 def test_the_tolerance_counts_once_for_the_firing_and_not_for_each_time():
-    assert most(at("real", 1.0, take=0.5, tolerance=0.5)) == 3
-    assert most(at("real", 1.0, take=0.5, tolerance=math.nextafter(0.5, 0))) == 2
-    assert most(at("real", 1.0, capacity=2.0, put=0.5, tolerance=0.25)) == 2
-    assert most(at("real", 1.0, take=0.25, at_least=0.5, tolerance=0.25)) == 3
+    assert most(at("real", 1.0, take=0.5, absolute_tolerance=0.5)) == 3
+    assert most(at("real", 1.0, take=0.5, absolute_tolerance=0.4999)) == 2
+    assert most(at("real", 1.0, capacity=2.0, put=0.5, absolute_tolerance=0.25)) == 2
+    assert most(at("real", 1.0, take=0.25, at_least=0.5, absolute_tolerance=0.25)) == 3
 
 
 def test_a_large_batch_is_worked_out_and_not_counted():
@@ -77,24 +77,34 @@ def test_a_large_batch_is_worked_out_and_not_counted():
     assert most(at("whole", 0, put=3)) == TOP // 3, "the range holds a put where no capacity is declared"
     assert most(at("real", 1e300, take=1.0)) == TOP
     assert most(at("real", 0.0, put=1e300)) == 179769313
-    assert most(at("real", 1e9, take=1e-3, tolerance=1e-6)) == 10**12
+    assert most(at("real", 1e9, take=1e-3, absolute_tolerance=1e-6)) == 10**12 + 1000, "1 is allowed of 1e9"
 
 
-def test_rounding_may_make_one_number_of_times_miss_and_a_larger_one_fit():
-    """A full place given back what is taken. The answer always fits; a tolerance makes it
-    the most."""
+def test_rounding_makes_no_number_of_times_miss_at_a_full_place_given_back_what_is_taken():
+    """2.1 less 0.2 leaves room for 0.19999999999999996, which is 0.2 there."""
     full = {"capacity": 2.1, "take": 0.1, "put": 0.1}
     vat = at("real", 2.1, **full)
-    assert [BatchAmounts.fits(vat, times) for times in range(1, 6)] == [True, False, True, False, True]
-    assert [most(vat, limit=limit) for limit in range(1, 6)] == [1, 1, 1, 1, 3], "always halved the same way"
-    assert most(at("real", 2.1, **full, tolerance=1e-9), limit=4) == 4
+    assert [BatchAmounts.fits(vat, times) for times in range(1, 6)] == [True] * 5
+    assert [most(vat, limit=limit) for limit in range(1, 6)] == [1, 2, 3, 4, 5]
+
+
+def at_the_edge() -> BatchAmountsAt:
+    kept = of_firing("real", put=0.1 + 2.1 * 1e-9)
+    return at("real", 2.1, kept, capacity=2.1, take=0.1, put=0.1, absolute_tolerance=0.1)
+
+
+def test_where_what_is_allowed_ends_rounding_may_still_make_one_number_miss_and_a_larger_one_fit():
+    """Room is kept in a full place for just what its tolerances allow, and each number of times
+    is within a step of that. The answer always fits, found by halving."""
+    vat = at_the_edge()
+    assert [BatchAmounts.fits(vat, times) for times in range(1, 7)] == [True, False, True, False, True, True]
+    assert [most(vat, limit=limit) for limit in range(1, 7)] == [1, 1, 1, 1, 3, 6], "always halved the same way"
 
 
 def test_beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_the_halving_finds_less():
-    vat = at("real", 2.1, capacity=2.1, take=0.1, put=0.1)
-    assert most(vat) == 21, "all that is there"
-    assert most(vat, at("real", 0.7, take=0.1)) == 1, "6 would fit, and halving passes it by"
-    assert most(at("whole", 16, take=1), vat) == 16
+    vat = at_the_edge()
+    assert most(vat, at("real", 0.401, take=0.1)) == 1, "3 would fit, and halving passes it by"
+    assert most(at("whole", 6, take=1), vat, limit=6) == 6
     assert most(vat, limit=4) == 1 and BatchAmounts.most_times((vat,), 4, least=3) == 3
     assert BatchAmounts.most_times((vat,), 4, least=4) == 1, "4 times do not fit, so the least is not had"
 
@@ -115,6 +125,6 @@ def test_it_is_the_most_found_by_trying_each(kind):
     for number in range(0, 40):
         for one in (1, 2, 3, 7):
             stock, each = (number, one) if kind == "whole" else (number / 10, one / 10)
-            place = at(kind, stock, take=each, tolerance=None if kind == "whole" else 1e-9)
+            place = at(kind, stock, take=each, absolute_tolerance=None if kind == "whole" else 1e-9)
             tried = max(times for times in range(0, 45) if BatchAmounts.fits(place, times))
             assert most(place) == tried == number // one

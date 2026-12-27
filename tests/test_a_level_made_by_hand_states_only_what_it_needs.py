@@ -13,13 +13,16 @@ from petritype import Level
 LARGEST = 1.7976931348623157e308
 SYRUP = {
     "amount": 1.5, "out": 0.0, "coming": 0.0, "minimum": 0.5, "capacity": 2.0, "available": 1.0, "room": 0.5,
-    "reading": None, "tolerance": 0.01,
+    "reading": None, "absolute_tolerance": 0.01, "relative_tolerance": 1e-9,
 }
 SHELF = {
     "amount": 3, "out": 1, "coming": 2, "minimum": 1, "capacity": 8, "available": 1, "room": 2, "reading": 2,
-    "tolerance": None,
+    "absolute_tolerance": None, "relative_tolerance": None,
 }
-NOTHING = {"out": 0, "coming": 0, "minimum": 0, "capacity": None, "reading": None, "tolerance": None}
+NOTHING = {
+    "out": 0, "coming": 0, "minimum": 0, "capacity": None, "reading": None, "absolute_tolerance": None,
+    "relative_tolerance": None,
+}
 
 
 def level_of(figures: dict[str, Any]) -> Any:
@@ -46,7 +49,7 @@ def assert_is(level: Any, figures: dict[str, Any]) -> None:
 
 
 def test_a_syrup_tank_states_what_it_holds_and_declares():
-    assert_is(Level[float](amount=1.5, minimum=0.5, capacity=2.0, tolerance=0.01), SYRUP)
+    assert_is(Level[float](amount=1.5, minimum=0.5, capacity=2.0, absolute_tolerance=0.01), SYRUP)
 
 
 def test_a_shelf_in_whole_numbers_states_what_firings_hold_there():
@@ -58,7 +61,7 @@ def test_what_is_present_is_enough():
     assert_is(
         Level[float](amount=3.0),
         {"amount": 3.0, "out": 0.0, "coming": 0.0, "minimum": 0.0, "capacity": None, "available": 3.0, "room": None,
-         "reading": None, "tolerance": None},
+         "reading": None, "absolute_tolerance": 0.0, "relative_tolerance": 1e-9},
     )
 
 
@@ -72,18 +75,21 @@ def test_what_is_present_is_always_stated():
 @pytest.mark.parametrize("name, rest", [
     ("out", {"out": 0, "room": 3}), ("coming", {"coming": 0, "room": 4}), ("minimum", {"minimum": 0}),
     ("capacity", {"capacity": None, "coming": 0, "room": None}), ("available", {}), ("room", {}),
-    ("reading", {"reading": None, "available": 2}), ("tolerance", {}),
+    ("reading", {"reading": None, "available": 2}), ("absolute_tolerance", {}), ("relative_tolerance", {}),
 ])
 @pytest.mark.parametrize("kind", [int, float])
 def test_each_figure_may_be_left_out_alone(kind, name, rest):
     """``rest`` is what the shelf then is, the figure left out among it."""
     whole = {**SHELF, **rest}
     figures = {each: None if figure is None else kind(figure) for each, figure in whole.items()}
+    if kind is float:
+        figures.update(absolute_tolerance=0.0, relative_tolerance=1e-9)
     assert_is(level_of({each: figure for each, figure in figures.items() if each != name}), figures)
 
 
 def test_none_stated_and_left_out_are_the_same():
-    assert Level(amount=3, capacity=None, room=None, reading=None, tolerance=None) == Level(amount=3)
+    assert Level(amount=3, capacity=None, room=None, reading=None, absolute_tolerance=None) == Level(amount=3)
+    assert Level[float](amount=3.0, absolute_tolerance=None, relative_tolerance=None) == Level[float](amount=3.0)
     assert Level(amount=3, capacity=5, room=None).room == 2
 
 

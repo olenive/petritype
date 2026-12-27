@@ -350,7 +350,7 @@ class AmountWrites:
     def judged(write: AmountWrite) -> tuple[list[PetritypeError], Quantity, Quantity]:
         """Every reason that ``write`` is refused for, in order, none for one that is done; its
         amount as the place's kind keeps it; and the number the place then keeps. Either is 0
-        where the write is refused. An amount within the place's tolerance is told in place of
+        where the write is refused. An amount that is nothing at the place is told in place of
         what the place's limits and reads would say, and what is no such number is compared with nothing."""
         place, amount, sets = write.place, write.amount, write.does == "set"
         kind, zero = place.kind, QuantityKinds.zero(place.kind)

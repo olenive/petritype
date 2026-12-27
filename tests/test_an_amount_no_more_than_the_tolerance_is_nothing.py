@@ -1,4 +1,4 @@
-"""At a real place with a tolerance an amount no more than it is nothing: it is refused where
+"""At a real place an amount no more than the absolute tolerance, above 0, is nothing: it is refused where
 it is added or removed from outside and where an arc declares it, and a firing that moves
 only such amounts moves nothing (``QuantityComparing.nothing``, ``QuantityWrites``,
 ``ArcAmounts``)."""
@@ -16,8 +16,8 @@ LARGEST = sys.float_info.max
 of_firing = QuantityHolds.of_firing
 
 
-def place(tolerance=0.25, minimum=0.0, capacity=None) -> QuantityLimits:
-    return QuantityLimits(kind="real", minimum=minimum, capacity=capacity, tolerance=tolerance)
+def place(absolute_tolerance=0.25, minimum=0.0, capacity=None) -> QuantityLimits:
+    return QuantityLimits(kind="real", minimum=minimum, capacity=capacity, absolute_tolerance=absolute_tolerance)
 
 
 WHOLE = QuantityLimits(kind="whole")
@@ -28,15 +28,17 @@ def a_step_more(number: float) -> float:
 
 
 @pytest.mark.parametrize("tolerance", [0.25, 0.1, 1e-6, 5e-324, 1e300])
-def test_it_is_nothing_up_to_exactly_the_tolerance(tolerance):
-    nothing = QuantityComparing.nothing
-    assert nothing(tolerance, tolerance) and nothing(tolerance, math.nextafter(tolerance, 0)) and nothing(tolerance, 0)
-    assert not nothing(tolerance, a_step_more(tolerance))
+@pytest.mark.parametrize("relative", [1e-9, 0.5])
+def test_it_is_nothing_up_to_exactly_the_absolute_tolerance_whatever_the_relative_one(tolerance, relative):
+    limits = QuantityLimits(kind="real", absolute_tolerance=tolerance, relative_tolerance=relative)
+    for amount in (tolerance, math.nextafter(tolerance, 0), 0):
+        assert QuantityComparing.nothing(limits, amount)
+    assert not QuantityComparing.nothing(limits, a_step_more(tolerance))
 
 
-def test_with_no_tolerance_0_alone_is_nothing():
-    assert QuantityComparing.nothing(None, 0) and QuantityComparing.nothing(None, 0.0)
-    assert not QuantityComparing.nothing(None, 5e-324) and not QuantityComparing.nothing(None, 1)
+def test_with_an_absolute_tolerance_of_0_or_none_0_alone_is_nothing():
+    assert QuantityComparing.nothing(WHOLE, 0) and QuantityComparing.nothing(place(None), 0.0)
+    assert not QuantityComparing.nothing(place(None), 5e-324) and not QuantityComparing.nothing(WHOLE, 1)
 
 
 # From outside --------------------------------------------------------------------------
@@ -56,7 +58,7 @@ def test_an_amount_added_or_removed_that_is_nothing_is_refused_for_that_alone(wr
     for amount in (0.25, math.nextafter(0.25, 0), 5e-324):
         refused = write(limits, number, holds, amount)
         assert refused.number is None
-        assert refused.refused == (QuantityRefusal(reason="within_tolerance", asked=amount, had=0.25, rounding=False),)
+        assert refused.refused == (QuantityRefusal(reason="within_tolerance", asked=amount, had=0.25),)
     told = [refusal.reason for refusal in write(limits, number, holds, a_step_more(0.25)).refused]
     assert "within_tolerance" not in told
 
@@ -69,12 +71,12 @@ def test_one_step_more_than_the_tolerance_is_added_and_removed():
 
 def test_an_empty_place_gives_nothing_away_a_little_at_a_time():
     """It would fit each time, and the place would land at 0 again."""
-    assert QuantityComparing.no_more(0.1, 0.05, 0.0)
+    assert QuantityComparing.no_more(place(0.1), 0.05, 0.0, (0.05, 0.0))
     assert QuantityWrites.removed(place(0.1), 0.0, (), 0.05).number is None
     assert QuantityWrites.removed(place(0.1, minimum=5.0), 2.0, (), 0.05).number is None
 
 
-def test_without_a_tolerance_any_amount_above_0_moves():
+def test_with_an_absolute_tolerance_of_0_any_amount_above_0_moves():
     assert QuantityWrites.added(place(None), 0.0, (), 5e-324).number == 5e-324
     assert QuantityWrites.removed(place(None), 5e-324, (), 5e-324).number == 0.0
     assert QuantityWrites.added(WHOLE, 0, (), 1).number == 1 and QuantityWrites.removed(WHOLE, 1, (), 1).number == 0
@@ -89,7 +91,7 @@ def test_a_set_to_about_what_is_present_is_done():
 
 def test_its_words_name_the_place_the_amount_and_the_tolerance():
     assert QuantityComparing.nothing_words("Syrup", 0.05, 0.1) == (
-        "the amount 0.05 is no more than the tolerance 0.1 of quantitative place 'Syrup', and so is nothing there"
+        "the amount 0.05 is no more than the absolute tolerance 0.1 of quantitative place 'Syrup', and so is nothing there"
     )
 
 
@@ -99,7 +101,7 @@ def test_its_words_name_the_place_the_amount_and_the_tolerance():
 def test_a_fixed_amount_that_is_nothing_is_refused_on_an_arc():
     for amount in (0.25, math.nextafter(0.25, 0)):
         assert ArcAmounts.contradiction("Syrup", place(), amount) == (
-            f"the amount {amount!r} is no more than the tolerance 0.25 of quantitative place 'Syrup', and so is nothing "
+            f"the amount {amount!r} is no more than the absolute tolerance 0.25 of quantitative place 'Syrup', and so is nothing "
             f"there"
         )
     assert ArcAmounts.contradiction("Syrup", place(), a_step_more(0.25)) is None

@@ -69,7 +69,7 @@ def test_an_amount_is_no_more_than_lies_between_the_limits():
     )
     for make in (Arcs.take, Arcs.output):
         assert "more than the capacity 6.0 less the minimum 1.0" in refused_at_vat(
-            make("syrup", "Vat", amount=5.000000000000001), "real", tolerance=0.1,
+            make("syrup", "Vat", amount=5.000000000000001), "real", absolute_tolerance=0.1,
         ), "compared exactly, whatever the tolerance"
         side = "inputs" if make is Arcs.take else "outputs"
         for kind, amount in (("whole", 5), ("real", 5), ("real", 5.0)):
@@ -83,10 +83,10 @@ def test_an_amount_is_no_more_than_lies_between_the_limits():
 
 def test_an_amount_is_more_than_the_tolerance_of_the_place():
     for make in (Arcs.take, Arcs.output):
-        assert refused_at_vat(make("syrup", "Vat", amount=0.25), "real", tolerance=0.25) == (
-            "the amount 0.25 is no more than the tolerance 0.25 of quantitative place 'Vat', and so is nothing there"
+        assert refused_at_vat(make("syrup", "Vat", amount=0.25), "real", absolute_tolerance=0.25) == (
+            "the amount 0.25 is no more than the absolute tolerance 0.25 of quantitative place 'Vat', and so is nothing there"
         )
-    NetOperations.build([QuantitativePlace("Vat", "real", tolerance=0.25), Transition(
+    NetOperations.build([QuantitativePlace("Vat", "real", absolute_tolerance=0.25), Transition(
         "Pour", nothing, inputs=[Arcs.take("syrup", "Vat", amount=0.25000000000000006)],
     )])
 

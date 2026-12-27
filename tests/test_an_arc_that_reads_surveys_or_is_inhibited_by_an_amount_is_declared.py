@@ -85,7 +85,7 @@ def test_an_amount_read_is_no_more_than_the_capacity_whatever_the_minimum():
     built(Arcs.read("gauge", "Vat", amount=6))
     built(Arcs.read("gauge", "Vat", amount=2**62), capacity=None)
     assert refused_alone(Arcs.read("gauge", "Vat", amount=7)) == "the amount is 7, more than the capacity 6: no firing could read it"
-    assert refused_alone(Arcs.read("gauge", "Vat", amount=6.000000000000001), "real", tolerance=0.1) == (
+    assert refused_alone(Arcs.read("gauge", "Vat", amount=6.000000000000001), "real", absolute_tolerance=0.1) == (
         "the amount is 6.000000000000001, more than the capacity 6.0: no firing could read it"
     ), "compared exactly, whatever the tolerance"
     built(Arcs.inhibit("gauge", "Vat", amount=7))  # an inhibitor arc is not judged against the limits
@@ -93,10 +93,10 @@ def test_an_amount_read_is_no_more_than_the_capacity_whatever_the_minimum():
 
 def test_an_amount_the_tolerance_covers_is_nothing_and_a_least_is_only_a_threshold():
     for make in (Arcs.read, Arcs.inhibit):
-        assert refused_alone(make("gauge", "Vat", amount=0.25), "real", tolerance=0.25) == (
-            "the amount 0.25 is no more than the tolerance 0.25 of quantitative place 'Vat', and so is nothing there"
+        assert refused_alone(make("gauge", "Vat", amount=0.25), "real", absolute_tolerance=0.25) == (
+            "the amount 0.25 is no more than the absolute tolerance 0.25 of quantitative place 'Vat', and so is nothing there"
         )
-    built(Arcs.read("gauge", "Vat", amount="all", at_least=0.25), kind="real", tolerance=0.25)
+    built(Arcs.read("gauge", "Vat", amount="all", at_least=0.25), kind="real", absolute_tolerance=0.25)
 
 
 def test_a_survey_may_declare_a_least_a_number_of_the_place_s_kind_no_more_than_the_capacity():

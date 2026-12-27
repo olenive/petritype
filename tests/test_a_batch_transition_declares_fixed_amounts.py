@@ -144,6 +144,6 @@ def test_a_read_acts_once_and_is_not_multiplied():
 
 
 def test_one_time_s_amount_is_what_the_tolerance_is_compared_with():
-    assert "the amount 0.1 is no more than the tolerance 0.1 of quantitative place 'Vat'" in refusal(
-        QuantitativePlace("Vat", "real", 1.0, tolerance=0.1), bottle(Arcs.take("syrup", "Vat", amount=0.1), batch_at_least=5),
+    assert "the amount 0.1 is no more than the absolute tolerance 0.1 of quantitative place 'Vat'" in refusal(
+        QuantitativePlace("Vat", "real", 1.0, absolute_tolerance=0.1), bottle(Arcs.take("syrup", "Vat", amount=0.1), batch_at_least=5),
     )

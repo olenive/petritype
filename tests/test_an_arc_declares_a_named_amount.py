@@ -117,8 +117,8 @@ def test_a_least_that_is_a_net_parameter_is_not_compared_with_what_the_place_hol
 
 
 def test_the_most_is_more_than_the_tolerance():
-    assert refusal(take={"at_most": 0.1}, kind="real", limits={"tolerance": 0.1}) == (
-        f"{VAT}the at_most 0.1 is no more than the tolerance 0.1 of quantitative place 'Vat', and so is nothing there"
+    assert refusal(take={"at_most": 0.1}, kind="real", limits={"absolute_tolerance": 0.1}) == (
+        f"{VAT}the at_most 0.1 is no more than the absolute tolerance 0.1 of quantitative place 'Vat', and so is nothing there"
     )
 
 

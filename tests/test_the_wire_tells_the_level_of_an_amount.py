@@ -11,6 +11,7 @@ import pytest
 
 from petritype import (
     AmountArc, Arcs, BindingFunctions, Candidates, InputArc, Net, NetOperations, Place, QuantitativePlace, SubnetPlace, Templates, Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import Port
 from petritype.runner import protocol as wire
@@ -203,10 +204,13 @@ def test_a_shortage_and_a_lack_of_room_are_told_with_their_numbers():
         "limit": "room", "arc": "tank", "place": "Tank", "asked": 2, "had": 1}
 
 
-def test_a_lack_that_rounding_alone_makes_says_so():
+def test_a_lack_is_told_in_figures_as_they_are_and_one_that_rounding_makes_is_none():
     water = QuantitativePlace("Water", "real", 0.1 + 0.7)
-    told = held_back(water, move("Pump", Arcs.take("water", "Water", amount=0.8)))
-    assert told == {"limit": "minimum", "arc": "water", "place": "Water", "asked": 0.8, "had": 0.7999999999999999, "rounding": True}
+    told = held_back(water, move("Pump", Arcs.take("water", "Water", amount=0.801)))
+    assert told == {"limit": "minimum", "arc": "water", "place": "Water", "asked": 0.801, "had": 0.7999999999999999}
+    water = QuantitativePlace("Water", "real", 0.1 + 0.7)
+    net = NetOperations.build([water, move("Pump", Arcs.take("water", "Water", amount=0.8))])
+    assert TransitionStatuses.of(net, "Pump").enabling.enabled
 
 
 def test_what_is_read_there_is_told_beside_the_minimum():

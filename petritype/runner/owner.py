@@ -2539,7 +2539,7 @@ class Owner:
                 None if number is None else WrittenAmounts.written(place.kind, number) for number in (each.asked, each.had)
             )
             return wire.HeldBack(
-                limit=each.limit, arc=each.arc, **named, asked=asked, had=had, rounding=True if each.rounding else None,
+                limit=each.limit, arc=each.arc, **named, asked=asked, had=had,
                 also=[told(further) for further in each.also] or None,
             )
         return told(why)

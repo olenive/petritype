@@ -203,9 +203,7 @@ async def test_of_a_most_of_any_nothing_is_told_until_it_lands():
 DISSOLVED = "transition 'Dissolve': output arc 'dissolved' to place 'Water' declares"
 WRONG = [
     ("real", None, 2.5, "0.0..2.0", "2.5", "to let it put more, declare a higher at_most (Arcs.output)"),
-    ("real", None, 2.0000000000000004, "0.0..2.0", "2.0000000000000004",
-     "to let it put more, declare a higher at_most (Arcs.output). 2.0000000000000004 and 2.0 are as close as rounding leaves "
-     "them, and this place compares them exactly: a tolerance declared on it would take them as the same amount"),
+    ("real", None, 2.000001, "0.0..2.0", "2.000001", "to let it put more, declare a higher at_most (Arcs.output)"),
     ("real", 0.5, 0.25, "0.5..2.0", "0.25", "to let it put less, declare a lower at_least, 0 for nothing (Arcs.output)"),
     ("real", 0.5, None, "0.5..2.0", "nothing", "to let it put less, declare a lower at_least, 0 for nothing (Arcs.output)"),
     ("real", None, -0.5, "0.0..2.0", "-0.5", "an arc puts 0 or more"),
@@ -314,18 +312,18 @@ async def test_an_arc_that_fixes_its_amount_is_given_none_beside_one_that_does_n
 
 @pytest.mark.parametrize("least, gives, lands", [
     (None, 2.05, 2.05), (None, 2.15, None), (0.5, 0.45, 0.45), (0.5, 0.35, None),
-    # An amount no more than the tolerance is compared exactly, so that nothing never serves for a least.
+    # An amount no more than the absolute tolerance is compared exactly, so that nothing never serves for a least.
     (0.15, 0.1, None), (0.15, 0.0, None), (0.15, 0.11, 0.11), (None, 0.05, 0.0), (0.05, 0.05, 0.0), (0.05, 0.01, None),
 ])
 async def test_with_a_tolerance_an_amount_is_judged_as_every_other_there(least, gives, lands):
-    net = dissolving(Results(dissolved=gives), least=least, limits={"capacity": 3, "tolerance": 0.1})
+    net = dissolving(Results(dissolved=gives), least=least, limits={"capacity": 3, "absolute_tolerance": 0.1})
     done = await outcome(net)
     assert done.landed == (lands is not None)
     assert figures(net, "Water") == (lands or 0.0, 0, 0)
 
 
 async def test_what_lands_within_the_tolerance_of_the_capacity_lands_at_it():
-    net = dissolving(Results(dissolved=2.05), water=1.0, limits={"capacity": 3, "tolerance": 0.1})
+    net = dissolving(Results(dissolved=2.05), water=1.0, limits={"capacity": 3, "absolute_tolerance": 0.1})
     assert (await outcome(net)).landed and figures(net, "Water") == (3.0, 0, 0)
 
 
@@ -349,6 +347,14 @@ async def test_with_any_for_its_most_no_room_is_kept_and_the_range_bounds_it():
         f"{DISSOLVED} 0..any for each firing, and this firing gave 1 along it: place 'Water' may hold at most {top}, the end "
         f"of the range of a whole number, and has room for 0"
     )
+
+
+async def test_with_any_for_its_most_what_is_within_rounding_of_the_end_of_the_range_lands_at_it():
+    largest = 1.7976931348623157e308
+    net = dissolving(Results(dissolved=1e298), water=largest, most="any", limits={})
+    assert (await outcome(net)).landed and figures(net, "Water") == (largest, 0, 0)
+    net = dissolving(Results(dissolved=1e300), water=largest, most="any", limits={})
+    assert not (await outcome(net)).landed and figures(net, "Water") == (largest, 0, 0)
 
 
 async def test_with_any_for_its_most_what_others_hold_and_its_own_take_are_counted():

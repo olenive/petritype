@@ -175,7 +175,7 @@ def test_a_transition_function_applies_no_control_s_command_to_a_net_it_holds():
 
 def test_one_within_the_tolerance_at_a_private_place_is_raised_in_every_context():
     """As any command that an encapsulated net is among the reasons against."""
-    net = NetOperations.build([QuantitativePlace("Syrup", "real", 1.0, tolerance=0.1)])
+    net = NetOperations.build([QuantitativePlace("Syrup", "real", 1.0, absolute_tolerance=0.1)])
     for strict in (True, False):
         with pytest.raises(WithinToleranceError) as met:
             give(net, AddAmount("Syrup", 0.05), strict)

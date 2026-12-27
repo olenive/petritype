@@ -73,9 +73,10 @@ class Level(BaseModel, Generic[_Q]):
       ``None`` without a capacity;
     - ``reading``, the most that is being read there, ``None`` where nothing is, and
       always at a token place, whose tokens in use are left out one by one;
-    - ``tolerance``, how far apart two amounts may be there and still be the same amount
-      (``QuantityComparing``), ``None`` where the place declares none, and always in whole
-      numbers. The other figures are the exact ones, not widened by it.
+    - ``absolute_tolerance`` and ``relative_tolerance``, the place's own: two amounts there
+      that differ by no more than the first, plus the second times the largest number their
+      comparison uses, are the same amount (``QuantityComparing``). Both ``None`` in whole
+      numbers. The other figures are the exact ones, not widened by them.
 
     ``amount``, ``minimum`` and ``capacity`` may be below 0, at a quantitative place; no
     other figure may. Minus zero is kept as zero.
@@ -90,9 +91,9 @@ class Level(BaseModel, Generic[_Q]):
     whole numbers and ``Level[float](...)`` in reals. Only ``amount`` is required. A figure
     left out is as at a place that declares nothing and that no firing touches, and
     ``available`` and ``room`` are then worked out from the others. A syrup tank that holds
-    1.5 litres of at most 2.0, keeps 0.5 and has a tolerance of 0.01::
+    1.5 litres of at most 2.0, keeps 0.5 and is measured to 0.01::
 
-        syrup = Level[float](amount=1.5, minimum=0.5, capacity=2.0, tolerance=0.01)
+        syrup = Level[float](amount=1.5, minimum=0.5, capacity=2.0, absolute_tolerance=0.01)
         assert (syrup.available, syrup.room) == (1.0, 0.5)
 
     Figures of the other kind, or that no place could have together, are refused with
@@ -114,7 +115,8 @@ class Level(BaseModel, Generic[_Q]):
     available: _Q = Field(default=_LEFT_OUT)
     room: Optional[_Q] = None
     reading: Optional[_Q] = None
-    tolerance: Optional[_Q] = None
+    absolute_tolerance: Optional[_Q] = None
+    relative_tolerance: Optional[_Q] = None
 
     @model_validator(mode="wrap")
     @classmethod
@@ -287,7 +289,8 @@ class _Levels:
     @staticmethod
     def filled_in(kind: QuantityKind, stated: Mapping[str, Any]) -> dict[str, Any]:
         """The figures ``stated`` for a level of ``kind`` made by hand, with those left out:
-        nothing out or coming, a minimum of 0, and no capacity, read or tolerance; then
+        nothing out or coming, a minimum of 0, no capacity and no read, and the tolerances of a
+        place that declares none (``QuantityPlaces.tolerances``), also for one given as ``None``; then
         ``available`` and ``room``, worked out from the others. Either stays left out where a
         figure it follows from is no number of ``kind``, for which the level is refused."""
         zero = QuantityKinds.zero(kind)
@@ -301,7 +304,10 @@ class _Levels:
         capacity = _Levels._number(kind, figures.get("capacity"))
         if "room" not in figures and None not in (capacity, amount, out, coming):
             figures["room"] = QuantityKinds.room(kind, capacity, amount, out, coming)
-        return {**dict.fromkeys(("capacity", "room", "reading", "tolerance")), **figures}
+        for name, tolerance in QuantityPlaces.tolerances(kind).items():
+            if figures.get(name) is None:
+                figures[name] = tolerance
+        return {**dict.fromkeys(("capacity", "room", "reading")), **figures}
 
     @staticmethod
     def _number(kind: QuantityKind, figure: Any) -> Optional[Quantity]:
@@ -318,8 +324,8 @@ class _Levels:
         ``kind``, each in words, none for a level a place could have. First the figures
         refused for themselves (``_refused_alone``), then, in this order: a capacity below the
         minimum; more present than the capacity, or else, in whole numbers, more present and
-        out; anything coming without a capacity; a tolerance no place could declare with
-        these limits; ``available`` other than what is present above the larger of the
+        out; anything coming without a capacity; a tolerance no place could declare, or
+        two that no place of these limits could have; ``available`` other than what is present above the larger of the
         minimum and what is being read, 0 where that is less; and ``room`` other than the
         capacity less what is present, out and coming, 0 where that is less, ``None`` without
         a capacity. What is coming may be more than there is room for: it counts the most the
@@ -330,7 +336,7 @@ class _Levels:
         one left out beside a name no level has, which may be that figure's, mistyped. One
         that only disagrees with another judges the rest. A reason that would follow from one
         told is left out: that present and out are over a capacity the present alone is over,
-        and that a tolerance does not fit between limits that contradict each other."""
+        and that the tolerances do not fit between limits that contradict each other."""
         stated = _Levels.without_minus_zero(kind, stated)
         refused = _Levels._refused_alone(kind, stated)
         found, fit = list(refused.values()), _Levels._fit_to_judge(kind, stated, refused)
@@ -338,15 +344,15 @@ class _Levels:
         def known(*names: str) -> bool:
             return all(name in fit for name in names)
 
-        amount, out, coming, minimum, capacity, available, room, reading, tolerance = (
+        amount, out, coming, minimum, capacity, available, room, reading, absolute, relative = (
             fit.get(name) for name, _ in _FIGURES
         )
-        limits: dict[str, Any] = {}
+        limits: Optional[tuple[Any, Any]] = None
         if known("minimum", "capacity") and capacity is not None:
             if capacity < minimum:
                 found.append(f"a level of capacity {capacity} and minimum {minimum}: no minimum is above the capacity")
             else:
-                limits = {"minimum": minimum, "capacity": capacity}
+                limits = (minimum, capacity)
         if known("amount") and capacity is not None:
             if amount > capacity:
                 found.append(f"a level of {amount} present is over its capacity of {capacity}")
@@ -357,10 +363,15 @@ class _Levels:
                 )
         if known("capacity") and capacity is None and coming:
             found.append(f"a level without a capacity has {coming} coming: room is reserved under a capacity alone")
-        if tolerance is not None:
-            why = QuantityPlaces.tolerance_contradiction(kind, tolerance, **limits)
-            if why is not None:
-                found.append(f"a level says that {why}")
+        unfit = [
+            why for name, tolerance in (("absolute_tolerance", absolute), ("relative_tolerance", relative))
+            if tolerance is not None
+            and (why := QuantityPlaces.tolerance_contradiction(kind, name, tolerance)) is not None
+        ]
+        if not unfit and limits is not None and absolute is not None and relative is not None:
+            why = QuantityPlaces.tolerances_contradiction(*limits, absolute, relative)
+            unfit = [] if why is None else [why]
+        found += [f"a level says that {why}" for why in unfit]
         if known("available", "amount", "minimum", "reading"):
             left = QuantityKinds.above(kind, amount, minimum if reading is None else max(minimum, reading))
             if available != left:
@@ -396,12 +407,14 @@ class _Levels:
         fit: dict[str, Any] = {}
         if all(name in names for name in stated):
             fit = {name: QuantityKinds.zero(kind) for name in ("out", "coming", "minimum")}
-            fit.update(capacity=None, reading=None, tolerance=None)
+            fit.update(capacity=None, reading=None, **QuantityPlaces.tolerances(kind))
         for name in names:
             if name not in stated:
                 continue
+            if stated[name] is None and name in _TOLERANCES:
+                continue  # as one left out
             number = _Levels._number(kind, stated[name])
-            none = stated[name] is None and name in ("capacity", "room", "reading", "tolerance")
+            none = stated[name] is None and name in ("capacity", "room", "reading")
             if name not in refused and (number is not None or none):
                 fit[name] = number
             else:
@@ -432,9 +445,11 @@ class _Levels:
                 f"in whole numbers is a Level[int]"
             )
             numbers = {name: figure for name, figure in numbers.items() if name not in other}
-        if kind == "whole" and "tolerance" in numbers:
-            tolerance = _Levels._shown(numbers.pop("tolerance"))
-            refused["tolerance"] = f"a level in whole numbers has a tolerance of {tolerance}: only one in reals may have one"
+        for name in _TOLERANCES if kind == "whole" else ():
+            if name in numbers:
+                called = "an absolute tolerance" if name == "absolute_tolerance" else "a relative tolerance"
+                tolerance = _Levels._shown(numbers.pop(name))
+                refused[name] = f"a level in whole numbers has {called} of {tolerance}: only one in reals may have one"
         for name, words in _FIGURES:
             if name not in numbers:
                 continue
@@ -464,8 +479,10 @@ class _Levels:
 _FIGURES = (
     ("amount", "what is present"), ("out", "what is out"), ("coming", "what is coming"), ("minimum", "the minimum"),
     ("capacity", "the capacity"), ("available", "what is available"), ("room", "the room"),
-    ("reading", "what is being read"), ("tolerance", "the tolerance"),
+    ("reading", "what is being read"),
+    ("absolute_tolerance", "the absolute tolerance"), ("relative_tolerance", "the relative tolerance"),
 )
+_TOLERANCES = ("absolute_tolerance", "relative_tolerance")
 
 
 class Candidates[T](Sequence[T]):
