@@ -3322,7 +3322,8 @@ class QuantitativePlace(BaseModel):
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
 
-    An arc on one moves a fixed amount: ``Arcs.take("syrup", "Vat", amount=0.5)`` takes it as a
+    An arc on one moves an amount, a fixed one or one that its transition's binding function
+    gives (``Arcs.take``): ``Arcs.take("syrup", "Vat", amount=0.5)`` takes it as a
     firing starts and ``Arcs.output("mix", "Tank", amount=0.5)`` puts it as the firing lands,
     room for it kept until then. A net that holds one is not sent by the protocol runner yet,
     which refuses it."""
@@ -6682,7 +6683,7 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_quantitative_places(self) -> "Net":
-        """Each arc on a quantitative place moves a fixed amount there, one that a firing could
+        """Each arc on a quantitative place moves an amount there, one that a firing could
         move, and no arc on a place of tokens moves one (``_AmountArcs.contradictions``), before
         anything else is asked of an arc's place."""
         found = _AmountArcs.contradictions(self)

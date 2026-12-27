@@ -9,8 +9,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    AmountArc, AmountBeingReadError, Arcs, BindingFunctions, Candidates, Guards, HeldBack, Landed, Launched, Level, Net,
-    NestedNets, NetOperations, NotEnabledError, Parameter, Place, Priorities, QuantitativePlace, Results, Timings, Transition,
+    AmountArc, AmountBeingReadError, Arcs, BindingFunctions, Candidates, ExecutionMode, Guards, HeldBack, Landed, Launched, Level, Net,
+    NestedNets, NetOperations, NotEnabledError, Parameter, Place, Priorities, QuantitativePlace, Results, RunContext, Runner, Timings, Transition,
     TransitionStatuses,
 )
 from petritype.core.events import FiringAmount
@@ -674,6 +674,27 @@ async def test_the_transition_function_gives_no_result_along_an_arc_of_a_named_a
     fired = await NetOperations.fire(net, "Draw")
     assert fired is not None and fired.outcome is not None and not fired.outcome.landed
     assert "output arc 'tank', which puts the amount 'x', which the binding function gives," in str(fired.outcome.error)
+
+
+# --- in a run ---
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
+async def test_a_run_moves_what_the_function_gives_within_the_room_on_threads_too(mode):
+    """Three firings at a time, each on a thread: none takes more than 4, and no more than fits is ever under way."""
+    given_in: list = []
+
+    def pump(x: int) -> None:
+        given_in.append(x)
+
+    def up_to_4(vat: AmountArc, tank: AmountArc) -> Optional[dict]:
+        assert tank.level.room is not None
+        return {"x": min(vat.level.available, tank.level.room, 4)}
+
+    net = drawing(BindingFunctions.function(up_to_4), 20, {"at_most": 4}, tank={"capacity": 14}, body=pump, auto_concurrency=3)
+    assert (await Runner.run(RunContext(net=net, mode=mode))).counts.landed == 4
+    assert sorted(given_in) == [2, 4, 4, 4]
+    assert (amount(net, "Vat"), amount(net, "Tank")) == (6, 14)
 
 
 # --- with a tolerance ---
