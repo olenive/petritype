@@ -378,8 +378,8 @@ class TopologyTransition(Tolerant):
     """``group`` on a transition in a group, ``binding_function`` on one with a binding
     function, and ``guard`` on one with a guard (§5.1). ``binding_function`` is kept as
     the JSON it came as, in a filter's shape: a standard one with its members, ``arcs``
-    for ``declaration_order`` and ``even_shares``, and ``arc`` and perhaps ``least`` and
-    ``most`` for ``as_much_as_fits``; a designer's by its name alone. One with no
+    for ``declaration_order`` and ``even_shares``, ``arc`` for ``as_much_as_fits``, and
+    ``binding_function``, a designer's, for ``cut_to_limits``; a designer's by its name alone. One with no
     ``function``, or whose members do not fit it, refuses the transition.
     ``guard`` is kept as the JSON it came as: a guard with no ``function``, or whose
     members do not fit its function, refuses the transition, and a designer's guard is
@@ -484,14 +484,12 @@ class _BindingFunctionJson:
     """A binding function as the topology carries it (§5.1), in a filter's shape:
     ``{"function": "declaration_order", "arcs": [...]}`` or ``even_shares`` alike, the
     arcs as named, none meaning every arc of all; ``{"function": "as_much_as_fits",
-    "arc", "least"?, "most"?}``, a bound a whole number, the least 0 or more and the
-    most 1 or more, or ``{"parameter": name}``; or a designer's by its name alone."""
+    "arc"}``; ``{"function": "cut_to_limits", "binding_function": {"function": name}}``, a
+    designer's whose answer is cut; or a designer's by its name alone."""
 
-    # What each standard binding function needs and may be given.
-    MEMBERS: ClassVar[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
-        "as_much_as_fits": (frozenset({"arc"}), frozenset({"least", "most"})),
-        "declaration_order": (frozenset({"arcs"}), frozenset()),
-        "even_shares": (frozenset({"arcs"}), frozenset()),
+    # What each standard binding function takes, one member each.
+    MEMBERS: ClassVar[dict[str, str]] = {
+        "as_much_as_fits": "arc", "declaration_order": "arcs", "even_shares": "arcs", "cut_to_limits": "binding_function",
     }
 
     @staticmethod
@@ -510,27 +508,27 @@ class _BindingFunctionJson:
                     f"binding function {function!r} is a designer's, its name alone, with no {', '.join(sorted(given))}"
                 )
             return
-        required, optional = _BindingFunctionJson.MEMBERS[function]
-        if not required <= given or not given <= required | optional:
+        old = sorted(given & {"least", "most"})
+        if function == "as_much_as_fits" and old:
             raise ValueError(
-                f"the binding function {function!r} takes {', '.join(sorted(required))}"
-                + (f" and perhaps {', '.join(sorted(optional))}" if optional else "") + f", not {sorted(given)}"
+                f"the binding function 'as_much_as_fits' has no {' and no '.join(old)} of its own: the arc it decides carries "
+                f"its limits, at_least and at_most"
             )
-        for member in sorted(given):
-            argument = value[member]
-            if member == "arc":
-                fits = isinstance(argument, str) and bool(argument)
-            elif member == "arcs":
-                fits = isinstance(argument, list) and all(isinstance(arc, str) and arc for arc in argument)
-            elif isinstance(argument, dict):
-                fits = set(argument) == {"parameter"} and isinstance(argument["parameter"], str)
-            else:
-                lowest = 0 if member == "least" else 1
-                fits = isinstance(argument, int) and not isinstance(argument, bool) and argument >= lowest
-            if not fits:
-                raise ValueError(
-                    f"the {member} of the binding function {function!r} is {JsonWords.of(argument)}, which does not fit it"
-                )
+        member = _BindingFunctionJson.MEMBERS[function]
+        if given != {member}:
+            raise ValueError(f"the binding function {function!r} takes {member}, not {sorted(given)}")
+        argument = value[member]
+        if member == "arc":
+            fits = isinstance(argument, str) and bool(argument)
+        elif member == "arcs":
+            fits = isinstance(argument, list) and all(isinstance(arc, str) and arc for arc in argument)
+        else:
+            _BindingFunctionJson.read(argument)
+            fits = argument["function"] not in _BindingFunctionJson.MEMBERS
+        if not fits:
+            raise ValueError(
+                f"the {member} of the binding function {function!r} is {JsonWords.of(argument)}, which does not fit it"
+            )
 
 
 class TimingJson:
@@ -587,6 +585,15 @@ class AsManyAs(Wire):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     as_many_as: str
+
+
+class _ParameterNamed(Wire):
+    """``{"parameter": name}``: the net parameter an arc that takes all reads a limit from,
+    its ``at_least`` or ``at_most`` (§5.1). Any other object is refused."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    parameter: str
 
 
 # What an output arc or a reach entry may carry as its count, and as its most (§5.1).
@@ -665,7 +672,9 @@ class Arc(Tolerant):
 
     An input arc carries ``does``. One that takes or reads carries ``list_of``, a
     number of 1 or more or ``"all"``, where it declares one, and ``at_least``
-    exactly when that is ``"all"``; with neither it hands one token. An inhibitor
+    exactly when that is ``"all"``; with neither it hands one token. One that takes
+    ``"all"`` carries ``at_most``, a number of 1 or more, where it declares one, and either
+    may be ``{"parameter": name}``, a net parameter. An inhibitor
     arc carries ``count``, a number. Each carries ``filter`` and ``reaches`` when
     it declares them. This runner writes ``does`` as ``"take"``, ``"read"`` or
     ``"inhibit"``; when a topology is read it is any string, and one this version
@@ -688,8 +697,8 @@ class Arc(Tolerant):
     the input arc whose tokens it passes on, where it passes tokens on. A topology
     whose output arc carries neither form, or both, or a value of another shape, is
     refused, as one whose input arc carries what it cannot: a ``count`` that is no
-    number of tokens, a ``count`` on an arc that takes or reads, or a ``list_of``
-    on any other arc."""
+    number of tokens, a ``count`` on an arc that takes or reads, a ``list_of``
+    on any other arc, or a limit that is none of an arc that takes all."""
 
     name: str
     place: str
@@ -699,8 +708,8 @@ class Arc(Tolerant):
     does: Optional[str] = None
     list_of: Optional[_ListOf] = None
     count: Optional[Union[_Counted, Literal["all"], AsManyAs]] = None
-    at_least: Optional[_Counted] = None
-    at_most: Optional[_OutputMost] = None
+    at_least: Optional[Union[_Counted, _ParameterNamed]] = None
+    at_most: Optional[Union[_OutputMost, _ParameterNamed]] = None
     passes_on: Optional[str] = None
     filter: Optional[dict[str, Any]] = None
     reaches: Optional[list[ReachEntry]] = None
@@ -745,13 +754,37 @@ class Arc(Tolerant):
                 if self.does == "inhibit":
                     raise ValueError(f"{said} inhibits and has count {shown}; an inhibitor arc's count is a number")
                 raise ValueError(f"{said} has count {shown}; an input arc's count is a number")
+            self._limits_fit(said)
             return self
         if self.list_of is not None:
             raise ValueError(f"{said} has list_of {JsonWords.of(self.list_of)}; an output arc carries a count or a range")
         if self.count == "all":
             raise ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc")
-        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=True)
+        least = self.at_least
+        if isinstance(least, _ParameterNamed) or isinstance(self.at_most, _ParameterNamed):
+            raise ValueError(f"{said} reads its range from a net parameter; an output arc's is of numbers")
+        ArcNumbers.check(said, self.count, least, self.at_most, required=True)
         return self
+
+    def _limits_fit(self, said: str) -> None:
+        """An input arc's ``at_least`` and ``at_most``: a most, or a net parameter, on one that
+        takes all alone, a most a number of 1 or more, and no least above a most. An arc whose
+        ``does`` this version does not know is not judged."""
+        least, most = self.at_least, self.at_most
+        if self.does not in ("take", "read", "inhibit"):
+            return
+        if (self.does != "take" or self.list_of != "all") and (most is not None or isinstance(least, _ParameterNamed)):
+            what = "at_least" if most is None else "at_most"
+            shown = JsonWords.of(limit.wire() if isinstance(limit := getattr(self, what), Wire) else limit)
+            raise ValueError(
+                f"{said} has {what} {shown}; only an arc that takes all carries an at_most, or a limit that is a net "
+                f"parameter"
+            )
+        if isinstance(most, AsManyAs) or most in ("any", 0):
+            shown = JsonWords.of(most.wire() if isinstance(most, AsManyAs) else most)
+            raise ValueError(f"{said} has at_most {shown}; an input arc's most is a number of 1 or more, or a net parameter")
+        if isinstance(least, int) and isinstance(most, int) and least > most:
+            raise ValueError(f"{said} has at_least {least} above at_most {most}")
 
 
 class Control(Tolerant):
@@ -870,9 +903,10 @@ class LeftBehind(Wire):
 
 
 class HeldBack(Wire):
-    """Why a place's limit alone holds a transition back, which has the tokens for a
-    firing (§5.2, §7.2): which limit, as in ``LeftBehind``; the transition's arc
-    whose limit it is, the input arc for a minimum, the output arc for room, the
+    """Why a limit alone holds a transition back, which has the tokens for a
+    firing (§5.2, §7.2): which limit, as in ``LeftBehind``, or ``"at_most"``, an arc's own,
+    which its binding function's answer is above; the transition's arc
+    whose limit it is, the input arc for a minimum or an arc's own, the output arc for room, the
     reaching input arc for room in a carried net; and the place, named as in
     ``RoomReserved``, a carried net's the net of the oldest token that arc would
     take. No numbers: the marking and the topology hold them."""

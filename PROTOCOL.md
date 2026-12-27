@@ -466,9 +466,9 @@ once per generation and lays it out.
   present only when it has one, in a filter's shape (§13.5):
   `{"function": "declaration_order", "arcs": ["a", "b"]}` or `even_shares`
   alike, `[]` naming none, so every arc of all; `{"function":
-  "as_much_as_fits", "arc": "a", "least"?: 1, "most"?: 4}`, a bound that is
-  a net parameter `{"parameter": name}`; or a designer's by its name
-  alone, `{"function": "heaviest_two"}`. `guard?`, the transition's guard,
+  "as_much_as_fits", "arc": "a"}`; `{"function": "cut_to_limits",
+  "binding_function": {"function": "heaviest_two"}}`; or a designer's by its
+  name alone, `{"function": "heaviest_two"}`. `guard?`, the transition's guard,
   present only when it has one, in a filter's shape (§13.5):
   `{"function": "same_key", "arcs":
   [{"arc", "key"}, {"arc", "key"}]}`, `{"function": "all_of", "guards":
@@ -542,6 +542,11 @@ once per generation and lays it out.
     transition back, 1 or more.
   - `at_least`, present exactly when `list_of` is `"all"`: how many of those
     tokens hold the transition back until they are there, 0 or more.
+  - `at_most?`, on an arc that takes `"all"` and declares one: the most
+    tokens one firing moves through it, 1 or more; the rest stay in the
+    place. On such an arc it and `at_least` may each be a net parameter,
+    `{"parameter": name}`. A reader refuses either form on any other input
+    arc, and a least above a most where both are numbers.
   - `filter?`: which tokens the arc is given, or for `"inhibit"` counts: a
     filter function with its arguments (§13.2). A filter over all is on arcs
     that take or read `"all"` alone.
@@ -602,8 +607,8 @@ once per generation and lays it out.
   ```
 
   The literature's names follow from `does` and `list_of`: an arc that takes
-  a number is a plain arc, one that takes all a **reset arc**, one that
-  reads a number a **read arc**, and one that inhibits an **inhibitor arc**.
+  a number is a plain arc, one that takes all with no `at_most` a **reset
+  arc**, one that reads a number a **read arc**, and one that inhibits an **inhibitor arc**.
   One that reads all is a **survey arc**, Petritype's own name. An arc of `list_of` `"all"` and
   `at_least` 0 may be given no token, so `launched.tokens` may list nothing
   from it. A read arc and a survey arc take no token and make none: no id
@@ -613,10 +618,11 @@ once per generation and lays it out.
   its own firing would take or read included, but no token out with a
   firing in flight; it holds nothing, and no notification names it. Input
   arcs of one transition may share a place, each with tokens of its own: the
-  arcs of a number choose by the search (§5.2), then a reset arc takes every
-  token its filter accepts that none of them chose and that may leave, then
-  a survey arc reads every such token left, whatever the order declared;
-  both runners refuse two reset arcs, but two its binding function decides,
+  arcs of a number choose by the search (§5.2), then an arc that takes all
+  takes the tokens its filter accepts that none of them chose and that may
+  leave, up to its `at_most`, then a survey arc reads every such token left,
+  whatever the order declared;
+  both runners refuse two arcs that take all, but two its binding function decides,
   or two survey arcs, of one transition
   on one place when the net is built. A transition function leaves what it
   reads as it is: the Rust core lends the tokens read-only, and the Python
@@ -844,13 +850,15 @@ once per generation and lays it out.
   `nested_id` and its name there, with no path, since the token is in no
   place: `{"place": "Orders In", "nested_id": "17", "room": 1}`.
 - `held_back?`: present exactly when it has the tokens for a firing and a
-  place's limit alone keeps it from being enabled (switched on, below its
+  limit alone keeps it from being enabled (switched on, below its
   `auto_concurrency`): `{limit, arc, place, port?, nested_id?}`, `limit`
   `"minimum"` with `arc` the input arc that takes from the place, or
   `"room"` with `arc` the first declared of the output arcs into it, or the input arc whose reach
   names it in a carried net, that net the one of the oldest token the arc
-  would take. Where several limits hold it back, the first in the library's
-  order: minimums, then room, each in arc order. No numbers: the marking and
+  would take, or `"at_most"` with `arc` the input arc for which its binding
+  function answered more than the arc's own `at_most`, and that arc's place.
+  Where several limits hold it back, the first in the library's order: an
+  arc's own, then minimums, then room, each in arc order. No numbers: the marking and
   the topology hold them. `{"limit": "room", "arc": "lifted", "place":
   "Crane"}`. A reader keeps a `limit` it does not know, here and in
   `left_behind`.
@@ -1474,7 +1482,9 @@ request when it arrives.
   `invalid_params` (the Python runner since 2026-12-06; until then it set a
   keyword of that transition, and Rust ignored it). A runtime that cannot
   answers `unsupported`. A name the net does not declare is
-  `invalid_params`, never `unsupported` and never an `unknown_*` code.
+  `invalid_params`, never `unsupported` and never an `unknown_*` code. So is
+  a value with which an arc that reads a limit from the parameter would have
+  none, or an `at_least` above its `at_most` (§5.1).
 
 ### 6.5 Reading one token
 
@@ -3363,23 +3373,25 @@ the tokens of every other arc (`rules/enabling.md` 16 to 23). On the wire
 (§5.1):
 
 ```json binding function
-{"function": "as_much_as_fits", "arc": "parcels", "least": 1, "most": {"parameter": "load"}}
+{"function": "as_much_as_fits", "arc": "parcels"}
+{"function": "cut_to_limits", "binding_function": {"function": "heaviest_two"}}
 {"function": "declaration_order", "arcs": ["a", "b"]}
 {"function": "even_shares", "arcs": []}
 {"function": "heaviest_two"}
 ```
 
-| `function` | members | decides, among the free tokens, oldest first |
+| `function` | members | decides, among the free tokens, oldest first, within each arc's `at_least` and `at_most` |
 |---|---|---|
-| `as_much_as_fits` | `arc`, `least?`, `most?` | one arc that takes all: the most that fits, up to `most`, nothing below `least`, the arc's `at_least` unless larger |
+| `as_much_as_fits` | `arc` | one arc that takes all: the most that fits |
 | `declaration_order` | `arcs` | the arcs that take all it names, every one for `[]`: in declared order, each as much as fits, leaving each later one its least |
 | `even_shares` | `arcs` | the same: each its least, then one token more each in turn while one fits |
+| `cut_to_limits` | `binding_function` | what the designer's function it holds decides, of whose answer it keeps the first tokens up to each arc's `at_most` |
 
 - Any other `function` is a designer's, known by its name alone; what it
   reads is not listed. One that raises, or answers what it may not, is an
   error, as a guard that raises is (`binding_failed`, §5.2).
 - A reader refuses a binding function with no `function` and one whose
   members do not fit it: a designer's has none, `as_much_as_fits` has `arc`
-  and perhaps `least`, 0 or more, and `most`, 1 or more, each a whole
-  number or `{"parameter": name}`, and the other two `arcs` alone, a list
-  of names.
+  alone, a `least` or `most` of its own being refused, since the arc carries
+  its limits (§5.1), `cut_to_limits` a designer's `binding_function` alone,
+  and the other two `arcs` alone, a list of names.

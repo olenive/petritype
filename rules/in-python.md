@@ -250,11 +250,13 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 
 24. A binding function is `BindingFunctions.function(f)`, given `name=`
     where `f` has no name of its own, or a standard one:
-    `as_much_as_fits(arc, least=None, most=None)`, each bound an `int`
-    or a `Parameter`, `declaration_order(*arcs)` or
-    `even_shares(*arcs)`. Each argument of a designer's carries a type
-    hint, read with `typing.get_type_hints` when the net is built, a
-    type alias and `Annotated` looked through: `Candidates[T]`, or
+    `cut_to_limits(f)`, which takes `f` as `function` does,
+    `as_much_as_fits(arc)`, `declaration_order(*arcs)` or
+    `even_shares(*arcs)`. A limit of an arc is an `int` or a
+    `Parameter`: `Arcs.take(..., list_of="all", at_least=1,
+    at_most=Parameter("load"))`. Each argument of a designer's carries a
+    type hint, read with `typing.get_type_hints` when the net is built,
+    a type alias and `Annotated` looked through: `Candidates[T]`, or
     `Candidates`, says it decides that arc, and any other hint is not
     checked.
     - Refused when the net is built: an argument with no hint, hints
@@ -264,19 +266,19 @@ library reads each, and when it checks; `in-rust.md` is its twin.
       nothing.
 25. It is handed, for each arc it decides, a `Candidates`: a sequence
     that cannot be changed of the tokens themselves, as a guard is
-    handed them, oldest first, with `.level`, a frozen `Level`, which
-    is `Level[int]`. It
-    answers `None` where nothing can move, or a `dict` by arc name: for
-    each arc it decides a list of the tokens the arc takes, `[]` for
-    none, each known by identity among those it was handed, as a filter
-    over all's are. Where one object stands there several times, each
-    time it is given, along any arc, is the oldest of its tokens not yet
-    given. The arcs are read in the order declared: where an object was
-    changed between two puts and an arc declared later has a filter that
-    accepts only its older token, the answer is refused as one token for
-    two arcs, so declare that arc first. An answer that is neither, or
-    gives an arc what is no collection, raises `TypeError`, and an error
-    of `enabling.md` 19 `ValueError`, as it is asked.
+    handed them, oldest first, with `.level`, a frozen `Level`, which is
+    `Level[int]`, and `.at_least` and `.at_most`, the latter `None` for
+    none. It answers `None` where nothing can move, or a `dict` by arc
+    name: for each arc it decides a list of the tokens the arc takes,
+    `[]` for none, each known by identity among those it was handed, as
+    a filter over all's are. Where one object stands there several
+    times, each time it is given, along any arc, is the oldest of its
+    tokens not yet given. The arcs are read in the order declared: where
+    an object was changed between two puts and an arc declared later has
+    a filter that accepts only its older token, the answer is refused as
+    one token for two arcs, so declare that arc first. An answer that is
+    neither, or gives an arc what is no collection, raises `TypeError`,
+    and an error of `enabling.md` 19 `ValueError`, as it is asked.
 
 ## A refused write
 

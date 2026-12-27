@@ -10,7 +10,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from petritype import (
-    Arcs, AsManyAs, Filters, InputArc, Net, NetCheck, NetOperations, OutputArc, Place, Results, Transition,
+    Arcs, AsManyAs, Filters, InputArc, Net, NetCheck, NetOperations, OutputArc, Parameter, Place, Results, Transition,
 )
 from petritype.runner import protocol as wire
 from petritype.runner.translate import Topologies
@@ -447,7 +447,7 @@ def listed(arc: InputArc) -> dict:
         Place("In", Box, [Box(n=1)], keys=("n",)),
         Place("Out", int),
         Transition("T", function, inputs=[arc], outputs=[Arcs.output("out", "Out")]),
-    ])
+    ], params={"few": 2, "load": 5})
     [entry] = [entry for entry in Topologies.of(built).wire()["arcs"] if entry["direction"] == "in"]
     return entry
 
@@ -466,6 +466,9 @@ class TestTheWire:
         (Arcs.take("x", "In", filter=Filters.equal("n", 1)), {"does": "take", "filter": ONE}),
         (Arcs.take("x", "In", list_of="all", at_least=1), {"does": "take", "list_of": "all", "at_least": 1}),
         (Arcs.take("x", "In", list_of="all"), {"does": "take", "list_of": "all", "at_least": 0}),
+        (Arcs.take("x", "In", list_of="all", at_most=5), {"does": "take", "list_of": "all", "at_least": 0, "at_most": 5}),
+        (Arcs.take("x", "In", list_of="all", at_least=Parameter("few"), at_most=Parameter("load")),
+         {"does": "take", "list_of": "all", "at_least": {"parameter": "few"}, "at_most": {"parameter": "load"}}),
         (Arcs.read("x", "In"), {"does": "read"}),
         (Arcs.read("x", "In", filter=Filters.equal("n", 1)), {"does": "read", "filter": ONE}),
         (Arcs.read("x", "In", list_of="all"), {"does": "read", "list_of": "all", "at_least": 0}),
@@ -480,7 +483,8 @@ class TestTheWire:
         (Arcs.inhibit("x", "In", count=2, filter=Filters.equal("n", 1)),
          {"does": "inhibit", "count": 2, "filter": ONE}),
     ], ids=[
-        "take", "take with a filter", "take all, at least 1", "take all, at least 0", "read", "read with a filter",
+        "take", "take with a filter", "take all, at least 1", "take all, at least 0", "take all, at most 5",
+        "take all within parameters", "read", "read with a filter",
         "read all", "take a list of 1", "read a list of 1", "take 3", "read 2", "take all with a filter, at least 2",
         "read all, at least 1", "inhibit", "inhibit 2 with a filter",
     ])
@@ -500,11 +504,31 @@ class TestTheWire:
         ({"direction": "out", "list_of": 1, "count": 1}, "output arc 'x' has list_of 1; an output arc carries a "
                                                          "count or a range"),
         ({"does": "take", "list_of": 0}, "greater than or equal to 1"),
+        ({"does": "take", "at_most": 5}, "input arc 'x' has at_most 5; only an arc that takes all carries an at_most, or a "
+                                         "limit that is a net parameter"),
+        ({"does": "take", "list_of": 3, "at_most": 3}, "has at_most 3; only an arc that takes all"),
+        ({"does": "read", "list_of": "all", "at_least": 0, "at_most": 5}, "has at_most 5; only an arc that takes all"),
+        ({"does": "read", "list_of": "all", "at_least": {"parameter": "few"}}, "has at_least {\"parameter\": \"few\"}; only "
+                                                                              "an arc that takes all"),
+        ({"does": "inhibit", "count": 1, "at_most": 5}, "has at_most 5; only an arc that takes all"),
+        ({"does": "take", "list_of": "all", "at_least": 0, "at_most": 0}, "has at_most 0; an input arc's most is a number "
+                                                                          "of 1 or more, or a net parameter"),
+        ({"does": "take", "list_of": "all", "at_least": 0, "at_most": "any"}, "has at_most \"any\"; an input arc's most is"),
+        ({"does": "take", "list_of": "all", "at_least": 0, "at_most": {"as_many_as": "y"}}, "an input arc's most is a number"),
+        ({"does": "take", "list_of": "all", "at_least": 6, "at_most": 5}, "has at_least 6 above at_most 5"),
+        ({"direction": "out", "at_least": 0, "at_most": {"parameter": "load"}}, "output arc 'x' reads its range from a net "
+                                                                                "parameter; an output arc's is of numbers"),
     ], ids=["a take's count", "a read's count", "an inhibitor's list", "an inhibitor's count of all", "an output's list",
-            "a list of 0"])
+            "a list of 0", "a most of one token", "a most of a number", "a survey's most", "a survey's parameter",
+            "an inhibitor's most", "a most of 0", "a most of any", "a most that follows", "a least above a most",
+            "an output's parameter"])
     def test_a_reader_refuses_what_an_arc_cannot_carry(self, entry, why):
         with pytest.raises(ValidationError, match=why):
             wire.Arc.model_validate({"name": "x", "place": "In", "transition": "T", "direction": "in", **entry})
+
+    def test_a_reader_keeps_the_limits_of_an_arc_that_does_what_it_does_not_know(self):
+        entry = {"name": "x", "place": "In", "transition": "T", "direction": "in", "does": "sift", "at_most": 3}
+        assert wire.Arc.model_validate(entry).wire() == entry
 
     @pytest.mark.parametrize("does", ["take", "read"])
     def test_a_reader_reads_an_arc_with_neither_as_one_token_and_keeps_a_list_of_one(self, does):

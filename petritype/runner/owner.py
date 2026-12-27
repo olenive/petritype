@@ -154,6 +154,7 @@ from petritype.core.net_components import (
     NoSuchTokenError,
     ParamNotSerializableError,
     ParamTypeMismatchError,
+    _ParamBreaksLimits,
     PetritypeError,
     ReachWithoutMostError,
     TypeMismatchError,
@@ -254,7 +255,7 @@ WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
     (PlaceFullError, ErrorCode.PLACE_FULL),
     (BelowMinimumError, ErrorCode.BELOW_MINIMUM),
     (NoSuchTokenError, ErrorCode.UNKNOWN_TOKEN),
-    ((ParamTypeMismatchError, ParamNotSerializableError), ErrorCode.INVALID_PARAMS),
+    ((ParamTypeMismatchError, ParamNotSerializableError, _ParamBreaksLimits), ErrorCode.INVALID_PARAMS),
     ((TypeMismatchError, KeyFailedError, NetInTwoPlacesError, ReachWithoutMostError), ErrorCode.INVALID_TOKEN),
 )
 
@@ -3506,7 +3507,8 @@ class Owner:
         """``set_param``: one of the net's own parameters (``net.params``), through
         ``SetParam``, which must be declared and keeps its kind (``invalid_params``
         otherwise, §6.4, ``NetParams._kept_kind``) and decodes by its declared type
-        (``_net_param_value``). A request
+        (``_net_param_value``), and with which each arc that reads a limit from it still has
+        one. A request
         that names a ``transition`` is refused ``invalid_params``: a transition's
         constants are fixed when the net is built."""
         if "transition" in params:
@@ -3528,7 +3530,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         try:
             self._apply(outer, SetParam(param=param, value=value))
-        except ParamNotSerializableError as error:
+        except (ParamNotSerializableError, _ParamBreaksLimits) as error:
             refused = self._write_refused(error, error.act or f"setting parameter {param!r}")
             assert refused is not None
             raise refused from error

@@ -27,7 +27,7 @@ from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
-    Arcs, AsManyAs, Containment, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
+    Arcs, AsManyAs, Containment, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
@@ -797,10 +797,13 @@ class Topologies:
         """A transition's ``binding_function`` as the topology carries it (§5.1), in a
         filter's shape: ``function``, then a standard one's members as declared,
         ``arcs`` for ``declaration_order`` and ``even_shares``, ``[]`` where it names
-        none, and ``arc`` for ``as_much_as_fits``; a designer's by its name alone. ``None`` for none."""
+        none, ``arc`` for ``as_much_as_fits``, and for ``cut_to_limits`` the designer's
+        ``binding_function`` whose answer is cut; a designer's by its name alone. ``None`` for none."""
         if binding_function is None:
             return None
         found: dict[str, Any] = {"function": binding_function.function}
+        if binding_function.cuts is not None:
+            return {**found, "binding_function": {"function": binding_function.cuts}}
         if binding_function.call is not None:
             return found
         if binding_function.arc is None:
@@ -808,6 +811,18 @@ class Topologies:
             return found
         found["arc"] = binding_function.arc
         return found
+
+    @staticmethod
+    def limits(arc: InputArc) -> dict[str, Any]:
+        """The ``at_least`` of an input arc of all and the ``at_most`` it declares, as the
+        topology carries them (§5.1), a net parameter as ``{"parameter": name}``; none of
+        them on any other arc."""
+        if arc.list_of != "all":
+            return {}
+        return {
+            what: {"parameter": limit.name} if isinstance(limit, Parameter) else limit
+            for what, limit in (("at_least", arc.at_least), ("at_most", arc.at_most)) if limit is not None
+        }
 
     @staticmethod
     def batch(transition: Transition) -> dict[str, Any]:
@@ -873,8 +888,8 @@ class Topologies:
         net, a net a token carries or a subnet. An arc on a port names the subnet
         place as its ``place`` and the port as its ``port``. Each arc carries its
         declared ``name``. An input arc carries what it ``does``: one that takes or
-        reads its ``list_of`` where it declares one, with its ``at_least`` for
-        ``"all"``, and an inhibitor arc its ``count``; its ``filter`` as declared when
+        reads its ``list_of`` where it declares one, with its limits for
+        ``"all"`` (``limits``), and an inhibitor arc its ``count``; its ``filter`` as declared when
         it has one, and the places it reaches in the nets its place's tokens carry as
         ``reaches``, each with what it declares there (``numbers``), in the order
         declared, left out when it names none; an arc that takes carries
@@ -918,7 +933,7 @@ class Topologies:
                     continue
                 arcs.append(arc_on(
                     arc, transition.name, "in", does=arc.does, list_of=arc.list_of, count=arc.count,
-                    at_least=arc.at_least if arc.list_of == "all" else None,
+                    **Topologies.limits(arc),
                     filter=WireFilters.to_wire(arc.filter) if arc.filter is not None else None,
                     cancels_reserved=True if arc.cancels_reserved else None,
                     chosen_by="binding_function" if arc.name in decided else None,

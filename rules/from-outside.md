@@ -25,7 +25,8 @@ beside its firings. Firing it is in `firing.md`.
       is named does not exist: told alone;
    2. what is given cannot stand in the place: each token's type, then
       each key, then the nets it carries; a parameter's value of
-      another kind, or that is no data; an amount that is no number of
+      another kind, or that is no data, or else each arc whose limits it
+      contradicts (`arcs.md` 6); an amount that is no number of
       its place's kind, that is not above 0 where it is added or
       removed, or that its place's tolerance covers, the last told in
       place of step 4 and of the amount being read;

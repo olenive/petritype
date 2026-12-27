@@ -18,12 +18,14 @@
    (`nets-inside-nets.md` 20); it is refused on any other arc, and on a
    place that holds no nets when the net is built.
 4. At a place of tokens how many is one, unless the arc declares a list
-   (`list_of`): a number, the arc weight, 1 or more; or all, with an
-   `at least` that is 0 unless declared. The literature's names follow:
-   an arc takes a number, a reset arc takes all, a read arc reads a
-   number. An arc that reads all is a survey arc, Petritype's own name.
-   Whatever only counts tokens reads the weight, 1 where no list is
-   declared. At a quantitative place the weight is the arc's amount
+   (`list_of`): a number, the arc weight, 1 or more, which declares no
+   limits; or all, with an `at least` that is 0 unless declared and, on
+   an arc that takes, an `at most`, none unless declared. The
+   literature's names follow: an arc takes a number, a reset arc takes
+   all and declares no `at most`, a read arc reads a number. An arc that
+   reads all is a survey arc, Petritype's own name. Whatever only counts
+   tokens reads the weight, 1 where no list is declared. At a
+   quantitative place the weight is the arc's amount
    (`quantitative-places.md` 20).
 5. An arc that declares no list hands the transition function one token,
    a list itself at a place of lists; one that declares a list, even of
@@ -38,10 +40,18 @@
    function chooses (`enabling.md` 16). With `at least` n its transition
    waits until there are n. With none it never keeps its transition from
    being enabled, so a reset arc is enabled on an empty place and a
-   survey arc needs no token. A survey arc leaves out a token in use. A
-   reset arc its binding function does not decide cannot launch while a
-   token it would take is in use, or, with a filter over all (rule 11),
-   while any token the other arcs leave is.
+   survey arc needs no token. A survey arc leaves out a token in use. An
+   arc that takes all and that no binding function decides cannot launch
+   while a token it would take is in use, or, with a filter over all
+   (rule 11), while any token the other arcs leave is.
+
+   With `at most` n one firing moves n tokens at most through an arc
+   that takes all, the oldest where no binding function decides it, and
+   the rest stay in the place. Both limits of such an arc may be net
+   parameters, read as they stand; an `at most` is 1 or more. Refused is
+   an `at least` above the `at most`, or a parameter that holds no such
+   number: when the net is built, and as a parameter is set, which then
+   keeps its value, every reason told.
 7. A taken token is out of its place from the firing's first moment, its
    reservation or else its launch. Landing consumes it unless it is
    passed on. If the firing fails it is back where it stood in its
@@ -64,21 +74,23 @@
     - the arcs of a number the engine picks, by the search;
     - the arcs its binding function decides, if any, by its answer
       (`enabling.md` 20);
-    - a reset arc it does not decide, which takes every token its filter
-      accepts that none of them chose and that may leave (`places.md`
-      11);
+    - an arc that takes all and that it does not decide, which takes the
+      tokens its filter accepts that none of them chose and that may
+      leave (`places.md` 11), up to its `at most`;
     - a survey arc, which reads every such token that is left.
 
     An `at least` counts what its arc gets. Refused when the net is
     built, of one transition on one place: two survey arcs, and two
-    reset arcs unless its binding function decides both.
+    arcs that take all unless its binding function decides both.
 
 Drawn: at the transition, an arrowhead for an arc that takes or reads
 and a small circle for an inhibitor arc. At the place, nothing for one
 token; the number wherever a list is declared, a 1 included, so that a
 number says the transition function gets a list; an inhibitor arc's
 count above 1; a square for all, hollow for a least of 0 and filled for
-more, a least above 1 written in or beside it. An arc that cancels what
+more, a least above 1 written in or beside it, or, with an `at most`,
+both limits, `0..5` or `2..<load>`, a net parameter in angle brackets.
+An arc that cancels what
 is reserved writes `cancels reserved` there, and one its binding
 function decides `chosen`, each on a line above any number,
 `cancels reserved` first. An arc that takes is a solid line, dashed

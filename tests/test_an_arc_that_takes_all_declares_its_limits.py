@@ -10,11 +10,13 @@ import pytest
 
 from counting_calls import library_calls
 from petritype import (
-    Arcs, BindingFunctions, Filters, Guards, InputArc, LeftBehind, Net, NetJson, NetOperations, NestedNets, NotEnabledError, Parameter, PassOn,
+    Arcs, BindingFunctions, Candidates, Filters, Guards, InputArc, LeftBehind, Net, NetJson, NetOperations, NestedNets, NotEnabledError, Parameter, PassOn,
     PetritypeError, Place, QuantitativePlace, Results, RunContext, Runner, SetParam, SubnetPlace, Transition,
-    TransitionStatuses,
+    TransitionStatuses, petri_net,
 )
 from petritype.core.net_components import EnablingDegrees, NetCheck, NetParams
+from petritype.runner.owner import Owner
+from petritype.runner.registry import Registry
 
 
 def load(cases: list[int]) -> Results:
@@ -507,3 +509,35 @@ def test_the_limits_are_drawn_on_the_arc(limits, square, written):
     assert (drawn["dir"], drawn["arrowtail"], drawn.get("taillabel")) == ("both", square, written)
     above = ArcMarks.of(arc, chosen=True)["taillabel"].strip('"')
     assert above == ("chosen" if written is None else "chosen\\n" + written.strip('"'))
+
+
+# --- on the wire ---
+
+
+async def answered(owner: Owner, method: str, params: dict) -> list[dict]:
+    return (await owner.handle({"id": "1", "method": method, "params": params})).lines
+
+
+@pytest.mark.asyncio
+async def test_the_wire_carries_the_limits_and_what_holds_a_transition_back_and_refuses_a_parameter_that_breaks_them():
+    def every(cases: Candidates[int]) -> dict[str, list[int]]:
+        return {"cases": list(cases)}
+
+    @petri_net(name="loading")
+    def factory(few: int = 2, load: int = 5) -> Net:
+        return loading(limits=TWO, params={"few": few, "load": load}, binding_function=BindingFunctions.function(every))
+
+    owner = Owner(Registry.from_factories([factory]))
+    await answered(owner, "load", {"net": "loading", "threads": 1})
+    [state] = [line["result"] for line in await answered(owner, "get_state", {}) if "result" in line]
+    [arc] = [each for each in state["topology"]["arcs"] if each["name"] == "cases"]
+    assert (arc["at_least"], arc["at_most"]) == ({"parameter": "few"}, {"parameter": "load"})
+    assert state["transitions"]["Load"]["held_back"] == {"limit": "at_most", "arc": "cases", "place": "Shelf"}
+    [fired] = [line["error"] for line in await answered(owner, "fire", {"transition": "Load"}) if "error" in line]
+    assert (fired["code"], "input arc 'cases' takes at most 5: the firing would take 8" in fired["message"]) == ("not_enabled", True)
+    [refused] = [line["error"] for line in await answered(owner, "set_param", {"param": "load", "value": 1}) if "error" in line]
+    assert refused["code"] == "invalid_params"
+    assert "has an at_least of 2 above its at_most of 1, so nothing could ever move" in refused["message"]
+    lines = await answered(owner, "set_param", {"param": "load", "value": 8})
+    [enabled] = [line for line in lines if line.get("method") == "enabled"]
+    assert enabled["params"]["transitions"]["Load"]["enabling_degree"] == 1

@@ -184,7 +184,7 @@ The arc that takes the token is drawn as any arc.
     step, or a fire with no transition named, in the net around that
     finds a firable transition waiting for such a token holds the nets
     the tokens of its binding carry, and those of every token a filter
-    over all of its reset arcs would be handed: each launches nothing
+    over all of its arcs that take would be handed: each launches nothing
     new, refusing a fire, a step, a run and the launch of a reservation,
     but no cancel or write.
 

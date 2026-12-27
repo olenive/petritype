@@ -1,9 +1,8 @@
 """A binding function on the wire (``binding_function_rules`` 28; PROTOCOL.md §5.1,
 §5.2, §7.2). A transition's topology carries ``binding_function`` in a filter's
 shape: a designer's by its name alone, a standard one with its members as declared,
-``arcs`` for ``declaration_order`` and ``even_shares``, ``arc`` and, where given,
-``least`` and ``most`` for ``as_much_as_fits``, a bound that is a net parameter as
-``{"parameter": name}``. Each input arc it decides carries
+``arcs`` for ``declaration_order`` and ``even_shares``, ``arc`` for ``as_much_as_fits``,
+and the designer's ``binding_function`` for ``cut_to_limits``. Each input arc it decides carries
 ``chosen_by: "binding_function"``. A state and ``enabled`` carry
 ``binding_failed: true`` while it fails, and nothing otherwise; a ``step`` that meets
 the failure is answered ``net_function_failed``, as for a guard.
@@ -88,7 +87,15 @@ def topology_of(net: Net, transition: str) -> tuple[Optional[dict], dict[str, An
     return listed.get("binding_function"), marks
 
 
+def newest_first(a: Candidates[str]) -> Optional[dict[str, list[str]]]:
+    return {"a": list(a)[::-1]}
+
+
 KINDS = [
+    pytest.param(
+        BindingFunctions.cut_to_limits(newest_first), None,
+        {"function": "cut_to_limits", "binding_function": {"function": "newest_first"}}, {"a"}, id="cut to limits",
+    ),
     pytest.param(
         BindingFunctions.as_much_as_fits("a"), None,
         {"function": "as_much_as_fits", "arc": "a"}, {"a"}, id="as much as fits",
@@ -215,7 +222,7 @@ class TestAReader:
     @pytest.mark.parametrize("binding", [
         {"function": "heaviest_two"},
         {"function": "as_much_as_fits", "arc": "a"},
-        {"function": "as_much_as_fits", "arc": "a", "least": 0, "most": {"parameter": "high"}},
+        {"function": "cut_to_limits", "binding_function": {"function": "heaviest_two"}},
         {"function": "declaration_order", "arcs": []},
         {"function": "even_shares", "arcs": ["a", "b"]},
     ])
@@ -227,21 +234,22 @@ class TestAReader:
         ({"function": ""}, "a binding function is an object with its name as 'function'"),
         ({"function": "heaviest_two", "arcs": ["a"]}, "binding function 'heaviest_two' is a designer's, its name alone, "
          "with no arcs"),
-        ({"function": "as_much_as_fits"}, "the binding function 'as_much_as_fits' takes arc and perhaps least, most, "
-         "not []"),
-        ({"function": "as_much_as_fits", "arcs": ["a"]}, "the binding function 'as_much_as_fits' takes arc and perhaps "
-         "least, most, not ['arcs']"),
+        ({"function": "as_much_as_fits"}, "the binding function 'as_much_as_fits' takes arc, not []"),
+        ({"function": "as_much_as_fits", "arcs": ["a"]}, "the binding function 'as_much_as_fits' takes arc, not ['arcs']"),
         ({"function": "even_shares"}, "the binding function 'even_shares' takes arcs, not []"),
         ({"function": "declaration_order", "arcs": ["a"], "most": 1}, "the binding function 'declaration_order' takes "
          "arcs, not ['arcs', 'most']"),
         ({"function": "as_much_as_fits", "arc": 3}, "the arc of the binding function 'as_much_as_fits' is 3, which "
          "does not fit it"),
-        ({"function": "as_much_as_fits", "arc": "a", "least": -1}, "the least of the binding function "
-         "'as_much_as_fits' is -1, which does not fit it"),
-        ({"function": "as_much_as_fits", "arc": "a", "most": 0}, "the most of the binding function 'as_much_as_fits' "
-         "is 0, which does not fit it"),
-        ({"function": "as_much_as_fits", "arc": "a", "most": True}, "the most of the binding function "
-         "'as_much_as_fits' is true, which does not fit it"),
+        ({"function": "as_much_as_fits", "arc": "a", "least": 1}, "the binding function 'as_much_as_fits' has no least of "
+         "its own: the arc it decides carries its limits, at_least and at_most"),
+        ({"function": "as_much_as_fits", "arc": "a", "least": 1, "most": {"parameter": "high"}}, "the binding function "
+         "'as_much_as_fits' has no least and no most of its own: the arc it decides carries its limits"),
+        ({"function": "cut_to_limits"}, "the binding function 'cut_to_limits' takes binding_function, not []"),
+        ({"function": "cut_to_limits", "binding_function": "heaviest_two"}, "a binding function is an object with its name "
+         "as 'function', not \"heaviest_two\""),
+        ({"function": "cut_to_limits", "binding_function": {"function": "even_shares", "arcs": []}}, "the binding_function "
+         "of the binding function 'cut_to_limits' is {\"function\": \"even_shares\", \"arcs\": []}, which does not fit it"),
         ({"function": "even_shares", "arcs": "ab"}, "the arcs of the binding function 'even_shares' is \"ab\", which "
          "does not fit it"),
         ({"function": "even_shares", "arcs": ["a", 1]}, "the arcs of the binding function 'even_shares' is [\"a\", 1], "
