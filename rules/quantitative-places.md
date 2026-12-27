@@ -275,10 +275,8 @@ an `at least` above 0 or an `at most` both limits, `extent 0..5`,
 `extent 2..any`; a net parameter in angle brackets, there and at an arc
 of rule 36.
 
-44. Until they are built: a net that holds a quantitative place is not
-    served by the protocol runner, which refuses it in one sentence that
-    names the place; and no transition may be declared `continuous`, to
-    fire a fraction of a time at places of reals.
+44. Until it is built, no transition may be declared `continuous`, to fire
+    a fraction of a time at places of reals.
 45. On a batch transition (`firing.md` 29 to 35) every arc of an amount
     moves a fixed one, for one time. A firing of `times` times moves
     that much multiplied by `times`, one multiplication for each arc,

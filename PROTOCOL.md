@@ -69,6 +69,12 @@ are out of scope.
   (§12.7).
 - **Times** are ISO 8601 strings in UTC (`"2026-10-03T09:15:02.413Z"`);
   durations are `duration_ms` as a JSON number.
+- **Amounts.** The number of a quantitative place (§5.1), whole or real, is
+  a JSON number of the place's kind: a whole one an integer, a real one the
+  shortest decimal text that reads back to exactly the same 64-bit float. A
+  real is read as the float nearest to its text, however it is spelt: `2`,
+  `2.0` and `2e0` are one number, and so are `1e-7` and `1e-07`. Nothing may
+  depend on the spelling, and two texts are compared as numbers.
 - **Unknown fields are ignored and unknown notifications are skipped.** That
   is what lets a version grow without a bump (§10). A saved net (§12.5) is
   the exception: an unknown key is refused, and so is one left out.
@@ -135,10 +141,13 @@ without parsing `message`:
 | `unknown_control` | `press` named a control the net does not declare (§6.6) |
 | `not_serializable` | the place has no JSON form, so a token cannot be injected or shown as JSON |
 | `invalid_token` | a token given may not stand in the place: the JSON did not decode to its type, a press's command carries one not of it (§6.6), a key of it cannot be read, or a net it carries may not enter |
+| `quantitative_place` | an act on tokens at a quantitative place, which holds a number (§5.1): an `inject` of a token, a press's command, or a request for tokens that names it (§13.3); told alone |
 | `encapsulated_net` | `inject` named a place of an encapsulated net that is not one of its ports, a port pair of one of its subnet places included, or any place of a net inside an encapsulated net (§12.7) |
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject` or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
+| `within_tolerance` | an amount added or removed is no more than its place's tolerance, and so nothing there (§6.4) |
+| `amount_being_read` | a write would leave a quantitative place less than a firing reads there, or would set its number while one reads it (§6.4); or a `fire` or press of a transition whose take waits for such a read to end (§5.2) |
 | `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function, where it is and why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
@@ -157,8 +166,9 @@ without parsing `message`:
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what; the request's change, where it was made, stands and was told |
 
-A write is an `inject`, or the command a press gives (§6.6) that puts,
-replaces or removes tokens, sets a parameter or moves a switch. One refused
+A write is an `inject`, a `remove_amount`, a `set_amount`, or the command a
+press gives (§6.6) that puts, replaces or removes tokens, writes an amount,
+sets a parameter or moves a switch. One refused
 for several reasons at once tells them all (since 2026-12-24): `code` is the
 first's, `data` is `{"also": [{code, message}, ...]}`, the others, and
 `message` says each after its own words. `data` is absent where there is one
@@ -167,17 +177,22 @@ reason. An `advance` that would pass several things due tells them so too
 soon does:
 
 1. what the request names does not exist, or is of the wrong shape, a place
-   whose tokens have no JSON form included: told alone;
+   whose tokens have no JSON form, and an act on tokens at a quantitative
+   place, included: told alone;
 2. what is given cannot stand in the place: a token that does not decode or
    is of another type, then a key that cannot be read, then a net it carries
-   that may not enter, `invalid_token`; a parameter's value of another kind,
-   or one that has no JSON form it reads back from, `invalid_params`;
+   that may not enter, one with a quantitative place that an arc's `reaches`
+   names included, `invalid_token`; a parameter's value of another kind,
+   or one that has no JSON form it reads back from, and an amount that is no
+   number the place takes, `invalid_params`; an amount within the place's
+   tolerance, `within_tolerance`, told in place of what the place's limits
+   and reads would say;
 3. the net's definition does not let the write in, `encapsulated_net`: the
    place is not a port, then each encapsulated net around, the nearest first;
 4. the place as it stands: a token it does not hold, `unknown_token`, or else
    `place_full` or `below_minimum`;
 5. what a firing holds: the net, then a subnet, `held_by_firing`; a token,
-   `tokens_being_read`; a net a token carries, one that would enter before one
+   `tokens_being_read`; an amount, `amount_being_read`; a net a token carries, one that would enter before one
    that would leave, `carrier_busy`.
 
 A reason leaves out only what it makes meaningless: a token of another type
@@ -381,7 +396,7 @@ any other, since neither launches until that firing lets go (since
 | `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
 | `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try or deadline of a firing between tries, but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
-| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth) |
+| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too |
 
 A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
@@ -456,7 +471,20 @@ once per generation and lays it out.
   place is in, present only when it is in one (`groups?`, below; since
   2026-11-21). A subnet place, which holds a net of its own and no tokens, is
   `{name, type_name, subnet: true, ports, stepping, group?}`, with its port
-  places listed in `ports` (§12.7).
+  places listed in `ports` (§12.7). A **quantitative place**, which holds one
+  number in place of tokens (`rules/quantitative-places.md`), is `{name,
+  quantity, port?, capacity?, minimum?, tolerance?, group?}`: `quantity`,
+  the kind of its number, `"whole"` or `"real"`; `capacity`, `minimum`,
+  where it is other than 0, and `tolerance`, on a real place alone, each
+  where declared, in numbers of that kind (§2). Its capacity may be 0, and
+  either limit below 0. It carries nothing that goes with tokens. A reader
+  refuses one whose limits contradict each other. `Vat`, with a real number,
+  beside a place of whole ones:
+
+  ```json TopologyQuantitativePlace
+  {"name": "Vat", "quantity": "real", "capacity": 10.0, "minimum": 0.5, "tolerance": 0.001}
+  {"name": "Till", "quantity": "whole", "port": true, "minimum": -20}
+  ```
 - `transitions[]`: `name`; `detail?`, a free object of runtime-specific
   introspection (Python: `function_name`, `signature`, `docstring`; Rust:
   `params`, the parameter type names). A viewer may show
@@ -466,7 +494,8 @@ once per generation and lays it out.
   present only when it has one, in a filter's shape (§13.5):
   `{"function": "declaration_order", "arcs": ["a", "b"]}` or `even_shares`
   alike, `[]` naming none, so every arc of all; `{"function":
-  "as_much_as_fits", "arc": "a"}`; `{"function": "cut_to_limits",
+  "as_much_as_fits", "arc": "a"}`, or `"amount": "extent"` in place of
+  `arc`; `{"function": "cut_to_limits",
   "binding_function": {"function": "heaviest_two"}}`; or a designer's by its
   name alone, `{"function": "heaviest_two"}`. `guard?`, the transition's guard,
   present only when it has one, in a filter's shape (§13.5):
@@ -479,8 +508,11 @@ once per generation and lays it out.
   an ordered list of output arcs and tokens, the order in which they land
   (§6.3). `runs`, how its transition function runs: `"thread"`, on a thread
   of its own; `"inline"`, on the
-  engine's own thread; or `"async"`, as a task of the runtime's executor
-  (§6.3); `waits_for_launch`, whether a firing
+  engine's own thread; `"async"`, as a task of the runtime's executor
+  (§6.3); or `"none"`, where it has none and only moves amounts: its firing
+  takes no thread and lands as an inline one does, it cannot fail, so its
+  `tries` is 1 and `switched_off_when_failed` `false`, and it carries no
+  `detail` and no `real_time_limit`; `waits_for_launch`, whether a firing
   chosen for it is reserved and waits for a `launch` (§6.3); `real_time_limit`,
   the seconds of real time one of its firings may take, its own or its net's (§6.3);
   `auto_concurrency`, the most of its firings that may be reserved, in flight
@@ -491,7 +523,7 @@ once per generation and lays it out.
   running on a thread of its own, a whole number, at least 1, 1 by default and
   always 1 for a function on no thread; and `priority`, a finite number, `0.0` by default, or
   the name of its priority function as a string (§5.2). All six on every
-  transition (Python since 2026-12-06 and 2026-12-07). `reads_external_state?`
+  transition, but for the `real_time_limit` of one with no transition function (Python since 2026-12-06 and 2026-12-07). `reads_external_state?`
   on a transition whose guard, a filter, its priority or its binding
   function reads what the net does not hold, so the net asks it again
   rather than keeping its answer:
@@ -585,7 +617,36 @@ once per generation and lays it out.
     its transition's binding function chooses (§13.5), absent otherwise;
     refused as `cancels_reserved` is.
 
-  An output arc carries how many tokens a firing produces along it, in one
+  An arc on a quantitative place, a port included, carries `amount`, and
+  none of `list_of`, `count`, `filter`, `reaches`, `cancels_reserved`,
+  `chosen_by` and `passes_on`:
+  - a number above 0, what each firing takes, reads or puts, or, on an
+    `"inhibit"` arc, the amount that holds the transition back once it is
+    present; of one time, on a batch transition;
+  - a name, on an arc that takes or puts: the transition's binding function
+    gives the amount of that name at each firing, and arcs that share it move
+    the same. `at_least?` and `at_most?`, where declared, are the least and
+    the most one firing may move through the arc, each a number or a net
+    parameter, `{"parameter": name}`;
+  - `"all"`, on an arc that reads: a survey, which holds nothing, with
+    `at_least?`, the least it hands, a number that may be below 0.
+
+  An output arc there without `amount` leaves it to the transition function,
+  within `at_least` and `at_most`, both always sent, each a number or a net
+  parameter, the most perhaps `"any"`. A reader refuses an arc there that
+  carries none of these, or beside them what goes with tokens or a limit not
+  named here, a number not of the place's kind, a fixed amount or a most of
+  0 or less, a least above a most, and an `amount` on an arc whose place
+  holds tokens.
+
+  ```json Arc
+  {"name": "acid", "place": "Vat", "transition": "React", "direction": "in", "does": "take", "amount": "extent", "at_most": 1.0}
+  {"name": "gauge", "place": "Vat", "transition": "Pump", "direction": "in", "does": "read", "amount": 0.5}
+  {"name": "level", "place": "Vat", "transition": "Pump", "direction": "in", "does": "read", "amount": "all", "at_least": 2.0}
+  {"name": "gas", "place": "Air", "transition": "Pump", "direction": "out", "at_least": 0.0, "at_most": {"parameter": "load"}}
+  ```
+
+  An output arc on a place of tokens carries how many tokens a firing produces along it, in one
   of two forms: `count`, a number of 1 or more, `1` where it declares
   nothing, or `{"as_many_as": "<input arc>"}`, as many as that input arc
   took; or `at_least`, 0 or more, and `at_most`, a number of 1 or more,
@@ -795,7 +856,8 @@ once per generation and lays it out.
   abandoned function runs (§6.3), and, unless every token it takes is passed
   on or it carries `cancels_reserved` (§5.1), one whose net, at any depth, has
   a firing reserved; for every arc, one
-  whose net, at any depth, has a firing in flight. The only enabled transition
+  whose net, at any depth, has a firing in flight; or taking a fixed amount
+  that fits but for what other firings read of it. The only enabled transition
   with degree 0. Nothing launches it until a token is free.
 - `firable`: enabled, due if it is timed (the clock reads its `due` or
   later), and no transition of higher priority in the net is firable or has a
@@ -812,7 +874,7 @@ once per generation and lays it out.
   when only the threads in use, or the refusal, do.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
   reserved, `[]` when none: each `{firing, reserved_at, due_at?, tokens,
-  room_reserved?, left_behind?, times?, cancel_asked?}`, shaped as an
+  room_reserved?, left_behind?, times?, amounts?, cancel_asked?}`, shaped as an
   `in_flight` entry. A reservation holds its room from the moment it is made.
 - `between_tries`: its firings between tries (§6.3), in the order first
   launched, `[]` when none: each an `in_flight` entry plus `try_number`, the
@@ -820,7 +882,7 @@ once per generation and lays it out.
   been, where its `cancel_asked` is `true`.
 - `in_flight`: its firings in flight, launched, oldest first, `[]` when none: each
   `{firing, launched_at, due_at?, deadline_at?, tokens, room_reserved?,
-  left_behind?, times?, try_number?, cancel_asked?}`,
+  left_behind?, times?, amounts?, try_number?, cancel_asked?}`,
   `try_number` the number of its try where above 1, `cancel_asked` `true` once
   its cancel was asked and it has not ended, absent otherwise (§6.3),
   `launched_at` that of its
@@ -844,6 +906,13 @@ once per generation and lays it out.
     than its filter kept, how many it left, and the place whose limit held it
     back, `limit` `"minimum"` (the arc's own place) or `"room"` (a place an
     output arc taking its number from the arc feeds, or a reach entry's).
+  - `amounts?`: `[{arc, place, port?, does, amount}]`, what it moves and reads
+    at quantitative places, `does` `"take"`, `"read"` or `"put"`: what it
+    takes, then what it reads, then what it puts, each as declared. A survey
+    and an inhibitor arc hold nothing and are not listed. A batch firing's is
+    the whole, every time counted. Of an amount left to the transition
+    function it is the most, for which room is kept, and nothing where that
+    is `"any"`. `room_reserved` does not repeat it.
 
   A place of its own net is named as an arc names its place, `port` beside a
   subnet place's; a place of a net a taken token carries by that net's
@@ -860,7 +929,21 @@ once per generation and lays it out.
   Where several limits hold it back, the first in the library's order: an
   arc's own, then minimums, then room, each in arc order. No numbers: the marking and
   the topology hold them. `{"limit": "room", "arc": "lifted", "place":
-  "Crane"}`. A reader keeps a `limit` it does not know, here and in
+  "Crane"}`. At a quantitative place it adds `asked`, the amount asked, and
+  `had`, the figure it was compared with: what the minimum leaves, the room,
+  or the arc's own `at_most`, there an output arc's too; `rounding`, `true`
+  where rounding alone stands between the two, absent otherwise; and `also`,
+  every further reason the same take does not fit, in the same form, absent
+  where there is none. Its `limit` may also be `"read"`, what other firings
+  read there, and in `also` `"own_read"`, what the transition itself reads.
+  A shortage is told as the `"minimum"`, one of 0 included:
+
+  ```json HeldBack
+  {"limit": "minimum", "arc": "water", "place": "Vat", "asked": 4.5, "had": 4.0,
+   "also": [{"limit": "read", "arc": "water", "place": "Vat", "asked": 4.5, "had": 2.0}]}
+  ```
+
+  A reader keeps a `limit` it does not know, here and in
   `left_behind`.
 - `outranked_by?`: for an enabled transition that priority holds back, what
   holds it back: `{transition, priority}`, the transition the `outranked`
@@ -910,6 +993,20 @@ in flight took from it, and `coming`, the room they reserved in it beyond
 those, both always, 0 included; no other place reports either. `count +
 out + coming` is what counts against the capacity. A port counts the firings
 of both nets and tells the same numbers in both nets' states.
+
+A quantitative place maps to its **level**, `{amount, out, coming?,
+reading?}`: what is present; what firings reserved, in flight or between
+tries took from it; `coming`, the room they reserved in it beyond that,
+present exactly where it declares a capacity; and `reading`, the most that
+one of them reads there, absent where none does. Each is a number of its
+kind (§2). With the place's limits (§5.1) these are all a reader needs to
+show it, and every line that changes one tells the level it leaves (§7.1),
+so a reader replaces the level it has and never adds or subtracts, which in
+reals might end a step away. A connection's filter (§13.4) hides none of it.
+
+```json Level
+{"amount": 2.0, "out": 1.0, "coming": 0.0, "reading": 0.5}
+```
 
 A token is `{id, label, fill?, type_name?, keys?, nets?, held_by?}`:
 
@@ -982,6 +1079,9 @@ clears `last_landed`; the firing ids go on (§4).
 | `stop` | `{}` | `{status: "stopped", marking_stamp}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
 | `reset` | `{}` | `{status: "reset", generation, marking_stamp}` | same factory, params, `threads` and clock, a simulated one back at its start; cancels the firings in flight (§6.3) |
 | `inject` | `{place, port?, token, path?, nested_id?}` | `{status: "injected", id, marking_stamp, path?, nested_id?}` | emits `added`; `port` for a port place (§12.7); `path` and `nested_id` for an inner net (§12.3); `encapsulated_net` at a place of an encapsulated net that is not one of its ports, and since 2026-11-27 in the Python library and 2026-11-28 in the Rust one at any place of a net inside an encapsulated net (§6.4) |
+| `inject` | `{place, port?, amount, path?, nested_id?}` | `{status: "injected", marking_stamp, path?, nested_id?}` | at a quantitative place: adds the amount; emits `amount_added` (§6.4) |
+| `remove_amount` | `{place, port?, amount, path?, nested_id?}` | `{status: "removed", marking_stamp, path?, nested_id?}` | takes the amount from a quantitative place; emits `amount_removed` (§6.4) |
+| `set_amount` | `{place, port?, amount, path?, nested_id?}` | `{status: "set", marking_stamp, path?, nested_id?}` | makes what is present at a quantitative place the number given; emits `amount_removed`, then `amount_added` (§6.4) |
 | `switch_on` / `switch_off` | `{transition}` | `{marking_stamp}` | emits `switched` if it changed |
 | `set_param` | `{param, value}` | `{marking_stamp}` | optional; `unsupported` otherwise; `invalid_params` when it names a `transition` (§6.4) |
 | `press` | `{control, value?}` | `{status: "pressed" \| "nothing", reason?, firings?, reserved?, marking_stamp}` | runs a control the net declares and applies the one command its function gives (§6.6); one that fires is a `fire` of its transition, one that launches a `launch`, one that cancels a `cancel` |
@@ -1081,7 +1181,7 @@ request when it arrives.
   `enabled` of the launches come before the answer; `enabled` follows each
   batch, so a firing that lands within the request has its `landed` before
   it. An F carries the firing's end when it has ended as the answer is
-  written: `"status": "landed"` with `produced`, and `note` when there is
+  written: `"status": "landed"` with `produced`, and `amounts` and `note` when there is
   one, as its `landed` gave them, or `"status": "failed"` with its `kind`
   and `error`; an F of a firing under way whose cancel was asked carries
   `"cancel_asked": true` (below). So it is for an inline firing and for a firing
@@ -1108,7 +1208,8 @@ request when it arrives.
   `value`: `null`, a boolean, a number or a string. It is answered as a named
   `fire` is, and told `launched` with no `tokens` and with `launch_value` when
   a value was given. Addressed to a net inside, it launches there (§12.3).
-  Both or neither of `transition` and `firing`, and a value of another kind,
+  Both or neither of `transition` and `firing`, a value of another kind, and
+  a value where there is no transition function to hand it to (§5.1),
   are `invalid_params`. Refused, the reservation standing, with the first
   that applies, the same by transition and by firing id: `held_by_firing`
   in a net inside (§12.3); `unknown_transition`; `function_still_running`;
@@ -1460,6 +1561,18 @@ request when it arrives.
   reserved or in flight hold there (§5.3), is refused `place_full`, and
   nothing is added or told. A nested token whose saved net does not fit its
   own places' limits does not decode: `invalid_token`.
+- **An amount** (since 2026-12-27). At a quantitative place (§5.1) `inject
+  {place, amount}` adds an amount, `remove_amount` takes one away and
+  `set_amount` makes what is present the number given, where an `inject`
+  could put a token and nowhere else. `amount` is a number of the place's
+  kind (§2), above 0 but for a set; anything else, and any of the three at a
+  place of tokens, is `invalid_params`. Each is done whole or refused whole:
+  `place_full` where it is more than the room, or a set would take the place
+  over its capacity with what is out and coming; `below_minimum` where it
+  would leave less than before and than the minimum; `within_tolerance`;
+  `amount_being_read`, a set while anything is read there included;
+  `encapsulated_net` and `held_by_firing` as for a token. An `inject` with a
+  `token` there is `quantitative_place`, whatever else it gives.
 - An `inject` refused for several reasons, the token, the net's definition,
   the place's room or a firing that holds the net, tells them all in the
   order of §3.
@@ -1522,7 +1635,7 @@ and carries the value, nothing more.
 - A control's function reads the net, changes nothing, and gives one
   command or none (rules/from-outside.md, rule 7): put tokens into a place,
   set a place's tokens, remove a token by its id, replace a token keeping its
-  id, switch a transition on or off, set a parameter, fire, launch or
+  id, add, remove or set an amount, switch a transition on or off, set a parameter, fire, launch or
   cancel. The answer is `status: "pressed"` when the command was applied,
   and `"nothing"` with the `reason` `<name> has nothing to do` when it gave
   none. A function that raises, or gives what is no command, is `internal`
@@ -1536,7 +1649,8 @@ and carries the value, nothing more.
   reads, `carrier_busy` for one that would leave, or enter, while its net has
   a firing reserved, in flight or between tries (one that would enter was
   `held_by_firing` in the Python runner before 2026-12-24), `held_by_firing`,
-  `unknown_transition`, and a parameter as `set_param` answers it. No other
+  `unknown_transition`, an amount as §6.4 answers it, a command for tokens at a quantitative place
+  `quantitative_place`, and a parameter as `set_param` answers it. No other
   request removes or replaces a token.
 - A fire is a `fire` of the transition it names, not the selector's choice:
   answered at launch with `{"status": "pressed", "firings": [F],
@@ -1562,7 +1676,8 @@ and carries the value, nothing more.
 
 A **driving request** changes the net or whether it runs: `load`, `reset`,
 `start`, `stop`, `fire`, `step`, `launch`, `cancel`, `inject`, `switch_on`,
-`switch_off`, `set_param`, `press`, `advance` and `set_clock_rate`.
+`switch_off`, `set_param`, `press`, `advance`, `set_clock_rate`,
+`remove_amount` and `set_amount`.
 
 Requests sent one after another may arrive in another order, since a relay
 (§9) carries each on its own. A viewer therefore numbers its driving requests
@@ -1629,16 +1744,18 @@ notifications, and its answer carries the `marking_stamp` after them.
 
 | method | params | when |
 |---|---|---|
-| `reserved` | `{firing, transition, reserved_at, due_at?, tokens: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?}` | a firing's first piece, for a transition that waits for its launch: its tokens taken or read, its transition function waiting for a `launch` (§6.3) |
-| `launched` | `{firing, transition, launched_at, due_at?, deadline_at?, tokens?: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, launch_value?}` | a firing's first piece: its tokens taken or read, its transition function started; for a firing that was reserved, its launch: no `tokens`, `room_reserved`, `left_behind` or `times`, its `reserved` told them, and `launch_value` when the launch carried one, `false`, `0` and `""` included: a whole number without a fraction (`3`, not `3.0`), any other number as JSON writes it, a boolean and a string as themselves |
-| `landed` | `{firing, transition, produced: [{arc, place, port?, id, label, fill?, keys?}], duration_ms, note?}` | its second piece: the transition function returned, its outputs placed; `note`, a string, what the firing meant as its function handed it back, absent when there is none |
-| `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function has not returned (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
+| `reserved` | `{firing, transition, reserved_at, due_at?, tokens: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, amounts?: [{arc, place, port?, does, amount, level}]}` | a firing's first piece, for a transition that waits for its launch: its tokens taken or read, its transition function waiting for a `launch` (§6.3) |
+| `launched` | `{firing, transition, launched_at, due_at?, deadline_at?, tokens?: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, amounts?, launch_value?}` | a firing's first piece: its tokens taken or read, its transition function started; for a firing that was reserved, its launch: no `tokens`, `room_reserved`, `left_behind`, `times` or `amounts`, its `reserved` told them, and `launch_value` when the launch carried one, `false`, `0` and `""` included: a whole number without a fraction (`3`, not `3.0`), any other number as JSON writes it, a boolean and a string as themselves |
+| `landed` | `{firing, transition, produced: [{arc, place, port?, id, label, fill?, keys?}], amounts?, duration_ms, note?}` | its second piece: the transition function returned, its outputs placed; `note`, a string, what the firing meant as its function handed it back, absent when there is none |
+| `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], amounts?, abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function has not returned (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
 | `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function has not returned; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
 | `function_returned` | `{firing, transition, generation?, error?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation; `error`, worded as `failed`'s, only when the function raised or panicked once abandoned |
 | `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?, cancel_asked?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
 | `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a transition function's write, §12.4) |
 | `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a transition function's write) |
+| `amount_added` | `{place, port?, amount, level}` | an amount arrived at a quantitative place from outside a firing (`inject`, a command, a call of the program's): `level`, what the place then holds (§5.3) |
+| `amount_removed` | `{place, port?, amount, level}` | an amount was removed there from outside. A set of the number is told as what was present `amount_removed`, then the number set `amount_added`, each with the level the set leaves; either amount may then be 0 or below |
 | `mutated` | `{place, port?, id, label?, keys?, firing?}` | a caller replaced a token in place, keeping its id; no firing sends it |
 | `hidden` | `{kind: "added" \| "removed" \| "mutated", place, port?}` | stands in for an `added`, `removed` or `mutated` about a token the connection's filter hides (§13.4) |
 | `switched` | `{transition, switched_on}` | the switch changed |
@@ -1708,6 +1825,33 @@ the write, a
 firing of the net that holds the token, whose `landed` follows (§12.4);
 absent on a write made by a call from outside.
 
+`amounts`, on a firing that moves or reads an amount, are those of its state
+entry (§5.2), each with `level`, what its place holds (§5.3) once the line's
+change is done; two entries at one place carry the same. As the firing
+`landed` they are what it moved, an amount left to the transition function
+as the function gave it, 0 included; as it `failed`, what it had held, which
+is given back at once, an abandoned function's too. A `duration_ms` of a
+firing with no transition function is 0. `Pump`, which has
+none, takes 1 of `Vat` and puts it into `Tank`, and 0.5 is then added there:
+
+```json notification
+{"method": "launched", "params": {
+  "firing": 1, "transition": "Pump", "launched_at": "2026-12-27T10:00:00.000Z", "tokens": [],
+  "amounts": [
+    {"arc": "vat", "place": "Vat", "does": "take", "amount": 1.0, "level": {"amount": 2.0, "out": 1.0}},
+    {"arc": "tank", "place": "Tank", "does": "put", "amount": 1.0, "level": {"amount": 0.5, "out": 0.0, "coming": 1.0}}],
+  "marking_stamp": 1, "running": false, "running_stamp": 0}}
+{"method": "landed", "params": {
+  "firing": 1, "transition": "Pump", "produced": [],
+  "amounts": [
+    {"arc": "vat", "place": "Vat", "does": "take", "amount": 1.0, "level": {"amount": 2.0, "out": 0.0}},
+    {"arc": "tank", "place": "Tank", "does": "put", "amount": 1.0, "level": {"amount": 1.5, "out": 0.0, "coming": 0.0}}],
+  "duration_ms": 0.0, "marking_stamp": 2, "running": false, "running_stamp": 0}}
+{"method": "amount_added", "params": {
+  "place": "Tank", "amount": 0.5, "level": {"amount": 2.0, "out": 0.0, "coming": 0.0},
+  "marking_stamp": 3, "running": false, "running_stamp": 0}}
+```
+
 A reader that follows the notifications keeps the marks of §5.3 itself: a
 `launched` marks each token it lists with `does: "read"`; the firing's
 `landed` or `failed` clears them; a `failed` with `abandoned: true` keeps
@@ -1715,13 +1859,14 @@ them, and marks its `put_back` too, until the `function_returned` of that
 firing.
 
 Where the net names a port place of one of its subnet places (§12.7), an
-entry of `tokens`, `produced` or `put_back`, and an `added`, `removed`,
-`mutated` or `hidden`, carries `port` beside `place`, which names the
+entry of `tokens`, `produced`, `put_back` or `amounts`, and an `added`, `removed`,
+`amount_added`, `amount_removed`, `mutated` or `hidden`, carries `port` beside `place`, which names the
 subnet place. A notification that changes a port place carries, besides
 its own net's `marking_stamp`, the new stamp of the net on the other
 side of the port: `subnet_marking_stamps` or `outer_marking_stamp`
-(§12.7). Room a firing reserves or frees at a port, and a change of who
-holds a token there, are changes of the port place, told so.
+(§12.7). Room a firing reserves or frees at a port, a change of who
+holds a token there, and an amount moved or read there, are changes of the
+port place, told so.
 
 ### 7.2 Other notifications (do not move `marking_stamp`)
 
@@ -1773,6 +1918,8 @@ launch; `due_at?`, `deadline_at?` and `times?` follow it as its `reserved` or
 tokens the firing took and `produced` those it placed, each `{arc, place,
 port?, id}` as a `failed` names the tokens it puts back (§7.1), with the
 protocol's token ids; `Sort` passes its parcel on, so it keeps its id.
+`amounts?`, on a firing that moved or read an amount, are those of its
+`landed` or `failed` without the levels.
 `after` returns entries with `seq` greater than it.
 
 The log belongs to a generation: a `load` and a `reset` each start with an
@@ -1931,8 +2078,16 @@ enforces that by its own means (§13.4).
   a driving request may carry `viewer` and `request_number`, and is
   refused `overtaken` where a later one was applied first (§3, §6.7);
   the error of a write refused for several reasons tells the others in
-  `data` (§3); and a saved net gives `stepping` and may give
-  `built_with` (§12.5). A reader of version 4 does not read version 3.
+  `data` (§3); a saved net gives `stepping` and may give
+  `built_with` (§12.5); and a net may hold quantitative places: a place's
+  `quantity` and `tolerance`, an arc's `amount` and its limits, `runs`
+  `"none"` with no `real_time_limit`, `amount` in place of the `arc` of
+  `as_much_as_fits` (§5.1), a level in a marking (§5.3), `amounts` on a
+  firing's entries, lines, answers and log entry (§5.2, §6.3, §7.1, §8),
+  the numbers of `held_back` (§5.2), the `amount` of a `waiting` (§5), the
+  lines `amount_added` and `amount_removed`, the requests `remove_amount`
+  and `set_amount` and an `inject` by `amount` (§6.4), and the codes
+  `quantitative_place`, `within_tolerance` and `amount_being_read` (§3). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -2660,7 +2815,8 @@ each inner net, that net's state:
   built the inner net and rebuilds it on `inject` or load. `marking` lists
   each place's tokens oldest first, in the JSON form of its place, so a net
   with a place that is not `serializable` has no JSON form, nor has a token
-  that holds it. `params` are the inner net's parameters by name, a length
+  that holds it. A quantitative place's entry is its number, `"Vat": 1.5`
+  (§2), with what firings had taken back in it. `params` are the inner net's parameters by name, a length
   as its seconds and an instant as its text, as `set_param` takes them,
   `switched_on` its transition switches, `stepping` the stepping rule
   (§12.3) of each subnet place and each place that holds nets, in the order
@@ -2676,7 +2832,7 @@ each inner net, that net's state:
   is zero; nothing else may be left out: `params`, and `built_with` where
   given, give every parameter, `switched_on` every transition and `stepping`
   every subnet place and place that holds nets, each `{}` where there is
-  none, and `marking` every subnet place (§12.7). A form that leaves one
+  none, and `marking` every subnet place (§12.7) and quantitative place. A form that leaves one
   out, an unknown name, key or template, or a value that does not decode is
   `invalid_token`. The message tells every reason, in the order of §3; told
   alone are unknown names, those left out, and a form of another template
@@ -2791,7 +2947,8 @@ at whatever depth, and the loaded net is the one the process loaded.
   the subnet's places, its ports included; tokens in a subnet of the subnet
   are counted in that subnet's own entry. `ports` maps each port's name to
   its `count`, `tokens` and, under a filter, `matching`, as `marking.places`
-  gives them for a place (§5.3), capped by the same `token_limit`. The entry
+  gives them for a place (§5.3), capped by the same `token_limit`, or to its
+  level where it is a quantitative place. The entry
   has no `count` or `tokens` of its own, since the place holds no tokens.
   Its `count` and `marking_stamp` are readings, as those of `nets[]` are (§4); the ports' counts
   and tokens are stamped with the outer net, by the rule on stamps below.
@@ -3241,7 +3398,10 @@ The standard filters, which every runner has:
   "port"}` for a port place of one of the net's subnet places, whose own
   name `prefix` is tested against (§12.7); other keys of that object are
   ignored (§2), an entry of any other shape is `invalid_params`, and a place
-  the net does not have is `unknown_place`.
+  the net does not have is `unknown_place`. A quantitative place holds no
+  tokens: one that `places` names is refused `quantitative_place`, here, in
+  `distinct` and `set_filter`, and as the `place` of `get_place_tokens`, and
+  a request that names none passes it by.
 - Matches come in place order then token order, each `{place, port?, token,
   json?}`: `token` a full token entry (§5.3, keys included), `json` the
   token's JSON value where its place is `serializable`, and `port` present
@@ -3371,11 +3531,13 @@ asked is not promised. On the wire (§5.1):
 A transition's **binding function** says what a firing takes before it
 starts: the tokens of each input arc that takes that it decides, marked
 `chosen_by` (§5.1), within the limits the arcs declare; the engine picks
-the tokens of every other arc (`rules/enabling.md` 16 to 23). On the wire
+the tokens of every other arc (`rules/enabling.md` 16 to 23); and each
+amount that arcs name (§5.1). On the wire
 (§5.1):
 
 ```json binding function
 {"function": "as_much_as_fits", "arc": "parcels"}
+{"function": "as_much_as_fits", "amount": "extent"}
 {"function": "cut_to_limits", "binding_function": {"function": "heaviest_two"}}
 {"function": "declaration_order", "arcs": ["a", "b"]}
 {"function": "even_shares", "arcs": []}
@@ -3384,16 +3546,16 @@ the tokens of every other arc (`rules/enabling.md` 16 to 23). On the wire
 
 | `function` | members | decides, among the free tokens, oldest first, within each arc's `at_least` and `at_most` |
 |---|---|---|
-| `as_much_as_fits` | `arc` | one arc that takes all: the most that fits |
+| `as_much_as_fits` | `arc` or `amount` | one arc that takes all, or one amount its transition's arcs name (§5.1): the most that fits |
 | `declaration_order` | `arcs` | the arcs that take all it names, every one for `[]`: in declared order, each as much as fits, leaving each later one its least |
 | `even_shares` | `arcs` | the same: each its least, then one token more each in turn while one fits |
-| `cut_to_limits` | `binding_function` | what the designer's function it holds decides, of whose answer it keeps the first tokens up to each arc's `at_most` |
+| `cut_to_limits` | `binding_function` | what the designer's function it holds decides, of whose answer it keeps the first tokens up to each arc's `at_most`, an amount cut to the smallest `at_most` of its arcs |
 
 - Any other `function` is a designer's, known by its name alone; what it
   reads is not listed. One that raises, or answers what it may not, is an
   error, as a guard that raises is (`binding_failed`, §5.2).
 - A reader refuses a binding function with no `function` and one whose
   members do not fit it: a designer's has none, `as_much_as_fits` has `arc`
-  alone, a `least` or `most` of its own being refused, since the arc carries
+  or `amount` alone, a `least` or `most` of its own being refused, since the arc carries
   its limits (§5.1), `cut_to_limits` a designer's `binding_function` alone,
   and the other two `arcs` alone, a list of names.

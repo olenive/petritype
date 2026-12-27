@@ -15,9 +15,8 @@ from petritype import (
 )
 from petritype.core.events import Port
 from petritype.runner import protocol as wire
-from petritype.runner.owner import Owner
-from petritype.runner.registry import Registry
 from tests.test_runner_owner import Harness, methods, result
+from tests.test_runner_process import Runner
 
 
 def move(name: str, *arcs: Any, function: Any = None, **declared: Any) -> Transition:
@@ -333,15 +332,27 @@ def wire_form() -> Any:
     return NetJson.save(Templates.build(TEMPLATE))
 
 
-# --- through a process's own reader and writer ---
+# --- through a process, over its pipes ---
 
 
-def test_a_real_goes_out_in_the_fewest_digits_that_read_back_the_same():
-    async def read() -> str:
-        owner = Owner(Registry.from_factories([works]))
-        await owner.handle({"id": "1", "method": "load", "params": {"net": "works"}})
-        out = await owner.handle({"id": "2", "method": "inject", "params": {"place": "Tank", "amount": 0.1}})
-        return json.dumps(out.lines[0])
-
-    text = asyncio.run(read())
-    assert '"amount": 0.1,' in text and '"level": {"amount": 1.6,' in text
+def test_a_process_serves_a_net_of_amounts_and_writes_a_real_as_its_shortest_text():
+    """However a request spells a real, it goes out in the fewest digits that read back the same."""
+    runner = Runner("--module", "runner_net_of_amounts")
+    try:
+        assert "result" in runner.request("load", {"net": "tank"})[-1]
+        for spelt in ("1e-1", "0.100"):
+            runner.send_raw(
+                b'{"id": "x' + spelt.encode() + b'", "method": "inject", "params": {"place": "Tank", "amount": '
+                + spelt.encode() + b"}}\n"
+            )
+            added = runner.answer(f"x{spelt}")
+            assert [line["params"]["amount"] for line in added if line.get("method") == "amount_added"] == [0.1]
+        [firing] = runner.request("fire")[-1]["result"]["firings"]
+        assert firing["status"] == "landed"
+        places = runner.request("get_state")[-1]["result"]["marking"]["places"]
+        assert places == {"Tank": {"amount": 0.7000000000000002, "out": 0.0, "coming": 0.0}, "Drain": {"amount": 1.0, "out": 0.0}}
+        runner.request("shutdown")
+        assert runner.finish() == 0
+        assert sum(b'"amount_added"' in line and b'"amount": 0.1,' in line for line in runner.raw) == 2
+    finally:
+        runner.kill()
