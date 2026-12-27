@@ -41,7 +41,6 @@ assert_type(NestedNets.level(bar, "Water").amount, int | float)
 assert half_full(AmountArc[float](arc_amount=0.25, level=Level[float](amount=1.0, capacity=2.0)))
 assert fullest_first(AmountArc(arc_amount=1, level=Level(amount=3))) == 3
 
-Arcs.take("water", "Water", amount="extent")  # pyright: ignore[reportArgumentType]
 Arcs.output("water", "Water", amount=[0.5])  # pyright: ignore[reportArgumentType]
 whole: AmountArc[int] = AmountArc[float](  # pyright: ignore[reportAssignmentType]
     arc_amount=0.25, level=Level[float](amount=1.0),

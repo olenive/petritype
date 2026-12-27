@@ -166,6 +166,9 @@ class _RealLevel(Level):
         return "Level[float]"
 
 
+_RealLevel.__name__ = "Level[float]"  # as a message and a drawing spell the type
+
+
 class AmountArc(BaseModel, Generic[_Q]):
     """What a function is handed for an input arc on a quantitative place that it names: a
     guard, a priority function and the transition function alike. ``arc_amount`` is the arc's
@@ -173,7 +176,9 @@ class AmountArc(BaseModel, Generic[_Q]):
     own take and read there have gone. ``level`` is the ``Level`` of its place, as the
     transition's own arcs there leave it: what they take gone from ``level.amount``, the room
     that held given back, what they put counted as ``coming`` and what they read among what is
-    being read. So a guard that lets a pump run only while
+    being read. ``at_least`` and ``at_most`` are the arc's own limits, the least and the most
+    one firing moves through it: 0 and ``None`` where it declares none, a net parameter as it
+    stands. So a guard that lets a pump run only while
     its tank keeps half::
 
         def half_full(water: AmountArc[float]) -> bool:
@@ -182,6 +187,15 @@ class AmountArc(BaseModel, Generic[_Q]):
 
     A transition function is handed the level as it stood at its firing's first moment, a
     copy: the place may have moved on by the time a long function reads it.
+
+    A binding function is handed one for each arc there that it names, an output arc too. An
+    amount that is not settled yet is ``None`` as ``arc_amount``: one it gives itself, or one left
+    to the transition function. The level then leaves that out, so ``level.available`` is the
+    most a take may be and ``level.room`` the most a put may be::
+
+        def drain(water: AmountArc[float]) -> dict[str, float]:
+            most = water.level.available
+            return {"extent": most if water.at_most is None else min(most, water.at_most)}
 
     ``AmountArc[int]``, which plain ``AmountArc`` is too, is of a place of whole numbers, and
     ``AmountArc[float]`` of one of reals. A frozen value. One made by hand, to test a function
@@ -195,19 +209,30 @@ class AmountArc(BaseModel, Generic[_Q]):
     # The kind of its place.
     _kind: ClassVar[QuantityKind] = "whole"
 
-    arc_amount: _Q
+    # The defaults tell a type checker what may be left out. The least is filled in as 0 of its kind.
+    arc_amount: _Q = Field(default=_LEFT_OUT)
     level: Level[_Q]
+    at_least: _Q = Field(default=_LEFT_OUT)
+    at_most: Optional[_Q] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fills_in_the_least(cls, stated: Any) -> Any:
+        return {"at_least": QuantityKinds.zero(cls._kind), **stated} if isinstance(stated, dict) else stated
 
     @model_validator(mode="after")
     def _is_of_one_kind(self) -> Self:
         kind = self._kind
         said = f"an AmountArc[{'float' if kind == 'real' else 'int'}]"
         found = []
-        unfit = QuantityKinds.contradiction(kind, self.arc_amount, "the arc's amount")
-        if unfit is None and kind == "real" and not isinstance(self.arc_amount, float):
-            unfit = f"the arc's amount is {self.arc_amount!r}, an int, not a real, which is a float"
-        if unfit is not None:
-            found.append(f"{said} says that {unfit}")
+        for what, number in (("amount", self.arc_amount), ("at_least", self.at_least), ("at_most", self.at_most)):
+            if number is None:
+                continue
+            unfit = QuantityKinds.contradiction(kind, number, f"the arc's {what}")
+            if unfit is None and kind == "real" and not isinstance(number, float):
+                unfit = f"the arc's {what} is {number!r}, an int, not a real, which is a float"
+            if unfit is not None:
+                found.append(f"{said} says that {unfit}")
         if self.level._kind != kind:
             given, right = ("Level[int]", "Level[float]") if kind == "real" else ("Level[float]", "Level[int]")
             found.append(f"{said} is given a {given}: its level is a {right}")
@@ -239,6 +264,9 @@ class _RealAmountArc(AmountArc):
 
     def __repr_name__(self) -> str:
         return "AmountArc[float]"
+
+
+_RealAmountArc.__name__ = "AmountArc[float]"
 
 
 class _Levels:

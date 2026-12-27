@@ -609,7 +609,8 @@ class ArcMarks:
       itself; the number wherever the arc declares ``list_of``, a 1 included, so
       that a number says the transition function is handed a list, and an inhibitor
       arc's count above 1 (``taillabel``); the amount an arc takes from a
-      quantitative place, reads there or is inhibited by, where it is not 1; a small square for all (``arrowtail``),
+      quantitative place, reads there or is inhibited by, where it is not 1, or the name of the
+      amount it takes, with the limits it declares, ``extent 0..5`` (``amount_label``); a small square for all (``arrowtail``),
       hollow for a least of 0 and filled for a least of 1 or more. A higher least
       is written beside the filled square, since Graphviz cannot write inside an
       arrow's shape. A survey of an amount has the square too, hollow where it declares no
@@ -632,7 +633,7 @@ class ArcMarks:
     (``Arcs.count_words``), and above that, on a line of its own, ``passes on``
     and the input arc whose tokens it passes on, where the number is left out
     when it is as many as that arc took; and, into a quantitative place, the amount
-    it puts, where that is not 1, or its least and its most, ``0.0..2.0``, where it leaves
+    it puts, where that is not 1, or that amount's name, as an input arc writes it, or its least and its most, ``0.0..2.0``, where it leaves
     that to the transition function.
 
     An arc's reach is drawn as arrows between its transition and a cell for each
@@ -670,7 +671,7 @@ class ArcMarks:
                 attrs["taillabel"] = f'"{arc.at_least!r}"'
         elif arc.amount is not None:
             if arc.amount != 1:
-                attrs["taillabel"] = f'"{arc.amount!r}"'
+                attrs["taillabel"] = ArcMarks.amount_label(arc)
         elif arc.list_of == "all":
             attrs["dir"] = "both"
             attrs["arrowtail"] = "obox" if arc.at_least == 0 else "box"
@@ -704,6 +705,17 @@ class ArcMarks:
             return None
         written = f"{least}" if most is None else f"{least}..{most}"
         return f'"{NodeLabel.quoted_text(written)}"' if "<" in written else written
+
+    @staticmethod
+    def amount_label(arc: Union[InputArc, OutputArc]) -> str:
+        """The amount of ``arc`` as its end at a quantitative place writes it, quoted: a number,
+        ``2.0``, or its name, ``extent``, and after that the least and the most it declares, where
+        it declares either, ``extent 0..5``, ``extent 2..any``, a net parameter in angle brackets."""
+        if not isinstance(arc.amount, str):
+            return f'"{arc.amount!r}"'
+        least, most = [f"<{limit.name}>" if isinstance(limit, Parameter) else limit for limit in (arc.at_least, arc.at_most)]
+        limits = "" if most is None and least in (None, 0) else f" {0 if least is None else least}..{'any' if most is None else most}"
+        return f'"{NodeLabel.quoted_text(arc.amount + limits)}"'
 
     @staticmethod
     def output_label(arc: Union[OutputArc, Reach], passes_on_arc: Optional[InputArc] = None) -> Optional[str]:
@@ -743,7 +755,7 @@ class ArcMarks:
         ``passes_on_arc`` is as for ``output_label``. An amount is written so too, where it
         is not 1."""
         if arc.amount is not None:
-            return {} if arc.amount == 1 else {"headlabel": f'"{arc.amount!r}"'}
+            return {} if arc.amount == 1 else {"headlabel": ArcMarks.amount_label(arc)}
         label = ArcMarks.output_label(arc, passes_on_arc)
         return {} if label is None else {"headlabel": f'"{NodeLabel.quoted_text(label)}"'}
 

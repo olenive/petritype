@@ -308,6 +308,13 @@ class QuantityComparing:
         return QuantityComparing.no_more(tolerance, amount, 0)
 
     @staticmethod
+    def to_judge(tolerance: Optional[Quantity], amount: Quantity) -> Optional[Quantity]:
+        """The tolerance with which ``amount``, one that a function gave, is compared at a place
+        of ``tolerance``: none where that takes the amount as nothing, so that one so small is not
+        moved out of an empty place, or into a full one, a little at a time."""
+        return None if tolerance is None or QuantityComparing.nothing(tolerance, amount) else tolerance
+
+    @staticmethod
     def nothing_words(place: str, amount: Quantity, tolerance: Quantity, what: str = "the amount") -> str:
         """Why ``amount``, called ``what``, is refused at the place named ``place``, of this
         ``tolerance``, where it is ``nothing``."""
@@ -557,7 +564,8 @@ class QuantityHeldBack(BaseModel):
     - ``"room"``: a put less a named take of its firing there, against the room;
     - ``"present"``: a read, against what is present;
     - ``"at_least"``: the least a survey arc asks for, against what it would hand;
-    - ``"inhibitor"``: an inhibitor's amount, against what is present, as much or more.
+    - ``"inhibitor"``: an inhibitor's amount, against what is present, as much or more;
+    - ``"at_most"``: an amount its binding function gave, against the most its arc declares.
 
     ``rounding`` is whether only rounding stands between the two figures
     (``QuantityComparing.fails_by_rounding``), never at an inhibitor, which two equal figures
@@ -565,7 +573,7 @@ class QuantityHeldBack(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    by: Literal["minimum", "own_read", "read", "room", "present", "at_least", "inhibitor"]
+    by: Literal["minimum", "own_read", "read", "room", "present", "at_least", "inhibitor", "at_most"]
     asked: Quantity
     had: Quantity
     rounding: bool = False
@@ -580,19 +588,22 @@ class QuantityJudging:
 
     @staticmethod
     def take(
-        standing: QuantityStanding, asked: Quantity, own_read: Optional[Quantity] = None,
+        standing: QuantityStanding, asked: Quantity, own_read: Optional[Quantity] = None, given: bool = False,
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a take of ``asked``, fixed or named, by what stands before any arc of its
         own firing, which reads ``own_read`` there. It fits where it is no more than what is
         available, those reads counted: after the take, the largest read or the minimum,
         whichever is larger, is left. Where it does not fit each of the minimum, its own read
         and the others' reads that it would break is told, in that order, with what is present
-        above that one: the smallest of them is what is available."""
+        above that one: the smallest of them is what is available. An amount ``given`` by a function
+        is compared exactly where the place's tolerance covers it (``QuantityComparing.to_judge``)."""
         floors: list[tuple[Any, Optional[Quantity]]] = [
             ("minimum", standing.limits.minimum), ("own_read", own_read), ("read", standing.reading),
         ]
         above = [(by, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
         no_more, tolerance = QuantityComparing.no_more, standing.limits.tolerance
+        if given:
+            tolerance = QuantityComparing.to_judge(tolerance, asked)
         return tuple(
             QuantityJudging._held_back(standing, by, asked, had) for by, had in above
             if not no_more(tolerance, asked, had)
@@ -613,17 +624,18 @@ class QuantityJudging:
 
     @staticmethod
     def put(
-        standing: QuantityStanding, asked: Quantity, named_take: Optional[Quantity] = None,
+        standing: QuantityStanding, asked: Quantity, named_take: Optional[Quantity] = None, given: bool = False,
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a put of ``asked``, fixed, named or the most left to the transition
         function, by what stands once its firing's own fixed take there has left and before
         the put itself is counted (``QuantityLevels.as_own_arcs_leave`` with the take alone).
         It fits where, less ``named_take``, a named take of the firing there, it is no more
-        than the room."""
+        than the room. One ``given`` by a function is compared as ``take`` compares it."""
         kind = standing.limits.kind
         beyond = asked if named_take is None else QuantityKinds.step(kind, asked - named_take)
         room = QuantityLevels.room(standing)
-        fits = QuantityComparing.no_more(standing.limits.tolerance, beyond, room)
+        tolerance = standing.limits.tolerance
+        fits = QuantityComparing.no_more(QuantityComparing.to_judge(tolerance, asked) if given else tolerance, beyond, room)
         return () if fits else (QuantityJudging._held_back(standing, "room", beyond, room),)
 
     @staticmethod
@@ -709,42 +721,50 @@ class ArcAmounts:
         )
 
     @staticmethod
-    def left_contradictions(
-        place: str, limits: QuantityLimits, at_least: Any, at_most: Any, least_from: str = "", most_from: str = "",
+    def limits_contradictions(
+        place: str, limits: QuantityLimits, at_least: Any, at_most: Any, chosen: Literal["left", "take", "put"] = "left",
+        least_from: str = "", most_from: str = "",
     ) -> tuple[str, ...]:
-        """Why no arc into the place named ``place``, of ``limits``, may leave its amount to the
-        transition function from ``at_least``, ``None`` for 0, to ``at_most``, a number or
-        ``"any"``, every reason in words. Each is a number of the place's kind; the least is 0 or
-        more; the most is above 0, more than the place's tolerance and no more than the capacity
-        less the minimum, since a firing reserves room for it, and ``"any"`` only where no
-        capacity is declared; and the least is no more than the most. The numbers are compared
-        exactly, as every figure declared is. ``least_from`` and ``most_from`` name the net
-        parameter each was read from, ``""`` for none."""
+        """Why no arc on the place named ``place``, of ``limits``, whose amount is chosen at each
+        firing, may declare that it is from ``at_least``, ``None`` for 0, to ``at_most``, every
+        reason in words. ``chosen`` is what the arc does: it puts an amount ``"left"`` to the
+        transition function, or it takes or puts a named one. Each limit is a number of the
+        place's kind; the least is 0 or more; the most is above 0, more than the place's tolerance
+        and no more than the capacity less the minimum, since the place could never take or give
+        more, and nor is a declared least that has no most beside it; and the least is no more
+        than the most. Of a named amount ``at_most`` may be ``None``, no most. Of one left to the
+        transition function a most is always declared, since a firing reserves room for it:
+        ``"any"`` only where the place has no capacity. The numbers are compared exactly, as every
+        figure declared is. ``least_from`` and ``most_from`` name the net parameter each was read
+        from, ``""`` for none."""
         kind, text = limits.kind, QuantityKinds.text
+        never = "no firing could take it" if chosen == "take" else "it would fit only while the place stands below its minimum"
         the_least, the_most = [
             f"the {name} from parameter {read!r}" if read else f"the {name}"
             for name, read in (("at_least", least_from), ("at_most", most_from))
         ]
         least = None if at_least is None else ArcAmounts._no_number(kind, at_least, the_least)
-        if at_least is not None and least is None and at_least < 0:
-            least = f"{the_least} is {text(kind, at_least)}: an arc puts 0 or more"
-        if at_most == "any" and not most_from:
+        if at_least is not None and least is None:
+            if at_least < 0:
+                least = f"{the_least} is {text(kind, at_least)}: an arc {'takes' if chosen == 'take' else 'puts'} 0 or more"
+            elif at_most is None and not least_from:
+                least = ArcAmounts._more_than_the_limits_leave(limits, at_least, the_least, never)
+        most: Optional[str] = None
+        if at_most == "any" and chosen == "left" and not most_from:
             most = None if limits.capacity is None else (
                 f"the at_most is \"any\", and the place has a capacity of {text(kind, limits.capacity)}: a firing keeps "
                 f"room for the most its transition function may give, so declare a number"
             )
-        else:
+        elif at_most is not None or chosen == "left":
             most = ArcAmounts._no_number(kind, at_most, the_most)
             if most is None and at_most <= 0:
                 most = f"{the_most} is {text(kind, at_most)}: an arc's most is above 0"
             elif most is None and limits.tolerance is not None and QuantityComparing.nothing(limits.tolerance, at_most):
                 most = QuantityComparing.nothing_words(place, at_most, limits.tolerance, the_most)
             elif most is None:
-                most = ArcAmounts._more_than_the_limits_leave(
-                    limits, at_most, the_most, "it would fit only while the place stands below its minimum",
-                )
+                most = ArcAmounts._more_than_the_limits_leave(limits, at_most, the_most, never)
         found = [why for why in (least, most) if why is not None]
-        if not found and at_least is not None and at_most != "any" and at_least > at_most:
+        if not found and at_least is not None and at_most is not None and at_most != "any" and at_least > at_most:
             found.append(
                 f"{the_least} is {text(kind, at_least)}, above {the_most}{',' if most_from else ''} {text(kind, at_most)}"
             )
@@ -759,9 +779,7 @@ class ArcAmounts:
         any; or ``None`` where it is within both. They are compared with the place's
         tolerance, but exactly where that takes the amount as nothing, as an amount that small is
         wherever it moves beside others."""
-        tolerance = limits.tolerance
-        if tolerance is not None and QuantityComparing.nothing(tolerance, amount):
-            tolerance = None
+        tolerance = QuantityComparing.to_judge(limits.tolerance, amount)
         if QuantityComparing.less(tolerance, amount, at_least):
             return "at_least"
         if at_most is not None and not QuantityComparing.no_more(tolerance, amount, at_most):

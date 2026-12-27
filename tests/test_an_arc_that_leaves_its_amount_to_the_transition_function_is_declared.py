@@ -7,7 +7,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Level, Net, NetOperations, Place, Placement, Placements, Port, QuantitativePlace,
+    Arcs, Net, NetOperations, Place, Placement, Placements, Port, QuantitativePlace,
     Results, SubnetPlace, Transition,
 )
 
@@ -174,12 +174,6 @@ def test_a_transition_with_no_function_leaves_nothing_to_one():
 
 
 def test_what_is_not_built_yet_says_so():
-    def share(mix: Level) -> Optional[dict]:
-        return {}
-
-    assert refusal(QuantitativePlace("Vat", "whole"), Transition(
-        "Pour", gives, binding_function=BindingFunctions.function(share), outputs=[Arcs.output("mix", "Vat", at_most=1)],
-    )).endswith("the binding function 'share' of its transition asks for it, and an amount handed to a binding function is not built yet")
     assert refusal(QuantitativePlace("Vat", "whole"), Place("Orders", str), Transition(
         "Pour", lambda orders: None, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
         outputs=[Arcs.output("mix", "Vat", at_most=1)],

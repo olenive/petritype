@@ -49,7 +49,6 @@ BAD_AMOUNTS: list[tuple[Any, Any, str]] = [
                         "only where one does"),
     ("real", -0.0, "the amount is 0.0: an arc moves more than 0"),
     ("whole", Parameter("dose"), "the amount is the net parameter 'dose': an arc declares a number of its own"),
-    ("whole", "extent", f"a named amount, 'extent', which a binding function gives, is not built yet: {NUMBER}"),
     ("whole", "all", f"no arc takes all of an amount: {NUMBER}"),
 ]
 
@@ -92,16 +91,14 @@ def test_an_amount_is_more_than_the_tolerance_of_the_place():
     )])
 
 
-NOT_BUILT: list[tuple[Any, str]] = [
-    (Arcs.take("syrup", "Vat", amount=2, at_least=1),
-     "it declares at_least, and limits on an arc's amount are not built yet"),
-    (Arcs.output("syrup", "Vat", amount=2, at_least=1, at_most=3),
-     "it declares at_least, at_most, and limits on an arc's amount are not built yet"),
-]
+ALWAYS = "with an amount chosen at each firing: an arc that moves a fixed amount always moves that much"
 
 
-@pytest.mark.parametrize("arc, words", NOT_BUILT)
-def test_what_is_not_built_yet_says_so(arc, words):
+@pytest.mark.parametrize("arc, words", [
+    (Arcs.take("syrup", "Vat", amount=2, at_least=1), f"it declares at_least, which goes {ALWAYS}"),
+    (Arcs.output("syrup", "Vat", amount=2, at_least=1, at_most=3), f"it declares at_least, at_most, which go {ALWAYS}"),
+])
+def test_an_arc_of_a_fixed_amount_declares_no_limits(arc, words):
     assert refused_at_vat(arc) == words
 
 
@@ -135,7 +132,7 @@ def test_every_reason_is_told_at_once_in_the_order_of_the_arcs():
     assert said.split("; also, ") == [
         f"input arc 'syrup' {pour} {vat}: the amount is 0: an arc moves more than 0",
         f"input arc 'syrup' {pour} {vat}: it declares list_of, which goes with tokens",
-        f"input arc 'syrup' {pour} {vat}: it declares at_least, and limits on an arc's amount are not built yet",
+        f"input arc 'syrup' {pour} {vat}: it declares at_least, which goes {ALWAYS}",
         f"input arc 'order' {pour} on place 'Orders': it declares an amount, and the place holds tokens",
         f"output arc 'back' {pour} {vat}: the amount is 1.5, a float, not a whole number, which is an int",
         f"output arc 'sent' {pour} on place 'Sent': it declares an amount, and the place holds tokens",
@@ -214,7 +211,7 @@ def test_an_amount_on_a_batch_transition_is_not_built_yet():
                    outputs=[Arcs.output("crate", "Crates", amount=1)])
 
 
-def test_a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused():
+def test_a_binding_function_that_asks_for_the_arc_as_a_level_and_a_key_of_it_are_refused():
     def share(syrup: Level) -> Optional[dict]:
         return {}
 
@@ -226,18 +223,22 @@ def test_a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused():
             ]),
         )
 
-    for made in (BindingFunctions.function(share), BindingFunctions.as_much_as_fits("syrup")):
-        assert refused(made) == (
-            f"input arc 'syrup' of transition 'Pour' on place 'Vat': the binding function '{made.function}' of its transition "
-            f"asks for it, and an amount handed to a binding function is not built yet"
-        )
+    syrup = "input arc 'syrup' of transition 'Pour' on place 'Vat': "
+    assert refused(BindingFunctions.function(share)) == (
+        f"{syrup}argument 'syrup' of the binding function 'share' must be annotated AmountArc, since the place holds a whole "
+        f"number; it has Level"
+    )
+    assert refused(BindingFunctions.as_much_as_fits("syrup")) == (
+        f"{syrup}the binding function 'as_much_as_fits' of its transition names it, and decides arcs that take all tokens, or an "
+        f"amount by the amount's own name"
+    )
     assert refused(guard=Guards.same_key(("order", "size"), ("syrup", "size"))) == (
         "input arc 'syrup' of transition 'Pour' on place 'Vat': the guard of its transition pairs it by key 'size', and an "
         "amount has no key"
     )
 
 
-def test_a_binding_function_that_asks_for_an_output_arc_of_an_amount_is_refused_as_for_an_input_arc():
+def test_a_binding_function_that_asks_for_an_output_arc_of_an_amount_as_a_level_is_refused_as_for_an_input_arc():
     def share(orders: Candidates[str], syrup: Level, mix: Level) -> Optional[dict]:
         return {}
 
@@ -254,14 +255,17 @@ def test_a_binding_function_that_asks_for_an_output_arc_of_an_amount_is_refused_
             ),
         )
 
-    said = (
-        "the binding function 'share' of its transition asks for it, and an amount handed to a binding function is not built yet"
-    )
-    mix = f"output arc 'mix' of transition 'Pour' on place 'Tank': {said}"
-    assert refused() == f"output arc 'syrup' of transition 'Pour' on place 'Vat': {said}; also, {mix}"
+    def said(name: str) -> str:
+        return (
+            f"argument {name!r} of the binding function 'share' must be annotated AmountArc, since the place holds a whole "
+            f"number; it has Level"
+        )
+
+    mix = f"output arc 'mix' of transition 'Pour' on place 'Tank': {said('mix')}"
+    assert refused() == f"output arc 'syrup' of transition 'Pour' on place 'Vat': {said('syrup')}; also, {mix}"
     # An input arc of the same name shares the place: the name is told once.
     assert refused(Arcs.take("syrup", "Vat", amount=1)) == (
-        f"input arc 'syrup' of transition 'Pour' on place 'Vat': {said}; also, {mix}"
+        f"input arc 'syrup' of transition 'Pour' on place 'Vat': {said('syrup')}; also, {mix}"
     )
 
 

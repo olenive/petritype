@@ -273,13 +273,13 @@ def test_an_inhibitor_arc_hands_nothing(kind, amount):
     )
 
 
-def test_a_key_of_an_amount_read_and_a_binding_function_that_asks_for_it_are_refused():
+def test_a_key_of_an_amount_read_and_a_binding_function_that_asks_for_it_as_a_level_are_refused():
     def share(gauge: Level) -> Optional[dict]:
         return {}
 
     for arc in (Arcs.read("gauge", "Vat", amount=1), Arcs.read("gauge", "Vat", amount="all")):
         nodes = QuantitativePlace("Vat", "whole", 3), Place("Orders", str, keys={"size": Key(len, int)})
-        assert "asks for it, and an amount handed to a binding function is not built yet" in refusal(
+        assert "argument 'gauge' of the binding function 'share' must be annotated AmountArc, since the place holds" in refusal(
             *nodes, Transition("Look", nothing, inputs=[arc], binding_function=BindingFunctions.function(share)),
         )
         assert "pairs it by key 'size', and an amount has no key" in refusal(*nodes, Transition(

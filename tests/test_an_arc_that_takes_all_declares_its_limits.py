@@ -102,12 +102,12 @@ def test_what_an_arc_may_not_declare_is_refused_as_it_is_made(make, words):
         make()
 
 
-def test_an_arc_of_an_amount_still_declares_no_limits():
+def test_an_arc_of_a_fixed_amount_declares_no_limits():
     def pour(**_: Any) -> None:
         return None
 
     with pytest.raises(ValueError, match=re.escape(
-        "it declares at_least, at_most, and limits on an arc's amount are not built yet"
+        "it declares at_least, at_most, which go with an amount chosen at each firing"
     )):
         NetOperations.build([
             QuantitativePlace("Vat", "real", 1.0),

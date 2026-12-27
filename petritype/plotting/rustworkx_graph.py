@@ -18,6 +18,7 @@ from petritype.core.binding_functions import BindingFunctions
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import Parameter
 from petritype.core.net_components import (
+    _AmountArcs,
     Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, QuantitativePlace, Reach, Retries, SubnetPlace,
     Transition,
 )
@@ -147,7 +148,13 @@ class RustworkxGraph:
             ins = Counter(arc.place for arc in transition.inputs if arc.does != "inhibit")
             outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
-                if arc.amount is not None and kinds is not None:
+                if kinds is not None and _AmountArcs.names_its_amount(arc):
+                    settled = functools.partial(QuantityKinds.settled, kinds[arc.place])
+                    arc = arc.model_copy(update={
+                        name: limit if limit is None or isinstance(limit, Parameter) else settled(limit)
+                        for name, limit in (("at_least", arc.at_least or 0), ("at_most", arc.at_most))
+                    })
+                elif arc.amount is not None and kinds is not None:
                     what = "at_least" if arc.amount == "all" else "amount"
                     number = getattr(arc, what)
                     if number is not None:

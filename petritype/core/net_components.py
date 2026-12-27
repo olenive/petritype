@@ -3961,8 +3961,11 @@ class InputArc(BaseModel):
       present, 1 where none is declared at a place of whole numbers. Such an arc
       declares nothing of what goes with tokens, and it needs no argument of the
       transition function; one by the name of an arc that takes or reads is handed an
-      ``AmountArc``. What it may declare is judged with its place, as the net is
-      built (``_AmountArcs``).
+      ``AmountArc``. On an arc that takes, ``amount`` may be a name in place of a number: the
+      amount is given at each firing by the transition's binding function, by that name, and
+      arcs of the transition that name one amount move the same. Such an arc may declare
+      ``at_least`` and ``at_most``, each a number of the place's kind or a net parameter. What
+      an arc may declare is judged with its place, as the net is built (``_AmountArcs``).
 
     The names the literature gives follow from ``does`` and ``list_of``: an **arc**
     takes a number, a **reset arc** takes all, with no ``at_most``, a **read arc** reads a number, and an
@@ -4174,8 +4177,8 @@ class OutputArc(BaseModel):
       that does not declare it. With nothing else declared it carries as many as
       that arc took; with a least alone, up to that many. Its ``as_many_as``
       names that arc and no other.
-    - ``amount``: into a quantitative place, how much each firing puts there, as for
-      an input arc. The transition function gives no result along it. An arc there that
+    - ``amount``: into a quantitative place, how much each firing puts there, a number or the
+      name of an amount, with its limits, as for an input arc. The transition function gives no result along it. An arc there that
       declares ``at_least`` and ``at_most`` instead leaves its amount to the transition
       function, which gives it by the arc's name (``Results``), a number from the least, 0
       unless given, to the most, a number, or ``"any"`` where the place declares no
@@ -4256,12 +4259,12 @@ class Arcs:
         place: PlaceKey,
         *,
         list_of: Optional[Union[int, Literal["all"]]] = None,
-        at_least: Union[int, Parameter] = 0,
-        at_most: Optional[Union[int, Parameter]] = None,
+        at_least: Union[int, float, Parameter] = 0,
+        at_most: Optional[Union[int, float, Parameter]] = None,
         filter: Optional[Filter] = None,
         reaches: Union[tuple[Union[str, Reach], ...], list[Union[str, Reach]]] = (),
         cancels_reserved: bool = False,
-        amount: Optional[Union[int, float]] = None,
+        amount: Optional[Union[int, float, str]] = None,
     ) -> InputArc:
         """An arc that takes: one token, the oldest its filter accepts; with
         ``list_of=n`` a list of the n oldest, a 1 included, and its transition
@@ -4279,7 +4282,11 @@ class Arcs:
         lands (``CancelsReserved``).
 
         From a quantitative place it takes ``amount``, a number of the place's kind,
-        and declares nothing else: ``Arcs.take("syrup", "Vat", amount=0.5)``."""
+        and declares nothing else: ``Arcs.take("syrup", "Vat", amount=0.5)``. Or it names the
+        amount, which its transition's binding function gives, ``amount="extent"``: arcs of one
+        transition that name one amount move the same. It may then declare its limits as an arc
+        of all does, each a number of the place's kind or a net parameter:
+        ``Arcs.take("syrup", "Vat", amount="extent", at_most=2.0)``."""
         return InputArc(
             name=name, place=place, does="take", list_of=list_of, at_least=at_least, at_most=at_most, filter=filter,
             reaches=reaches, cancels_reserved=cancels_reserved, amount=amount,
@@ -4352,7 +4359,7 @@ class Arcs:
         at_least: Optional[Union[int, float, Parameter]] = None,
         at_most: Optional[Union[int, float, Literal["any"], AsManyAs, Parameter]] = None,
         passes_on: Optional[str] = None,
-        amount: Optional[Union[int, float]] = None,
+        amount: Optional[Union[int, float, str]] = None,
     ) -> OutputArc:
         """An output arc, along which a transition function gives its result by
         ``name`` (``Results``): one token for each firing; with ``count=n``
@@ -4364,7 +4371,9 @@ class Arcs:
         otherwise (``OutputArc``).
 
         Into a quantitative place it puts ``amount``, a number of the place's kind,
-        and declares nothing else: ``Arcs.output("mix", "Tank", amount=0.5)``. Or it leaves
+        and declares nothing else: ``Arcs.output("mix", "Tank", amount=0.5)``; or it names the
+        amount, ``amount="extent"``, with or without limits, as an arc that takes does
+        (``Arcs.take``). Or it leaves
         the amount to the transition function, which gives it by ``name``,
         ``Results(mix=0.3)``, from ``at_least``, 0 unless given, to ``at_most``, a number, or
         ``"any"`` where the place declares no capacity: ``Arcs.output("mix", "Tank",
@@ -4672,7 +4681,7 @@ class _ArcLimits:
         found: list[tuple[tuple[str, ...], str]] = []
         for arc in transition.inputs:
             named = _ArcLimits.parameters(arc)
-            if not named:
+            if not named or arc.amount is not None:  # those of an amount are ``_AmountArcs.limits_broken``'s
                 continue
             said, before = f"input arc {arc.name!r} of transition {transition.name!r}", len(found)
             for what, limit, lowest in (("at_least", arc.at_least, 0), ("at_most", arc.at_most, 1)):
@@ -9732,10 +9741,13 @@ class HeldBack(BaseModel):
 
     At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
     compared with: what is available for a take, the room for a put, as they stand once
-    the transition's own take there has gone. ``rounding`` is whether only rounding stands
+    the transition's own take there has gone. An amount that a binding function gives is so told,
+    and one above the ``at_most`` of an arc that moves it, an input arc or an output arc, with that
+    arc. A take so given waits for no read, so what other firings read there may hold it back alone,
+    ``"read"``. ``rounding`` is whether only rounding stands
     between the two (``QuantityComparing.fails_by_rounding``). ``also`` is every further
     reason that the same take does not fit, what is being read there, which holds a
-    transition back only beside a minimum: ``limit`` is then ``"own_read"``, what the
+    transition back beside a minimum: ``limit`` is then ``"own_read"``, what the
     transition itself reads there, or ``"read"``, the most that other firings read, and
     ``had`` what is present above it. A frozen value."""
 
@@ -10627,13 +10639,13 @@ class PlaceLimits:
         """Why a limit holds ``transition`` back now (``why_held_back``), or ``None``,
         worked out afresh: the stage of its working out that searches without the
         limits, reading in ``notes`` what the stages before asked (``_Asks``). Of a place
-        of tokens and an amount that both hold it back one is told: a minimum before
-        room, each in the order its arcs are declared."""
+        of tokens and an amount that both hold it back one is told: an arc's own most, then a
+        minimum before room, each in the order its arcs are declared."""
         limits = PlaceLimits._plan(net, transition)
         if limits is None:
             return None
         short = None if limits.amounts is None else _AmountArcs.held_back(limits.amounts, waits=True)
-        if short is None:
+        if short is None and (limits.amounts is None or not limits.amounts.named):
             return PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
         place_nodes, incoming, read = maps
         unlimited = NetOperations.bind_stage_1(
@@ -10642,14 +10654,19 @@ class PlaceLimits:
         )
         if unlimited is None:
             return None  # a shortage of tokens holds it back, or an arc of an amount that is not met
+        if short is None and unlimited.amounts is not None:  # what its binding function gave does not fit
+            short = _AmountArcs.held_back(unlimited.amounts, waits=True)
         found = PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
         order = [arc.name for arc in transition.inputs], [arc.name for arc in transition.outputs]
 
-        def place_in_order(why: _Why) -> tuple[bool, bool, int]:
+        def place_in_order(why: _Why) -> tuple[bool, bool, bool, int]:
             into_a_net = isinstance(why.place, CarriedPlace)
-            return why.limit == "room", into_a_net, order[why.limit == "room" and not into_a_net].index(why.arc)
+            puts = why.limit == "room" or (why.amount is not None and why.amount.puts)
+            return why.limit != "at_most", puts, into_a_net, order[puts and not into_a_net].index(why.arc)
 
-        return short if found is None else min(found, short, key=place_in_order)
+        if short is None or found is None:
+            return short or found
+        return min(found, short, key=place_in_order)
 
     @staticmethod
     def _why_of_tokens(
@@ -10882,7 +10899,9 @@ class _AmountAt:
     holds there until it ends, ``hold``, ``None`` for nothing. Where the arc that puts leaves its
     amount to the transition function, ``left`` is its least and its most, the most ``None`` for
     any, and ``put`` the most, for which room is kept, until the function has given the amount
-    (``_AmountArcs.given``)."""
+    (``_AmountArcs.given``). ``named_take`` and ``named_put`` are the names of the amounts that the
+    binding function gives: ``take`` and ``put`` are then ``None``, and ``hold`` counts neither, until
+    it has (``_AmountArcs.settled``)."""
 
     key: PlaceKey
     place: QuantitativePlace
@@ -10898,6 +10917,32 @@ class _AmountAt:
     inhibitor_arc: Optional[str] = None
     left: Optional[tuple[Quantity, Optional[Quantity]]] = None
     hold: Optional[QuantityHold] = None
+    named_take: Optional[str] = None
+    named_put: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class _NamedArc:
+    """One arc that moves an amount it names (``_NamedAmount``): the arc's name, whether it
+    ``puts``, its place, as its transition names it (``key``) and with its ``limits``, and the least
+    and the most the arc declares, the most ``None`` for none, a net parameter as it stands."""
+
+    arc: str
+    puts: bool
+    key: PlaceKey
+    limits: QuantityLimits
+    least: Quantity
+    most: Optional[Quantity]
+
+
+@dataclass(frozen=True)
+class _NamedAmount:
+    """An amount the binding function of a transition gives: its ``name``, its ``kind`` and the
+    arcs that move it, the input arcs and then the output arcs, in the order declared."""
+
+    name: str
+    kind: QuantityKind
+    arcs: tuple[_NamedArc, ...]
 
 
 @dataclass(frozen=True)
@@ -10909,7 +10954,14 @@ class _Amounts:
     that do (``reads``, ``puts``); the same by input
     arc that takes or reads; its inhibitor arcs there, by name; and the input arcs there that
     its transition function names (``given``) and that its guard names (``guarded``); and the
-    names of the output arcs there whose amount the transition function gives (``left``)."""
+    names of the output arcs there whose amount the transition function gives (``left``).
+
+    ``named`` is the amounts its binding function gives, and ``chosen``, by name, what it gave,
+    empty until it has (``_AmountArcs.settled``): each firing then has an ``_Amounts`` of its own.
+    ``late`` is the names among those of ``guarded`` that a guard is handed only then: such an
+    amount, and an arc on a place where one is moved, whose level depends on it. ``limits`` is the
+    least and the most of each arc of ``by_arc``, as a function is handed them, and ``asked`` each
+    arc there that a binding function may name, with what it does, its least and its most."""
 
     places: tuple[_AmountAt, ...]
     reads: tuple[_AmountAt, ...]
@@ -10919,6 +10971,28 @@ class _Amounts:
     given: tuple[str, ...]
     guarded: tuple[str, ...]
     left: tuple[str, ...] = ()
+    named: tuple[_NamedAmount, ...] = ()
+    chosen: Mapping[str, Quantity] = field(default_factory=dict)
+    late: frozenset[str] = frozenset()
+    limits: Mapping[str, tuple[Quantity, Optional[Quantity]]] = field(default_factory=dict)
+    asked: Mapping[str, tuple["_AmountAt", str, Quantity, Optional[Quantity]]] = field(default_factory=dict)
+
+
+@dataclass
+class _Moving:
+    """What a search for a binding needs of the amounts of its transition, where the transition has
+    a binding function (``Bindings._decided``): ``amounts``, as its net's structure gives them; the
+    firings counted before, ``ahead``, by place; whether a fixed take waits for what others read,
+    ``waits`` (``_AmountArcs.held_back``); whether the limits are judged, ``limited``; and whether a
+    fixed amount does not fit, ``unfit``, so that no function handed an amount is asked. The search
+    leaves in ``settled`` the amounts of the binding it found, where the function gives any."""
+
+    amounts: _Amounts
+    ahead: Optional[Mapping[int, QuantityTotals]]
+    waits: bool
+    limited: bool
+    unfit: bool
+    settled: Optional[_Amounts] = None
 
 
 @dataclass(frozen=True)
@@ -10933,6 +11007,7 @@ class _AmountShort:
     taken: Optional[Quantity] = None
     own_read: Optional[tuple[str, Quantity]] = None
     further: tuple[QuantityHeldBack, ...] = ()
+    puts: bool = False  # of an arc's own most, whether the arc puts
 
 
 class _AmountArcs:
@@ -10940,6 +11015,10 @@ class _AmountArcs:
     amount, a survey, or an output arc that leaves its amount to the transition function and
     is judged by its most, so whether a firing fits there depends on no token: it is judged
     once, before a search asks anything, and its reason stands for every choice of tokens.
+    Or it is of an amount it names, which its transition's binding function gives: once it has,
+    the amounts of that choice are judged with the rest (``settled``, ``Bindings._decided``),
+    against each such arc's own limits and then the places', and never adjusted. A take so named
+    does not wait for what other firings read: it is held back.
 
     A take that fits but for what other firings read there waits: its transition is enabled
     with degree 0, waiting for a free token (``EnablingDegrees``). A read, a survey or an
@@ -10956,6 +11035,9 @@ class _AmountArcs:
     been. A function is handed numbers, which are copies, so what a firing took is free as
     soon as it fails, also while its abandoned function runs on."""
 
+    # The limits that hold a transition back, where any other reason leaves no binding.
+    LIMITS: ClassVar[frozenset[str]] = frozenset(("at_most", "minimum", "read", "room"))
+
     # --- what a net may declare ---
 
     @staticmethod
@@ -10968,6 +11050,7 @@ class _AmountArcs:
         for transition in net.transitions:
             at: dict[PlaceKey, dict[str, list[Any]]] = {}
             unsound: set[PlaceKey] = set()
+            naming = {name: list(arcs) for name, arcs in _AmountArcs.named(transition).items()}
             gives_tokens = any(
                 each.amount is None and not isinstance(net.place_named(each.place), QuantitativePlace)
                 for each in transition.outputs
@@ -10994,12 +11077,14 @@ class _AmountArcs:
                 reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition.batch)
                 if reasons:
                     unsound.add(arc.place)
+                    if arc in naming.get(arc.amount, ()):
+                        naming.pop(arc.amount)
                 elif way == "input":
                     reasons = _AmountArcs._of_the_argument(arc, place, transition)
                 elif arc.amount is None:
                     reasons = _AmountArcs._of_the_result(arc, transition, gives_tokens)
                 found.extend(f"{said}: {reason}" for reason in reasons)
-                found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, transition))
+                found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, place, transition, net.params))
                 at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
             for key, by_kind in at.items():
                 for kind, arcs in by_kind.items():
@@ -11023,6 +11108,10 @@ class _AmountArcs:
                         transition, key, place, {kind: arcs[0] for kind, arcs in by_kind.items()},
                     )
                     found.extend([] if together is None else [together])
+            found.extend(_AmountArcs._of_the_names(transition, net.params))
+            for name, arcs in naming.items():
+                found.extend(_AmountArcs._of_the_kind(transition, name, arcs, net))
+                found.extend(why for _read, why in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params))
             outputs = {arc.name: arc for arc in transition.outputs}
             for arc in transition.inputs:
                 other = outputs.get(arc.name)
@@ -11035,6 +11124,113 @@ class _AmountArcs:
                         f"one name share their place"
                     )
         return found
+
+    @staticmethod
+    def names_its_amount(arc: Union[InputArc, OutputArc]) -> bool:
+        """Whether ``arc`` moves an amount it names, which its transition's binding function
+        gives, rather than a fixed one."""
+        return isinstance(arc.amount, str) and arc.amount not in ("", "all", "any") and (
+            isinstance(arc, OutputArc) or arc.does == "take"
+        )
+
+    @staticmethod
+    def named(transition: Transition) -> dict[str, list[Union[InputArc, OutputArc]]]:
+        """The arcs of ``transition`` that name an amount, by it: its input arcs and then its
+        output arcs, in the order declared."""
+        found: dict[str, list[Union[InputArc, OutputArc]]] = {}
+        for arc in (*transition._amount_inputs, *transition._amount_outputs):
+            if _AmountArcs.names_its_amount(arc):
+                found.setdefault(arc.amount, []).append(arc)
+        return found
+
+    @staticmethod
+    def _said(arc: Union[InputArc, OutputArc]) -> str:
+        """``arc`` as a message names it."""
+        return f"{'input' if isinstance(arc, InputArc) else 'output'} arc {arc.name!r}"
+
+    @staticmethod
+    def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[str]:
+        """Why each amount ``transition`` names may not be named so, or is given by no binding
+        function: its name is that of another argument a function may be handed, or the
+        transition has no binding function, or a standard one that gives no such amount."""
+        found = []
+        binding_function = transition.binding_function
+        inputs = {arc.name for arc in transition.inputs}
+        for name, arcs in _AmountArcs.named(transition).items():
+            for taken, by in (
+                (name in inputs, f"its input arc {name!r}"), (name in (transition.kwargs or {}), f"its constant {name!r}"),
+                (name in params, f"the net parameter {name!r}"),
+                (name == FIRING_ARGUMENT, "the argument by which a transition function asks for its firing"),
+            ):
+                if taken:
+                    found.append(
+                        f"transition {transition.name!r} names an amount {name!r} as {by} is named: a function is handed one "
+                        f"argument by that name. Name one of them otherwise"
+                    )
+            said = (
+                f"transition {transition.name!r} names the amount {name!r}, along "
+                f"{' and '.join(_AmountArcs._said(arc) for arc in arcs)}"
+            )
+            if binding_function is None:
+                found.append(
+                    f"{said}, and has no binding function to give it: declare one, BindingFunctions.function(f), whose answer "
+                    f"gives it by name"
+                )
+            elif binding_function.call is None and binding_function.arc != name:
+                found.append(
+                    f"{said}, and its binding function {binding_function.function!r} gives no such amount: it decides arcs that "
+                    f"take all tokens"
+                )
+        return found
+
+    @staticmethod
+    def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net) -> list[str]:
+        """Why ``arcs``, each on a quantitative place, may not all name the amount ``name`` of
+        ``transition``: their places are of two kinds."""
+        kinds = {arc.name: typing.cast(QuantitativePlace, net.place_named(arc.place)).kind for arc in arcs}
+        first, other = arcs[0], next((arc for arc in arcs if kinds[arc.name] != kinds[arcs[0].name]), None)
+        if other is None:
+            return _AmountArcs._of_a_named_argument(transition, name, kinds[first.name])
+        return [
+            f"transition {transition.name!r} moves the amount {name!r} along {_AmountArcs._said(first)}, at a place of "
+            f"{kinds[first.name]} numbers, and {_AmountArcs._said(other)}, at a place of {kinds[other.name]} numbers: one amount "
+            f"is of one kind"
+        ]
+
+    @staticmethod
+    def _of_a_named_argument(transition: Transition, name: str, kind: QuantityKind) -> list[str]:
+        """Why the transition function of ``transition`` cannot be handed the amount ``name``, a
+        number of ``kind``, by the argument it has of that name: it is annotated otherwise."""
+        hint = _function_type_hints(transition.function).get(name)
+        right = float if kind == "real" else int
+        if hint is None or CompareTypes.between_annotations(right, hint):
+            return []
+        return [
+            f"argument {name!r} of the transition function of transition {transition.name!r} is the amount {name!r}, a {kind} "
+            f"number, and must be annotated {right.__name__}; it has {_spelt(hint)}"
+        ]
+
+    @staticmethod
+    def _of_what_is_shared(
+        transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net, params: Mapping[str, Any],
+    ) -> list[tuple[tuple[str, ...], str]]:
+        """Why no amount ``name`` is within the limits of all of ``arcs``, each of which it may be
+        within alone, a net parameter as it stands in ``params``: the largest least is above the
+        smallest most. With the parameters those two limits read."""
+        kinds = [typing.cast(QuantitativePlace, net.place_named(arc.place)).kind for arc in arcs]
+        if len(set(kinds)) > 1:
+            return []
+        limits = [(arc, *_AmountArcs._limits_of(arc, kinds[0], params)) for arc in arcs]
+        lowest, least, _most = max(limits, key=lambda each: each[1])
+        highest, _least, most = min(limits, key=lambda each: (each[2] is None, each[2] or 0))
+        if most is None or least <= most:
+            return []
+        read = (*_ArcLimits.parameters(lowest), *_ArcLimits.parameters(highest))
+        text = functools.partial(QuantityKinds.text, kinds[0])
+        return [(read, (
+            f"transition {transition.name!r} moves the amount {name!r} along {_AmountArcs._said(lowest)}, with an at_least of "
+            f"{text(least)}, and {_AmountArcs._said(highest)}, with an at_most of {text(most)}, so nothing could ever move"
+        ))]
 
     @staticmethod
     def _kind(arc: Union[InputArc, OutputArc]) -> Literal["take", "read", "survey", "inhibitor", "put"]:
@@ -11057,7 +11253,7 @@ class _AmountArcs:
         kind, limits = place.kind, place._limits
         take, read, at_least = (
             None if number is None else QuantityKinds.settled(kind, number) for number in (
-                None if taking is None else taking.amount, None if reading is None else reading.amount,
+                None if taking is None or _AmountArcs.names_its_amount(taking) else taking.amount, None if reading is None else reading.amount,
                 None if surveying is None else surveying.at_least,
             )
         )
@@ -11157,10 +11353,12 @@ class _AmountArcs:
             found.append(f"no arc takes all of an amount: declare a number, {example}")
         elif arc.amount is None:
             found.append(f"it declares no amount, and the place holds a number and no tokens: declare one, {example}")
+        elif _AmountArcs.names_its_amount(arc):
+            found.extend(why for _read, why in _AmountArcs._of_the_limits(arc, place, params))
         elif isinstance(arc.amount, str):
             found.append(
-                f"a named amount, {arc.amount!r}, which a binding function gives, is not built yet: declare a number, "
-                f"{example}"
+                f"the amount is \"{arc.amount}\", which names none: declare a number, {example}, or a name, "
+                f"amount=\"extent\", which a binding function gives"
             )
         else:
             unfit = ArcAmounts.declared_contradiction(place.name, place._limits, arc.amount, isinstance(arc, OutputArc))
@@ -11170,13 +11368,16 @@ class _AmountArcs:
         if listed:
             found.append(f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens")
         listed = [name for name, declared in bounds.items() if declared]
-        if listed and not to_the_function:
-            found.append(f"it declares {', '.join(listed)}, and limits on an arc's amount are not built yet")
+        if listed and arc.amount is not None and not isinstance(arc.amount, str):
+            found.append(
+                f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with an amount chosen at each "
+                f"firing: an arc that moves a fixed amount always moves that much"
+            )
         return found
 
     @staticmethod
     def _of_the_limits(
-        arc: OutputArc, place: QuantitativePlace, params: Mapping[str, Any],
+        arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any],
     ) -> list[tuple[tuple[str, ...], str]]:
         """Why the limits that ``arc`` declares, whose amount on ``place``, a quantitative place,
         is chosen at each firing, are none, a net parameter as it stands in ``params``: each
@@ -11191,8 +11392,9 @@ class _AmountArcs:
             return lacking
         if isinstance(arc.at_most, AsManyAs):
             return [(read, f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens")]
-        found = ArcAmounts.left_contradictions(
+        found = ArcAmounts.limits_contradictions(
             place.name, place._limits, _ArcLimits.value(arc.at_least, params), _ArcLimits.value(arc.at_most, params),
+            "take" if isinstance(arc, InputArc) else "left" if arc.amount is None else "put",
             *(limit.name if isinstance(limit, Parameter) else "" for limit in (arc.at_least, arc.at_most)),
         )
         return [(read, why) for why in found]
@@ -11205,16 +11407,22 @@ class _AmountArcs:
         ``transition`` whose amount is chosen at each firing and that read one, each reason with
         those read, as ``_ArcLimits.contradictions`` tells of arcs of tokens."""
         found: list[tuple[tuple[str, ...], str]] = []
-        for arc in transition.outputs:
+        naming = _AmountArcs.named(transition)
+        for arc in (*transition._amount_inputs, *transition.outputs):
             place = net.place_named(arc.place)
             if _ArcLimits.parameters(arc) and isinstance(place, QuantitativePlace):
-                said = f"output arc {arc.name!r} of transition {transition.name!r} on {_place_words(arc.place)}"
-                found.extend((read, f"{said}: {why}") for read, why in _AmountArcs._of_the_limits(arc, place, params))
+                said = f"{_AmountArcs._said(arc)} of transition {transition.name!r} on {_place_words(arc.place)}"
+                reasons = _AmountArcs._of_the_limits(arc, place, params)
+                found.extend((read, f"{said}: {why}") for read, why in reasons)
+                if reasons and arc.amount is not None:
+                    naming.pop(arc.amount, None)
+        for name, arcs in naming.items():
+            found.extend(_AmountArcs._of_what_is_shared(transition, name, arcs, net, params))
         return found
 
     @staticmethod
     def _limits_of(
-        arc: OutputArc, kind: QuantityKind, params: Mapping[str, Any],
+        arc: Union[InputArc, OutputArc], kind: QuantityKind, params: Mapping[str, Any],
     ) -> tuple[Quantity, Optional[Quantity]]:
         """The least and the most of ``arc``, whose amount at a place of ``kind`` is chosen at
         each firing, a net parameter as it stands in ``params``; the most ``None`` for none."""
@@ -11247,6 +11455,16 @@ class _AmountArcs:
         ]
 
     @staticmethod
+    def _may_be_handed(hint: Any, kind: QuantityKind) -> bool:
+        """Whether an argument annotated ``hint`` may be handed the ``AmountArc`` of an arc on a
+        place of ``kind``: it is of that kind, or of either, or ``Any``."""
+        asked = BindingFunctions._amount_arc_kind(hint)
+        right: Any = AmountArc[float] if kind == "real" else AmountArc
+        return asked == kind or (asked is None and (
+            BindingFunctions._is_amount_arc(hint) or CompareTypes.between_annotations(right, hint)
+        ))
+
+    @staticmethod
     def _of_the_argument(arc: InputArc, place: QuantitativePlace, transition: Transition) -> list[str]:
         """Why the transition function of ``transition`` cannot be handed ``arc``, an arc on
         ``place``, by the argument it has of that name: it is annotated otherwise than an
@@ -11254,11 +11472,7 @@ class _AmountArcs:
         hint = None if arc.does == "inhibit" else _function_type_hints(transition.function).get(arc.name)
         if hint is None:
             return []
-        asked = BindingFunctions._amount_arc_kind(hint)
-        right: Any = AmountArc[float] if place.kind == "real" else AmountArc
-        if asked == place.kind or (asked is None and (
-            BindingFunctions._is_amount_arc(hint) or CompareTypes.between_annotations(right, hint)
-        )):
+        if _AmountArcs._may_be_handed(hint, place.kind):
             return []
         shown = "AmountArc[float]" if place.kind == "real" else "AmountArc"
         return [
@@ -11267,36 +11481,58 @@ class _AmountArcs:
         ]
 
     @staticmethod
-    def _of_the_askers(arc: Union[InputArc, OutputArc], transition: Transition) -> list[str]:
-        """Why the guard and the binding function of ``transition`` cannot ask for ``arc`` as
-        they do, an arc on a quantitative place. An output arc is asked for by the binding
-        function alone, and not where an input arc has its name: that one is told."""
+    def _of_the_askers(
+        arc: Union[InputArc, OutputArc], place: QuantitativePlace, transition: Transition, params: Mapping[str, Any],
+    ) -> list[str]:
+        """Why the guard and the binding function of ``transition``, of a net with ``params``,
+        cannot ask for ``arc`` as they do, an arc on ``place``, a quantitative place. An output arc
+        is asked for by the binding function alone, and not where an input arc has its name: that
+        one is told."""
         found = []
-        if isinstance(arc, OutputArc):
-            asks = () if transition.binding_function is None else transition.binding_function.asks
-            taken = any(each.name == arc.name for each in transition.inputs)
-            return [_AmountArcs._asked_for(transition)] if arc.name in asks and not taken else []
-        for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
-            for side in part.arcs or () if part.function == "same_key" else ():
-                if side.arc == arc.name:
-                    found.append(f"the guard of its transition pairs it by key {side.key!r}, and an amount has no key")
         binding_function = transition.binding_function
-        if binding_function is not None and arc.does != "inhibit" and (  # one that hands nothing is refused as any
-            arc.name in binding_function.asks
+        if isinstance(arc, OutputArc):
+            if any(each.name == arc.name for each in transition.inputs):
+                return []
+        else:
+            for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
+                for side in part.arcs or () if part.function == "same_key" else ():
+                    if side.arc == arc.name:
+                        found.append(f"the guard of its transition pairs it by key {side.key!r}, and an amount has no key")
+        if binding_function is None or (isinstance(arc, InputArc) and arc.does == "inhibit"):
+            return found  # one that hands nothing is refused as any
+        if binding_function.call is None:
             # A standard one decides arcs that take, so any other it names is refused as no such arc.
-            or (arc.does == "take" and arc.name in BindingFunctions._names(binding_function))
-        ):
-            found.append(_AmountArcs._asked_for(transition))
+            if isinstance(arc, InputArc) and arc.does == "take" and arc.name in BindingFunctions._names(binding_function):
+                found.append(
+                    f"the binding function {binding_function.function!r} of its transition names it, and decides arcs that take "
+                    f"all tokens, or an amount by the amount's own name"
+                )
+            return found
+        if arc.name not in binding_function.asks:
+            return found
+        asks = f"the binding function {binding_function._own_name!r} of its transition asks for it"
+        if isinstance(arc, OutputArc) and arc.name in params:
+            found.append(
+                f"{asks.removesuffix('it')}{arc.name!r}, which names a parameter of the net too, so it could be handed either: "
+                f"name the arc or the parameter otherwise"
+            )
+        hint = _function_type_hints(binding_function.call).get(arc.name)
+        shown = "AmountArc[float]" if place.kind == "real" else "AmountArc"
+        if hint is not None and BindingFunctions._asks_for_candidates(hint):
+            found.append(f"{asks} as Candidates, and an amount has no tokens to choose among: annotate it {shown}")
+        elif hint is not None and not _AmountArcs._may_be_handed(hint, place.kind):
+            found.append(
+                f"argument {arc.name!r} of the binding function {binding_function._own_name!r} must be annotated {shown}, since "
+                f"the place holds a {place.kind} number; it has {_spelt(hint)}"
+            )
+        taking = next((each for each in transition._amount_inputs if each.does == "take" and each.place == arc.place), None)
+        if isinstance(arc, InputArc) and arc.amount == "all" and taking is not None and _AmountArcs.names_its_amount(taking):
+            found.append(
+                f"{asks}, a survey arc, where input arc {taking.name!r} takes the amount {taking.amount!r}: the survey hands what "
+                f"the firing's take leaves, and so what the function's own answer leaves, which it cannot be handed before it "
+                f"answers"
+            )
         return found
-
-    @staticmethod
-    def _asked_for(transition: Transition) -> str:
-        """That the binding function of ``transition`` asks for an arc of an amount."""
-        assert transition.binding_function is not None
-        return (
-            f"the binding function {transition.binding_function._own_name!r} of its transition asks for it, and an amount "
-            f"handed to a binding function is not built yet"
-        )
 
     # --- what a transition moves, from the structure ---
 
@@ -11321,6 +11557,8 @@ class _AmountArcs:
                 arc = at[kind].get(key)
                 if arc is None:
                     return None, None
+                if _AmountArcs.names_its_amount(arc):  # its binding function gives it
+                    return None, arc.name
                 if kind == "put" and arc.amount is None:  # left to the transition function: the most it may give
                     number = _AmountArcs._limits_of(arc, place.kind, params)[1]
                 else:
@@ -11329,14 +11567,15 @@ class _AmountArcs:
 
             (take, take_arc), (put, put_arc), (read, read_arc) = of("take"), of("put"), of("read")
             (at_least, survey_arc), (inhibitor, inhibitor_arc) = of("survey"), of("inhibitor")
-            holds = take is not None or put_arc is not None or read is not None
-            putting = at["put"].get(key)
+            holds = take_arc is not None or put_arc is not None or read is not None
+            taking, putting = at["take"].get(key), at["put"].get(key)
             left = None if putting is None or putting.amount is not None else (
                 _AmountArcs._limits_of(putting, place.kind, params)
             )
             places[key] = _AmountAt(
                 key, place, take, take_arc, read, read_arc, put, put_arc, survey_arc, at_least, inhibitor, inhibitor_arc, left,
                 QuantityHolds.of_firing(place.kind, take=take, put=put, read=read) if holds else None,
+                *(each.amount if each is not None and _AmountArcs.names_its_amount(each) else None for each in (taking, putting)),
             )
         if not places:
             return None
@@ -11347,11 +11586,123 @@ class _AmountArcs:
         asked = {
             name for part in (() if transition.guard is None else GuardParts.of(transition.guard)) for name in part.asks
         }
+        named = tuple(
+            _NamedAmount(name, quantities[arcs[0].place].kind, tuple(
+                _NamedArc(
+                    arc.name, isinstance(arc, OutputArc), arc.place, quantities[arc.place]._limits,
+                    *_AmountArcs._limits_of(arc, quantities[arc.place].kind, params),
+                ) for arc in arcs
+            )) for name, arcs in _AmountArcs.named(transition).items()
+        )
+        names = (*by_arc, *(each.name for each in named))
         return _Amounts(
             tuple(places.values()), tuple(places[key] for key in at["read"]), tuple(places[key] for key in at["put"]), by_arc,
-            frozenset(arc.name for arc in at["inhibitor"].values()), tuple(name for name in by_arc if name in arguments),
-            tuple(name for name in by_arc if name in asked),
-            tuple(arc.name for arc in at["put"].values() if arc.amount is None),
+            frozenset(arc.name for arc in at["inhibitor"].values()), tuple(name for name in names if name in arguments),
+            tuple(name for name in names if name in asked),
+            tuple(arc.name for arc in at["put"].values() if arc.amount is None), named,
+            late=frozenset(name for name in asked if name in names and (
+                name not in by_arc or by_arc[name].named_take or by_arc[name].named_put
+            )),
+            limits={
+                arc.name: _AmountArcs._limits_shown(arc, places[arc.place].place.kind, params)
+                for arc in transition._amount_inputs if arc.does != "inhibit"
+            },
+            asked={} if transition.binding_function is None else _AmountArcs._asked_of(transition, places, params),
+        )
+
+    @staticmethod
+    def _asked_of(
+        transition: Transition, places: Mapping[PlaceKey, _AmountAt], params: Mapping[str, Any],
+    ) -> dict[str, tuple[_AmountAt, str, Quantity, Optional[Quantity]]]:
+        """``_Amounts.asked`` of ``transition``, whose arcs are on ``places``."""
+        found: dict[str, tuple[_AmountAt, str, Quantity, Optional[Quantity]]] = {}
+        for arc in (*transition._amount_inputs, *transition.outputs):
+            each, kind = places.get(arc.place), _AmountArcs._kind(arc)
+            if each is not None and kind != "inhibitor" and arc.name not in found:
+                found[arc.name] = (each, kind, *_AmountArcs._limits_shown(arc, each.place.kind, params))
+        return found
+
+    @staticmethod
+    def _limits_shown(
+        arc: Union[InputArc, OutputArc], kind: QuantityKind, params: Mapping[str, Any],
+    ) -> tuple[Quantity, Optional[Quantity]]:
+        """The least and the most of ``arc``, at a place of ``kind``, as a function is handed them:
+        0 and none of an arc of a fixed amount, which declares neither, and of a survey its least."""
+        if arc.amount is None or arc.amount == "all" or _AmountArcs.names_its_amount(arc):
+            return _AmountArcs._limits_of(arc, kind, params)
+        return QuantityKinds.zero(kind), None
+
+    # --- what a binding function gave ---
+
+    @staticmethod
+    def of_binding(amounts: _Amounts, binding: "Stage1Binding") -> _Amounts:
+        """``amounts``, those of a transition, as a firing with ``binding`` moves them: what its
+        binding function gave, where it gives any."""
+        return amounts if binding.amounts is None else binding.amounts
+
+    @staticmethod
+    def settled(amounts: _Amounts, chosen: Mapping[str, Quantity]) -> _Amounts:
+        """``amounts`` with each amount the binding function gives as it gave it, ``chosen`` by
+        name: what each arc that names it moves, and what the firing holds."""
+        by_key = {}
+        for each in amounts.places:
+            if each.named_take is None and each.named_put is None:
+                continue
+            take = each.take if each.named_take is None else chosen[each.named_take]
+            put = each.put if each.named_put is None else chosen[each.named_put]
+            by_key[each.key] = dataclasses.replace(
+                each, take=take, put=put, hold=QuantityHolds.of_firing(each.place.kind, take=take, put=put, read=each.read),
+            )
+        return dataclasses.replace(
+            _AmountArcs._with(amounts, by_key), by_arc={name: by_key.get(each.key, each) for name, each in amounts.by_arc.items()},
+            chosen=chosen,
+        )
+
+    @staticmethod
+    def _with(amounts: _Amounts, by_key: Mapping[PlaceKey, _AmountAt]) -> _Amounts:
+        """``amounts`` with what it does at each place of ``by_key`` as given there."""
+        places, reads, puts = (
+            tuple(by_key.get(each.key, each) for each in group) for group in (amounts.places, amounts.reads, amounts.puts)
+        )
+        return dataclasses.replace(amounts, places=places, reads=reads, puts=puts)
+
+    @staticmethod
+    def below_a_least(amounts: _Amounts, chosen: Mapping[str, Quantity]) -> bool:
+        """Whether an amount the binding function gave, ``chosen`` by name, is below the least of an
+        arc that moves it, so that nothing can move."""
+        return any(
+            ArcAmounts.outside(arc.limits, chosen[named.name], arc.least, None) is not None
+            for named in amounts.named for arc in named.arcs
+        )
+
+    @staticmethod
+    def _above_a_most(amounts: _Amounts, ahead: Optional[Mapping[int, QuantityTotals]] = None) -> Optional[_Why]:
+        """Why an amount the binding function gave does not fit the arcs that move it: it is above
+        the most of one, the first declared of the first such amount."""
+        for named in amounts.named:
+            amount = amounts.chosen[named.name]
+            for arc in named.arcs:
+                if arc.most is None or ArcAmounts.outside(arc.limits, amount, amount, arc.most) is None:
+                    continue
+                judged = QuantityHeldBack(
+                    by="at_most", asked=amount, had=arc.most,
+                    rounding=QuantityComparing.fails_by_rounding(arc.limits, amount, arc.most),
+                )
+                each = next(each for each in amounts.places if each.key == arc.key)
+                short = _AmountShort(judged, _AmountArcs._standing(each, ahead), puts=arc.puts)
+                return _Why(arc.key, "at_most", arc.arc, arc.most, arc.most, amount, amount=short)
+        return None
+
+    @staticmethod
+    def move_nothing(transition: Transition, amounts: _Amounts, takes_a_token: bool) -> bool:
+        """Whether a firing of ``transition`` that moves ``amounts``, as its binding function gave
+        them, would move nothing, and so is no binding: it takes no token, no output arc of it
+        carries tokens or leaves its amount to the transition function, and each amount it takes or
+        puts is nothing at its place."""
+        if takes_a_token or transition._token_outputs:
+            return False
+        return ArcAmounts.move_nothing(
+            (each.place._limits, amount) for each in amounts.places for amount in (each.take, each.put) if amount is not None
         )
 
     # --- judging a firing ---
@@ -11401,8 +11752,8 @@ class _AmountArcs:
         there is none; with ``waits``, one that fits but for what other firings read does."""
         if each.take is None:
             return None
-        judged = QuantityJudging.take(standing, each.take, each.read)
-        if not judged or (waits and QuantityJudging.waits_for_a_read(judged)):
+        judged = QuantityJudging.take(standing, each.take, each.read, given=each.named_take is not None)
+        if not judged or (waits and each.named_take is None and QuantityJudging.waits_for_a_read(judged)):
             return None
         first, *further = judged
         assert each.take_arc is not None
@@ -11416,10 +11767,12 @@ class _AmountArcs:
     def _short_put(each: _AmountAt, standing: QuantityStanding) -> Optional[_Why]:
         """Why what ``each`` puts does not fit in what its firing's own take there leaves, or
         ``None`` where it does or there is none."""
-        if each.put is None:
-            return None
-        left = standing if each.take is None else QuantityLevels.as_own_arcs_leave(standing, take=each.take)
-        for judged in QuantityJudging.put(left, each.put):
+        if each.put is None or (each.named_take is not None and each.take is None):
+            return None  # what is put less a take that is named is judged once that is given
+        named_take = None if each.named_take is None else each.take
+        fixed_take = each.take is not None and each.named_take is None
+        left = QuantityLevels.as_own_arcs_leave(standing, take=each.take) if fixed_take else standing
+        for judged in QuantityJudging.put(left, each.put, named_take, given=each.named_put is not None):
             assert each.put_arc is not None
             return _Why(
                 each.key, "room", each.put_arc, QuantityLevels.top(standing.limits), judged.had, judged.asked,
@@ -11434,8 +11787,14 @@ class _AmountArcs:
         """Why a firing of ``amounts`` does not fit its places now, or ``None`` where it
         does. An arc that is not met leaves no binding, whatever the limits, so it goes first,
         and with it a take that its transition's own read forbids and the minimum does not;
-        then a take, then a put, each in the order declared. With ``waits`` a take that fits
-        but for what other firings read there does: its transition is enabled and waits."""
+        then a take, then a put, each in the order declared. With ``waits`` a fixed take that fits
+        but for what other firings read there does: its transition is enabled and waits. Once a
+        binding function has given its amounts, one above an arc's most goes before all: no change of
+        a place would let it go."""
+        if amounts.chosen:
+            above = _AmountArcs._above_a_most(amounts, ahead)
+            if above is not None:
+                return above
         standings = [(each, _AmountArcs._standing(each, ahead)) for each in amounts.places]
         by_place = {id(each): standing for each, standing in standings}
         takes = [_AmountArcs._short_take(each, standing, waits) for each, standing in standings]
@@ -11448,8 +11807,28 @@ class _AmountArcs:
         return next((why for why in found if why is not None), None)
 
     @staticmethod
+    def _guards_handed(
+        amounts: _Amounts, names: Iterable[str], why: Optional[_Why], ahead: Optional[Mapping[int, QuantityTotals]] = None,
+    ) -> dict[str, Any]:
+        """What a guard is handed for each of ``names``, ``why`` being why the firing does not fit:
+        ``None`` for an arc whose amount does not fit, or for an amount that does not at every arc
+        that moves it, of which no guard is asked."""
+        above = None if why is None or why.limit != "at_most" else why
+        fits = {
+            each.key: why is None or ((above is None or above.place != each.key) and _AmountArcs.fits_at(each, ahead))
+            for each in amounts.places
+        }
+        at = {
+            **{name: (each.key,) for name, each in amounts.by_arc.items()},
+            **{named.name: tuple(arc.key for arc in named.arcs) for named in amounts.named},
+        }
+        fitting = [name for name in names if all(fits[key] for key in at[name])]
+        return {**dict.fromkeys(names), **_AmountArcs.handed(amounts, fitting, ahead)}
+
+    @staticmethod
     def fits_at(each: _AmountAt, ahead: Optional[Mapping[int, QuantityTotals]] = None) -> bool:
-        """Whether what ``each`` takes and puts at its place fits, what others read left out."""
+        """Whether what ``each`` takes and puts at its place fits, what others read left out where
+        its take is a fixed one."""
         standing = _AmountArcs._standing(each, ahead)
         return _AmountArcs._short_take(each, standing, waits=True) is None and _AmountArcs._short_put(each, standing) is None
 
@@ -11560,6 +11939,9 @@ class _AmountArcs:
             said = f"{named} holds {had}, less than the {asked} that input arc {why.arc!r} reads"
         elif judged.by == "at_least":
             said = f"input arc {why.arc!r} would survey {had} at {named}, less than its at_least {asked}"
+        elif judged.by == "at_most":
+            does, verb, way = ("puts", "put", "output") if short.puts else ("takes", "take", "input")
+            said = f"{way} arc {why.arc!r} {does} at most {had}: the firing would {verb} {asked}"
         elif judged.by == "inhibitor":
             said = f"{named} holds {had}, and inhibitor arc {why.arc!r} lets its transition fire while less than {asked} is there"
         else:
@@ -11575,29 +11957,55 @@ class _AmountArcs:
     @staticmethod
     def handed(
         amounts: _Amounts, names: Iterable[str], ahead: Optional[Mapping[int, QuantityTotals]] = None,
-    ) -> dict[ArgumentName, AmountArc]:
+    ) -> dict[ArgumentName, Union[AmountArc, Quantity]]:
         """What a function is handed for each input arc of ``names``: what it takes, reads or
         surveys, with the level
-        of its place as the transition's own arcs there leave it (``AmountArc``)."""
+        of its place as the transition's own arcs there leave it (``AmountArc``), those of an amount
+        its binding function gave among them. For the name of such an amount, the number given."""
         found = {}
         for name in names:
+            if name in amounts.chosen:
+                found[name] = amounts.chosen[name]
+                continue
             each = amounts.by_arc[name]
-            standing = _AmountArcs._standing(each, ahead)
-            level = QuantityLevels.level(QuantityLevels.as_own_arcs_leave(
-                standing, take=each.take, put=each.put, read=each.read,
-            ))
-            if name == each.survey_arc:
-                amount: Any = QuantityJudging.surveyed(standing, each.take, each.read)
-            else:
-                amount = each.take if name == each.take_arc else each.read
-            made = AmountArc[float] if each.place.kind == "real" else AmountArc
-            found[name] = made.model_construct(arc_amount=amount, level=level)
+            does = "survey" if name == each.survey_arc else "take" if name == each.take_arc else "read"
+            found[name] = _AmountArcs._amount_arc(each, does, *amounts.limits[name], ahead)
         return found
 
     @staticmethod
-    def figures(amount: AmountArc) -> tuple:
+    def handed_to_a_binding_function(
+        amounts: _Amounts, name: str, ahead: Optional[Mapping[int, QuantityTotals]] = None,
+    ) -> AmountArc:
+        """What a binding function is handed for ``name``, an input arc or an output arc at a
+        quantitative place: as any function is (``handed``), with the level as the transition's
+        fixed amounts there leave it. An amount that is not settled yet is ``None``: one it gives, or
+        one left to the transition function."""
+        each, does, least, most = amounts.asked[name]
+        return _AmountArcs._amount_arc(each, does, least, most, ahead)
+
+    @staticmethod
+    def _amount_arc(
+        each: _AmountAt, does: str, least: Quantity, most: Optional[Quantity], ahead: Optional[Mapping[int, QuantityTotals]],
+    ) -> AmountArc:
+        """The ``AmountArc`` of the arc of ``each`` that ``does`` this there, of the limits
+        ``least`` and ``most``."""
+        standing = _AmountArcs._standing(each, ahead)
+        level = QuantityLevels.level(QuantityLevels.as_own_arcs_leave(standing, take=each.take, put=each.put, read=each.read))
+        if does == "survey":
+            amount: Any = QuantityJudging.surveyed(standing, each.take, each.read)
+        elif does == "put":
+            amount = None if each.left is not None else each.put
+        else:
+            amount = each.take if does == "take" else each.read
+        made = AmountArc[float] if each.place.kind == "real" else AmountArc
+        return made.model_construct(arc_amount=amount, level=level, at_least=least, at_most=most)
+
+    @staticmethod
+    def figures(amount: Union[AmountArc, Quantity]) -> tuple:
         """Every figure of ``amount``, by which a question asked with it is known."""
-        return amount.arc_amount, *vars(amount.level).values()
+        if not isinstance(amount, AmountArc):
+            return (amount,)
+        return amount.arc_amount, amount.at_least, amount.at_most, *vars(amount.level).values()
 
     # --- what a firing holds, from its first moment until it ends ---
 
@@ -11652,10 +12060,7 @@ class _AmountArcs:
             )
         if faults:
             raise ValueError(f"transition {transition.name!r}: {'; also, '.join(faults)}")
-        return Results(**by_arc), dataclasses.replace(
-            amounts, places=tuple(put.get(each.key, each) for each in amounts.places),
-            puts=tuple(put.get(each.key, each) for each in amounts.puts),
-        )
+        return Results(**by_arc), _AmountArcs._with(amounts, put)
 
     @staticmethod
     def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Optional[str]:
@@ -12252,10 +12657,11 @@ class Firable:
                     [tokens[index] for index in item.indices] if listed else tokens[item.indices[0]]
                 )
                 parts.append(_Part(item.arc.name, "list" if listed else "token", item.place, item.indices))
-        plan = PlaceLimits._plan(net, transition) if any([arc.amount is not None for arc in transition.inputs]) else None
+        plan = PlaceLimits._plan(net, transition) if transition._amount_inputs or transition._amount_outputs else None
         if plan is not None and plan.amounts is not None:
-            named = [name for name in declared.asks if name in plan.amounts.by_arc]
-            for name, amount in _AmountArcs.handed(plan.amounts, named).items():
+            amounts = _AmountArcs.of_binding(plan.amounts, binding)
+            named = [name for name in declared.asks if name in amounts.by_arc or name in amounts.chosen]
+            for name, amount in _AmountArcs.handed(amounts, named).items():
                 handed[name] = amount
                 parts.append(_Part(name, "amount", figures=_AmountArcs.figures(amount)))
         for name in declared.asks:
@@ -13640,7 +14046,7 @@ class KeptAnswers:
         while degree < room and binding is not None:
             EnablingDegrees._set_aside(binding, reading, aside)
             if amounts is not None and ahead is not None:
-                _AmountArcs.count(amounts, ahead)
+                _AmountArcs.count(_AmountArcs.of_binding(amounts, binding), ahead)
             if limits is not None and reserved is not None:
                 PlaceLimits._set_aside(
                     limits, {item.arc.name: len(item.indices) for item in binding.incoming}, reserved, binding.times,
@@ -13732,6 +14138,8 @@ class KeptAnswers:
                 continue
             ids = item.place._token_ids
             parts.append((item.arc.name, tuple(ids[i] if i < len(ids) else ("at", i) for i in item.indices)))
+        if binding.amounts is not None:
+            parts.extend(("amount", name, amount) for name, amount in binding.amounts.chosen.items())
         return tuple(parts)
 
     @staticmethod
@@ -19635,7 +20043,7 @@ class NetCheck:
                     f"{asks}, an inhibitor arc, which hands nothing; a guard is handed the tokens of the arcs that "
                     f"take or read, and the net's parameters"
                 )
-            if arc is None and name not in params:
+            if arc is None and name not in params and name not in _AmountArcs.named(transition):
                 fixed = (
                     "; a keyword the transition fixes for its transition function is not handed to a guard"
                     if name in (transition.kwargs or {}) else ""
@@ -19665,7 +20073,7 @@ class NetCheck:
                         f"{asks}, an inhibitor arc, which hands nothing; a priority is handed the tokens of the arcs "
                         f"that take or read, and the net's parameters"
                     )
-                if arc is None and name not in net.params:
+                if arc is None and name not in net.params and name not in _AmountArcs.named(transition):
                     raise ValueError(
                         f"{asks}, which is neither an input arc of the transition nor a parameter of the net"
                     )
@@ -19731,7 +20139,11 @@ class NetCheck:
         for transition in net.transitions:
             binding_function = transition.binding_function
             if binding_function is not None:
-                NetCheck._ensure_binding_function(transition, binding_function, net.params)
+                NetCheck._ensure_binding_function(transition, binding_function, net.params, frozenset(
+                    arc.name for arc in (*transition.inputs, *transition.outputs)
+                    if isinstance(net.place_named(arc.place), QuantitativePlace)
+                    and not (isinstance(arc, InputArc) and arc.does == "inhibit")
+                ))
             if sum([arc.does == "take" and arc.list_of == "all" for arc in transition._token_inputs]) > 1:
                 places = places if places is not None else MapPlaceNames.to_places(net)
                 NetCheck._ensure_room_shared_is_settled(transition, places)
@@ -19788,18 +20200,26 @@ class NetCheck:
     @staticmethod
     def _ensure_binding_function(
         transition: Transition, binding_function: BindingFunction, params: Mapping[str, Any],
+        amounts: frozenset[str] = frozenset(),
     ) -> None:
         """``ensure_binding_functions_are_sound`` for the binding function of one
-        transition."""
+        transition. What it asks of the arcs named in ``amounts``, on quantitative places, is
+        judged already (``_AmountArcs``)."""
         said = f"the binding function {binding_function._own_name!r} of transition {transition.name!r}"
         if binding_function.call is None:
             NetCheck._ensure_standard_binding(transition, binding_function, params, said)
             return
         decides = BindingFunctions._decides(binding_function, said)
-        # An inhibitor arc of an amount is refused as any (``_AmountArcs`` refuses its others).
-        inputs = {arc.name: arc for arc in transition.inputs if arc.amount is None or arc.does == "inhibit"}
-        outputs = {arc.name: arc for arc in transition._token_outputs}
+        inputs, outputs = {arc.name: arc for arc in transition.inputs}, {arc.name: arc for arc in transition.outputs}
+        gives = _AmountArcs.named(transition)
         for name in binding_function.asks:
+            if name in amounts and not (name in inputs and inputs[name].does == "inhibit"):
+                continue
+            if name in gives and name not in inputs and name not in outputs:
+                raise ValueError(
+                    f"{said} asks for {name!r}, an amount it gives: it answers it by that name, and is handed the arcs that "
+                    f"move it"
+                )
             NetCheck._ensure_binding_asks(
                 transition, inputs.get(name), outputs.get(name), name, decides, params, said,
             )
@@ -20193,14 +20613,15 @@ class NetCheck:
     def requires_presence(arc: InputArc, params: Optional[Mapping[str, Any]] = None) -> bool:
         """Whether an input arc holds its transition back until its place has a
         token: true for every arc but one of ``list_of="all"`` with no least, which
-        accepts an empty place, and an inhibitor arc, which waits for fewer. A least that
+        accepts an empty place, one of a named amount with no least, which may be 0, and an
+        inhibitor arc, which waits for fewer. A least that
         is a net parameter is read as it stands in ``params``, the net's, and may be 0
         without them."""
         if arc.does == "inhibit":
             return False
-        if arc.list_of != "all":
+        if arc.list_of != "all" and not _AmountArcs.names_its_amount(arc):
             return True
-        return (_ArcLimits.fixed_least(arc) if params is None else _ArcLimits.least(arc, params)) > 0
+        return ((_ArcLimits.fixed_least(arc) if params is None else _ArcLimits.least(arc, params)) or 0) > 0
 
     @staticmethod
     def inhibits(arc: InputArc, place: Place, params: Mapping[str, Any], answers: Optional[dict] = None) -> bool:
@@ -20378,7 +20799,7 @@ class NetCheck:
         if parameters is None:
             return
         supplied = {arc.name for arc in transition.inputs if arc.does != "inhibit"}
-        supplied.update(transition.kwargs or (), params, (FIRING_ARGUMENT,))
+        supplied.update(transition.kwargs or (), params, (FIRING_ARGUMENT,), _AmountArcs.named(transition))
         for parameter in parameters:
             if parameter.default is not inspect.Parameter.empty or parameter.kind in (
                 inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD,
@@ -21899,6 +22320,9 @@ class Stage1Binding:
     # How many times a batch firing does its transition, each arc's indices those of
     # the first time, then the second's (``Batches``); 1 for any other firing.
     times: int = 1
+    # What it moves at quantitative places, where its binding function gave an amount
+    # (``_AmountArcs.of_binding``).
+    amounts: Optional[_Amounts] = None
 
 
 class _Part(NamedTuple):
@@ -22963,6 +23387,7 @@ class Bindings:
         answers: Optional[dict] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         counting: Optional[AbstractSet[str]] = None,
+        moving: Optional[_Moving] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The indices each input arc of ``transition`` that is no inhibitor arc is
         given, by its name, or ``None`` when there is no binding. ``held`` is the
@@ -22973,7 +23398,8 @@ class Bindings:
         ``free``, where ``held`` is not given, is what it would be, which the arcs a
         binding function decides pass over all the same: they are handed free tokens
         alone (``_search_deciding``). ``counting`` names the arcs, none of those, for which
-        ``held`` counts as not given.
+        ``held`` counts as not given. ``moving`` is what a binding function needs of the
+        transition's amounts, and is left with those of the binding found (``_Moving``).
 
         With ``limits`` the binding fits the places' limits (``PlaceLimits``): an arc
         that takes all takes no more than its ``bounds`` allow, the oldest first,
@@ -23014,7 +23440,7 @@ class Bindings:
             )
         return Bindings._search(
             transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-            limits=limits, reserved=reserved, free=free, carried=carried, counting=counting,
+            limits=limits, reserved=reserved, free=free, carried=carried, counting=counting, moving=moving,
         )
 
     @staticmethod
@@ -23036,6 +23462,7 @@ class Bindings:
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         carried: Optional[_CarriedRoom] = None,
         counting: Optional[AbstractSet[str]] = None,
+        moving: Optional[_Moving] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``search`` with ``fits``, the places' limits as a question of the whole
         choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom``, ``only`` the
@@ -23051,7 +23478,7 @@ class Bindings:
         if transition.binding_function is not None:
             return Bindings._search_deciding(
                 transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-                limits, reserved, free, carried, counting,
+                limits, reserved, free, carried, counting, moving,
             )
         guard = transition.guard
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit" and arc.amount is None]
@@ -23204,6 +23631,7 @@ class Bindings:
         free: Optional[Mapping[int, AbstractSet[int]]],
         carried: Optional[_CarriedRoom] = None,
         counting: Optional[AbstractSet[str]] = None,
+        moving: Optional[_Moving] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` for a transition with a binding function
         (``Transition.binding_function``). The engine picks the tokens of its arcs of a
@@ -23215,7 +23643,8 @@ class Bindings:
         each arc of all it does not decide takes what fits, counting the function's
         answer as an arc of a number's take, each survey arc reads what is left, the
         whole binding is judged against the places' limits (``fits``) and the guard
-        parts that name an arc of all or an arc it decides are asked. Where the function
+        parts that name an arc of all or an arc it decides are asked. An amount it gives is judged so
+        too, and a guard part that depends on one is asked then (``_Moving``). Where the function
         says nothing can move, its answer does not fit, or what follows refuses, the
         search goes back to the engine's next choice: the binding is the first that
         every part accepts. ``free`` is the tokens in use where ``held`` is not given,
@@ -23264,7 +23693,8 @@ class Bindings:
                 late.keys.append((ends[0][1], ends[1][1]))
                 continue
             named = [name for name in part.asks if name in {arc.name for arc in arcs}]
-            if any(name not in position_of for name in named):
+            late = moving is not None and not moving.amounts.late.isdisjoint(part.asks)
+            if late or any(name not in position_of for name in named):
                 after.append(part)
             elif not named:
                 if not Bindings._passes(transition, part, {}, group, params, answers):
@@ -23278,7 +23708,7 @@ class Bindings:
             engine = {group[at].arc.name: indices for at, indices in picked.items()}
             settled = Bindings._decided(
                 transition, engine, group, deciding, following, after, place_names_to_nodes, params, aside, bounds,
-                fits, answers, limits, reserved, carried,
+                fits, answers, limits, reserved, carried, moving,
             )
             found[:] = [settled]
             return settled is not None
@@ -23313,6 +23743,7 @@ class Bindings:
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
         carried: Optional[_CarriedRoom] = None,
+        moving: Optional[_Moving] = None,
     ) -> Optional[tuple[dict[ArgumentName, Sequence[int]], dict[str, int], dict[str, _Bound]]]:
         """What follows the engine's choice ``engine`` in ``_search_deciding``: the
         binding, what each arc of all left to the default left behind for a limit, and
@@ -23324,7 +23755,12 @@ class Bindings:
 
         It is not asked where an arc of a number it decides has fewer candidates than
         its number, or an arc of all fewer than its ``at_least``, which no answer could make
-        up: that choice has no binding, whether or not tokens in use would make up the number."""
+        up: that choice has no binding, whether or not tokens in use would make up the number.
+
+        Nor is one that gives an amount or names an arc of one asked where a fixed amount of the
+        transition does not fit, which ``moving`` tells and only a search without the limits meets:
+        that is what holds the transition back, whatever the function would answer. The choice
+        found then has no tokens for the arcs that depend on its answer."""
         taken: dict[int, set[int]] = {}
         for node in group:
             taken.setdefault(id(node.place), set()).update(engine[node.arc.name])
@@ -23339,20 +23775,29 @@ class Bindings:
             number = Arcs.weight(node.arc)
             if len(handed[node.arc.name]) < (node.least if number == "all" else number):
                 return None
-        if transition.binding_function is not None and transition.binding_function.call is None:
+        binding_function = transition.binding_function
+        assert binding_function is not None
+        if moving is not None and moving.unfit and (
+            moving.amounts.named or any([name in moving.amounts.asked for name in binding_function.asks])
+        ):
+            return {**engine, **{node.arc.name: () for node in (*deciding, *following)}}, {}, {}
+        if binding_function.call is None:
             answer = Bindings._standard(
                 transition, engine, handed, deciding, following, params, aside, limits, reserved,
             )
         else:
             answer = Bindings._answer(
                 transition, engine, group, handed, deciding, following, place_names_to_nodes, params, aside, reserved,
-                answers, taken,
+                answers, taken, moving,
             )
         if answer is None:
             return None
+        tokens, gave = answer
+        if gave and moving is not None and _AmountArcs.below_a_least(moving.amounts, gave):
+            return None
         chosen: dict[ArgumentName, Sequence[int]] = dict(engine)
         for node in deciding:
-            indices = answer[node.arc.name]
+            indices = tokens[node.arc.name]
             if len(indices) < node.least:
                 return None
             chosen[node.arc.name] = indices
@@ -23381,6 +23826,18 @@ class Bindings:
             taken.setdefault(id(node.place), set()).update(choice)
         if fits is not None and not fits(chosen):
             return None
+        if gave and moving is not None:
+            settled = _AmountArcs.settled(moving.amounts, gave)
+            if _AmountArcs.move_nothing(transition, settled, any([
+                bool(chosen[arc.name]) for arc in transition._token_inputs if arc.does == "take"
+            ])):
+                return None
+            why = _AmountArcs.held_back(settled, moving.ahead, moving.waits)
+            if why is not None and (moving.limited or why.limit not in _AmountArcs.LIMITS):
+                return None
+            if settled.late:
+                params = {**params, **_AmountArcs._guards_handed(settled, settled.late, why, moving.ahead)}
+            moving.settled = settled
         if after:
             every = [*group, *deciding, *following]
             by_position = {at: chosen[node.arc.name] for at, node in enumerate(every)}
@@ -23400,7 +23857,7 @@ class Bindings:
         aside: Optional[Mapping[int, "_Aside"]],
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
-    ) -> Optional[dict[str, tuple[int, ...]]]:
+    ) -> Optional[tuple[dict[str, tuple[int, ...]], dict[str, Quantity]]]:
         """What the standard binding function of ``transition`` answers once the
         engine chose ``engine``: the indices each arc of ``deciding`` takes, the oldest
         of those ``handed`` it, or ``None`` where nothing can move
@@ -23471,7 +23928,7 @@ class Bindings:
                 chosen[name] = free[:count]
                 used.update(chosen[name])
                 taking[name] = count
-        return {name: tuple(sorted(indices)) for name, indices in chosen.items()}
+        return {name: tuple(sorted(indices)) for name, indices in chosen.items()}, {}
 
     @staticmethod
     def _most_leaving_leasts(
@@ -23513,14 +23970,17 @@ class Bindings:
         reserved: Optional[Mapping[int, int]],
         answers: Optional[dict],
         taken: Mapping[int, set[int]],
-    ) -> Optional[dict[str, tuple[int, ...]]]:
+        moving: Optional[_Moving] = None,
+    ) -> Optional[tuple[dict[str, tuple[int, ...]], dict[str, Quantity]]]:
         """What the binding function of ``transition`` answers once the engine chose
-        ``engine``, as the indices each arc it decides takes, oldest first, or
+        ``engine``, as the indices each arc it decides takes, oldest first, and each amount it
+        gives, or
         ``None`` where it says nothing can move, or where a survey it reads is short of
         its least. It is handed, by keyword, each arc of ``group`` it names as a guard
         is, the ``Candidates`` of each arc of ``deciding``, ``handed`` by index, with
         the level of its place and the arc's limits, the tokens a survey it names reads, the ``Level`` of
-        each output arc's place it names, and each parameter it names
+        each output arc's place it names, the ``AmountArc`` of each arc it names at a quantitative
+        place (``moving``), and each parameter it names
         (``BindingFunctions.function``). Asked as a question (``Questions``), once for
         what it is handed in a working out: the answer is kept in ``answers`` by that
         (``_Asks``), and its answer to another transition is used where it is handed the
@@ -23545,9 +24005,14 @@ class Bindings:
         given: dict[str, Any] = {}
         said: list[tuple] = []
         parts: list[_Part] = []
+        amounts = {} if moving is None else moving.amounts.asked
         for name in binding_function.asks:
             arc = inputs.get(name)
-            if arc is None and name in outputs:
+            if moving is not None and name in amounts:
+                given[name] = _AmountArcs.handed_to_a_binding_function(moving.amounts, name, moving.ahead)
+                said.append((name, _AmountArcs.figures(given[name])))
+                parts.append(_Part(name, "amount", figures=said[-1][1]))
+            elif arc is None and name in outputs:
                 level = level_of(place_names_to_nodes[outputs[name].place])
                 given[name] = level
                 said.append((name, tuple(level.model_dump().values())))
@@ -23591,7 +24056,7 @@ class Bindings:
 
         try:
             answer = _Asks.shared(answers, call, lambda: parts, ask)
-            judged = Bindings._judged(transition, answer, deciding, handed)
+            judged = Bindings._judged(transition, answer, deciding, handed, () if moving is None else moving.amounts.named)
         except Exception as error:
             _Refusals.of_binding(error)
             raise
@@ -23602,7 +24067,8 @@ class Bindings:
     @staticmethod
     def _judged(
         transition: Transition, answer: Any, deciding: list[_Node], handed: Mapping[str, list[int]],
-    ) -> Optional[dict[str, tuple[int, ...]]]:
+        amounts: Sequence[_NamedAmount] = (),
+    ) -> Optional[tuple[dict[str, tuple[int, ...]], dict[str, Quantity]]]:
         """The indices each arc of ``deciding`` takes in ``answer``, what the binding
         function of ``transition`` answered, oldest first, whatever order it gave them
         in; ``None`` for ``None``. A returned token is known by identity among those
@@ -23613,7 +24079,10 @@ class Bindings:
         answer that leaves out an arc it decides, names one it does not, or gives a
         token it was not handed, one token twice, one token to two arcs, or an arc of
         a number other than its number of tokens. Of ``cut_to_limits`` the answer so judged is
-        then cut: of an arc of all, the first of its tokens up to the arc's most."""
+        then cut: of an arc of all, the first of its tokens up to the arc's most.
+
+        With them each of ``amounts`` it gave, a number of the amount's kind as its places keep it:
+        ``ValueError`` for one left out, below 0, or no such number."""
         binding_function = transition.binding_function
         assert binding_function is not None
         said = f"the binding function {binding_function._own_name!r} of transition {transition.name!r}"
@@ -23621,14 +24090,24 @@ class Bindings:
             return None
         names = [node.arc.name for node in deciding]
         listed = ", ".join(repr(name) for name in names) or "none"
+        gives = [each.name for each in amounts]
+        if gives:
+            listed += f". The amounts it gives: {', '.join(repr(name) for name in gives)}"
         if not isinstance(answer, Mapping):
             raise TypeError(
+                f"{said} answered {type(answer).__name__}; it answers a dict, by name, of each amount it gives and of the "
+                f"tokens each arc it decides takes, or None where nothing can move. The arcs it decides: {listed}"
+                if gives else
                 f"{said} answered {type(answer).__name__}; it answers a dict of the tokens each arc it decides takes, "
                 f"by arc name, or None where nothing can move. The arcs it decides: {listed}"
             )
         for name in answer:
-            if name not in names:
+            if name not in names and name not in gives:
                 raise ValueError(
+                    f"{said} answered {name!r}, which is no arc it decides and no amount of its transition; it answers the "
+                    f"tokens of each arc it asks for as Candidates and the amounts its arcs name, and nothing else. The arcs it "
+                    f"decides: {listed}"
+                    if gives else
                     f"{said} answered tokens for {name!r}, which is no arc it decides; it answers the tokens of each "
                     f"arc it asks for as Candidates, and of no other. The arcs it decides: {listed}"
                 )
@@ -23679,7 +24158,26 @@ class Bindings:
             if binding_function.cuts is not None and node.most is not None:
                 indices = indices[:node.most]
             chosen[name] = tuple(sorted(indices))
-        return chosen
+        return chosen, {each.name: Bindings._judged_amount(said, answer, each) for each in amounts}
+
+    @staticmethod
+    def _judged_amount(said: str, answer: Mapping[str, Any], named: _NamedAmount) -> Quantity:
+        """The amount ``named`` in ``answer``, what the binding function named by ``said``
+        answered, as its places keep it. ``ValueError`` where it is left out, below 0, or no
+        number of its kind."""
+        if named.name not in answer:
+            raise ValueError(
+                f"{said} answered no amount {named.name!r}; it answers each amount its transition's arcs name, 0 for nothing, or "
+                f"None where nothing can move"
+            )
+        amount = answer[named.name]
+        what = f"the amount {named.name!r} it answered"
+        unfit = QuantityKinds.contradiction(named.kind, amount, what)
+        if unfit is None and amount < 0:
+            unfit = f"{what} is {QuantityKinds.text(named.kind, amount)}: an arc moves 0 or more"
+        if unfit is not None:
+            raise ValueError(f"{said}: {unfit}")
+        return QuantityKinds.settled(named.kind, amount)
 
     @staticmethod
     def _fitting(
@@ -23814,8 +24312,9 @@ class Bindings:
         if call is None:
             raise ValueError(f"guard {part.function!r} is a standard guard, with no function of a designer's")
         amounts = {
-            arc.name: params[arc.name] for arc in transition.inputs if arc.amount is not None and arc.name in part.asks
-        }
+            name: params[name] for name in part.asks
+            if name in {arc.name for arc in transition._amount_inputs} or name in _AmountArcs.named(transition)
+        } if transition._amount_inputs or transition._amount_outputs else {}
         if any([amount is None for amount in amounts.values()]):
             return True  # an amount that does not fit: no guard is asked of it (``_AmountArcs``)
         figures = {name: _AmountArcs.figures(amount) for name, amount in amounts.items()}
@@ -24999,10 +25498,13 @@ class ResultsByArc:
         if isinstance(result, Results):
             along = [arc for arc in transition.outputs if arc.amount is not None and arc.name in result.by_arc]
             if along:
+                amount = (
+                    f"amount {along[0].amount!r}, which the binding function gives," if isinstance(along[0].amount, str)
+                    else f"fixed amount {along[0].amount!r}"
+                )
                 raise ValueError(
                     f"the result of transition {transition.name!r} names output arc {along[0].name!r}, which puts the "
-                    f"fixed amount {along[0].amount!r} at {_place_words(along[0].place)}: the transition function gives "
-                    f"no result along it"
+                    f"{amount} at {_place_words(along[0].place)}: the transition function gives no result along it"
                 )
             return result
         # The engine goes through a quantitative place apart: it is not among ``place_names_to_nodes``.
@@ -25017,7 +25519,8 @@ class ResultsByArc:
                     f"a transition without output arcs must return None."
                     if not transition.outputs else
                     f"the transition function of transition {transition.name!r} returned {type(result).__name__}, and "
-                    f"its output arcs put fixed amounts, along which it gives no result: it must return None"
+                    f"its output arcs put {'amounts the binding function gives' if _AmountArcs.named(transition) else 'fixed amounts'}, "
+                    f"along which it gives no result: it must return None"
                 )
             return Results()
         if result is None:
@@ -25872,13 +26375,16 @@ class NetOperations:
         if limits is not None and not PlaceLimits._minimums_kept(transition, limits, aside):
             return None
         amounts = plan.amounts if plan is not None else None
+        moving: Optional[_Moving] = None
         if amounts is not None:
             why = _AmountArcs.held_back(amounts, ahead, waits=held is None or counting is not None)
-            if why is not None and (limited or why.limit not in ("minimum", "room")):
+            if why is not None and (limited or why.limit not in _AmountArcs.LIMITS):
                 return None
             if amounts.guarded:
-                fitting = [name for name in amounts.guarded if why is None or _AmountArcs.fits_at(amounts.by_arc[name], ahead)]
-                params = {**params, **dict.fromkeys(amounts.guarded), **_AmountArcs.handed(amounts, fitting, ahead)}
+                early = [name for name in amounts.guarded if name not in amounts.late]
+                params = {**params, **_AmountArcs._guards_handed(amounts, early, why, ahead)}
+            if transition.binding_function is not None:
+                moving = _Moving(amounts, ahead, held is None or counting is not None, limited, why is not None)
 
         inhibited_by_amounts = amounts.inhibitors if amounts is not None else ()
         for arc in transition.inputs if inhibitors else ():
@@ -25892,7 +26398,7 @@ class NetOperations:
             removing = plan.reaching if plan is not None else ()
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, removing=removing, only=only, answers=answers,
-                free=free, counting=counting,
+                free=free, counting=counting, moving=moving,
             )
             left_behind: tuple[LeftBehind, ...] = ()
         else:
@@ -25901,7 +26407,7 @@ class NetOperations:
             # ``bounds`` gains the bound a carried place set on the binding found (``_CarriedRoom``).
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, only=only,
-                answers=answers, free=free, counting=counting,
+                answers=answers, free=free, counting=counting, moving=moving,
             )
             left_behind = tuple(
                 LeftBehind(arc.name, left[arc.name], bounds[arc.name].place, bounds[arc.name].limit)
@@ -25919,6 +26425,7 @@ class NetOperations:
                 for arc in read_arcs
             ),
             left_behind=left_behind,
+            amounts=None if moving is None else moving.settled,
         )
 
     @staticmethod
@@ -25988,7 +26495,7 @@ class NetOperations:
                 carried = PlaceLimits._carried_holds(limits, binding)
                 why = why or next((short for *_rest, short in carried if short is not None), None)
             if limits.amounts is not None:
-                why = why or _AmountArcs.held_back(limits.amounts)
+                why = why or _AmountArcs.held_back(_AmountArcs.of_binding(limits.amounts, binding))
             if why is not None:
                 limited = why
 
@@ -25998,7 +26505,7 @@ class NetOperations:
                 raise _Refusals.naming(ValueError(unfit(_Refusals.library_name)), unfit)
 
         input_arc_names_to_tokens: dict[ArgumentName, any] = {}
-        amounts = limits.amounts if limits is not None else None
+        amounts = None if limits is None or limits.amounts is None else _AmountArcs.of_binding(limits.amounts, binding)
         amounts_given = {} if amounts is None else _AmountArcs.handed(amounts, amounts.given)
         input_arc_names_to_tokens.update(amounts_given)
         lent: list[tuple[Any, InputArc]] = []  # each token whose nets the function is handed, with its arc

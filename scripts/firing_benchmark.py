@@ -27,7 +27,7 @@ back what it took, while N other firings, N 10 and 1 000, are reserved there: at
 tokens with a capacity, and at a quantitative place, where what each firing holds is added
 up afresh; there the others take, or, in ``under-way-reads``, read. In
 ``under-way-no-function`` the firing timed has no transition function, where in the others it is
-an inline one. The report gives microseconds a call.
+an inline one, and in ``under-way-named`` its binding function gives its amounts besides. The report gives microseconds a call.
 
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
@@ -64,7 +64,9 @@ from typing import Any, Callable, Optional
 from pydantic import BaseModel
 
 from petritype import (
+    AmountArc,
     Arcs,
+    BindingFunctions,
     ExecutionMode,
     FiringCounts,
     Guards,
@@ -138,6 +140,7 @@ UNDER_WAY_CASES = (
     ("under-way-amount", "fire at a quantitative place where firings are reserved"),
     ("under-way-no-function", "the same, of a transition with no transition function"),
     ("under-way-reads", "the same, where each firing reserved reads there"),
+    ("under-way-named", "the same, of amounts a binding function gives and no transition function"),
 )
 # The firings reserved in the under-way cases.
 UNDER_WAY = (10, 1_000)
@@ -706,6 +709,11 @@ class UnderWay:
         return None
 
     @staticmethod
+    def one(taken: AmountArc[float]) -> dict[str, float]:
+        """The binding function of ``under-way-named``: what the others take is fixed."""
+        return {"x": min(taken.level.available, 1.0)}
+
+    @staticmethod
     def build(case: str, reserved: int) -> Net:
         """Tank, a place with a capacity it is one short of reaching; Hold, whose firings take
         one from it, or read one there, and wait for their launch; and Turn, which takes one and
@@ -720,14 +728,21 @@ class UnderWay:
             taking, back = Arcs.take("taken", "Tank", amount=1.0), Arcs.output("back", "Tank", amount=1.0)
             hold, turn = UnderWay.nothing, UnderWay.nothing
             held = [Arcs.output("held", "Held", at_least=0, at_most=1)]
+        turning: Any = Transition("Turn", turn, inline=True, inputs=[taking], outputs=[back])
+        if case == "under-way-no-function":
+            turning = Transition("Turn", None, inputs=[taking], outputs=[back])
+        elif case == "under-way-named":
+            turning = Transition(
+                "Turn", None, binding_function=BindingFunctions.function(UnderWay.one),
+                inputs=[Arcs.take("taken", "Tank", amount="x", at_most=1.0)], outputs=[Arcs.output("back", "Tank", amount="x")],
+            )
         holding = Arcs.read("read", "Tank", amount=1.0) if case == "under-way-reads" else taking
         return NetOperations.build([
             tank,
             Place("Held", int),
             Transition("Hold", hold, inline=True, waits_for_launch=True, auto_concurrency=reserved,
                        inputs=[holding], outputs=held),
-            Transition("Turn", None, inputs=[taking], outputs=[back]) if case == "under-way-no-function" else
-            Transition("Turn", turn, inline=True, inputs=[taking], outputs=[back]),
+            turning,
         ])
 
     @staticmethod
