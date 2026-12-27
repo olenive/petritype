@@ -1,7 +1,7 @@
 """A real place's tolerances held to exact numbers (``fractions.Fraction``): two numbers are
 the same amount where their exact difference is no more than the exact difference allowed, but
-for a rounding of either; only what is asked within that of a figure is judged otherwise than
-exactly; and the number at rest is never past a limit nor strays from the exact one by more
+for a rounding of either; only what is asked within that of a figure, and is larger than it, is
+judged otherwise than exactly; and the number at rest is never past a limit nor strays from the exact one by more
 than that for each act and what rounding explains."""
 
 import math
@@ -119,7 +119,7 @@ def test_an_amount_is_judged_otherwise_only_within_what_is_allowed_of_its_figure
     figures = [amount, QuantityLevels.available(there), QuantityLevels.room(there)]
     figure = data.draw(st.sampled_from(figures))
     near = figure + data.draw(st.sampled_from([-2, -1, 0, 1, 2])) * float(allowed(limits, amount, figure))
-    asked = abs(data.draw(st.just(near) | NUMBERS))
+    asked = min(abs(data.draw(st.just(near) | NUMBERS)), LARGEST)
     own_read = data.draw(some)
     top = 0.0 if limits.capacity is None else limits.capacity
     floors = {"minimum": limits.minimum, "own_read": own_read, "read": reading}
@@ -132,7 +132,11 @@ def test_an_amount_is_judged_otherwise_only_within_what_is_allowed_of_its_figure
         assert told <= set(expected)
         for by, (had, numbers) in expected.items():
             over, within = Fraction(asked) - Fraction(had), allowed(limits, asked, *numbers)
-            if abs(over - within) > (abs(over) + within) * ROUNDING:
+            if abs(asked - within) <= (asked + within) * ROUNDING:
+                continue
+            if asked < within:
+                assert (by in told) == (over > 0), f"{by}: the amount is compared exactly"
+            elif abs(over - within) > (abs(over) + within) * ROUNDING:
                 assert (by in told) == (over > within), by
 
     judged(QuantityJudging.take(there, asked, own_read), {
@@ -214,8 +218,9 @@ def test_an_amount_added_or_removed_is_refused_as_nothing_up_to_the_tolerance_an
 
 
 @given(st.data(), places())
-def test_the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one(data, place):
-    """A story of up to 16 acts at one place, each amount more than the absolute tolerance. A set may
+def test_the_number_at_rest_is_never_past_a_limit_nor_left_just_short_of_one_by_larger_amounts(data, place):
+    """A story of up to 16 acts at one place, each amount more than the absolute tolerance. An act whose
+    amounts are no larger than the difference allowed at a limit may end just short of it. A set may
     leave less than the minimum where no less than that was present, and is not made here."""
     limits, number = place
     tolerance: Any = limits.absolute_tolerance
@@ -233,7 +238,7 @@ def test_the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one(data, pl
         held = [hold for hold, _ in firings]
         there = QuantityLevels.standing(limits, number, held)
         act = data.draw(st.sampled_from(["take", "put", "both", "land", "land", "fail", "add", "remove"]))
-        before = number
+        before, acted = number, []
         if act in ("take", "put", "both"):
             take = None if act == "put" else amount_near(QuantityLevels.available(there))
             left = QuantityLevels.as_own_arcs_leave(there, take=take)
@@ -247,7 +252,8 @@ def test_the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one(data, pl
             if act == "land":
                 number = QuantityNumbers.landed(limits, number, hold, put)
                 exact += Fraction(put or 0.0) - Fraction(hold.take)
-                scale += [hold.take, put or 0.0]
+                acted = [amount for amount in (hold.take, put) if amount]
+                scale += acted
                 moves += 1
             else:
                 assert QuantityNumbers.failed(limits, number, hold) == number
@@ -259,11 +265,14 @@ def test_the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one(data, pl
             if write.number is not None:
                 number, moves = write.number, moves + 1
                 exact += Fraction(amount if adds else -amount)
-                scale.append(amount)
+                acted = [amount]
+                scale += acted
         assert limits.minimum <= number <= top
         if number != before:
             for limit in (limits.minimum, limits.capacity):
-                assert limit is None or number == limit or not QuantityComparing.same(limits, number, limit, (number, limit))
+                if limit is None or min(acted) <= QuantityComparing.allowed(limits, (before, *acted, limit)):
+                    continue
+                assert number == limit or not QuantityComparing.same(limits, number, limit, (number, limit))
         step, most = Fraction(math.ulp(max(scale))), 2 * allowed(limits, *scale)
         assert abs(Fraction(number) - exact) <= moves * (most + (8 + 2 * len(firings)) * step)
 
@@ -287,7 +296,8 @@ def test_the_times_of_a_batch_are_the_most_that_fit_by_exact_numbers(data, place
     def past(times: int) -> Fraction:
         """How far ``times`` times is past what they may be, below 0 where they fit."""
         whole = times * Fraction(one)
-        return whole - Fraction(bound) - allowed(limits, rounded(whole), number, limit)
+        within = allowed(limits, rounded(whole), number, limit)
+        return whole - Fraction(bound) - (within if one > within else 0)
 
     steps = 4 * Fraction(math.ulp(bound + abs(number) + abs(limit) + one))
     assert past(times) <= steps and past(times + 1) > -steps

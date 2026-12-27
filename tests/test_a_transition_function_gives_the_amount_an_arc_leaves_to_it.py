@@ -312,8 +312,8 @@ async def test_an_arc_that_fixes_its_amount_is_given_none_beside_one_that_does_n
 
 @pytest.mark.parametrize("least, gives, lands", [
     (None, 2.05, 2.05), (None, 2.15, None), (0.5, 0.45, 0.45), (0.5, 0.35, None),
-    # An amount no more than the absolute tolerance is compared exactly, so that nothing never serves for a least.
-    (0.15, 0.1, None), (0.15, 0.0, None), (0.15, 0.11, 0.11), (None, 0.05, 0.0), (0.05, 0.05, 0.0), (0.05, 0.01, None),
+    # An amount no more than the difference allowed is compared exactly, and lands at no limit.
+    (0.15, 0.1, None), (0.15, 0.0, None), (0.15, 0.11, 0.11), (None, 0.05, 0.05), (0.05, 0.05, 0.05), (0.05, 0.01, None),
 ])
 async def test_with_a_tolerance_an_amount_is_judged_as_every_other_there(least, gives, lands):
     net = dissolving(Results(dissolved=gives), least=least, limits={"capacity": 3, "absolute_tolerance": 0.1})
@@ -351,10 +351,13 @@ async def test_with_any_for_its_most_no_room_is_kept_and_the_range_bounds_it():
 
 async def test_with_any_for_its_most_what_is_within_rounding_of_the_end_of_the_range_lands_at_it():
     largest = 1.7976931348623157e308
+    for gives in (1.1e300, 1.3e300):  # 1e300 is free, and 1.8e299 allowed
+        net = dissolving(Results(dissolved=gives), water=largest - 1e300, most="any", limits={})
+        lands = gives < 1.2e300
+        assert (await outcome(net)).landed == lands
+        assert figures(net, "Water") == (largest if lands else largest - 1e300, 0, 0)
     net = dissolving(Results(dissolved=1e298), water=largest, most="any", limits={})
-    assert (await outcome(net)).landed and figures(net, "Water") == (largest, 0, 0)
-    net = dissolving(Results(dissolved=1e300), water=largest, most="any", limits={})
-    assert not (await outcome(net)).landed and figures(net, "Water") == (largest, 0, 0)
+    assert not (await outcome(net)).landed, "no larger than what is allowed, and so compared exactly"
 
 
 async def test_with_any_for_its_most_what_others_hold_and_its_own_take_are_counted():

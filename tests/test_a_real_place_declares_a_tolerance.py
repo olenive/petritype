@@ -29,7 +29,8 @@ def test_a_real_place_keeps_its_absolute_tolerance_as_a_float(given, kept):
 
 
 BOTH = (
-    "which is not less than half of what lies between them, so that one number could be the same amount as both"
+    "which is not less than half of what lies between them, so that one number could be the same amount as both: "
+    "count from another origin"
 )
 
 

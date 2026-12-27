@@ -11,7 +11,7 @@ random ones from a fixed seed, then those of a place's tolerances, made the same
 with the next seed, then those of what a tolerance may be and of an amount no more than
 it, by hand, then those of a level made by hand, the last of them random ones with the
 seed after, then those added since (``Later``), at the end, the last of them random ones
-with the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+with the next seed, then those of an amount that the difference allowed does not help (``Larger``). ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -45,7 +45,8 @@ landing and a failure there; a whole one has neither. The questions:
   number after it, or ``null`` and every reason, ``{"reason", "asked", "had"}``.
 - ``compare``: of ``first`` and ``second``, in a comparison that uses ``numbers``, at a place
   of these tolerances: the difference ``allowed``, whether the first is ``no_more`` than the
-  second, whether it is ``less``, and whether they are the ``same`` amount.
+  second, whether it is ``less``, and whether they are the ``same`` amount, each where that
+  difference helps.
 - ``arc_limits``: which limit of its arc, from ``at_least`` to ``at_most``, ``null`` for any,
   ``asked``, that a function gave, passes: ``"at_least"``, ``"at_most"`` or ``null``.
 - ``times``: the most times, up to ``limit``, for which a batch firing fits at every one of
@@ -775,6 +776,81 @@ class Later:
         yield Asked.write("set", there, edge(limits, limits.minimum, below=below))
 
 
+class Larger:
+    """Functions that give the cases of the rule that the difference allowed helps only an amount
+    larger than it: those worked by hand, each with a name, and random ones."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, at, of, small, about = Examples.named, Examples.place, QuantityHolds.of_firing, 1e-6, WithinTolerance.about
+        top, tank, low = 2**63 - 1, at("real", 1000.0, capacity=1000.0), at("real", 1000.0, minimum=1000.0)
+        coarse, turned = {"tolerance": 0.25}, {"take": 0.1, "put": 0.1}
+        gauge, fill = of("real", None, None, 1000.0), of("real", None, 1000.0)
+        vat = QuantityLimits(kind="real", minimum=1.0, capacity=3.0, absolute_tolerance=0.125)
+        [little, much, reads] = QuantityHolds.as_a_set_leaves([of("real", 0.0625), of("real", 0.5), of("real", None, None, 1.0)])
+        kept = at("real", 2.1, of("real", None, 0.05 + 2.1 * 1e-9), capacity=2.1, tolerance=0.05)
+        deep, stirred = at("real", -1e10, capacity=1.0), at("real", 0.4, capacity=0.4)
+        return [
+            *named("a small amount: a full tank", Asked.take(tank, small), Asked.write("remove", tank, small),
+                   Asked.write("remove", tank, 1e-5), Asked.write("add", tank, small), Asked.put(tank, small),
+                   Asked.write("add", at("real", 999.0, capacity=1000.0), small), Asked.land(tank[0], 1000.0, of("real", small))),
+            *named("a small amount: at a minimum far from 0", Asked.write("remove", low, small), Asked.write("add", low, small),
+                   Asked.land(low[0], 1000.0, of("real", None, small), small)),
+            *named("a small amount: what a firing reads, and the room it keeps",
+                   Asked.write("remove", (tank[0], 1000.0, (gauge,)), small), Asked.write("add", (tank[0], 0.0, (fill,)), small)),
+            *named("a small amount: a step about the difference allowed", *(
+                ask(at("real", 0.1, **coarse), asked) for ask in (Asked.take, Asked.read, Asked.survey, Asked.inhibitor)
+                for asked in about(QuantityComparing.allowed(at("real", 0.1, **coarse)[0], (0.25,)))),
+                   Asked.write("add", at("real", 0.0, **coarse), 0.25000000001),
+                   Asked.write("remove", at("real", 0.0, **coarse), 0.25000000001)),
+            *named("a small amount: a put less a named take", Asked.put(at("real", 10.0, capacity=10.0, **coarse), 1.25, None, 1.0),
+                   Asked.put(at("real", 9.75, capacity=10.0, **coarse), 1.5, None, 1.0),
+                   Asked.put(at("real", 10.0, capacity=10.0, **coarse), 1.0, None, 1.0)),
+            *named("a small amount: a survey's least below 0", Asked.survey(at("real", -0.1 - 0.2, minimum=-10.0), -0.3)),
+            *named("a small amount: an inhibitor where much is out", Asked.inhibitor(at("real", 1000.0, of("real", 1000.0)), small)),
+            *named("a small amount: the limits of an arc", *(Asked.arc_limits("real", (0.25, 0.125), *case) for case in (
+                (0.25, 0.26, None), (0.28, 0.3, None), (0.3, 0.31, None), (0.26, 0.0, 0.255), (0.5, 0.0, 0.255)))),
+            *named("a small amount: a landing", Asked.land(vat, 2.0, of("real", 0.9)), Asked.land(vat, 1.2, of("real", 0.125)),
+                   Asked.land(vat, 2.8, of("real", None, 0.125), 0.125), Asked.land(vat, 2.0, of("real", 0.9, 0.01), 0.01),
+                   Asked.land(vat, 2.0, of("real", 0.9, 0.01), 0.0)),
+            *named("a small amount: back after a set", Asked.fail(vat, 2.875, little), Asked.fail(vat, 2.4375, much),
+                   Asked.fail(vat, 2.9375, reads), Asked.save((vat, 2.75, (little,) * 3)), Asked.save((vat, 2.4375, (much,))),
+                   Asked.save((vat, 2.9375, (reads,)))),
+            *named("the same amount as both limits", *(
+                Asked.write("add", deep, asked) for asked in (9999999995.0, 1e10, 10000000000.75, 10000000009.0)),
+                   Asked.land(deep[0], -1e10, of("real", None, 10000000000.75), 10000000000.75)),
+            *named("a small amount: a set moves none", Asked.write("set", at("real", 5.0, capacity=10.0, **coarse), 0.125),
+                   Asked.write("set", at("real", 0.3, of("real", 0.1), of("real", 0.2), capacity=0.3), 0.0)),
+            *named("a small amount: a batch's times", Asked.times(top, (at("real", 1e9), {"take": 1.0})),
+                   Asked.times(top, (at("real", 0.0, capacity=1e9), {"put": 1.0})),
+                   Asked.times(top, (at("real", 1.25, tolerance=0.25), {"take": 0.5})),
+                   Asked.times(top, (at("real", 1.0, tolerance=0.5), {"take": 0.5})),
+                   *(Asked.times(limit, (stirred, turned)) for limit in (1, 4, 5)),
+                   *(Asked.times(limit, (kept, turned)) for limit in range(1, 7)),
+                   *(Asked.times(limit, (tank, {"take": 1e-7, "put": 1e-7})) for limit in range(1, 5))),
+        ]
+
+    @staticmethod
+    def round(chooser: random.Random) -> Iterator[Case]:
+        """One case of each question of an amount moved at a full place, or one at its minimum, the amount
+        within a few steps of the difference allowed there."""
+        minimum, capacity = chooser.choice([0.0, 0.5, -2.0]), chooser.choice([1.0, 3.7, 1000.0])
+        limits = QuantityLimits(
+            kind="real", minimum=minimum, capacity=capacity, absolute_tolerance=chooser.choice([0.0, 0.0, 0.01]),
+            relative_tolerance=chooser.choice([1e-9, 1e-4]),
+        )
+        amount = QuantityComparing.allowed(limits, (capacity,)) * chooser.choice([1.0, 1.0, 0.5, 2.0])
+        for _ in range(chooser.randint(0, 2)):
+            amount = math.nextafter(amount, chooser.choice([-math.inf, math.inf]))
+        full, near = (limits, capacity, ()), (limits, capacity - amount * chooser.choice([0.25, 0.5, 0.75]), ())
+        yield Asked.write("remove", full, amount)
+        yield Asked.write("add", near, amount)
+        yield Asked.land(limits, capacity, QuantityHolds.of_firing("real", amount), None)
+        yield Asked.land(limits, capacity, QuantityHolds.of_firing("real", amount, amount), amount)
+        yield Asked.times(1000, (full, {"take": amount}))
+        yield Asked.inhibitor((limits, amount * chooser.choice([0.25, 0.75]), ()), amount)
+
+
 class ByHand:
     """Functions that give the cases of a level made by hand."""
 
@@ -940,7 +1016,11 @@ class Vectors:
         by_hand = [ByHand.drawn(chooser, kind) for _ in range(15) for kind in ("real", "whole")]
         chooser = random.Random(SEED + 3)
         later = [*Later.every(), *(case for _ in range(8) for case in Later.round(chooser))]
-        return [*first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later]
+        chooser = random.Random(SEED + 4)
+        larger = [*Larger.every(), *(case for _ in range(4) for case in Larger.round(chooser))]
+        return [
+            *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger,
+        ]
 
     @staticmethod
     def text() -> str:

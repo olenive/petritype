@@ -3307,14 +3307,16 @@ class QuantitativePlace(BaseModel):
     unit, 0 unless declared, and ``relative_tolerance`` a share, 1e-09, one part in a thousand
     million, unless declared, and never less. Two amounts there that differ by no more than the
     first, plus the second times the largest number their comparison uses, are the same amount:
-    0.1 + 0.2 fits where 0.3 does. What ends the same amount as the minimum or the capacity ends
-    at it, so a firing may be handed 0.1 where 0.09999999999999998 stood, and the quantity is
-    conserved only to within that difference for each firing. At the two limits it is less than
-    half of the capacity less the minimum. An amount no more than the absolute tolerance is
-    nothing there, and is refused where it is added, removed or declared on an arc: declare one
-    well below the smallest amount that moves. A tolerance is for what is measured. Money, and
-    anything counted, belong in whole units, cents or millilitres, at a ``"whole"`` place, which
-    is always exact, and where both are ``None``.
+    0.1 + 0.2 fits where 0.3 does. That helps only an amount larger than the difference: any other
+    is compared exactly. What ends the same amount as the minimum or the capacity ends at it, where
+    what moved is larger than the difference. So a firing may be handed 0.1 where
+    0.09999999999999998 stood, and the quantity is conserved only to within that difference for
+    each firing. At the two limits it is less than half of the capacity less the minimum. An
+    amount no more than the absolute tolerance is nothing there, and is refused where it is
+    added, removed or declared on an arc: declare one well below the smallest amount that moves.
+    A tolerance is for what is measured. Money, and anything counted, belong in whole units,
+    cents or millilitres, at a ``"whole"`` place, which is always exact, and where both are
+    ``None``.
 
     ``port`` and ``group`` are as a ``Place``'s. Its place in its net, and what it declares,
     are fixed as a ``Place``'s are, and its name is unique among all the places of its net.
@@ -10919,7 +10921,8 @@ class _AmountAt:
     any, and ``put`` the most, for which room is kept, until the function has given the amount
     (``_AmountArcs.given``). ``named_take`` and ``named_put`` are the names of the amounts that the
     binding function gives: ``take`` and ``put`` are then ``None``, and ``hold`` counts neither, until
-    it has (``_AmountArcs.settled``)."""
+    it has (``_AmountArcs.settled``). Of a batch firing of more than one time ``take`` and ``put``
+    are those of every time, and ``one_take`` and ``one_put`` those of one."""
 
     key: PlaceKey
     place: QuantitativePlace
@@ -10937,6 +10940,8 @@ class _AmountAt:
     hold: Optional[QuantityHold] = None
     named_take: Optional[str] = None
     named_put: Optional[str] = None
+    one_take: Optional[Quantity] = None
+    one_put: Optional[Quantity] = None
 
 
 @dataclass(frozen=True)
@@ -11796,7 +11801,9 @@ class _AmountArcs:
             return None if amount is None else BatchAmounts.of_times(times, amount)
 
         return _AmountArcs._moved(amounts, {
-            each.key: _AmountArcs._moving(each, whole(each.take), whole(each.put))
+            each.key: dataclasses.replace(
+                _AmountArcs._moving(each, whole(each.take), whole(each.put)), one_take=each.take, one_put=each.put,
+            )
             for each in amounts.places if each.take is not None or each.put is not None
         })
 
@@ -11904,7 +11911,7 @@ class _AmountArcs:
         there is none; with ``waits``, one that fits but for what other firings read does."""
         if each.take is None:
             return None
-        judged = QuantityJudging.take(standing, each.take, each.read, given=each.named_take is not None)
+        judged = QuantityJudging.take(standing, each.take, each.read, one_time=each.one_take)
         if not judged or (waits and each.named_take is None and QuantityJudging.waits_for_a_read(judged)):
             return None
         first, *further = judged
@@ -11924,7 +11931,7 @@ class _AmountArcs:
         named_take = None if each.named_take is None else each.take
         fixed_take = each.take is not None and each.named_take is None
         left = QuantityLevels.as_own_arcs_leave(standing, take=each.take) if fixed_take else standing
-        for judged in QuantityJudging.put(left, each.put, named_take, given=each.named_put is not None):
+        for judged in QuantityJudging.put(left, each.put, named_take, one_time=each.one_put):
             assert each.put_arc is not None
             return _Why(
                 each.key, "room", each.put_arc, QuantityLevels.top(standing.limits), judged.had, judged.asked,
@@ -12258,7 +12265,8 @@ class _AmountArcs:
         number = each.place._number if own.before_set else QuantityKinds.step(kind, each.place._number - own.take)
         standing = QuantityLevels.of_totals(limits, number, QuantityHolds.totals(kind, others))
         room = QuantityLevels.room(standing)
-        if QuantityJudging.within_the_room(standing, amount, room, amount):
+        numbers = QuantityJudging.numbers_of_the_room(standing, amount)
+        if QuantityComparing.no_more(limits, amount, room, numbers, amount):
             return None
         return (
             f"{_AmountRefusals._most(_place_words(each.key), limits)} and has room for {QuantityKinds.text(kind, room)}"

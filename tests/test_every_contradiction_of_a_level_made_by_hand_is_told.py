@@ -64,7 +64,7 @@ def test_every_reason_is_told_in_the_order_of_the_checks():
         "a level of 6.0 present is over its capacity of 5.0",
         "a level says that the absolute tolerance 1.0 and the relative tolerance 1e-09 allow a difference of 1.000000005 at "
         "the capacity 5.0 and the minimum 4.0, which is not less than half of what lies between them, so that one number "
-        "could be the same amount as both",
+        "could be the same amount as both: count from another origin",
         "a level of 6.0 present and minimum 4.0 has 2.0 available, what is present above its minimum, not 4.0",
     ]
     assert told(Level, {"amount": 3, "coming": 1, "minimum": 1, "available": 3, "room": 1}) == [

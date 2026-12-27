@@ -65,7 +65,7 @@ def test_a_hand_made_level_in_reals_states_them_or_has_those_of_a_place_that_dec
         "int, or all reals, each a float"),
     (1.75, "a level says that the absolute tolerance 1.75 and the relative tolerance 1e-06 allow a difference of 1.750004 "
            "at the capacity 4.0 and the minimum 0.5, which is not less than half of what lies between them, so that one "
-           "number could be the same amount as both"),
+           "number could be the same amount as both: count from another origin"),
 ])
 def test_a_tolerance_no_place_could_have_is_refused(tolerance, words):
     assert refusal(Level[float], {**KEG, "absolute_tolerance": tolerance}) == words

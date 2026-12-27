@@ -75,7 +75,8 @@ class Level(BaseModel, Generic[_Q]):
       always at a token place, whose tokens in use are left out one by one;
     - ``absolute_tolerance`` and ``relative_tolerance``, the place's own: two amounts there
       that differ by no more than the first, plus the second times the largest number their
-      comparison uses, are the same amount (``QuantityComparing``). Both ``None`` in whole
+      comparison uses, are the same amount, for an amount asked that is larger than that
+      (``QuantityComparing``). Both ``None`` in whole
       numbers. The other figures are the exact ones, not widened by them.
 
     ``amount``, ``minimum`` and ``capacity`` may be below 0, at a quantitative place; no

@@ -25,12 +25,12 @@ VAT = place(minimum=1.0, capacity=3.0)
     (2.0, 2.0), (2.875, 3.0), (2.87499, 2.87499), (3.0, 3.0), (3.125, 3.0),
 ])
 def test_a_landing_within_the_tolerance_of_a_limit_on_either_side_lands_at_it(ends, kept):
-    if ends < 3.0:
+    if ends < 2.875:
         take = 3.0 - ends
         assert 3.0 - take == pytest.approx(ends, abs=1e-15)
         assert landed(VAT, 3.0, of_firing("real", take=take)) == pytest.approx(kept, abs=1e-15)
-    put = ends - 0.75
-    assert landed(VAT, 0.75, of_firing("real", put=put), put) == pytest.approx(kept, abs=1e-15)
+    put = ends + 0.25
+    assert landed(VAT, -0.25, of_firing("real", put=put), put) == pytest.approx(kept, abs=1e-15)
 
 
 def test_a_place_emptied_a_tenth_at_a_time_ends_empty_and_nothing_is_rounded_before():
@@ -118,7 +118,8 @@ def test_limits_below_0_and_huge_ones():
     assert landed(huge, 0.0, of_firing("real", take=1.0)) == -1.0
     # One part in a thousand million of 1e16 is ten million.
     assert landed(place(capacity=1e16, absolute_tolerance=1.5), 1e16, of_firing("real", take=2e7)) == 1e16 - 2e7
-    assert landed(place(capacity=1e16, absolute_tolerance=1.5), 1e16, of_firing("real", take=2.0)) == 1e16
+    fill = of_firing("real", put=2e7)
+    assert landed(place(capacity=1e16, absolute_tolerance=1.5), 1e16 - 2.5e7, fill, 2e7) == 1e16
 
 
 def test_without_a_capacity_the_end_of_the_range_is_no_limit_to_land_at():

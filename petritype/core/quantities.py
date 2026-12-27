@@ -276,7 +276,8 @@ class QuantityPlaces:
         return (
             f"the absolute tolerance {text(absolute_tolerance)} and the relative tolerance {text(relative_tolerance)} allow a "
             f"difference of {text(allowed)} at the capacity {text(capacity)} and the minimum {text(minimum)}, which is not "
-            f"less than half of what lies between them, so that one number could be the same amount as both"
+            f"less than half of what lies between them, so that one number could be the same amount as both: count from "
+            f"another origin"
         )
 
     @staticmethod
@@ -352,6 +353,11 @@ class QuantityComparing:
     two numbers exactly one is true: the first is less than the second, or the second is no
     more than the first.
 
+    The difference allowed helps only an ``amount`` larger than it, the one asked, or one time's
+    of a batch transition: any other is compared exactly, so that no small amount is moved out of
+    a place, or into one, again and again while its number stands still. A number that is set
+    is no amount moved, and has none.
+
     Whole numbers are compared exactly. No number given is ``nan``, which is refused wherever
     a number enters."""
 
@@ -373,15 +379,25 @@ class QuantityComparing:
         return min(absolute + relative * min(max(map(abs, numbers)), highest), highest)
 
     @staticmethod
-    def no_more(limits: QuantityLimits, first: Quantity, second: Quantity, numbers: Iterable[Quantity]) -> bool:
+    def no_more(
+        limits: QuantityLimits, first: Quantity, second: Quantity, numbers: Iterable[Quantity],
+        amount: Optional[Quantity] = None,
+    ) -> bool:
         """Whether ``first`` is no more than ``second``, more by no more than ``numbers`` allow
-        included."""
-        return first <= second or first - second <= QuantityComparing.allowed(limits, numbers)
+        included, where that helps ``amount``, ``None`` for no amount moved."""
+        if first <= second:
+            return True
+        allowed = QuantityComparing.allowed(limits, numbers)
+        return first - second <= allowed and (amount is None or amount > allowed)
 
     @staticmethod
-    def less(limits: QuantityLimits, first: Quantity, second: Quantity, numbers: Iterable[Quantity]) -> bool:
-        """Whether ``first`` is less than ``second``, by more than ``numbers`` allow."""
-        return not QuantityComparing.no_more(limits, second, first, numbers)
+    def less(
+        limits: QuantityLimits, first: Quantity, second: Quantity, numbers: Iterable[Quantity],
+        amount: Optional[Quantity] = None,
+    ) -> bool:
+        """Whether ``first`` is less than ``second``, by more than ``numbers`` allow where that
+        helps ``amount``, as ``no_more`` has it."""
+        return not QuantityComparing.no_more(limits, second, first, numbers, amount)
 
     @staticmethod
     def same(limits: QuantityLimits, first: Quantity, second: Quantity, numbers: Iterable[Quantity]) -> bool:
@@ -392,8 +408,7 @@ class QuantityComparing:
     def nothing(limits: QuantityLimits, amount: Quantity) -> bool:
         """Whether ``amount``, 0 or more, is nothing at a place of ``limits``: 0, or no more than
         the absolute tolerance. The relative one has no part in this. Such an amount is not
-        moved alone, and what a function gives that is so small is compared exactly, so that it is
-        not moved out of an empty place, or into a full one, a little at a time."""
+        moved alone."""
         return amount <= (limits.absolute_tolerance or 0)
 
     @staticmethod
@@ -644,31 +659,32 @@ class QuantityJudging:
     """Functions that judge an amount against what stands at its place. The engine judges
     every amount against every limit and never adjusts it. An amount is compared with the
     figure handed, so an answer of exactly that figure fits, and at a real place one that is
-    the same amount as that figure (``QuantityComparing``). What is allowed there goes by the
-    amount asked, what is present, what firings took, and the limit compared with; for a put
-    what is coming too. Each answers every reason the amount does not fit, none where it
-    fits."""
+    the same amount as that figure and larger than the difference allowed
+    (``QuantityComparing``). What is allowed there goes by the amount asked, what is present,
+    what firings took, and the limit compared with; for a put what is coming too. Each answers
+    every reason the amount does not fit, none where it fits."""
 
     @staticmethod
     def take(
-        standing: QuantityStanding, asked: Quantity, own_read: Optional[Quantity] = None, given: bool = False,
+        standing: QuantityStanding, asked: Quantity, own_read: Optional[Quantity] = None,
+        one_time: Optional[Quantity] = None,
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a take of ``asked``, fixed or named, by what stands before any arc of its
         own firing, which reads ``own_read`` there. It fits where it is no more than what is
         available, those reads counted: after the take, the largest read or the minimum,
         whichever is larger, is left. Where it does not fit each of the minimum, its own read
         and the others' reads that it would break is told, in that order, with what is present
-        above that one: the smallest of them is what is available. An amount ``given`` by a function
-        is compared exactly where it is nothing there (``QuantityComparing.nothing``)."""
+        above that one: the smallest of them is what is available. What is allowed helps ``asked``, or,
+        for the take of every time of a batch firing, ``one_time``, where it is larger."""
         limits, amount, out = standing.limits, standing.amount, standing.out
         floors: list[tuple[Any, Optional[Quantity]]] = [
             ("minimum", limits.minimum), ("own_read", own_read), ("read", standing.reading),
         ]
         above = [(by, floor, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
-        exactly = given and QuantityComparing.nothing(limits, asked)
+        amount_moved = asked if one_time is None else one_time
         return tuple(
             QuantityHeldBack(by=by, asked=asked, had=had) for by, floor, had in above
-            if asked > had and (exactly or not QuantityComparing.no_more(limits, asked, had, (asked, amount, out, floor)))
+            if not QuantityComparing.no_more(limits, asked, had, (asked, amount, out, floor), amount_moved)
         )
 
     @staticmethod
@@ -680,31 +696,32 @@ class QuantityJudging:
 
     @staticmethod
     def put(
-        standing: QuantityStanding, asked: Quantity, named_take: Optional[Quantity] = None, given: bool = False,
+        standing: QuantityStanding, asked: Quantity, named_take: Optional[Quantity] = None,
+        one_time: Optional[Quantity] = None,
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a put of ``asked``, fixed, named or the most left to the transition
         function, by what stands once its firing's own fixed take there has left and before
         the put itself is counted (``QuantityLevels.as_own_arcs_leave`` with the take alone).
         It fits where, less ``named_take``, a named take of the firing there, it is no more
-        than the room. One ``given`` by a function is compared as ``take`` compares it."""
+        than the room, and what is allowed helps what is then left of it, or, for the put of every
+        time of a batch firing, ``one_time``, where that is larger."""
         limits = standing.limits
         beyond = asked if named_take is None else QuantityKinds.step(limits.kind, asked - named_take)
         room = QuantityLevels.room(standing)
         if beyond <= room:
             return ()
-        exactly = given and QuantityComparing.nothing(limits, asked)
-        if not exactly and QuantityJudging.within_the_room(standing, beyond, room, asked, named_take or 0):
+        numbers = QuantityJudging.numbers_of_the_room(standing, asked, named_take or 0)
+        if QuantityComparing.no_more(limits, beyond, room, numbers, beyond if one_time is None else one_time):
             return ()
         return (QuantityHeldBack(by="room", asked=beyond, had=room),)
 
     @staticmethod
-    def within_the_room(standing: QuantityStanding, amount: Quantity, room: Quantity, *asked: Quantity) -> bool:
-        """Whether ``amount``, put where ``standing`` leaves ``room``, is no more than that. What
-        is allowed goes by the amounts ``asked`` that it is worked out from, what is present, out
-        and coming, and the capacity, where one is declared: the end of the range is no limit."""
+    def numbers_of_the_room(standing: QuantityStanding, *asked: Quantity) -> tuple[Quantity, ...]:
+        """The numbers that say what is allowed where an amount is put where ``standing`` is: the
+        amounts ``asked`` that it is worked out from, what is present, out and coming, and the
+        capacity, where one is declared: the end of the range is no limit."""
         capacity = standing.limits.capacity
-        numbers = (*asked, standing.amount, standing.out, standing.coming, 0 if capacity is None else capacity)
-        return QuantityComparing.no_more(standing.limits, amount, room, numbers)
+        return (*asked, standing.amount, standing.out, standing.coming, 0 if capacity is None else capacity)
 
     @staticmethod
     def read(standing: QuantityStanding, asked: Quantity) -> tuple[QuantityHeldBack, ...]:
@@ -712,7 +729,7 @@ class QuantityJudging:
         whatever the minimum. What its firing takes there as well is judged with it by
         ``take``."""
         present = QuantityKinds.within(standing.limits.kind, standing.amount)
-        fits = QuantityComparing.no_more(standing.limits, asked, present, (asked, standing.amount, standing.out))
+        fits = QuantityComparing.no_more(standing.limits, asked, present, (asked, standing.amount, standing.out), asked)
         return () if fits else (QuantityHeldBack(by="present", asked=asked, had=present),)
 
     @staticmethod
@@ -733,10 +750,11 @@ class QuantityJudging:
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a survey arc: it enables only while what it hands (``surveyed``) is at least
         its ``at_least``. One with none never holds its transition back, a number below 0
-        included. What is allowed goes by its firing's own take and read there too."""
+        included. What is allowed goes by its firing's own take and read there too, and helps an
+        ``at_least`` larger than it."""
         left = QuantityJudging.surveyed(standing, take, read)
         if at_least is None or QuantityComparing.no_more(
-            standing.limits, at_least, left, (at_least, standing.amount, standing.out, take or 0, read or 0),
+            standing.limits, at_least, left, (at_least, standing.amount, standing.out, take or 0, read or 0), at_least,
         ):
             return ()
         return (QuantityHeldBack(by="at_least", asked=at_least, had=left),)
@@ -744,10 +762,10 @@ class QuantityJudging:
     @staticmethod
     def inhibitor(standing: QuantityStanding, amount: Quantity) -> tuple[QuantityHeldBack, ...]:
         """Judges an inhibitor arc by what stands before the firing: it enables only while
-        less than ``amount`` is present, by more than is allowed there. What is out is not
-        counted; what is read or would be taken is."""
+        less than ``amount`` is present, by more than is allowed there where ``amount`` is larger
+        than that. What is out is not counted; what is read or would be taken is."""
         present = QuantityKinds.within(standing.limits.kind, standing.amount)
-        enables = QuantityComparing.less(standing.limits, present, amount, (amount, standing.amount, standing.out))
+        enables = QuantityComparing.less(standing.limits, present, amount, (amount, standing.amount, standing.out), amount)
         return () if enables else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
 
 
@@ -854,14 +872,12 @@ class ArcAmounts:
         """Which limit of its arc ``amount`` passes, 0 or more, that a transition function gave
         at a place of ``limits``: less than ``at_least``, or more than ``at_most``, ``None`` for
         any; or ``None`` where it is within both. What is allowed goes by the amount and that
-        limit alone. An amount that is nothing there is compared exactly, as one that small is
-        wherever a function gives it."""
-        exactly, no_more = QuantityComparing.nothing(limits, amount), QuantityComparing.no_more
-        if amount < at_least and (exactly or not no_more(limits, at_least, amount, (amount, at_least))):
+        limit alone, and helps an amount larger than it."""
+        no_more = QuantityComparing.no_more
+        if not no_more(limits, at_least, amount, (amount, at_least), amount):
             return "at_least"
-        if at_most is None or amount <= at_most:
-            return None
-        return "at_most" if exactly or not no_more(limits, amount, at_most, (amount, at_most)) else None
+        fits = at_most is None or no_more(limits, amount, at_most, (amount, at_most), amount)
+        return None if fits else "at_most"
 
     @staticmethod
     def _of_the_number(place: str, limits: QuantityLimits, amount: Any, above_0: str) -> Optional[str]:
@@ -981,19 +997,23 @@ class BatchAmounts:
     @staticmethod
     def fits(place: BatchAmountsAt, times: int) -> bool:
         """Whether a firing of ``times`` times fits at ``place``. Its whole take is judged as one
-        take and its whole put as one put, beside what that take leaves; its read is made
-        once, and its survey is handed what every time leaves."""
+        take and its whole put as one put, beside what that take leaves, and what is allowed helps
+        neither unless one time's amount is larger than it; its read is made once, and its
+        survey is handed what every time leaves."""
         def whole(amount: Optional[Quantity]) -> Optional[Quantity]:
             return None if amount is None else BatchAmounts.of_times(times, amount)
 
         standing, take, put = place.standing, whole(place.take), whole(place.put)
-        if take is not None and QuantityJudging.take(standing, take, place.read):
+        if take is not None and QuantityJudging.take(standing, take, place.read, one_time=place.take):
             return False
         if place.read is not None and QuantityJudging.read(standing, place.read):
             return False
         if QuantityJudging.survey(standing, place.at_least, take, place.read):
             return False
-        return put is None or not QuantityJudging.put(QuantityLevels.as_own_arcs_leave(standing, take=take), put)
+        if put is None:
+            return True
+        left = QuantityLevels.as_own_arcs_leave(standing, take=take)
+        return not QuantityJudging.put(left, put, one_time=place.put)
 
     @staticmethod
     def most_times(places: tuple[BatchAmountsAt, ...], limit: int, least: int = 1) -> int:
@@ -1008,11 +1028,11 @@ class BatchAmounts:
 
         At a real place that is both, rounding is no part of what fits, since what it leaves of
         an amount is that amount there, but for a figure within rounding of where the difference
-        allowed ends: one number of times may then miss and a larger one fit. So the range from 0 to
-        ``limit`` is halved until one number is left: the middle, the higher of two, is kept
-        where it fits, and it and all above it are dropped where it does not. A second library
-        so comes to the same number. The answer always fits, and may be less than the most, but is
-        at least ``least``, the fewest times of the batch, where that fits."""
+        allowed ends, and where one time's amount is no larger than that difference: one number of
+        times may then miss and a larger one fit. So the range from 0 to ``limit`` is halved until
+        one number is left: the middle, the higher of two, is kept where it fits, and it and all
+        above it are dropped where it does not. A second library so comes to the same number. The
+        answer always fits, and may be less than the most, but is at least ``least``, the fewest times of the batch, where that fits."""
         fits = BatchAmounts.fits
         rounds = [
             place.take is not None and place.put is not None and place.standing.limits.kind == "real" for place in places
@@ -1075,26 +1095,28 @@ class BatchAmounts:
     @staticmethod
     def _about(place: BatchAmountsAt, limit: int) -> int:
         """About the most times, up to ``limit``, that a firing fits at ``place``: what each limit
-        leaves there, and the difference allowed besides, divided by what one time takes from it, the
-        smallest."""
+        leaves there, and the difference allowed besides where it helps, divided by what one time takes
+        from it, the smallest."""
         standing, take, put = place.standing, place.take, place.put
         zero = QuantityKinds.zero(standing.limits.kind)
-        # What is left, what one time takes of it, and the limit it is left by.
-        ratios: list[tuple[Quantity, Quantity, Quantity]] = []
+        # What is left, what one time takes of it, the limit it is left by and the amount judged.
+        ratios: list[tuple[Quantity, Quantity, Quantity, Quantity]] = []
         if take is not None:
             floors = [floor for floor in (standing.limits.minimum, standing.reading, place.read) if floor is not None]
-            ratios.append((QuantityLevels.above(standing, max(floors)), take, max(floors)))
+            ratios.append((QuantityLevels.above(standing, max(floors)), take, max(floors), take))
             if place.at_least is not None:
-                ratios.append((QuantityJudging.surveyed(standing, None, place.read) - place.at_least, take, place.at_least))
+                over = QuantityJudging.surveyed(standing, None, place.read) - place.at_least
+                ratios.append((over, take, place.at_least, place.at_least))
         if put is not None and put > (take or zero):
-            ratios.append((QuantityLevels.room(standing), put - (take or zero), standing.limits.capacity or zero))
+            ratios.append((QuantityLevels.room(standing), put - (take or zero), standing.limits.capacity or zero, put))
         found = [limit]
-        for left, each, by in ratios:
+        for left, each, by, amount in ratios:
             if standing.limits.kind == "whole":
                 found.append(int(left // each))
             else:
                 numbers = (left, standing.amount, standing.out, standing.coming, by)
-                times = (left + QuantityComparing.allowed(standing.limits, numbers)) / each
+                allowed = QuantityComparing.allowed(standing.limits, numbers)
+                times = (left + (allowed if amount > allowed else zero)) / each
                 found.append(limit if times >= limit else int(times))
         return min(found)
 
@@ -1204,22 +1226,32 @@ class QuantityNumbers:
 
     @staticmethod
     def at_rest(
-        limits: QuantityLimits, number: Quantity, summed: tuple[Quantity, ...], taken_from: bool = False,
+        limits: QuantityLimits, number: Quantity, summed: tuple[Quantity, ...], moved: tuple[Quantity, ...] = (),
+        taken_from: bool = False,
     ) -> Quantity:
         """``number``, a sum of the numbers ``summed``, or one a set gives, that ends at the
         place's number, within the place's limits: what rounding alone would carry past a limit is
         at the limit. It is lifted to the minimum only where an amount was ``taken_from`` the
         place, since a place may stand below its minimum. At a real place what then ends the same
         amount as the minimum, or as the capacity, on either side, is at that limit: what is
-        allowed goes by the numbers summed and that limit. What ends elsewhere is not rounded."""
+        allowed goes by the numbers summed and that limit. But it is so only where each of the
+        amounts ``moved`` there, none for a set, is larger than that, so that a small one is not
+        lost at a limit again and again; and what is the same amount as both limits only where it
+        has passed one, and then at that one. What ends elsewhere is not rounded."""
+        minimum, capacity = limits.minimum, limits.capacity
         capped = min(number, QuantityLevels.top(limits))
-        kept = max(capped, limits.minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
-        if limits.kind == "whole":
+        kept = max(capped, minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
+        if limits.kind == "whole" or kept == minimum or kept == capacity:
             return kept
-        ends = (limits.minimum,) if limits.capacity is None else (limits.minimum, limits.capacity)
-        return next(
-            (limit for limit in ends if QuantityComparing.same(limits, kept, limit, (*summed, limit))), kept,
-        )
+        near = [
+            limit for limit in ((minimum,) if capacity is None else (minimum, capacity))
+            if QuantityComparing.same(limits, kept, limit, (*summed, limit))
+        ]
+        if not near or (len(near) == 2 and kept > minimum):
+            return kept  # elsewhere, or the same amount as both and past neither
+        limit = near[0]  # of two the minimum, which a number still below it has passed
+        allowed = QuantityComparing.allowed(limits, (*summed, limit))
+        return limit if all(amount > allowed for amount in moved) else kept
 
     @staticmethod
     def landed(
@@ -1236,25 +1268,31 @@ class QuantityNumbers:
             return number
         left = QuantityKinds.step(kind, number - take)
         put = zero if put is None else put
-        return QuantityNumbers.at_rest(limits, left + put, (number, take, put), taken_from=take > 0)
+        return QuantityNumbers.at_rest(limits, left + put, (number, take, put), QuantityNumbers._moved(take, put), take > 0)
 
     @staticmethod
     def failed(limits: QuantityLimits, number: Quantity, hold: QuantityHold) -> Quantity:
         """The number once the firing of ``hold`` fails: untouched, but for what it took before
         a set, which comes back, added."""
-        if not hold.before_set:
+        if not hold.before_set or not hold.take:
             return number
-        return QuantityNumbers.at_rest(limits, number + hold.take, (number, hold.take))
+        return QuantityNumbers.at_rest(limits, number + hold.take, (number, hold.take), (hold.take,))
 
     @staticmethod
     def saved(limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold]) -> Quantity:
         """The number a save writes: the number, with the total of what was taken before a set
-        added, and so the exact number where there was no set."""
-        taken = [hold.take for hold in holds if hold.before_set]
+        added, and so the exact number where there was no set. The amounts it moves are what each
+        firing had taken."""
+        taken = QuantityNumbers._moved(*(hold.take for hold in holds if hold.before_set))
         if not taken:
             return number
         total = QuantityHolds.total(limits.kind, taken)
-        return QuantityNumbers.at_rest(limits, number + total, (number, total))
+        return QuantityNumbers.at_rest(limits, number + total, (number, total), taken)
+
+    @staticmethod
+    def _moved(*amounts: Quantity) -> tuple[Quantity, ...]:
+        """Those of ``amounts`` that move something: 0 is none."""
+        return tuple(amount for amount in amounts if amount)
 
 
 class QuantityWrites:
@@ -1284,7 +1322,7 @@ class QuantityWrites:
             return QuantityWrites._refused(
                 [QuantityRefusal(reason="place_full", asked=held.asked, had=held.had) for held in held_back],
             )
-        return QuantityWrite(number=QuantityNumbers.at_rest(limits, number + amount, (number, amount)))
+        return QuantityWrite(number=QuantityNumbers.at_rest(limits, number + amount, (number, amount), (amount,)))
 
     @staticmethod
     def removed(
@@ -1302,7 +1340,9 @@ class QuantityWrites:
             return QuantityWrites._refused([
                 QuantityRefusal(reason=reasons[held.by], asked=held.asked, had=held.had) for held in held_back
             ])
-        return QuantityWrite(number=QuantityNumbers.at_rest(limits, number - amount, (number, amount), taken_from=True))
+        return QuantityWrite(
+            number=QuantityNumbers.at_rest(limits, number - amount, (number, amount), (amount,), taken_from=True),
+        )
 
     @staticmethod
     def set_to(

@@ -66,8 +66,9 @@ def test_a_put_is_judged_beside_what_the_whole_take_leaves():
 
 
 def test_the_tolerance_counts_once_for_the_firing_and_not_for_each_time():
-    assert most(at("real", 1.0, take=0.5, absolute_tolerance=0.5)) == 3
-    assert most(at("real", 1.0, take=0.5, absolute_tolerance=0.4999)) == 2
+    assert most(at("real", 1.25, take=0.5, absolute_tolerance=0.25)) == 3
+    assert most(at("real", 1.25, take=0.5, absolute_tolerance=0.2499)) == 2
+    assert most(at("real", 1.0, take=0.5, absolute_tolerance=0.5)) == 2, "one time is no more than what is allowed"
     assert most(at("real", 1.0, capacity=2.0, put=0.5, absolute_tolerance=0.25)) == 2
     assert most(at("real", 1.0, take=0.25, at_least=0.5, absolute_tolerance=0.25)) == 3
 
@@ -77,7 +78,7 @@ def test_a_large_batch_is_worked_out_and_not_counted():
     assert most(at("whole", 0, put=3)) == TOP // 3, "the range holds a put where no capacity is declared"
     assert most(at("real", 1e300, take=1.0)) == TOP
     assert most(at("real", 0.0, put=1e300)) == 179769313
-    assert most(at("real", 1e9, take=1e-3, absolute_tolerance=1e-6)) == 10**12 + 1000, "1 is allowed of 1e9"
+    assert most(at("real", 1e9, take=1e-3, absolute_tolerance=1e-6)) == 10**12, "1 is allowed of 1e9, more than one time"
 
 
 def test_rounding_makes_no_number_of_times_miss_at_a_full_place_given_back_what_is_taken():
@@ -89,8 +90,8 @@ def test_rounding_makes_no_number_of_times_miss_at_a_full_place_given_back_what_
 
 
 def at_the_edge() -> BatchAmountsAt:
-    kept = of_firing("real", put=0.1 + 2.1 * 1e-9)
-    return at("real", 2.1, kept, capacity=2.1, take=0.1, put=0.1, absolute_tolerance=0.1)
+    kept = of_firing("real", put=0.05 + 2.1 * 1e-9)
+    return at("real", 2.1, kept, capacity=2.1, take=0.1, put=0.1, absolute_tolerance=0.05)
 
 
 def test_where_what_is_allowed_ends_rounding_may_still_make_one_number_miss_and_a_larger_one_fit():

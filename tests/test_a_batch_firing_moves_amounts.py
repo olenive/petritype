@@ -370,7 +370,7 @@ async def test_a_large_batch_costs_the_library_what_a_small_one_does(kind, monke
     fits, asked = BatchAmounts.fits, []
     monkeypatch.setattr(BatchAmounts, "fits", staticmethod(lambda place, times: (asked.append(times), fits(place, times))[1]))
     counted = []
-    for present in (10, 10**6, 10**8):
+    for present in (10, 10**6, 10**9):
         net = build(syrup(present, kind), QuantitativePlace("Crates", kind, 0, capacity=10**10), batch("Bottle", take(1), put(2)))
         KeptAnswers.check(net, False)
         asked.clear()

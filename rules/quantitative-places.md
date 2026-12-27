@@ -39,18 +39,18 @@ What is not built yet, and what happens meanwhile, is rule 44.
    comparison uses, each without its sign. Those numbers are the amount
    asked, what is present, what firings hold there, and the limit
    compared with. Two numbers whose difference, one subtraction, is no
-   more than that are the same amount, in every comparison made there:
-   a take against what is available, a put against the room, a read, a
+   more than that are the same amount, in every comparison made there: a
+   take against what is available, a put against the room, a read, a
    survey's `at least`, and a write. An inhibitor enables only where
    what is present is less than its amount by more than that. The
    difference helps only an amount larger than it: an amount no more
    than the difference allowed, one time's amount on a batch transition,
    is compared exactly. The numbers a place declares are compared
-   exactly. Where a capacity is declared above the minimum, the difference allowed at those two is
-   less than half of the capacity less the minimum, so that no number
-   is the same amount as both limits; a place that breaks this is
-   refused as it is declared, with the advice to count from another
-   origin.
+   exactly. Where a capacity is declared above the minimum, the
+   difference allowed at those two is less than half of the capacity
+   less the minimum, so that no number is the same amount as both
+   limits; a place that breaks this is refused as it is declared, with
+   the advice to count from another origin.
 9. Where the absolute tolerance is above 0, an amount no more than it is
    the same as 0, and so is nothing there. The relative tolerance has no
    part in this.
@@ -70,12 +70,12 @@ What is not built yet, and what happens meanwhile, is rule 44.
    minimum is not set down a little at a time.
 10. No sum is rounded, but for one that ends at the place's number, and
     a set: where it is the same amount as the minimum or the capacity
-    (rule 8), on either side, it lands at that limit, but only where
-    the amounts the firing moves there are more than the difference
-    allowed. A sum that is the same amount as both limits, at a place
-    that stood far outside them, lands only at one it has passed. A
-    firing that moves nothing there leaves the number as it is. So a
-    firing may be handed 0.1 where 0.09999999999999998 stood, and the quantity is
+    (rule 8), on either side, it lands at that limit, but only where the
+    amounts the firing moves there are more than the difference allowed.
+    A sum that is the same amount as both limits, at a place that stood
+    far outside them, lands only at one it has passed. A firing that
+    moves nothing there leaves the number as it is. So a firing may be
+    handed 0.1 where 0.09999999999999998 stood, and the quantity is
     conserved only to within the difference allowed for each firing.
 11. A place that a firing over time takes from or puts into declares an
     absolute tolerance above 0, or its net is refused when built. What
