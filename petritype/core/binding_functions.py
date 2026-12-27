@@ -14,9 +14,12 @@ can move. The engine judges that answer against every limit, the arcs' own
 (``InputArc.at_least``, ``at_most``) and their places', and never cuts it: a designer who
 wants it cut says so, ``BindingFunctions.cut_to_limits``.
 
+Where arcs at quantitative places name their amounts, it gives each of these in the same
+answer, handed an ``AmountArc`` for each arc there that it names.
+
 Three standard binding functions decide arcs of all alone, choosing among their
 free tokens, oldest first: ``BindingFunctions.as_much_as_fits``,
-``.declaration_order`` and ``.even_shares``.
+``.declaration_order`` and ``.even_shares``; the first may give a named amount instead.
 
 What a net may declare is checked when it is built
 (``NetCheck.ensure_binding_functions_are_sound``); how the function is asked is
@@ -652,7 +655,10 @@ class BindingFunctions:
         oldest first; an output arc hands the ``Level`` of its place; a parameter its
         value. It answers a dict, by the name of each arc it decides, of the tokens that
         arc takes, some of those it was handed, each once, or ``None`` where nothing can
-        move. The answer is judged, never cut: fewer for an arc than its ``at_least`` is no
+        move. Where its transition's arcs name amounts at quantitative places,
+        ``Arcs.take(..., amount="extent")``, the dict has each of these too, by its name. An
+        input or output arc there hands an ``AmountArc``: its place's level and its limits. The
+        answer is judged, never cut: fewer for an arc than its ``at_least`` is no
         binding, and more than its ``at_most``, both of which its ``Candidates`` tell, holds the
         transition back by that limit. It goes by its own name, or by ``name`` for one without a name of its own,
         which names one function in its net, among its filters, guards, priorities,
@@ -679,7 +685,7 @@ class BindingFunctions:
         ``call`` is asked once, as it would be alone, and its whole answer is judged as such an
         answer is before it is cut. Fewer for an arc than its ``at_least`` still means that
         nothing can move, and so does ``None``; the places' limits are judged on what is
-        left."""
+        left. An amount it gives is cut down to the smallest ``at_most`` of the arcs that name it."""
         named = _named(call, name, "BindingFunctions.cut_to_limits", binding=True)
         return BindingFunction(function="cut_to_limits", call=call, cuts=named)
 
@@ -689,8 +695,15 @@ class BindingFunctions:
         ``name``: it takes the most there that fits within the arc's own limits, oldest
         first, and says nothing can move where that is below its ``at_least``. Every other
         arc of all of its transition takes the default, after it. Free tokens only: it takes
-        what the default takes, but never waits for a token in use. It has no limits of its
-        own: ``bounds`` is there to refuse those it once had, ``least`` and ``most``."""
+        what the default takes, but never waits for a token in use.
+
+        Or ``name`` is that of the one amount its transition's arcs name, at quantitative places
+        (``Arcs.take(..., amount="extent")``): it gives the largest that fits at every arc that
+        names it, no more than any of their ``at_most``, and says nothing can move where that is
+        below an ``at_least``. A net in which nothing bounds the amount, or whose transition names
+        another beside it, is refused when it is built.
+
+        It has no limits of its own: ``bounds`` is there to refuse those it once had, ``least`` and ``most``."""
         made_by = "BindingFunctions.as_much_as_fits"
         if not isinstance(name, str) or not name:
             raise (ValueError if isinstance(name, str) else TypeError)(

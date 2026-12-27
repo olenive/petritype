@@ -51,7 +51,7 @@ from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
-    ArcAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
+    ArcAmounts, NamedAmountAt, NamedAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
     QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityRefusal, QuantityStanding,
     QuantityTotals,
 )
@@ -11111,6 +11111,7 @@ class _AmountArcs:
             found.extend(_AmountArcs._of_the_names(transition, net.params))
             for name, arcs in naming.items():
                 found.extend(_AmountArcs._of_the_kind(transition, name, arcs, net))
+                found.extend(_AmountArcs._of_the_bound(transition, name, arcs, net))
                 found.extend(why for _read, why in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params))
             outputs = {arc.name: arc for arc in transition.outputs}
             for arc in transition.inputs:
@@ -11177,11 +11178,31 @@ class _AmountArcs:
                     f"gives it by name"
                 )
             elif binding_function.call is None and binding_function.arc != name:
-                found.append(
-                    f"{said}, and its binding function {binding_function.function!r} gives no such amount: it decides arcs that "
-                    f"take all tokens"
+                gives = (
+                    f"gives the amount {binding_function.arc!r} alone" if binding_function.arc in _AmountArcs.named(transition)
+                    else "gives no such amount: it decides arcs that take all tokens"
                 )
+                found.append(f"{said}, and its binding function {binding_function.function!r} {gives}")
         return found
+
+    @staticmethod
+    def _of_the_bound(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net) -> list[str]:
+        """Why "as much as fits" cannot give ``name``, the amount ``arcs`` of ``transition`` move:
+        nothing bounds it, no arc taking it or declaring a most and no place it is put into having
+        a capacity."""
+        binding_function = transition.binding_function
+        if binding_function is None or binding_function.arc != name:
+            return []
+        if any(
+            isinstance(arc, InputArc) or arc.at_most is not None
+            or typing.cast(QuantitativePlace, net.place_named(arc.place)).capacity is not None for arc in arcs
+        ):
+            return []
+        return [
+            f"the binding function {binding_function.function!r} of transition {transition.name!r} gives the amount {name!r}, "
+            f"and nothing bounds it, so there is no largest that fits: no arc that moves it takes it, declares an at_most, or "
+            f"puts it into a place with a capacity"
+        ]
 
     @staticmethod
     def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net) -> list[str]:
@@ -11674,6 +11695,34 @@ class _AmountArcs:
             ArcAmounts.outside(arc.limits, chosen[named.name], arc.least, None) is not None
             for named in amounts.named for arc in named.arcs
         )
+
+    @staticmethod
+    def as_much_as_fits(moving: _Moving) -> Optional[dict[str, Quantity]]:
+        """What the standard binding function "as much as fits" gives, by the amount's name: the
+        largest that fits at every arc that names it, up to the smallest of their mosts, or
+        ``None``, that nothing can move, where that is below the largest of their leasts
+        (``NamedAmounts.as_much_as_fits``). Where the limits are not judged, that least: it gives
+        what fits, so only its least can fail to."""
+        [named] = moving.amounts.named
+        least = max(arc.least for arc in named.arcs)
+        if not moving.limited:
+            return {named.name: least}
+        places = tuple(
+            NamedAmountAt(
+                standing=QuantityLevels.as_own_arcs_leave(
+                    _AmountArcs._standing(each, moving.ahead), take=each.take, put=each.put, read=each.read,
+                ),
+                takes=each.named_take is not None, puts=each.named_put is not None,
+            )
+            for each in moving.amounts.places if each.named_take is not None or each.named_put is not None
+        )
+        amount = NamedAmounts.as_much_as_fits(places, least, _AmountArcs.smallest_most(named))
+        return None if amount is None else {named.name: amount}
+
+    @staticmethod
+    def smallest_most(named: _NamedAmount) -> Optional[Quantity]:
+        """The smallest most of the arcs that move ``named``, ``None`` where none declares one."""
+        return min((arc.most for arc in named.arcs if arc.most is not None), default=None)
 
     @staticmethod
     def _above_a_most(amounts: _Amounts, ahead: Optional[Mapping[int, QuantityTotals]] = None) -> Optional[_Why]:
@@ -20365,6 +20414,8 @@ class NetCheck:
         """Raise ``ValueError`` for a standard binding function of ``transition``,
         named by ``said``, that names what is no input arc of it that takes all, that
         names none where it has none, or that decides an arc ``_ensure_decided`` refuses."""
+        if binding_function.arc in _AmountArcs.named(transition):
+            return  # "as much as fits" of an amount, judged already (``_AmountArcs``)
         named = BindingFunctions._names(binding_function)
         inputs = {arc.name: arc for arc in transition.inputs}
         for name in named:
@@ -23784,7 +23835,7 @@ class Bindings:
         if binding_function.call is None:
             answer = Bindings._standard(
                 transition, engine, handed, deciding, following, params, aside, limits, reserved,
-            )
+            ) if moving is None or not moving.amounts.named else Bindings._standard_amount(moving)
         else:
             answer = Bindings._answer(
                 transition, engine, group, handed, deciding, following, place_names_to_nodes, params, aside, reserved,
@@ -23929,6 +23980,13 @@ class Bindings:
                 used.update(chosen[name])
                 taking[name] = count
         return {name: tuple(sorted(indices)) for name, indices in chosen.items()}, {}
+
+    @staticmethod
+    def _standard_amount(moving: _Moving) -> Optional[tuple[dict[str, tuple[int, ...]], dict[str, Quantity]]]:
+        """``_standard`` for "as much as fits" of an amount, the one standard function that gives
+        one, which then decides no arc of tokens."""
+        gave = _AmountArcs.as_much_as_fits(moving)
+        return None if gave is None else ({}, gave)
 
     @staticmethod
     def _most_leaving_leasts(
@@ -24079,7 +24137,8 @@ class Bindings:
         answer that leaves out an arc it decides, names one it does not, or gives a
         token it was not handed, one token twice, one token to two arcs, or an arc of
         a number other than its number of tokens. Of ``cut_to_limits`` the answer so judged is
-        then cut: of an arc of all, the first of its tokens up to the arc's most.
+        then cut: of an arc of all, the first of its tokens up to the arc's most, and an amount down
+        to the smallest most of the arcs that move it.
 
         With them each of ``amounts`` it gave, a number of the amount's kind as its places keep it:
         ``ValueError`` for one left out, below 0, or no such number."""
@@ -24158,7 +24217,12 @@ class Bindings:
             if binding_function.cuts is not None and node.most is not None:
                 indices = indices[:node.most]
             chosen[name] = tuple(sorted(indices))
-        return chosen, {each.name: Bindings._judged_amount(said, answer, each) for each in amounts}
+        gave = {each.name: Bindings._judged_amount(said, answer, each) for each in amounts}
+        if binding_function.cuts is not None:
+            for each in amounts:
+                most = _AmountArcs.smallest_most(each)
+                gave[each.name] = gave[each.name] if most is None else min(gave[each.name], most)
+        return chosen, gave
 
     @staticmethod
     def _judged_amount(said: str, answer: Mapping[str, Any], named: _NamedAmount) -> Quantity:

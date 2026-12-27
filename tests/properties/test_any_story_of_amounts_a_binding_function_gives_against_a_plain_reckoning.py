@@ -1,4 +1,5 @@
-"""Any story of firings whose amounts a binding function gives, between two quantitative places, against
+"""Any story of firings whose amounts a binding function gives, a designer's, one cut to the arcs' limits or
+"as much as fits", between two quantitative places, against
 a plain reckoning: what may start starts and nothing else, what holds a transition back is told, no
 firing ever moves an amount outside a limit of its arcs, and the number at rest never passes a place's."""
 
@@ -21,7 +22,7 @@ LIMITS = st.tuples(st.integers(0, 4), st.none() | st.integers(4, 9))
 # Transition by transition, the limits of the arc that takes the amount from Vat, of the one that puts it
 # into Tank, and of one that puts another amount back into Vat, None for no such arc; what it reads in
 # Vat, 0 for no such arc; and who gives the amounts.
-MOVES = st.lists(st.tuples(LIMITS, LIMITS, st.none() | LIMITS, st.integers(0, 6), st.sampled_from(["designer"])), min_size=1, max_size=3)
+MOVES = st.lists(st.tuples(LIMITS, LIMITS, st.none() | LIMITS, st.integers(0, 6), st.sampled_from(["designer", "cut", "fits"])), min_size=1, max_size=3)
 ACTS = st.lists(st.tuples(st.sampled_from(["fire", "fire", "fire", "land", "land", "fail", "want", "back"]), st.integers(0, 12)), min_size=6, max_size=18)
 
 
@@ -55,7 +56,15 @@ class Plain:
     def judged(self, move: tuple, want: int, back: int) -> tuple[Optional[tuple[int, int]], Optional[str]]:
         """What a firing of ``move`` started now would move, ``want`` and ``back`` being asked, or None;
         and the limit that holds it back, or None."""
-        takes, puts, backs, read, _gives = move
+        takes, puts, backs, read, gives = move
+        most = min(99 if limit is None else limit for limit in (takes[1], puts[1]))
+        if gives == "cut":
+            want, back = min(want, most), back if backs is None or backs[1] is None else min(back, backs[1])
+        if gives == "fits":
+            tank = self.room()[1]
+            want, least = min(self.available(read), most, 99 if tank is None else tank), max(takes[0], puts[0])
+            if want < least:  # what the least lacks holds it back
+                return None, self.judged((takes, puts, backs, read, "designer"), least, back)[1]
         arcs = [(want, *takes), (want, *puts), *([] if backs is None else [(back, *backs)])]
         back = 0 if backs is None else back
         if (read and self.vat < read) or any(amount < least for amount, least, _most in arcs) or not want + back:
@@ -93,6 +102,8 @@ async def story(kind: Any, minimum: int, start: int, capacities: tuple, moves: l
     moves = [move for move in moves if max(move[0][0], move[1][0]) <= min(move[0][1] or 99, move[1][1] or 99)]
     if capacities[0] is not None:  # and so is a most above what the place could ever hold
         moves = [move for move in moves if max(move[0][1] or 0, (move[2] or (0, 0))[1] or 0) <= capacities[0] - minimum]
+    # "As much as fits" gives one amount alone.
+    moves = [(takes, puts, None if gives == "fits" else backs, read, gives) for takes, puts, backs, read, gives in moves]
     plain = Plain(start, 0, minimum, capacities)
     fails: set[int] = set()
     kinds: Any = AmountArc[float] if kind == "real" else AmountArc
@@ -102,6 +113,9 @@ async def story(kind: Any, minimum: int, start: int, capacities: tuple, moves: l
             raise RuntimeError("the pump is blocked")
 
     def function(at: int, backs: Any, gives: str) -> Any:
+        if gives == "fits":
+            return BindingFunctions.as_much_as_fits("x")
+
         def both(vat: Any, want: Any, returns: Any) -> dict:
             return {"x": want, "y": returns}
 
@@ -111,7 +125,7 @@ async def story(kind: Any, minimum: int, start: int, capacities: tuple, moves: l
         asked = one if backs is None else both
         asked.__name__ = f"gives_{at}"
         asked.__annotations__ = {"vat": kinds, "want": Any, "returns": Any}
-        return BindingFunctions.function(asked)
+        return (BindingFunctions.cut_to_limits if gives == "cut" else BindingFunctions.function)(asked)
 
     def limits(pair: tuple) -> dict:
         return {"at_least": number(pair[0]), "at_most": number(pair[1])}

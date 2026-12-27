@@ -994,19 +994,22 @@ class NamedAmounts:
         bounds it by what is available, and one that puts by the room; one that puts back
         into a place the amount is taken from sets no bound, since the put less the take is
         0. A fixed put beside a named take may still not fit, and is judged as every amount
-        is. What contradicts itself is a ``ValueError`` (``contradiction``)."""
+        is. The least is judged with the tolerance of the place whose figure bounds the amount, the
+        first where two bound it alike, and the answer is that figure itself. What contradicts itself is a ``ValueError`` (``contradiction``)."""
         found = NamedAmounts.contradiction(places, least, most)
         if found is not None:
             raise ValueError(found)
         kind = places[0].standing.limits.kind
-        bounds = [] if most is None else [QuantityKinds.settled(kind, most)]
+        bounds: list[tuple[Quantity, Optional[Quantity]]] = []
         for place in places:
             if place.takes:
-                bounds.append(QuantityLevels.available(place.standing))
+                bounds.append((QuantityLevels.available(place.standing), place.standing.limits.tolerance))
             elif place.puts:
-                bounds.append(QuantityLevels.room(place.standing))
-        fits = min(bounds)
-        return None if fits < least else fits
+                bounds.append((QuantityLevels.room(place.standing), place.standing.limits.tolerance))
+        if most is not None:
+            bounds.append((QuantityKinds.settled(kind, most), None))
+        fits, tolerance = min(bounds, key=lambda bound: bound[0])
+        return None if QuantityComparing.less(tolerance, fits, least) else fits
 
 
 class QuantityRefusal(BaseModel):
