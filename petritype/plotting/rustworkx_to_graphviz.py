@@ -241,9 +241,9 @@ class NodeLabel:
         its net-time deadline, ``lands by after 5min``, ``lands by daily at 17:00
         +00:00`` or ``lands by`` and a designer's function's name;
         its binding function, ``binding heaviest_two`` for a designer's named
-        ``heaviest_two``, ``binding declaration order``, ``binding even shares`` or
-        ``binding parcels as much as fits, at least 1, up to <load>``, each bound
-        where given;
+        ``heaviest_two``, ``binding heaviest_two cut to limits`` where its answer is cut to the
+        arcs' limits, ``binding declaration order``, ``binding even shares`` or
+        ``binding parcels as much as fits``;
         its guard (``guard_label``) as one bracketed line,
         as coloured Petri nets draw a guard; ``placement interleave`` for a placement
         function named ``interleave``; its mark when it reads external state,
@@ -294,14 +294,11 @@ class NodeLabel:
             ))
         binding_function = node.binding_function
         if binding_function is not None:
-            words = binding_function.function.replace("_", " ") if binding_function.call is None else (
-                binding_function.function
-            )
-            if binding_function.arc is not None:
-                words = f"{binding_function.arc} {words}"
-                for said, bound in (("at least", binding_function.least), ("up to", binding_function.most)):
-                    if bound is not None:
-                        words += f", {said} {f'<{bound.name}>' if isinstance(bound, Parameter) else bound}"
+            designer = binding_function.call is not None and binding_function.cuts is None
+            words = binding_function.function if designer else binding_function.function.replace("_", " ")
+            of = binding_function.arc if binding_function.cuts is None else binding_function.cuts
+            if of is not None:
+                words = f"{of} {words}"
             rows.append((
                 f"binding {words}", "binding function, which says what a firing takes from each arc marked chosen",
             ))

@@ -2,10 +2,9 @@
 chooses among the free tokens of the arcs of all it decides, oldest first, and never
 waits for one in use; its answer is judged as a designer's is, and always fits.
 
-- ``BindingFunctions.as_much_as_fits(name, least=, most=)`` decides one arc of all:
-  the most the engine accepts there, up to ``most``, and nothing can move below
-  ``least``, which defaults to the arc's ``at_least``. Either bound may be a net
-  parameter.
+- ``BindingFunctions.as_much_as_fits(name)`` decides one arc of all: the most the
+  engine accepts there, up to the arc's ``at_most``, and nothing can move below its
+  ``at_least``, either of which may be a net parameter.
 - ``BindingFunctions.declaration_order(*arcs)``: in declaration order each takes as
   much as fits, leaving the later ones their leasts.
 - ``BindingFunctions.even_shares(*arcs)``: each first gets its least, then the room
@@ -34,8 +33,8 @@ def merge(a: list[str], b: list[str]) -> Results:
 
 
 def merging(binding: Optional[BindingFunction], c: tuple[str, ...] = (), b_first: bool = False,
-            params: Optional[dict[str, Any]] = None, least: int = 1, a_least: Optional[int] = None) -> Net:
-    a = Arcs.take("a", "A", list_of="all", at_least=least if a_least is None else a_least)
+            params: Optional[dict[str, Any]] = None, least: int = 1, a_least: Any = None, a_most: Any = None) -> Net:
+    a = Arcs.take("a", "A", list_of="all", at_least=least if a_least is None else a_least, at_most=a_most)
     b = Arcs.take("b", "B", list_of="all", at_least=least)
     return NetOperations.build([
         Place("A", str, ["a1", "a2", "a3"]), Place("B", str, ["b1", "b2", "b3", "b4"]),
@@ -96,19 +95,19 @@ class TestWorkedExampleOne:
 @pytest.mark.asyncio
 class TestAsMuchAsFits:
     async def test_up_to_its_most(self):
-        net = merging(BindingFunctions.as_much_as_fits("a", most=2))
+        net = merging(BindingFunctions.as_much_as_fits("a"), a_most=2)
         await NetOperations.fire(net)
         assert tokens(net)["C"] == ["a1", "a2", "b1", "b2", "b3"]
 
     async def test_up_to_a_parameter_and_asked_again_once_it_is_set(self):
-        net = merging(BindingFunctions.as_much_as_fits("a", most=Parameter("most")), params={"most": 1})
+        net = merging(BindingFunctions.as_much_as_fits("a"), a_most=Parameter("most"), params={"most": 1})
         assert KeptAnswers.index(net).by_param["most"] == ("Merge",)
         NetParams.set(net, "most", 2)
         await NetOperations.fire(net)
         assert tokens(net)["C"] == ["a1", "a2", "b1", "b2", "b3"]
 
     async def test_nothing_moves_below_its_least(self):
-        net = merging(BindingFunctions.as_much_as_fits("a", least=Parameter("least")), ("c0", "c1"),
+        net = merging(BindingFunctions.as_much_as_fits("a"), ("c0", "c1"), a_least=Parameter("least"),
                       params={"least": 3})
         told = status(net)
         assert (told.enabling.enabled, told.held_back) == (False, HeldBack(limit="room", arc="from_a", place="C")), (
@@ -205,13 +204,9 @@ class TestMakingOne:
         assert BindingFunctions.declaration_order("a", "b") == BindingFunctions.declaration_order("a", "b")
         assert BindingFunctions.declaration_order("a", "b") != BindingFunctions.declaration_order("b", "a")
         assert BindingFunctions.declaration_order() != BindingFunctions.even_shares()
-        assert BindingFunctions.as_much_as_fits("a", most=2) == BindingFunctions.as_much_as_fits("a", most=2)
-        assert BindingFunctions.as_much_as_fits("a", most=2) != BindingFunctions.as_much_as_fits("a", most=3)
+        assert BindingFunctions.as_much_as_fits("a") == BindingFunctions.as_much_as_fits("a")
+        assert BindingFunctions.as_much_as_fits("a") != BindingFunctions.as_much_as_fits("b")
         assert hash(BindingFunctions.even_shares("a")) == hash(BindingFunctions.even_shares("a"))
-
-    def test_a_bound_is_read_back(self):
-        made = BindingFunctions.as_much_as_fits("a", least=1, most=Parameter("most"))
-        assert BindingFunctions._standard_of(made) == (("a",), 1, Parameter("most"))
 
     @pytest.mark.parametrize("make, error, words", [
         (lambda: BindingFunctions.as_much_as_fits(""), ValueError,
@@ -220,16 +215,6 @@ class TestMakingOne:
         (lambda: BindingFunctions.as_much_as_fits(3), TypeError,  # type: ignore[arg-type]
          "BindingFunctions.as_much_as_fits takes the name of the arc of all it decides, a string of one character or "
          "more, not 3"),
-        (lambda: BindingFunctions.as_much_as_fits("a", least=-1), ValueError,
-         "the least of BindingFunctions.as_much_as_fits is a whole number, 0 or more, or a Parameter, not -1"),
-        (lambda: BindingFunctions.as_much_as_fits("a", least=True), TypeError,
-         "the least of BindingFunctions.as_much_as_fits is a whole number, 0 or more, or a Parameter, not True"),
-        (lambda: BindingFunctions.as_much_as_fits("a", most=0), ValueError,
-         "the most of BindingFunctions.as_much_as_fits is a whole number, 1 or more, or a Parameter, not 0"),
-        (lambda: BindingFunctions.as_much_as_fits("a", most=1.5), TypeError,  # type: ignore[arg-type]
-         "the most of BindingFunctions.as_much_as_fits is a whole number, 1 or more, or a Parameter, not 1.5"),
-        (lambda: BindingFunctions.as_much_as_fits("a", least=3, most=2), ValueError,
-         "BindingFunctions.as_much_as_fits('a') has a least of 3 above its most of 2, so nothing could ever move"),
         (lambda: BindingFunctions.declaration_order("a", ""), ValueError,
          "BindingFunctions.declaration_order takes the names of the arcs of all it decides, each a string of one "
          "character or more, not ''"),
@@ -302,22 +287,19 @@ class TestRefusedWhenBuilt:
         )):
             build(BindingFunctions.even_shares(), [Arcs.take("a", "A", list_of=1), Arcs.take("b", "B")])
 
-    @pytest.mark.parametrize("binding, params, words", [
-        (BindingFunctions.as_much_as_fits("a", most=Parameter("most")), {}, "the binding function 'as_much_as_fits' of "
-         "transition 'T' reads its most from parameter 'most', which is no parameter of the net"),
-        (BindingFunctions.as_much_as_fits("a", most=Parameter("most")), {"most": 0}, "the binding function "
-         "'as_much_as_fits' of transition 'T' reads its most from parameter 'most', which holds 0; a most is a whole "
-         "number, 1 or more"),
-        (BindingFunctions.as_much_as_fits("a", least=Parameter("least")), {"least": "two"}, "reads its least from "
-         "parameter 'least', which holds \"two\"; a least is a whole number, 0 or more"),
-        (BindingFunctions.as_much_as_fits("a", least=Parameter("least"), most=2), {"least": 3}, "the binding function "
-         "'as_much_as_fits' of transition 'T' has a least of 3 above its most of 2, so nothing could ever move"),
-        (BindingFunctions.as_much_as_fits("a", most=1), {}, "the binding function 'as_much_as_fits' of transition 'T' "
-         "has a least of 2 above its most of 1, so nothing could ever move"),
+    @pytest.mark.parametrize("limits, params, words", [
+        ({"at_most": Parameter("most")}, {}, "input arc 'a' of transition 'T' reads its at_most from parameter 'most', "
+         "which is no parameter of the net"),
+        ({"at_most": Parameter("most")}, {"most": 0}, "input arc 'a' of transition 'T' reads its at_most from parameter "
+         "'most', which holds 0; an at_most is a whole number, 1 or more"),
+        ({"at_least": Parameter("least")}, {"least": "two"}, "reads its at_least from parameter 'least', which holds "
+         "\"two\"; an at_least is a whole number, 0 or more"),
+        ({"at_least": Parameter("least"), "at_most": 2}, {"least": 3}, "input arc 'a' of transition 'T' has an at_least of "
+         "3 above its at_most of 2, so nothing could ever move"),
     ])
-    def test_a_bound_that_cannot_be(self, binding, params, words):
+    def test_a_limit_of_its_arc_that_cannot_be(self, limits, params, words):
         with pytest.raises(ValueError, match=re.escape(words)):
-            build(binding, [Arcs.take("a", "A", list_of="all", at_least=2 if not params else 0), Arcs.take("b", "B")],
+            build(BindingFunctions.as_much_as_fits("a"), [Arcs.take("a", "A", list_of="all", **limits), Arcs.take("b", "B")],
                   params)
 
     def test_a_filter_over_all_on_an_arc_it_decides(self):
@@ -346,17 +328,15 @@ class TestRefusedWhenBuilt:
 
 @pytest.mark.asyncio
 class TestNotWorkedOutWhereNoAnswerCouldBeEnough:
-    """Where an arc of all it decides has fewer candidates than its ``at least``, or
-    than the least given to ``as_much_as_fits``, it is not worked out, as a designer's
-    is not asked: that choice has no binding."""
+    """Where an arc of all it decides has fewer candidates than its ``at least``, it is not
+    worked out, as a designer's is not asked: that choice has no binding."""
 
     @pytest.mark.parametrize("binding, least", [
         (BindingFunctions.as_much_as_fits("a"), 4),
-        (BindingFunctions.as_much_as_fits("a", least=4), 1),
-        (BindingFunctions.as_much_as_fits("a", least=Parameter("least")), 1),
+        (BindingFunctions.as_much_as_fits("a"), Parameter("least")),
         (BindingFunctions.declaration_order(), 4),
         (BindingFunctions.even_shares(), 4),
-    ], ids=["as much as fits", "as much as fits, at least 4", "as much as fits, at least <least>",
+    ], ids=["as much as fits", "as much as fits, at least <least>",
             "declaration order", "even shares"])
     async def test_a_has_three_candidates(self, binding, least, monkeypatch):
         worked: list[str] = []
@@ -372,30 +352,15 @@ class TestNotWorkedOutWhereNoAnswerCouldBeEnough:
         assert (told.enabling.enabled, told.binding_failed, told.held_back) == (False, False, None)
         assert worked == []
 
-    @pytest.mark.parametrize("least, a_least", [(None, 4), (4, 1)], ids=["short of the arc's at least", "short of its least"])
-    async def test_a_most_that_cannot_be_is_no_failure_while_it_is_not_worked_out(self, least, a_least):
-        net = merging(BindingFunctions.as_much_as_fits("a", least=least, most=Parameter("most")), params={"most": 5},
-                      a_least=a_least)
-        NetParams.set(net, "most", 0)
-        told = status(net)
-        assert (told.enabling.enabled, told.binding_failed) == (False, False)
-        assert await NetOperations.fire(net) is None
-        enough = merging(BindingFunctions.as_much_as_fits("a", least=least and 3, most=Parameter("most")),
-                         params={"most": 5}, a_least=min(a_least, 3))
-        NetParams.set(enough, "most", 0)
-        assert status(enough).binding_failed, "with candidates enough it is worked out, and its most fails"
-
 
 @pytest.mark.asyncio
 class TestAFailure:
-    async def test_a_parameter_set_to_what_no_bound_can_be_is_a_failure(self):
-        net = merging(BindingFunctions.as_much_as_fits("a", most=Parameter("most")), params={"most": 1})
-        NetParams.set(net, "most", 0)
-        told = status(net)
-        assert (told.binding_failed, told.enabling.enabled) == (True, False)
+    async def test_a_parameter_is_never_set_to_what_no_limit_can_be_so_the_function_does_not_fail(self):
+        net = merging(BindingFunctions.as_much_as_fits("a"), a_most=Parameter("most"), params={"most": 1})
         with pytest.raises(ValueError, match=re.escape(
-            "the binding function 'as_much_as_fits' of transition 'Merge' reads its most from parameter 'most', which "
-            "holds 0; a most is a whole number, 1 or more"
+            "setting parameter 'most' is refused: input arc 'a' of transition 'Merge' reads its at_most from parameter "
+            "'most', which holds 0; an at_most is a whole number, 1 or more"
         )):
-            await NetOperations.fire(net)
-        assert tokens(net)["C"] == [], "nothing taken"
+            NetParams.set(net, "most", 0)
+        told = status(net)
+        assert (told.binding_failed, told.enabling.enabled) == (False, True)

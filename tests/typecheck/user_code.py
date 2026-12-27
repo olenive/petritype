@@ -544,6 +544,15 @@ def levels_of_both_kinds() -> None:
     assert tank.amount < tank.capacity / 2  # pyright: ignore[reportOptionalOperand]
 
 
+def fill_within_the_arc_s_limits(waste: Candidates[str]) -> Optional[dict[str, Sequence[str]]]:
+    """A binding function that reads the limits of the arc it decides."""
+    assert_type(waste.at_least, int)
+    assert_type(waste.at_most, Optional[int])
+    if len(waste) < waste.at_least:
+        return None
+    return {"waste": waste[:waste.at_most]}
+
+
 def every_binding_function() -> list[object]:
     """A binding function, named by its own name or by the name given, declared by
     keyword on a transition; and what it is handed."""
@@ -555,7 +564,7 @@ def every_binding_function() -> list[object]:
     assert_type(made.asks, tuple[str, ...])
     standard: list[BindingFunction] = [
         BindingFunctions.as_much_as_fits("waste"),
-        BindingFunctions.as_much_as_fits("waste", least=1, most=Parameter("most_parcels")),
+        BindingFunctions.cut_to_limits(fill_from_waste),
         BindingFunctions.declaration_order(),
         BindingFunctions.declaration_order("waste", "spill"),
         BindingFunctions.even_shares("waste"),
@@ -563,12 +572,16 @@ def every_binding_function() -> list[object]:
     assert_type(standard[0].call, Optional[Callable[..., Any]])
     # A standard one's members, as the wire lists them, and the arcs it decides.
     assert_type(standard[1].arc, Optional[str])
-    assert_type(standard[1].least, Optional[Union[int, Parameter]])
-    assert_type(standard[1].most, Optional[Union[int, Parameter]])
+    assert_type(standard[1].cuts, Optional[str])
+    try:
+        BindingFunctions.as_much_as_fits("waste", most=4)  # pyright: ignore[reportArgumentType]
+    except TypeError as error:
+        print("the limits are declared on the arc", error)
     assert_type(standard[3].arcs, tuple[str, ...])
+    assert fill_within_the_arc_s_limits(Candidates(["Box"], level, at_least=1, at_most=2)) is not None
     sweeping = Transition(
         "Sweep", sweep, binding_function=made,
-        inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+        inputs=[Arcs.take("waste", "Waste", list_of="all", at_least=1, at_most=Parameter("most_parcels"))], outputs=[Arcs.output("receipts", "Receipts")],
     )
     assert_type(BindingFunctions.arcs_of(sweeping), tuple[str, ...])
     return [

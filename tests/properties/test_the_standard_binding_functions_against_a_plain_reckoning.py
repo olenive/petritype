@@ -3,7 +3,7 @@
 all held to the default.
 
 ``T`` takes all from ``A`` along ``a`` and all from ``B`` along ``b``, each with a
-least, declared ``a`` first or ``b`` first, and optionally one token along ``x`` from
+least and perhaps a most, a number or a parameter, declared ``a`` first or ``b`` first, and optionally one token along ``x`` from
 ``X``. It puts a new token into ``C``, which has a capacity, for ``x``, passes ``a``
 on into ``C``, and ``b`` into ``C`` or into ``E``, which has none. ``A`` and ``B`` may
 keep a minimum. Its binding function is one of the standard ones, deciding both arcs
@@ -49,21 +49,18 @@ def shapes(draw: Any) -> dict[str, Any]:
     b_into = draw(st.sampled_from(["C", "E"]))
     need = la + (lb if b_into == "C" else 0) + (1 if x else 0)
     function = draw(st.sampled_from(FUNCTIONS))
-    decided_least = la if function == "as_much_as_fits_a" else lb
-    least = draw(st.sampled_from([None, decided_least, decided_least + 1]))
-    floor = decided_least if least is None else least
     c = list(range(70, 70 + draw(st.integers(0, 3))))
     return {
         "a": list(range(10, 10 + draw(st.integers(0, 6)))),
         "b": list(range(50, 50 + draw(st.integers(0, 6)))),
         "xs": list(range(30, 30 + draw(st.integers(0, 2)))),
         "c": c,
-        "la": la, "lb": lb, "x": x, "b_into": b_into,
+        "la": la, "lb": lb, "ma": draw(st.sampled_from([None, max(la, 1), max(la, 1) + 2])),
+        "mb": draw(st.sampled_from([None, max(lb, 1), max(lb, 1) + 2])), "x": x, "b_into": b_into,
         "capacity": max(need, len(c), 1) + draw(st.integers(0, 6)),
         "a_minimum": draw(st.integers(0, 2)), "b_minimum": draw(st.integers(0, 1)),
         "filtered": draw(st.booleans()), "b_first": draw(st.booleans()),
-        "function": function, "least": least,
-        "most": draw(st.sampled_from([None, max(floor, 1), max(floor, 1) + 2])),
+        "function": function,
         "parameters": draw(st.booleans()),
     }
 
@@ -71,11 +68,7 @@ def shapes(draw: Any) -> dict[str, Any]:
 def binding_of(shape: dict[str, Any]):
     function = shape["function"]
     if function.startswith("as_much_as_fits"):
-        least, most = shape["least"], shape["most"]
-        if shape["parameters"]:
-            least = None if least is None else Parameter("least")
-            most = None if most is None else Parameter("most")
-        return BindingFunctions.as_much_as_fits(function[-1], least=least, most=most)
+        return BindingFunctions.as_much_as_fits(function[-1])
     if function == "declaration_order":
         return BindingFunctions.declaration_order()
     if function == "declaration_order_b":
@@ -92,22 +85,22 @@ def build(shape: dict[str, Any], binding: Any):
             results["for_x"] = 100 + x
         return Results(**results)
 
-    a = Arcs.take("a", "A", list_of="all", at_least=shape["la"], filter=Filters.function(even) if shape["filtered"] else None)
-    b = Arcs.take("b", "B", list_of="all", at_least=shape["lb"])
+    limits = {name: shape[name] for name in ("la", "lb", "ma", "mb") if shape[name] is not None}
+    declared = {name: Parameter(name) for name in limits} if shape["parameters"] else limits
+    a = Arcs.take("a", "A", list_of="all", at_least=declared["la"], at_most=declared.get("ma"),
+                  filter=Filters.function(even) if shape["filtered"] else None)
+    b = Arcs.take("b", "B", list_of="all", at_least=declared["lb"], at_most=declared.get("mb"))
     inputs = [b, a] if shape["b_first"] else [a, b]
     outputs = []
     if shape["x"]:
         inputs.append(Arcs.take("x", "X"))
         outputs.append(Arcs.output("for_x", "C"))
     outputs += [Arcs.output("from_a", "C", passes_on="a"), Arcs.output("from_b", shape["b_into"], passes_on="b")]
-    params = {}
-    if shape["parameters"]:
-        params = {name: shape[name] for name in ("least", "most") if shape[name] is not None}
     return NetOperations.build([
         Place("A", int, shape["a"], minimum=shape["a_minimum"]), Place("B", int, shape["b"], minimum=shape["b_minimum"]),
         Place("X", int, shape["xs"]), Place("C", int, shape["c"], capacity=shape["capacity"]), Place("E", int),
         Transition("T", function, inline=True, binding_function=binding, inputs=inputs, outputs=outputs),
-    ], params=params, exposed=True)
+    ], params=limits if shape["parameters"] else {}, exposed=True)
 
 
 def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> Optional[dict[str, list[int]]]:
@@ -127,15 +120,11 @@ def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> Optional[d
     decided = {
         "as_much_as_fits_a": ["a"], "as_much_as_fits_b": ["b"], "declaration_order_b": ["b"], "even_shares_a": ["a"],
     }.get(function, order)
-    most = INFINITE
-    if function.startswith("as_much_as_fits"):
-        arc = decided[0]
-        leasts[arc] = leasts[arc] if shape["least"] is None else max(shape["least"], leasts[arc])
-        most = INFINITE if shape["most"] is None else shape["most"]
+    mosts = {arc: INFINITE if shape[f"m{arc}"] is None else shape[f"m{arc}"] for arc in ("a", "b")}
     taking = dict(leasts)
 
     def bound(arc: str) -> int:
-        found = max(present[arc] - minimum[arc], 0) if minimum[arc] else INFINITE
+        found = min(mosts[arc], max(present[arc] - minimum[arc], 0) if minimum[arc] else INFINITE)
         if into_c[arc]:
             others = sum(taking[other] for other in ("a", "b") if other != arc and into_c[other])
             found = min(found, max(room - others, 0))
@@ -153,7 +142,7 @@ def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> Optional[d
                     moved = True
     else:
         for arc in decided:
-            taking[arc] = min(len(candidates[arc]), bound(arc), most)
+            taking[arc] = min(len(candidates[arc]), bound(arc))
             if taking[arc] < leasts[arc]:
                 return None
     for arc in order:

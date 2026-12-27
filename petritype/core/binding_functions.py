@@ -10,7 +10,9 @@ arc of a number. The engine still picks the tokens of every other arc by its
 search, and hands the function those it names, as a guard is handed them; an output
 arc it names hands the level of its place, and a parameter its value. It answers a
 dict of the tokens each arc it decides takes, by arc name, or ``None`` where nothing
-can move. The engine judges that answer against every limit and never cuts it.
+can move. The engine judges that answer against every limit, the arcs' own
+(``InputArc.at_least``, ``at_most``) and their places', and never cuts it: a designer who
+wants it cut says so, ``BindingFunctions.cut_to_limits``.
 
 Three standard binding functions decide arcs of all alone, choosing among their
 free tokens, oldest first: ``BindingFunctions.as_much_as_fits``,
@@ -24,13 +26,12 @@ What a net may declare is checked when it is built
 import inspect
 import typing
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any, Callable, ClassVar, Generic, Mapping, Optional, Self, Union, overload
+from typing import Any, Callable, ClassVar, Generic, Mapping, Never, Optional, Self, overload
 
 from pydantic import BaseModel, ConfigDict, Field, ModelWrapValidatorHandler, PrivateAttr, ValidationError, model_validator
 from pydantic_core import InitErrorDetails
 
-from petritype.core.characters import JsonWords
-from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
+from petritype.core.filters import BINDING_FUNCTIONS, _asked, _named, unfit_name
 from petritype.core.quantities import Quantity, QuantityKind, QuantityKinds, QuantityPlaces
 
 
@@ -439,8 +440,11 @@ _FIGURES = (
 class Candidates[T](Sequence[T]):
     """What a binding function is handed for an arc it decides: every free token the
     arc's filter accepts, which no arc the engine picks chose, oldest first, and, as
-    ``level``, the level of the arc's place (``Level``). A sequence that cannot be
-    changed; the tokens are the tokens themselves, as a guard is handed them, so
+    ``level``, the level of the arc's place (``Level``), and the arc's own limits, the fewest
+    and the most tokens one firing moves through it: ``at_least``, 0 where it declares none,
+    and ``at_most``, ``None`` where it declares none, a net parameter as it stands. An arc of a
+    number declares neither, since it takes exactly its number. So one function may serve arcs with different limits:
+    ``cases[:cases.at_most]``. A sequence that cannot be changed; the tokens are the tokens themselves, as a guard is handed them, so
     changing one is bad practice and at the designer's own risk, which a frozen token
     type rules out.
 
@@ -451,16 +455,33 @@ class Candidates[T](Sequence[T]):
             return {"boxes": list(boxes)[:shelf.room]} if shelf.room else None
     """
 
-    __slots__ = ("_tokens", "_level")
+    __slots__ = ("_tokens", "_level", "_at_least", "_at_most")
 
-    def __init__(self, tokens: Iterable[T], level: Level) -> None:
+    def __init__(self, tokens: Iterable[T], level: Level, *, at_least: int = 0, at_most: Optional[int] = None) -> None:
         self._tokens: tuple[T, ...] = tuple(tokens)
         self._level = level
+        self._at_least = at_least
+        self._at_most = at_most
 
     @property
     def level(self) -> Level:
         """The level of the arc's place, as the arcs the engine picks leave it."""
         return self._level
+
+    @property
+    def at_least(self) -> int:
+        """The fewest tokens one firing moves through the arc: an answer of fewer moves
+        nothing."""
+        return self._at_least
+
+    @property
+    def at_most(self) -> Optional[int]:
+        """The most tokens one firing moves through the arc, ``None`` for no most: an answer
+        of more holds the transition back."""
+        return self._at_most
+
+    def _compared_as(self) -> tuple:
+        return (self._tokens, self._level, self._at_least, self._at_most)
 
     @overload
     def __getitem__(self, index: int) -> T: ...
@@ -478,25 +499,27 @@ class Candidates[T](Sequence[T]):
         return iter(self._tokens)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Candidates) and (self._tokens, self._level) == (other._tokens, other._level)
+        return isinstance(other, Candidates) and self._compared_as() == other._compared_as()
 
     def __hash__(self) -> int:
-        return hash((self._tokens, self._level))
+        return hash(self._compared_as())
 
     def __repr__(self) -> str:
-        return f"Candidates({list(self._tokens)!r}, level={self._level!r})"
+        limits = f"at_least={self._at_least!r}, at_most={self._at_most!r}"
+        return f"Candidates({list(self._tokens)!r}, level={self._level!r}, {limits})"
 
 
 class BindingFunction(BaseModel):
     """A transition's binding function: a designer's, made by
-    ``BindingFunctions.function``, whose ``call`` is the function; or a standard one,
+    ``BindingFunctions.function``, whose ``call`` is the function, or by
+    ``BindingFunctions.cut_to_limits``, whose ``function`` is ``"cut_to_limits"`` and whose
+    ``cuts`` is the name of the designer's function, ``call``, whose answer is cut; or a standard one,
     made by ``BindingFunctions.as_much_as_fits``, ``.declaration_order`` or
     ``.even_shares``, whose ``call`` is ``None``, worked out by the library.
     ``function`` names it, as the drawing and the wire do. A standard one's members,
     as the wire lists them: ``arcs``, the arcs of all ``declaration_order`` and
     ``even_shares`` name, as named, none meaning every one of the transition's; and
-    ``arc``, ``least`` and ``most`` of ``as_much_as_fits``, a bound ``None`` where not
-    given, a whole number or a ``Parameter``. A designer's has none of them. Frozen,
+    ``arc`` of ``as_much_as_fits``. A designer's has none of them. Frozen,
     so each is read only; which arcs it decides is ``BindingFunctions.arcs_of``."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True, arbitrary_types_allowed=True)
@@ -505,17 +528,19 @@ class BindingFunction(BaseModel):
     call: Optional[Callable[..., Any]] = None
     arcs: tuple[str, ...] = ()
     arc: Optional[str] = None
-    least: Optional[Union[int, Parameter]] = None
-    most: Optional[Union[int, Parameter]] = None
+    cuts: Optional[str] = None
 
-    # The arguments it asks for, read once; and those it asks for as candidates, read
+    # The name of the function that is asked, which a message names: a designer's whose answer
+    # is cut goes by its own. The arguments it asks for, read once; and those it asks for as candidates, read
     # from its type hints when a net is first built with it (``BindingFunctions._decides``),
     # with the kind of each level it asks for, by argument.
+    _own_name: str = PrivateAttr(default="")
     _asks: tuple[str, ...] = PrivateAttr(default=())
     _decides: Optional[frozenset[str]] = PrivateAttr(default=None)
     _level_kinds: dict[str, QuantityKind] = PrivateAttr(default_factory=dict)
 
     def model_post_init(self, context: Any) -> None:
+        self._own_name = self.function if self.cuts is None else self.cuts
         if self.call is None:
             standard = context.get(_STANDARD) if isinstance(context, dict) else None
             if standard is None or self.function not in BINDING_FUNCTIONS:
@@ -524,28 +549,31 @@ class BindingFunction(BaseModel):
                     f"BindingFunctions.function(f), and a standard one by BindingFunctions.as_much_as_fits, "
                     f".declaration_order or .even_shares"
                 )
-            self._asks = tuple(bound.name for bound in (self.least, self.most) if isinstance(bound, Parameter))
             return
-        why = unfit_name(self.function, "binding function", binding=True)
+        if self.cuts is not None and self.function != "cut_to_limits":
+            raise ValueError(
+                f"the binding function {self.function!r} cuts no other: one that cuts a designer's answer is made by "
+                f"BindingFunctions.cut_to_limits"
+            )
+        why = unfit_name(self._own_name, "binding function", binding=True)
         if why is not None:
             raise ValueError(why)
-        if self.arcs or any(member is not None for member in (self.arc, self.least, self.most)):
+        if self.arcs or self.arc is not None:
             raise ValueError(
-                f"the binding function {self.function!r} is a designer's, which names no arcs, arc, least or most: "
-                f"they are a standard binding function's, made by BindingFunctions.as_much_as_fits, "
-                f".declaration_order or .even_shares"
+                f"the binding function {self._own_name!r} is a designer's, which names no arcs and no arc: they are a "
+                f"standard binding function's, made by BindingFunctions.as_much_as_fits, .declaration_order or "
+                f".even_shares"
             )
-        self._asks = _asked(self.call, self.function, "binding function")
+        self._asks = _asked(self.call, self._own_name, "binding function")
 
     @property
     def asks(self) -> tuple[str, ...]:
         """What it asks for, by name: a designer's, the input arcs, output arcs and
-        parameters its arguments name, in their order; a standard one, the parameters
-        its bounds name."""
+        parameters its arguments name, in their order; a standard one nothing."""
         return self._asks
 
     def _compared_as(self) -> tuple:
-        return (self.function, self.call, self.arcs, self.arc, self.least, self.most)
+        return (self.function, self.call, self.arcs, self.arc, self.cuts)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, BindingFunction) and self._compared_as() == other._compared_as()
@@ -557,7 +585,7 @@ class BindingFunction(BaseModel):
         yield "function", self.function
         if self.call is not None:
             yield "call", self.call
-        for name, value in (("arcs", self.arcs), ("arc", self.arc), ("least", self.least), ("most", self.most)):
+        for name, value in (("arcs", self.arcs), ("arc", self.arc), ("cuts", self.cuts)):
             if value is not None and value != ():
                 yield name, value
 
@@ -569,12 +597,13 @@ class BindingFunctions:
         Transition("Merge", merge, binding_function=BindingFunctions.function(share_room), inputs=[...])
         Transition("Merge", merge, binding_function=BindingFunctions.even_shares(), inputs=[...])
 
-    a designer's (``function``) and the three standard ones (``as_much_as_fits``,
+    a designer's (``function``), one that cuts a designer's answer down to the arcs' limits
+    (``cut_to_limits``) and the three that decide alone (``as_much_as_fits``,
     ``declaration_order``, ``even_shares``); and the reading of what it asks for, when
     a net is built with it.
 
-    A standard binding function decides arcs of all, never an arc of a number, and
-    chooses among their candidates, the free tokens, oldest first: it never waits
+    A standard binding function that decides alone decides arcs of all, never an arc of a
+    number, keeps to each arc's ``at_least`` and ``at_most``, and chooses among their candidates, the free tokens, oldest first: it never waits
     for a token in use. What fits is what the engine accepts, each place's minimum
     and the room in each place with a capacity that output arcs following an arc it
     decides feed, beside what the transition's other arcs take there; an arc of all
@@ -595,7 +624,9 @@ class BindingFunctions:
         oldest first; an output arc hands the ``Level`` of its place; a parameter its
         value. It answers a dict, by the name of each arc it decides, of the tokens that
         arc takes, some of those it was handed, each once, or ``None`` where nothing can
-        move. It goes by its own name, or by ``name`` for one without a name of its own,
+        move. The answer is judged, never cut: fewer for an arc than its ``at_least`` is no
+        binding, and more than its ``at_most``, both of which its ``Candidates`` tell, holds the
+        transition back by that limit. It goes by its own name, or by ``name`` for one without a name of its own,
         which names one function in its net, among its filters, guards, priorities,
         selector, timings, deadlines, waits between tries, placement functions and
         binding functions; a lambda, a partial or a callable object carries no type
@@ -605,40 +636,55 @@ class BindingFunctions:
         return BindingFunction(function=_named(call, name, "BindingFunctions.function", binding=True), call=call)
 
     @staticmethod
-    def as_much_as_fits(
-        name: str, *, least: Optional[Union[int, Parameter]] = None, most: Optional[Union[int, Parameter]] = None,
-    ) -> BindingFunction:
+    def cut_to_limits(call: Callable[..., Any], *, name: Optional[str] = None) -> BindingFunction:
+        """The standard binding function that asks a designer's, ``call``, given as to
+        ``function``, and cuts its answer down to the ``at_most`` of each arc it decides,
+        keeping the first tokens of the answer in the order ``call`` gave them. So a function
+        that orders all it is handed, best first, need not look at the limits::
+
+            def heaviest_first(cases: Candidates[Case]) -> dict[str, list[Case]]:
+                return {"cases": sorted(cases, key=lambda case: -case.weight)}
+
+            Transition("Load", load, binding_function=BindingFunctions.cut_to_limits(heaviest_first),
+                       inputs=[Arcs.take("cases", "Shelf", list_of="all", at_most=5)], ...)
+
+        ``call`` is asked once, as it would be alone, and its whole answer is judged as such an
+        answer is before it is cut. Fewer for an arc than its ``at_least`` still means that
+        nothing can move, and so does ``None``; the places' limits are judged on what is
+        left."""
+        named = _named(call, name, "BindingFunctions.cut_to_limits", binding=True)
+        return BindingFunction(function="cut_to_limits", call=call, cuts=named)
+
+    @staticmethod
+    def as_much_as_fits(name: str, **bounds: Never) -> BindingFunction:
         """The standard binding function that decides one arc of all, the input arc
-        ``name``: it takes the most there that fits, oldest first, up to ``most``,
-        and says nothing can move where that is below ``least``, the arc's
-        ``at_least`` unless given, and is not worked out where the arc has fewer
-        candidates than that. Each bound is a whole number, ``least`` 0 or more and
-        ``most`` 1 or more, or a net parameter that holds one
-        (``Parameter("most")``). Every other arc of all of its transition takes the
-        default, after it. Free tokens only: it takes what the default takes, but
-        never waits for a token in use."""
+        ``name``: it takes the most there that fits within the arc's own limits, oldest
+        first, and says nothing can move where that is below its ``at_least``. Every other
+        arc of all of its transition takes the default, after it. Free tokens only: it takes
+        what the default takes, but never waits for a token in use. It has no limits of its
+        own: ``bounds`` is there to refuse those it once had, ``least`` and ``most``."""
         made_by = "BindingFunctions.as_much_as_fits"
         if not isinstance(name, str) or not name:
             raise (ValueError if isinstance(name, str) else TypeError)(
                 f"{made_by} takes the name of the arc of all it decides, a string of one character or more, not "
                 f"{name!r}"
             )
-        BindingFunctions._ensure_bound(least, "least", 0, made_by)
-        BindingFunctions._ensure_bound(most, "most", 1, made_by)
-        if type(least) is int and type(most) is int and least > most:
-            raise ValueError(
-                f"{made_by}({name!r}) has a least of {least} above its most of {most}, so nothing could ever move"
+        old = [each for each in ("least", "most") if each in bounds]
+        if old:
+            raise TypeError(
+                f"{made_by} has no {' and no '.join(old)} of its own: declare the limits on the arc, "
+                f"Arcs.take({name!r}, ..., list_of=\"all\", at_least=1, at_most=4)"
             )
-        return BindingFunction.model_validate(
-            {"function": "as_much_as_fits", "arc": name, "least": least, "most": most}, context={_STANDARD: True},
-        )
+        for other in bounds:
+            raise TypeError(f"{made_by} takes no keyword {other!r}: it takes the name of the arc it decides alone")
+        return BindingFunction.model_validate({"function": "as_much_as_fits", "arc": name}, context={_STANDARD: True})
 
     @staticmethod
     def declaration_order(*arcs: str) -> BindingFunction:
         """The standard binding function that decides the input arcs of all named,
         every one of its transition's where none is named: in the order the transition
         declares them, whatever the order they are named in, each takes as much as
-        fits, oldest first, leaving each later one its least. Nothing can move where
+        fits up to its ``at_most``, oldest first, leaving each later one its least. Nothing can move where
         one cannot take its least."""
         named = BindingFunctions._arcs_named(arcs, "BindingFunctions.declaration_order")
         return BindingFunction.model_validate(
@@ -650,24 +696,12 @@ class BindingFunctions:
         """The standard binding function that decides the input arcs of all named,
         every one of its transition's where none is named: each first gets its least,
         then what room is left is dealt one token at a time, in the order the
-        transition declares them, to each arc that can take more, until none can,
+        transition declares them, to each arc that can take more, its ``at_most`` not reached, until none can,
         each arc's tokens oldest first. Nothing can move where the leasts do not
         fit."""
         named = BindingFunctions._arcs_named(arcs, "BindingFunctions.even_shares")
         return BindingFunction.model_validate(
             {"function": "even_shares", "arcs": named}, context={_STANDARD: True},
-        )
-
-    @staticmethod
-    def _ensure_bound(bound: Any, what: str, lowest: int, made_by: str) -> None:
-        """Refuse ``bound``, the ``least`` or ``most`` given to ``made_by``, unless it
-        is none, a ``Parameter``, or a whole number of ``lowest`` or more."""
-        if bound is None or (isinstance(bound, Parameter) and isinstance(bound.name, str) and bound.name):
-            return
-        if type(bound) is int and bound >= lowest:
-            return
-        raise (ValueError if type(bound) is int else TypeError)(
-            f"the {what} of {made_by} is a whole number, {lowest} or more, or a Parameter, not {bound!r}"
         )
 
     @staticmethod
@@ -685,52 +719,10 @@ class BindingFunctions:
         return tuple(arcs)
 
     @staticmethod
-    def _standard_of(binding_function: BindingFunction) -> tuple[tuple[str, ...], Any, Any]:
-        """What a standard binding function names: its arcs, as named, the one arc of
-        ``as_much_as_fits`` among them, and its least and most, each ``None`` where
-        not given."""
-        arcs = binding_function.arcs if binding_function.arc is None else (binding_function.arc,)
-        return arcs, binding_function.least, binding_function.most
-
-    @staticmethod
-    def _bounds(
-        binding_function: BindingFunction, at_least: int, params: Mapping[str, Any], said: str,
-    ) -> tuple[int, Optional[int]]:
-        """The least and most of ``as_much_as_fits``, a parameter read as it stands in
-        ``params``, the least as ``_least`` gives it; ``said`` names it. ``ValueError``
-        for a parameter the net lacks or that holds no such number, and for a least
-        above the most."""
-        least = BindingFunctions._least(binding_function, at_least, params, said)
-        most = BindingFunctions._read(binding_function.most, "most", 1, params, said)
-        if most is not None and least > most:
-            raise ValueError(f"{said} has a least of {least} above its most of {most}, so nothing could ever move")
-        return least, most
-
-    @staticmethod
-    def _least(binding_function: BindingFunction, at_least: int, params: Mapping[str, Any], said: str) -> int:
-        """The least of ``as_much_as_fits``, a parameter read as it stands in
-        ``params``, never below ``at_least``, its arc's own, nor unless given; ``said``
-        names it. ``ValueError`` for a parameter the net lacks or that holds no such
-        number."""
-        least = BindingFunctions._read(binding_function.least, "least", 0, params, said)
-        return at_least if least is None else max(least, at_least)
-
-    @staticmethod
-    def _read(bound: Any, what: str, lowest: int, params: Mapping[str, Any], said: str) -> Optional[int]:
-        """``bound``, the ``what`` of ``as_much_as_fits``, a parameter read as it stands
-        in ``params``; ``ValueError`` for a parameter the net lacks or that holds no
-        whole number of ``lowest`` or more."""
-        if not isinstance(bound, Parameter):
-            return bound
-        if bound.name not in params:
-            raise ValueError(f"{said} reads its {what} from parameter {bound.name!r}, which is no parameter of the net")
-        value = params[bound.name]
-        if type(value) is not int or value < lowest:
-            raise ValueError(
-                f"{said} reads its {what} from parameter {bound.name!r}, which holds {JsonWords.of(value)}; a {what} is a whole "
-                f"number, {lowest} or more"
-            )
-        return value
+    def _names(binding_function: BindingFunction) -> tuple[str, ...]:
+        """The arcs a standard binding function names, as named, the one arc of
+        ``as_much_as_fits`` among them."""
+        return binding_function.arcs if binding_function.arc is None else (binding_function.arc,)
 
     @staticmethod
     def _hints(binding_function: BindingFunction, said: str) -> dict[str, Any]:
@@ -815,13 +807,13 @@ class BindingFunctions:
         if binding_function is None:
             return ()
         if binding_function.call is None:
-            named = BindingFunctions._standard_of(binding_function)[0]
+            named = BindingFunctions._names(binding_function)
             return tuple(
                 arc.name for arc in transition.inputs
                 if ((arc.name in named) if named else (arc.does == "take" and arc.list_of == "all"))
             )
         decides = BindingFunctions._decides(
-            binding_function, f"the binding function {binding_function.function!r} of transition {transition.name!r}",
+            binding_function, f"the binding function {binding_function._own_name!r} of transition {transition.name!r}",
         )
         return tuple(arc.name for arc in transition.inputs if arc.name in decides)
 

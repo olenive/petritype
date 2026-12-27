@@ -5536,7 +5536,7 @@ class Transition(PositionalArgsBaseModel):
         said = f"transition {self.name!r} fires in batches"
         if self.binding_function is not None:
             raise ValueError(
-                f"{said} and declares the binding function {self.binding_function.function!r}; a batch transition "
+                f"{said} and declares the binding function {self.binding_function._own_name!r}; a batch transition "
                 f"declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
                 f"for each time of a batch firing"
             )
@@ -9674,15 +9674,17 @@ class Holding(BaseModel):
 
 
 class HeldBack(BaseModel):
-    """Why a place's limit alone holds a transition back (``TransitionStatus.held_back``),
+    """Why a limit alone holds a transition back (``TransitionStatus.held_back``),
     the reason ``why_held_back`` words. ``limit``: ``"minimum"``, a place it takes
-    from would keep fewer than its minimum, or ``"room"``, a place has no room for
-    what the firing would reserve there. ``arc``: the transition's arc whose limit it
+    from would keep fewer than its minimum; ``"room"``, a place has no room for
+    what the firing would reserve there; or ``"at_most"``, its binding function answered more
+    for ``arc`` than the arc's ``at_most``, ``asked`` then the number answered and ``had`` that
+    most. ``arc``: the transition's arc whose limit it
     is, the input arc that takes from the place for a minimum, the first declared of
     the output arcs into the place for room, and the input arc whose reach needs room for room in a place
     of a net its token carries. ``place``: the place, named as the transition names
     it (a ``Port`` pair for a port), or a ``CarriedPlace`` in the net of the oldest
-    token that arc would take. Of a place of tokens it carries no numbers: what the
+    token that arc would take. Of a limit of a place of tokens it carries no numbers: what the
     place holds is ``PlaceLimits.holding``'s.
 
     At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
@@ -9696,7 +9698,7 @@ class HeldBack(BaseModel):
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
-    limit: Literal["minimum", "room", "own_read", "read"]
+    limit: Literal["minimum", "room", "at_most", "own_read", "read"]
     arc: str
     place: Union[str, Port, CarriedPlace]
     asked: Optional[Quantity] = None
@@ -9770,13 +9772,15 @@ class _Limits:
     arcs that take all whose take a limit may hold back; and its arcs whose reach
     declares a most (``reaching``), whose tokens' nets are looked at as they are
     chosen; and what its arcs move at quantitative places (``amounts``), ``None``
-    where none does."""
+    where none does; and the arcs of all that declare a most and that a designer's binding
+    function decides, whose answer is judged by it, with that most (``mosts``)."""
 
     places: tuple[_PlaceLimit, ...]
     capacities: tuple[_PlaceLimit, ...]
     takes_all: tuple[_TakeAll, ...]
     reaching: tuple[_Reaching, ...] = ()
     amounts: Optional["_Amounts"] = None
+    mosts: tuple[tuple[InputArc, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -9801,15 +9805,15 @@ class _Bound:
 class _Why:
     """Why a limit holds a firing back (``PlaceLimits._held_back``): the place, which
     limit, the arc whose limit it is (``HeldBack.arc``), and what it has, the tokens
-    present for a minimum and its room for a capacity, beside what the firing would
-    take or needs; ``net`` is the net of a carried place, as ``_Bound``'s is. For a
+    present for a minimum and its room for a capacity, or an arc's own most
+    (``"at_most"``), beside what the firing would take or needs; ``net`` is the net of a carried place, as ``_Bound``'s is. For a
     batch firing whose count a limit stopped below its least (``Batches``), what it has
     before the firing and what the whole firing needs at its least. ``amount`` is how an
     amount failed to fit, where the place is a quantitative place; ``limit`` is then what
     ``QuantityHeldBack.by`` says."""
 
     place: Union[PlaceKey, CarriedPlace]
-    limit: Literal["minimum", "room", "own_read", "read", "present", "at_least", "inhibitor"]
+    limit: Literal["minimum", "room", "at_most", "own_read", "read", "present", "at_least", "inhibitor"]
     arc: str
     keeps: Quantity
     has: Quantity
@@ -9997,7 +10001,9 @@ class PlaceLimits:
             bool(quantities) and any([arc.place in quantities for arc in (*inputs, *outputs)])
         )
         amounts = _AmountArcs.of(transition, quantities or {}) if at_quantities else None
-        if not entries and not reaching and amounts is None:
+        # Any other arc is given no more than its most: by the search, or a standard function.
+        mosts = PlaceLimits._mosts_judged(transition, params) if any([arc.at_most is not None for arc in inputs]) else ()
+        if not entries and not reaching and amounts is None and not mosts:
             return None
         made = {
             key: _PlaceLimit(place_key, node, tuple(takes), tuple(puts))
@@ -10022,7 +10028,19 @@ class PlaceLimits:
             (entry for entry in made.values() if entry.place.capacity is not None),
             key=lambda entry: order.get(id(entry.outputs[0]), len(order)) if entry.outputs else len(order),
         )
-        return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching, amounts)
+        return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching, amounts, mosts)
+
+    @staticmethod
+    def _mosts_judged(transition: Transition, params: Mapping[str, Any]) -> tuple[tuple[InputArc, int], ...]:
+        """``_Limits.mosts`` of ``transition``."""
+        binding_function = transition.binding_function
+        if binding_function is None or binding_function.call is None or binding_function.cuts is not None:
+            return ()
+        decides = BindingFunctions.arcs_of(transition)
+        return tuple([
+            (arc, typing.cast(int, _ArcLimits.most(arc, params)))
+            for arc in transition._token_inputs if arc.at_most is not None and arc.name in decides
+        ])
 
     @staticmethod
     def _fed(entry: _PlaceLimit, arc: InputArc, transition: Transition, params: Mapping[str, Any]) -> _Fed:
@@ -10465,12 +10483,16 @@ class PlaceLimits:
         times: int = 1,
     ) -> Optional[_Why]:
         """Why a firing that takes ``counts`` tokens along its arcs, by name, does not
-        fit, or ``None`` when it does: a place it takes from would keep fewer than its
+        fit, or ``None`` when it does: a binding function's answer is above an arc's own most,
+        told first, since no change of its places would let it go; a place it takes from would keep fewer than its
         minimum, or a place with a capacity it produces into has no room for the sum
         of the mosts its arcs there may carry, beyond the tokens the firing takes from
         that place, named by the first declared of those arcs; minimums first, each in
         the order the transition's arcs name the places. A batch firing of ``times``
         times is judged whole (``_coming``)."""
+        for arc, most in limits.mosts:
+            if counts.get(arc.name, 0) > most:
+                return _Why(arc.place, "at_most", arc.name, most, most, counts[arc.name])
         for entry in limits.places:
             minimum = entry.place.minimum
             took = PlaceLimits._took(entry, counts) if minimum else 0
@@ -10499,6 +10521,8 @@ class PlaceLimits:
         (``Batches``). An amount is worded by ``_AmountArcs.words``."""
         if why.amount is not None:
             return _AmountArcs.words(why, why.amount)
+        if why.limit == "at_most":
+            return f"input arc {why.arc!r} takes at most {why.keeps}: the firing would take {why.needs}"
         if why.limit == "room":
             if why.net is None or not isinstance(why.place, CarriedPlace):
                 where = _place_words(why.place)
@@ -10515,7 +10539,7 @@ class PlaceLimits:
 
     @staticmethod
     def _held_back_in_reading(net: Net, transition: Transition) -> Optional["HeldBack"]:
-        """Why a place's limit alone holds ``transition`` of ``net`` back now
+        """Why a limit alone holds ``transition`` of ``net`` back now
         (``HeldBack``), or ``None``: where it is enabled, switched off or at its
         auto-concurrency, where no binding exists even without the limits, so that a
         shortage of tokens holds it back, and where none of its arcs touches a limit,
@@ -10533,7 +10557,10 @@ class PlaceLimits:
             return None
         why = KeptAnswers.why(net, transition, maps)
         if why is None or why.amount is None:
-            return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
+            if why is None:
+                return None
+            numbers = {"asked": why.needs, "had": why.keeps} if why.limit == "at_most" else {}
+            return HeldBack(limit=why.limit, arc=why.arc, place=why.place, **numbers)
         first, *further = [
             HeldBack(limit=limit, arc=why.arc, place=why.place, asked=judged.asked, had=judged.had, rounding=judged.rounding)
             for limit, judged in ((why.limit, why.amount.judged), *((each.by, each) for each in why.amount.further))
@@ -10616,6 +10643,9 @@ class PlaceLimits:
         if binding_function is None:
             bounds = PlaceLimits._bounds(limits)
         else:
+            above = PlaceLimits._held_back(limits, counts) if limits.mosts else None
+            if above is not None and above.limit == "at_most":
+                return above
             # An arc the binding function decides is never cut; one left to the default
             # takes what fits beside the function's answer. A standard function takes what
             # fits, so only its leasts can fail to: they are judged in place of its answer.
@@ -10624,12 +10654,6 @@ class PlaceLimits:
             if binding_function.call is None:
                 for name in decides:
                     counts[name] = _ArcLimits.least(inputs[name], net.params)
-                if binding_function.function == "as_much_as_fits":
-                    (name,) = decides
-                    counts[name] = BindingFunctions._bounds(
-                        binding_function, counts[name], net.params,
-                        f"the binding function {binding_function.function!r} of transition {transition.name!r}",
-                    )[0]
             fixed = {name: count for name, count in counts.items() if name in decides or inputs[name].list_of != "all"}
             bounds = {}
             for take_all in limits.takes_all:
@@ -11172,7 +11196,7 @@ class _AmountArcs:
         if binding_function is not None and arc.does != "inhibit" and (  # one that hands nothing is refused as any
             arc.name in binding_function.asks
             # A standard one decides arcs that take, so any other it names is refused as no such arc.
-            or (arc.does == "take" and arc.name in BindingFunctions._standard_of(binding_function)[0])
+            or (arc.does == "take" and arc.name in BindingFunctions._names(binding_function))
         ):
             found.append(_AmountArcs._asked_for(transition))
         return found
@@ -11182,7 +11206,7 @@ class _AmountArcs:
         """That the binding function of ``transition`` asks for an arc of an amount."""
         assert transition.binding_function is not None
         return (
-            f"the binding function {transition.binding_function.function!r} of its transition asks for it, and an amount "
+            f"the binding function {transition.binding_function._own_name!r} of its transition asks for it, and an amount "
             f"handed to a binding function is not built yet"
         )
 
@@ -19376,14 +19400,15 @@ class NetCheck:
         where another has its name: another callable, or the same one given as a
         function of another kind, which is handed something else. A deadline and a
         wait between tries are timings."""
-        call, first_kind, first = designers.setdefault(given.function, (given.call, kind, said))
+        name = given._own_name if isinstance(given, BindingFunction) else given.function
+        call, first_kind, first = designers.setdefault(name, (given.call, kind, said))
         if call is given.call and first_kind == kind:
             return
         another = "is another function" if call is not given.call else (
             f"it is a {kind} where that is a {first_kind}, and so another function"
         )
         raise ValueError(
-            f"{named} {given.function!r}, as a function of {first} is, but {another}; a name names one function in a "
+            f"{named} {name!r}, as a function of {first} is, but {another}; a name names one function in a "
             f"net, {_ONE_NAME}"
         )
 
@@ -19647,7 +19672,7 @@ class NetCheck:
                 each_said = [f"reset arcs {first!r}", repr(second)]
             binding_function = transition.binding_function
             settle = (
-                f"let its binding function {binding_function.function!r} decide one of them, or both"
+                f"let its binding function {binding_function._own_name!r} decide one of them, or both"
                 if binding_function is not None else
                 f"declare a binding function that decides them: BindingFunctions.declaration_order() or "
                 f"BindingFunctions.even_shares(), or BindingFunctions.as_much_as_fits({first!r}) to decide one and "
@@ -19666,7 +19691,7 @@ class NetCheck:
     ) -> None:
         """``ensure_binding_functions_are_sound`` for the binding function of one
         transition."""
-        said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+        said = f"the binding function {binding_function._own_name!r} of transition {transition.name!r}"
         if binding_function.call is None:
             NetCheck._ensure_standard_binding(transition, binding_function, params, said)
             return
@@ -19798,8 +19823,6 @@ class NetCheck:
         all, which would choose them too, or a reach entry's number follows it, which
         no level the function is handed judges."""
         name = arc.name
-        if arc.at_most is not None:
-            raise ValueError(f"{said} decides input arc {name!r}, which has an at_most; that is not built yet")
         if arc.filter is not None and arc.filter.over is not None:
             raise ValueError(
                 f"input arc {name!r} of transition {transition.name!r} has the filter over all {arc.filter.function!r}, "
@@ -19821,11 +19844,8 @@ class NetCheck:
     ) -> None:
         """Raise ``ValueError`` for a standard binding function of ``transition``,
         named by ``said``, that names what is no input arc of it that takes all, that
-        names none where it has none, that decides an arc ``_ensure_decided`` refuses,
-        or, for ``as_much_as_fits``, whose bound reads a parameter the net lacks or
-        that holds no such bound, or whose least is above its most
-        (``BindingFunctions._bounds``)."""
-        named = BindingFunctions._standard_of(binding_function)[0]
+        names none where it has none, or that decides an arc ``_ensure_decided`` refuses."""
+        named = BindingFunctions._names(binding_function)
         inputs = {arc.name: arc for arc in transition.inputs}
         for name in named:
             arc = inputs.get(name)
@@ -19843,8 +19863,6 @@ class NetCheck:
             )
         for name in chosen:
             NetCheck._ensure_decided(transition, inputs[name], said)
-        if binding_function.function == "as_much_as_fits":
-            BindingFunctions._bounds(binding_function, _ArcLimits.least(inputs[chosen[0]], params), params, said)
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:
@@ -23205,9 +23223,8 @@ class Bindings:
         once in a working out (``_Asks``).
 
         It is not asked where an arc of a number it decides has fewer candidates than
-        its number, or an arc of all fewer than its ``at_least`` or the least of
-        ``as_much_as_fits`` (``_least_of``), which no answer could make up: that choice
-        has no binding, whether or not tokens in use would make up the number."""
+        its number, or an arc of all fewer than its ``at_least``, which no answer could make
+        up: that choice has no binding, whether or not tokens in use would make up the number."""
         taken: dict[int, set[int]] = {}
         for node in group:
             taken.setdefault(id(node.place), set()).update(engine[node.arc.name])
@@ -23219,10 +23236,8 @@ class Bindings:
             for node in deciding
         }
         for node in deciding:
-            number, count = Arcs.weight(node.arc), len(handed[node.arc.name])
-            if count < (node.least if number == "all" else number) or (
-                number == "all" and count < Bindings._least_of(transition, node.arc, params)
-            ):
+            number = Arcs.weight(node.arc)
+            if len(handed[node.arc.name]) < (node.least if number == "all" else number):
                 return None
         if transition.binding_function is not None and transition.binding_function.call is None:
             answer = Bindings._standard(
@@ -23275,26 +23290,6 @@ class Bindings:
         return chosen, cut, narrowed
 
     @staticmethod
-    def _least_of(transition: Transition, arc: InputArc, params: Mapping[str, Any]) -> int:
-        """The fewest candidates of ``arc``, an arc of all the binding function of
-        ``transition`` decides, with which an answer could be enough: its
-        ``at_least``, or the least of ``as_much_as_fits``, never smaller, a parameter
-        read as it stands. A parameter that holds no such least is the function's
-        failure (``_Refusals.of_binding``)."""
-        binding_function = transition.binding_function
-        assert binding_function is not None
-        if binding_function.function != "as_much_as_fits" or binding_function.call is not None:
-            return 0
-        try:
-            return BindingFunctions._least(
-                binding_function, 0, params,
-                f"the binding function {binding_function.function!r} of transition {transition.name!r}",
-            )
-        except Exception as error:
-            _Refusals.of_binding(error)
-            raise
-
-    @staticmethod
     def _standard(
         transition: Transition,
         engine: Mapping[str, Sequence[int]],
@@ -23312,32 +23307,23 @@ class Bindings:
         (``BindingFunctions``). What fits an arc is the most ``PlaceLimits._bound_after``
         allows it beside what the engine's arcs take, the takes it gave the arcs before
         it, the leasts of the arcs it has not, and the least of each arc of all left to
-        the default; without ``limits``, every candidate. A token goes to one arc. A
-        parameter its bounds name that holds no such bound is its failure
-        (``_Refusals.of_binding``)."""
+        the default; without ``limits``, every candidate; and never more than the arc's own
+        most. A token goes to one arc."""
         binding_function = transition.binding_function
         assert binding_function is not None
-        said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
         inputs = {arc.name: arc for arc in transition.inputs}
         leasts = {node.arc.name: node.least for node in deciding}
-        most: Optional[int] = None
-        if binding_function.function == "as_much_as_fits":
-            try:
-                leasts[deciding[0].arc.name], most = BindingFunctions._bounds(
-                    binding_function, deciding[0].least, params, said,
-                )
-            except Exception as error:
-                _Refusals.of_binding(error)
-                raise
         counts: dict[str, int] = {name: len(indices) for name, indices in engine.items()}
         counts.update({node.arc.name: node.least for node in following if node.arc.does == "take"})
         taking = dict(leasts)
 
         def fits(node: _Node) -> Optional[int]:
-            if limits is None:
-                return None
-            bound = PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, params, aside, reserved)
-            return None if bound is None else bound.most
+            bound = None if limits is None else (
+                PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, params, aside, reserved)
+            )
+            if bound is None:
+                return node.most
+            return bound.most if node.most is None else min(bound.most, node.most)
 
         given: dict[int, set[int]] = {id(node.place): set() for node in deciding}
         chosen: dict[str, list[int]] = {}
@@ -23379,8 +23365,6 @@ class Bindings:
                 free = [index for index in handed[name] if index not in used]
                 bound = fits(node)
                 count = len(free) if bound is None else min(len(free), bound)
-                if most is not None:
-                    count = min(count, most)
                 count = Bindings._most_leaving_leasts(deciding[at + 1:], handed, given, node, free[:count], leasts)
                 if count < leasts[name]:
                     return None
@@ -23435,7 +23419,7 @@ class Bindings:
         ``None`` where it says nothing can move, or where a survey it reads is short of
         its least. It is handed, by keyword, each arc of ``group`` it names as a guard
         is, the ``Candidates`` of each arc of ``deciding``, ``handed`` by index, with
-        the level of its place, the tokens a survey it names reads, the ``Level`` of
+        the level of its place and the arc's limits, the tokens a survey it names reads, the ``Level`` of
         each output arc's place it names, and each parameter it names
         (``BindingFunctions.function``). Asked as a question (``Questions``), once for
         what it is handed in a working out: the answer is kept in ``answers`` by that
@@ -23474,8 +23458,10 @@ class Bindings:
             elif name in handed:
                 node = by_name[name]
                 level = level_of(node.place)
-                given[name] = Candidates([node.place._tokens[index] for index in handed[name]], level)
-                said.append((name, tuple(handed[name]), tuple(level.model_dump().values())))
+                given[name] = Candidates(
+                    [node.place._tokens[index] for index in handed[name]], level, at_least=node.least, at_most=node.most,
+                )
+                said.append((name, tuple(handed[name]), (*level.model_dump().values(), node.least, node.most)))
                 parts.append(_Part(name, "candidates", node.place, handed[name], said[-1][2]))
             elif name in engine:
                 node = by_name[name]
@@ -23526,10 +23512,11 @@ class Bindings:
         ``None``, and for an arc's tokens that are no collection; ``ValueError`` for an
         answer that leaves out an arc it decides, names one it does not, or gives a
         token it was not handed, one token twice, one token to two arcs, or an arc of
-        a number other than its number of tokens."""
+        a number other than its number of tokens. Of ``cut_to_limits`` the answer so judged is
+        then cut: of an arc of all, the first of its tokens up to the arc's most."""
         binding_function = transition.binding_function
         assert binding_function is not None
-        said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+        said = f"the binding function {binding_function._own_name!r} of transition {transition.name!r}"
         if answer is None:
             return None
         names = [node.arc.name for node in deciding]
@@ -23589,6 +23576,8 @@ class Bindings:
                     f"{said} answered {len(indices)} token{'' if len(indices) == 1 else 's'} for input arc {name!r}, "
                     f"which takes {number}; it answers exactly the arc's number of the tokens it was handed"
                 )
+            if binding_function.cuts is not None and node.most is not None:
+                indices = indices[:node.most]
             chosen[name] = tuple(sorted(indices))
         return chosen
 

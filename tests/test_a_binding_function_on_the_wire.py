@@ -19,7 +19,7 @@ import pytest
 from pydantic import ValidationError
 
 from petritype import (
-    Arcs, BindingFunction, BindingFunctions, Candidates, Net, NetOperations, Parameter, PassOn, Place, Results,
+    Arcs, BindingFunction, BindingFunctions, Candidates, Net, NetOperations, PassOn, Place, Results,
     Transition, petri_net,
 )
 from petritype.runner import protocol as wire
@@ -92,15 +92,6 @@ KINDS = [
     pytest.param(
         BindingFunctions.as_much_as_fits("a"), None,
         {"function": "as_much_as_fits", "arc": "a"}, {"a"}, id="as much as fits",
-    ),
-    pytest.param(
-        BindingFunctions.as_much_as_fits("a", least=1, most=2), None,
-        {"function": "as_much_as_fits", "arc": "a", "least": 1, "most": 2}, {"a"}, id="as much as fits, bounded",
-    ),
-    pytest.param(
-        BindingFunctions.as_much_as_fits("b", least=Parameter("low"), most=Parameter("high")), {"low": 1, "high": 3},
-        {"function": "as_much_as_fits", "arc": "b", "least": {"parameter": "low"}, "most": {"parameter": "high"}},
-        {"b"}, id="as much as fits, bounded by parameters",
     ),
     pytest.param(
         BindingFunctions.declaration_order(), None,
@@ -286,22 +277,22 @@ class TestAReader:
 
 class TestTheMembersAndTheArcsItDecides:
     def test_a_standard_one_s_members_are_its_fields_and_read_only(self):
-        fits = BindingFunctions.as_much_as_fits("a", least=1, most=Parameter("most"))
-        assert (fits.arc, fits.least, fits.most, fits.arcs) == ("a", 1, Parameter("most"), ())
+        fits = BindingFunctions.as_much_as_fits("a")
+        assert (fits.arc, fits.arcs, fits.cuts) == ("a", (), None)
         ordered = BindingFunctions.declaration_order("b", "a")
-        assert (ordered.arcs, ordered.arc, ordered.least, ordered.most) == (("b", "a"), None, None, None)
+        assert (ordered.arcs, ordered.arc, ordered.cuts) == (("b", "a"), None, None)
         assert BindingFunctions.even_shares().arcs == ()
         with pytest.raises(ValidationError):
-            fits.most = 3  # type: ignore[misc]
+            fits.arc = "b"  # type: ignore[misc]
 
     def test_a_designer_s_has_none(self):
         made = BindingFunctions.function(heaviest_two)
-        assert (made.arcs, made.arc, made.least, made.most) == ((), None, None, None)
+        assert (made.arcs, made.arc, made.cuts) == ((), None, None)
 
-    @pytest.mark.parametrize("members", [{"arcs": ("a",)}, {"arc": "a"}, {"least": 1}, {"most": 2}])
+    @pytest.mark.parametrize("members", [{"arcs": ("a",)}, {"arc": "a"}])
     def test_a_designer_s_is_refused_members(self, members):
         with pytest.raises(ValueError, match=re.escape(
-            "the binding function 'heaviest_two' is a designer's, which names no arcs, arc, least or most: they are a "
+            "the binding function 'heaviest_two' is a designer's, which names no arcs and no arc: they are a "
             "standard binding function's, made by BindingFunctions.as_much_as_fits, .declaration_order or "
             ".even_shares"
         )):

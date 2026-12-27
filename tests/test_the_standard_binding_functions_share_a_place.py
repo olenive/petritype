@@ -24,18 +24,16 @@ FILTERS = {"even": lambda token: token % 2 == 0, "low": lambda token: token < 3,
 
 @dataclass(frozen=True)
 class Shape:
-    """Each arc's place, filter and least, in declaration order; what holds them back; and
+    """Each arc's place, filter, least and most, in declaration order; what holds them back; and
     the binding function, with the arcs it decides."""
 
-    arcs: dict[str, tuple[str, Optional[str], int]]
+    arcs: dict[str, tuple[str, Optional[str], int, Optional[int]]]
     tokens: dict[str, list[int]]
     minimum: int
     room: Optional[int]
     into_c: tuple[str, ...]
     function: str
     decides: tuple[str, ...]
-    least: Optional[int]
-    most: Optional[int]
 
 
 def shape_of(seed: int) -> Shape:
@@ -47,25 +45,25 @@ def shape_of(seed: int) -> Shape:
     left_out = rng.choice(names) if len(names) > 1 and rng.random() < 0.3 else None
     if left_out is not None and len(names) == 2 and rng.random() < 0.7:
         function = "as_much_as_fits"
-    arcs = {
-        name: (
-            "R" if name == left_out else "S", rng.choice((None, "even", "low", "high")), rng.choice((0, 0, 1, 2)),
+    arcs = {}
+    for name in names:
+        least = rng.choice((0, 0, 1, 2))
+        arcs[name] = (
+            "R" if name == left_out else "S", rng.choice((None, "even", "low", "high")), least,
+            None if rng.random() < 0.5 else max(least, 1) + rng.randint(0, 2),
         )
-        for name in names
-    }
     into_c = tuple(name for name in names if rng.random() < 0.6)
     decides = tuple(name for name in names if name != left_out)
-    least = None if rng.random() < 0.5 else arcs[decides[0]][2] + rng.randint(0, 1)
     return Shape(
         arcs, {"S": list(range(rng.randint(0, 7))), "R": list(range(rng.randint(0, 3)))}, rng.choice((0, 0, 1, 2)),
         None if rng.random() < 0.3 else sum(arcs[name][2] for name in into_c) + rng.randint(0, 5) or 1, into_c,
-        function, decides, least, None if rng.random() < 0.5 else max(least or arcs[decides[0]][2], 1) + rng.randint(0, 2),
+        function, decides,
     )
 
 
 def function_of(shape: Shape) -> BindingFunction:
     if shape.function == "as_much_as_fits":
-        return BindingFunctions.as_much_as_fits(shape.decides[0], least=shape.least, most=shape.most)
+        return BindingFunctions.as_much_as_fits(shape.decides[0])
     named = shape.decides if len(shape.decides) < len(shape.arcs) else ()
     return getattr(BindingFunctions, shape.function)(*named)
 
@@ -82,9 +80,9 @@ def net_of(shape: Shape) -> Net:
         Transition(
             "T", (one, two, three)[len(shape.arcs) - 1],
             inputs=[
-                Arcs.take(name, place, list_of="all", at_least=least,
+                Arcs.take(name, place, list_of="all", at_least=least, at_most=most,
                           filter=None if filter is None else Filters.function(FILTERS[filter], name=filter))
-                for name, (place, filter, least) in shape.arcs.items()
+                for name, (place, filter, least, most) in shape.arcs.items()
             ],
             outputs=[Arcs.output(f"{name}_on", "C", passes_on=name) for name in shape.into_c],
             binding_function=function_of(shape),
@@ -96,24 +94,22 @@ def reckoned(shape: Shape) -> Optional[dict[str, list[int]]]:
     """The tokens each arc takes, or ``None`` where nothing can move."""
     candidates = {
         name: [token for token in shape.tokens[place] if filter is None or FILTERS[filter](token)]
-        for name, (place, filter, _least) in shape.arcs.items()
+        for name, (place, filter, _least, _most) in shape.arcs.items()
     }
-    leasts = {name: least for name, (_place, _filter, least) in shape.arcs.items()}
-    if shape.function == "as_much_as_fits" and shape.least is not None:
-        leasts[shape.decides[0]] = max(shape.least, leasts[shape.decides[0]])
-    taking = {name: leasts[name] if name in shape.decides else shape.arcs[name][2] for name in shape.arcs}
+    leasts = {name: least for name, (_place, _filter, least, _most) in shape.arcs.items()}
+    taking = dict(leasts)
     given: dict[str, list[int]] = {}
 
     def fits(name: str) -> int:
         """The most ``name`` may take beside what the others take."""
-        place = shape.arcs[name][0]
+        place, _filter, _least, most = shape.arcs[name]
         found = len(shape.tokens[place])
         if place == "S" and shape.minimum:
             beside = sum(taking[other] for other in taking if other != name and shape.arcs[other][0] == "S")
             found = max(found - shape.minimum - beside, 0)
         if name in shape.into_c and shape.room is not None:
             found = min(found, max(shape.room - sum(taking[other] for other in shape.into_c if other != name), 0))
-        return found
+        return found if most is None else min(found, most)
 
     def free(name: str, gone: list[tuple[str, int]]) -> list[int]:
         place = shape.arcs[name][0]
@@ -146,10 +142,9 @@ def reckoned(shape: Shape) -> Optional[dict[str, list[int]]]:
                     taking[name] += 1
                     moved = True
     else:
-        most = shape.most if shape.function == "as_much_as_fits" else None
         for at, name in enumerate(shape.decides):
             left = free(name, [])
-            count = min(len(left), fits(name), len(left) if most is None else most)
+            count = min(len(left), fits(name))
             while count >= leasts[name] and not leaves(shape.decides[at + 1:], shape.arcs[name][0], left[:count]):
                 count -= 1
             if count < leasts[name]:

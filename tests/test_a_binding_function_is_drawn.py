@@ -1,8 +1,7 @@
 """A binding function is drawn (``binding_function_rules`` 29; ``rules/enabling.md``
 and ``rules/arcs.md``, Drawn): a row in its transition's box, above the guard,
 names it, ``binding heaviest_two`` for a designer's, ``binding declaration order``,
-``binding even shares`` or ``binding parcels as much as fits, at least 1, up to 4``,
-a bound that is a net parameter in angle brackets, ``up to <load>``; and each arc it
+``binding even shares`` or ``binding parcels as much as fits``; and each arc it
 decides writes ``chosen`` at its place end, on a line above any number, as
 ``cancels reserved`` is written. The row and the mark each have a tooltip line."""
 
@@ -37,12 +36,12 @@ def fits(parcels: list[int], pallet: int) -> bool:
     return sum(parcels) <= pallet
 
 
-def loading(binding: Optional[BindingFunction], **declared) -> Transition:
+def loading(binding: Optional[BindingFunction], limits: Optional[dict] = None, **declared) -> Transition:
     """``Load`` takes two parcels from ``Shelf``, every spare from ``Spares`` and a
     pallet, with a guard, and ``binding`` as its binding function."""
     return Transition(
         "Load", load, binding_function=binding,
-        inputs=[Arcs.take("parcels", "Shelf", list_of=2), Arcs.take("spare", "Spares", list_of="all"),
+        inputs=[Arcs.take("parcels", "Shelf", list_of=2), Arcs.take("spare", "Spares", list_of="all", **(limits or {})),
                 Arcs.take("pallet", "Pallets")],
         outputs=[Arcs.output("loaded", "Loaded")], **declared,
     )
@@ -63,11 +62,7 @@ class TestTheRow:
         (BindingFunctions.declaration_order("spare"), "binding declaration order"),
         (BindingFunctions.even_shares("spare"), "binding even shares"),
         (BindingFunctions.as_much_as_fits("spare"), "binding spare as much as fits"),
-        (BindingFunctions.as_much_as_fits("spare", least=0), "binding spare as much as fits, at least 0"),
-        (BindingFunctions.as_much_as_fits("spare", most=4), "binding spare as much as fits, up to 4"),
-        (BindingFunctions.as_much_as_fits("spare", least=1, most=4), "binding spare as much as fits, at least 1, up to 4"),
-        (BindingFunctions.as_much_as_fits("spare", least=Parameter("low"), most=Parameter("load")),
-         "binding spare as much as fits, at least <low>, up to <load>"),
+        (BindingFunctions.cut_to_limits(heaviest_two), "binding heaviest_two cut to limits"),
     ])
     def test_it_names_the_function_above_the_guard(self, binding, row):
         placed = Placements.function(lambda result: Placement([("loaded", result)]), name="route")
@@ -167,22 +162,22 @@ class TestTheMark:
         assert all(simple == coloured for simple, coloured in written.values())
 
 
-def built(binding: Optional[BindingFunction], params: Optional[dict] = None) -> Net:
+def built(binding: Optional[BindingFunction], limits: Optional[dict] = None, params: Optional[dict] = None) -> Net:
     return NetOperations.build([
         Place("Shelf", int, [3, 9, 4, 8]), Place("Spares", int, [1]), Place("Pallets", int, [20]),
-        Place("Loaded", int), loading(binding),
+        Place("Loaded", int), loading(binding, limits),
     ], params=params)
 
 
 def test_graphviz_draws_the_row_and_the_mark():
     if shutil.which("dot") is None:
         pytest.skip("Graphviz is not installed")
-    net = built(BindingFunctions.as_much_as_fits("spare", least=Parameter("low"), most=3), params={"low": 0})
+    net = built(BindingFunctions.as_much_as_fits("spare"), {"at_least": Parameter("low"), "at_most": 3}, params={"low": 0})
     node_attrs, arc_attrs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
     source = RustworkxToGraphviz.dot_source(RustworkxGraph.from_net(net), node_attrs, arc_attrs)
     result = subprocess.run(["dot", "-Tjson"], input=source.encode(), capture_output=True, check=True)
     assert b"Warning" not in result.stderr, result.stderr
     drawn = json.loads(result.stdout)
     [box] = [node for node in drawn["objects"] if node.get("shape") == "box"]
-    assert box["label"] == "Load\nbinding spare as much as fits, at least <low>, up to 3\n(load)"
-    assert [edge["taillabel"] for edge in drawn["edges"] if "taillabel" in edge] == ["2", "chosen"]
+    assert box["label"] == "Load\nbinding spare as much as fits\n(load)"
+    assert [edge["taillabel"] for edge in drawn["edges"] if "taillabel" in edge] == ["2", "chosen\\n<low>..3"]

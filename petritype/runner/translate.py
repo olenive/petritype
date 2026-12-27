@@ -797,9 +797,7 @@ class Topologies:
         """A transition's ``binding_function`` as the topology carries it (§5.1), in a
         filter's shape: ``function``, then a standard one's members as declared,
         ``arcs`` for ``declaration_order`` and ``even_shares``, ``[]`` where it names
-        none, and ``arc`` and, where given, ``least`` and ``most`` for
-        ``as_much_as_fits``, a parameter as ``{"parameter": name}``; a designer's by
-        its name alone. ``None`` for none."""
+        none, and ``arc`` for ``as_much_as_fits``; a designer's by its name alone. ``None`` for none."""
         if binding_function is None:
             return None
         found: dict[str, Any] = {"function": binding_function.function}
@@ -809,9 +807,6 @@ class Topologies:
             found["arcs"] = list(binding_function.arcs)
             return found
         found["arc"] = binding_function.arc
-        for member, bound in (("least", binding_function.least), ("most", binding_function.most)):
-            if bound is not None:
-                found[member] = {"parameter": bound.name} if isinstance(bound, Parameter) else bound
         return found
 
     @staticmethod

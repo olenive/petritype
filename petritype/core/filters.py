@@ -55,7 +55,7 @@ GUARDS = frozenset({"same_key", "all_of"})
 # The standard timings (``petritype.core.timings``).
 TIMINGS = frozenset({"after", "every", "daily_at", "doubling"})
 # The standard binding functions (``petritype.core.binding_functions``).
-BINDING_FUNCTIONS = frozenset({"as_much_as_fits", "declaration_order", "even_shares"})
+BINDING_FUNCTIONS = frozenset({"as_much_as_fits", "declaration_order", "even_shares", "cut_to_limits"})
 
 # The members a filter may have beside its function, in the order the wire writes them.
 MEMBERS = ("key", "value", "parameter", "values", "filters", "over", "call")
