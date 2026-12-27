@@ -820,16 +820,20 @@ class Topologies:
         """What ``arc``, on a quantitative place of ``kind``, carries (§5.1): its ``amount``, a
         number, the name of one its transition's binding function gives, or ``"all"`` for a survey,
         1 for an inhibitor arc that declares none; ``at_least`` and ``at_most`` where it declares
-        them beside a name, or the least beside ``"all"``, a net parameter as ``{"parameter":
-        name}``; and, on an output arc that leaves its amount to the transition function, both of
-        those, the least 0 where it declares none, and no ``amount``."""
+        them beside a name, a least of 0 on an arc that takes being none, or the least beside
+        ``"all"``, a net parameter as ``{"parameter": name}``; and, on an output arc that leaves
+        its amount to the transition function, both of those, the least 0 where it declares none,
+        and no ``amount``."""
         def limit(declared: Any) -> Any:
             if isinstance(declared, Parameter):
                 return {"parameter": declared.name}
             return declared if isinstance(declared, str) else WrittenAmounts.written(kind, declared)
 
+        # An arc that takes has the least 0 where it declares none (``Arcs.take``).
+        none_declared = isinstance(arc, InputArc) and arc.does == "take" and arc.at_least == 0
         limits = {
-            name: limit(declared) for name, declared in (("at_least", arc.at_least), ("at_most", arc.at_most))
+            name: limit(declared)
+            for name, declared in (("at_least", None if none_declared else arc.at_least), ("at_most", arc.at_most))
             if declared is not None
         }
         if isinstance(arc.amount, str):

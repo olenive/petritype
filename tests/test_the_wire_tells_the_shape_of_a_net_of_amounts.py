@@ -128,6 +128,35 @@ def test_an_arc_of_an_amount_tells_what_it_declares(name, told):
     assert written(arc(mill(), name)) == written(told)
 
 
+@pytest.mark.parametrize("limits, told", [
+    ({}, {}),
+    ({"at_most": 1.0}, {"at_most": 1.0}),
+    ({"at_least": 0.5}, {"at_least": 0.5}),
+    ({"at_least": 0.5, "at_most": 1.0}, {"at_least": 0.5, "at_most": 1.0}),
+    ({"at_least": Parameter("few")}, {"at_least": {"parameter": "few"}}),
+    ({"at_most": Parameter("few")}, {"at_most": {"parameter": "few"}}),
+])
+def test_an_arc_of_a_named_amount_tells_no_limit_that_it_does_not_declare(limits, told):
+    net = build(
+        QuantitativePlace("Acid", "real", 4.0), QuantitativePlace("Salt", "real"),
+        move("React", Arcs.take("acid", "Acid", amount="extent", **limits), Arcs.output("salt", "Salt", amount="extent", **limits),
+             binding_function=BindingFunctions.as_much_as_fits("extent")),
+        params={"few": 0.5},
+    )
+    assert written(arc(net, "acid")) == written({"does": "take", "amount": "extent", **told})
+    assert written(arc(net, "salt")) == written({"amount": "extent", **told})
+
+
+def test_a_survey_that_declares_the_least_0_tells_it():
+    """A place may stand below 0, where such a survey holds its transition back and one with no least does not."""
+    net = build(
+        QuantitativePlace("Till", "whole", 20, minimum=-30), Place("Notes", int),
+        move("Count", Arcs.read("till", "Till", amount="all", at_least=0), Arcs.output("note", "Notes"),
+             function=lambda till: 1, inline=True),
+    )
+    assert written(arc(net, "till")) == written({"does": "read", "amount": "all", "at_least": 0})
+
+
 # --- a transition ---
 
 
