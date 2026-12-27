@@ -1538,6 +1538,7 @@ class Owner:
         shows its ports whichever net it is. A synchronous transition function
         runs on a thread unless its transition declares it inline, so user code
         blocks the loop the owner is driven from only where the net says so."""
+        Topologies.ensure_each_is_sent(net)
         topology = Topologies.of(net)
         # Every place the net's transitions reach, its subnets' ports by their pairs.
         place_nodes = MapPlaceNames.to_places(net)

@@ -516,15 +516,31 @@ class TestTheWire:
         ({"does": "take", "list_of": "all", "at_least": 0, "at_most": "any"}, "has at_most \"any\"; an input arc's most is"),
         ({"does": "take", "list_of": "all", "at_least": 0, "at_most": {"as_many_as": "y"}}, "an input arc's most is a number"),
         ({"does": "take", "list_of": "all", "at_least": 6, "at_most": 5}, "has at_least 6 above at_most 5"),
-        ({"direction": "out", "at_least": 0, "at_most": {"parameter": "load"}}, "output arc 'x' reads its range from a net "
-                                                                                "parameter; an output arc's is of numbers"),
     ], ids=["a take's count", "a read's count", "an inhibitor's list", "an inhibitor's count of all", "an output's list",
             "a list of 0", "a most of one token", "a most of a number", "a survey's most", "a survey's parameter",
-            "an inhibitor's most", "a most of 0", "a most of any", "a most that follows", "a least above a most",
-            "an output's parameter"])
+            "an inhibitor's most", "a most of 0", "a most of any", "a most that follows", "a least above a most"])
     def test_a_reader_refuses_what_an_arc_cannot_carry(self, entry, why):
         with pytest.raises(ValidationError, match=why):
             wire.Arc.model_validate({"name": "x", "place": "In", "transition": "T", "direction": "in", **entry})
+
+    @pytest.mark.parametrize("limits, why", [
+        ({"at_least": 0, "at_most": {"parameter": "load"}}, "reads its range from a net parameter; an output arc's is of numbers"),
+        ({"at_least": 0, "at_most": 2.5}, "has a limit that is no whole number; tokens are counted"),
+    ], ids=["a parameter", "a real number"])
+    def test_a_reader_refuses_a_range_of_tokens_that_only_an_amount_has(self, limits, why):
+        """An output arc alone does not tell: its place does, which its topology lists."""
+        def copy(number: int) -> int:
+            return number
+
+        net = NetOperations.build([Place("In", int), Transition("T", copy, outputs=[Arcs.output("x", "In")], inputs=[
+            Arcs.take("number", "In"),
+        ])])
+        told = Topologies.of(net).wire()
+        [arc] = [each for each in told["arcs"] if each["name"] == "x"]
+        del arc["count"]
+        arc.update(limits)
+        with pytest.raises(ValidationError, match=f"output arc 'x' {why}"):
+            wire.Topology.model_validate(told)
 
     def test_a_reader_keeps_the_limits_of_an_arc_that_does_what_it_does_not_know(self):
         entry = {"name": "x", "place": "In", "transition": "T", "direction": "in", "does": "sift", "at_most": 3}

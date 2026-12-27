@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, get
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
 from petritype.core.filters import Parameter
+from petritype.core.finite_numbers import FiniteNumbers
 
 if TYPE_CHECKING:
     from petritype.core.binding_functions import Level
@@ -120,6 +121,27 @@ class QuantityKinds:
         """``number`` in writing: a whole number's digits, and a real as Python's ``repr``
         writes it, the fewest digits that read back as the same float."""
         return repr(QuantityKinds.settled(kind, number))
+
+
+class WrittenAmounts:
+    """Amounts as JSON holds them, in a save and on the wire alike (PROTOCOL.md §2): how one is
+    written and how one is read, each in this one place."""
+
+    @staticmethod
+    def written(kind: QuantityKind, amount: Quantity) -> Quantity:
+        """``amount``, a number of ``kind``, as JSON is given it: a whole number as an ``int``, and
+        a real as a ``float``, which JSON writes in the fewest digits that read back as the same
+        number."""
+        return QuantityKinds.settled(kind, amount)
+
+    @staticmethod
+    def read(kind: QuantityKind, value: Any) -> Any:
+        """``value``, read from JSON where a number of ``kind`` belongs: a real written without a
+        fraction, ``2`` for ``2.0``, is the real nearest to its text. Anything that is no number of
+        the kind is given back as it is, for whoever asks to refuse (``QuantityKinds.contradiction``)."""
+        if kind == "real" and isinstance(value, int) and not isinstance(value, bool) and FiniteNumbers.fits(value):
+            return float(value)
+        return value
 
 
 class QuantityLimits(BaseModel):

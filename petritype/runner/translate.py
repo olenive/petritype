@@ -24,14 +24,15 @@ from pydantic import BaseModel
 from petritype.core import serialisation as _serialisation
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
-from petritype.core.binding_functions import BindingFunction, BindingFunctions
+from petritype.core.binding_functions import BindingFunctions
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.net_components import (
     Arcs, AsManyAs, Containment, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
-    SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
+    QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
+from petritype.core.quantities import Quantity, QuantityKind, WrittenAmounts
 from petritype.core.timings import Timing
 from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.serialisation import JsonForm
@@ -713,9 +714,11 @@ class Topologies:
             for name, style in place_styles.items():
                 if name not in places:
                     raise ValueError(f"a place style names {name!r}, no place of the net")
-                if isinstance(places[name], wire.TopologySubnetPlace):
-                    raise ValueError(f"a place style names {name!r}, a subnet place, which holds no tokens to fill it")
-                places[name].style = wire.PlaceStyle(fill=getattr(style, "fill", None))
+                styled = places[name]
+                if not isinstance(styled, wire.TopologyPlace):
+                    kind = "subnet" if isinstance(styled, wire.TopologySubnetPlace) else "quantitative"
+                    raise ValueError(f"a place style names {name!r}, a {kind} place, which holds no tokens to fill it")
+                styled.style = wire.PlaceStyle(fill=getattr(style, "fill", None))
         topology.controls = controls or None
 
     @staticmethod
@@ -727,10 +730,13 @@ class Topologies:
             Topologies.ensure_each_is_sent(inner)
 
     @staticmethod
-    def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
+    def runs(transition: Transition) -> Literal["thread", "inline", "async", "none"]:
         """How ``transition``'s transition function runs, as the topology says: ``"inline"``
         on the engine's own thread, ``"async"`` as a task of the event loop
-        (``AsyncFunctions``), and ``"thread"`` on a thread of its own."""
+        (``AsyncFunctions``), ``"thread"`` on a thread of its own, and ``"none"`` where it has
+        none."""
+        if transition.function is None:
+            return "none"
         if transition.inline:
             return "inline"
         return "async" if AsyncFunctions.is_async(transition.function) else "thread"
@@ -758,6 +764,44 @@ class Topologies:
             ] or None,
             group=group,
         )
+
+    @staticmethod
+    def quantitative_place(
+        place: QuantitativePlace, port: bool = False, group: Optional[str] = None,
+    ) -> wire.TopologyQuantitativePlace:
+        """A quantitative place as the topology lists it (§5.1): the kind of its number, and each
+        limit it declares, the minimum where it is other than 0, in numbers of that kind;
+        ``port`` and ``group`` as for ``place``."""
+        def number(declared: Optional[Quantity]) -> Optional[Quantity]:
+            return None if declared is None else WrittenAmounts.written(place.kind, declared)
+
+        return wire.TopologyQuantitativePlace(
+            name=place.name, quantity=place.kind, port=True if port else None, capacity=number(place.capacity),
+            minimum=number(place.minimum or None), tolerance=number(place.tolerance), group=group,
+        )
+
+    @staticmethod
+    def amount(arc: Union[InputArc, OutputArc], kind: QuantityKind) -> dict[str, Any]:
+        """What ``arc``, on a quantitative place of ``kind``, carries (§5.1): its ``amount``, a
+        number, the name of one its transition's binding function gives, or ``"all"`` for a survey,
+        1 for an inhibitor arc that declares none; ``at_least`` and ``at_most`` where it declares
+        them beside a name, or the least beside ``"all"``, a net parameter as ``{"parameter":
+        name}``; and, on an output arc that leaves its amount to the transition function, both of
+        those, the least 0 where it declares none, and no ``amount``."""
+        def limit(declared: Any) -> Any:
+            if isinstance(declared, Parameter):
+                return {"parameter": declared.name}
+            return declared if isinstance(declared, str) else WrittenAmounts.written(kind, declared)
+
+        limits = {
+            name: limit(declared) for name, declared in (("at_least", arc.at_least), ("at_most", arc.at_most))
+            if declared is not None
+        }
+        if isinstance(arc.amount, str):
+            return {"amount": arc.amount, **limits}
+        if arc.amount is None and isinstance(arc, OutputArc):
+            return {"at_least": WrittenAmounts.written(kind, 0), **limits}
+        return {"amount": WrittenAmounts.written(kind, 1 if arc.amount is None else arc.amount)}
 
     @staticmethod
     def external(state: Optional[ExternalState]) -> Optional[dict[str, Any]]:
@@ -793,12 +837,14 @@ class Topologies:
         return found
 
     @staticmethod
-    def binding_function(binding_function: Optional[BindingFunction]) -> Optional[dict[str, Any]]:
+    def binding_function(transition: Transition) -> Optional[dict[str, Any]]:
         """A transition's ``binding_function`` as the topology carries it (§5.1), in a
         filter's shape: ``function``, then a standard one's members as declared,
         ``arcs`` for ``declaration_order`` and ``even_shares``, ``[]`` where it names
-        none, ``arc`` for ``as_much_as_fits``, and for ``cut_to_limits`` the designer's
-        ``binding_function`` whose answer is cut; a designer's by its name alone. ``None`` for none."""
+        none, ``arc`` for ``as_much_as_fits``, or ``amount`` where it names an amount and no
+        input arc, and for ``cut_to_limits`` the designer's ``binding_function`` whose answer is
+        cut; a designer's by its name alone. ``None`` for none."""
+        binding_function = transition.binding_function
         if binding_function is None:
             return None
         found: dict[str, Any] = {"function": binding_function.function}
@@ -809,7 +855,8 @@ class Topologies:
         if binding_function.arc is None:
             found["arcs"] = list(binding_function.arcs)
             return found
-        found["arc"] = binding_function.arc
+        decides = any(arc.name == binding_function.arc and arc.amount is None for arc in transition.inputs)
+        found["arc" if decides else "amount"] = binding_function.arc
         return found
 
     @staticmethod
@@ -910,9 +957,11 @@ class Topologies:
         ``switched_off_when_failed``, and one with more than 1 try its
         ``wait_between_tries`` (``Retries``); a batch transition its bounds (``batch``). A net whose definition declares it exposed carries ``exposed``, ``true``,
         and any other net none. Every net carries its ``tie_break``, and its
-        ``selector``'s name when it has one."""
-        _QuantitativePlaces.ensure_built_for(net, "sending over the wire")
+        ``selector``'s name when it has one. A quantitative place is listed by its kind and its
+        limits (``quantitative_place``), a port of a subnet place too, and an arc on one carries
+        its amount in place of what goes with tokens (``amount``)."""
         arcs: list[wire.Arc] = []
+        quantitative = _QuantitativePlaces.named(net)
 
         def arc_on(arc, transition: str, direction: str, **rest) -> wire.Arc:
             place, port = Places.split(arc.place)
@@ -928,6 +977,13 @@ class Topologies:
         for transition in net.transitions:
             decided = BindingFunctions.arcs_of(transition)
             for arc in Arcs.in_order(transition):
+                of_an_amount = quantitative.get(arc.place)
+                if of_an_amount is not None:
+                    direction, does = ("out", {}) if isinstance(arc, OutputArc) else ("in", {"does": arc.does})
+                    arcs.append(arc_on(
+                        arc, transition.name, direction, **does, **Topologies.amount(arc, of_an_amount.kind),
+                    ))
+                    continue
                 if isinstance(arc, OutputArc):
                     arcs.append(arc_on(arc, transition.name, "out", **Topologies.numbers(arc)))
                     continue
@@ -944,23 +1000,29 @@ class Topologies:
                     name=place.name,
                     type_name=place.subnet.template or "",
                     subnet=True,
-                    ports=[Topologies.place(port) for port in place.ports],
+                    ports=[
+                        Topologies.quantitative_place(port) if isinstance(port, QuantitativePlace) else Topologies.place(port)
+                        for port in place.ports
+                    ],
                     stepping=place.stepping,
                     group=place.group,
                 )
                 if isinstance(place, SubnetPlace)
+                else Topologies.quantitative_place(place, port=place.port, group=place.group)
+                if isinstance(place, QuantitativePlace)
                 else Topologies.place(place, port=place.port, group=place.group)
                 for place in net.places
             ],
             transitions=[
                 wire.TopologyTransition(
-                    name=transition.name, detail=Details.of(transition.function), group=transition.group,
-                    binding_function=Topologies.binding_function(transition.binding_function),
+                    name=transition.name, group=transition.group,
+                    detail=None if transition.function is None else Details.of(transition.function),
+                    binding_function=Topologies.binding_function(transition),
                     guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
                     placement_function={"function": transition.placement_function.function}
                     if transition.placement_function is not None else None,
                     runs=Topologies.runs(transition), waits_for_launch=transition.waits_for_launch,
-                    real_time_limit=RealTimeLimits.of(net, transition),
+                    real_time_limit=None if transition.function is None else RealTimeLimits.of(net, transition),
                     auto_concurrency=transition.auto_concurrency, per_thread=transition.per_thread,
                     priority=transition.priority.function if isinstance(transition.priority, Priority)
                     else transition.priority,

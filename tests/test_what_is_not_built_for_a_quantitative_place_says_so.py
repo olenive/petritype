@@ -49,14 +49,14 @@ SENDING = "sending over the wire"
 @pytest.mark.parametrize("build, places", [(cellar, OWN), (tavern, INSIDE)])
 def test_the_whole_net_is_refused(build, places):
     with pytest.raises(NotImplementedError) as refused:
-        Topologies.of(build())
+        Topologies.ensure_each_is_sent(build())
     assert str(refused.value) == words(SENDING, places)
 
 
 def test_a_place_deeper_down_is_named_by_its_way_there():
     street = NetOperations.build([SubnetPlace("Tavern", tavern())])
     with pytest.raises(NotImplementedError, match="this one has 'Keg' of subnet place 'Cellar' of subnet place 'Tavern', "):
-        Topologies.of(street)
+        Topologies.ensure_each_is_sent(street)
 
 
 def test_a_net_without_one_is_sent_as_ever():

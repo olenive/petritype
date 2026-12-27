@@ -30,11 +30,13 @@ from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Optional, Union
 
 from pydantic import (
-    BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_serializer, model_validator,
+    BaseModel, ConfigDict, Discriminator, Field, StrictFloat, StrictInt, Tag, ValidationError, field_validator,
+    model_serializer, model_validator,
 )
 
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.filters import FilterJson, GuardJson
+from petritype.core.quantities import QuantityKind, QuantityKinds, QuantityPlaces, WrittenAmounts
 from petritype.core.timings import TAKES
 
 
@@ -359,6 +361,50 @@ class TopologyPlace(Tolerant):
     group: Optional[str] = None
 
 
+# A number of a quantitative place (§5.1): whole, or real.
+_Amount = Union[StrictInt, StrictFloat]
+
+
+class TopologyQuantitativePlace(Tolerant):
+    """A quantitative place (§5.1), which holds one number in place of tokens: ``quantity``, the
+    kind of its number, ``"whole"`` or ``"real"``; ``capacity`` where it declares one, ``minimum``
+    where that is other than 0, and ``tolerance`` where a real one declares it, each a number of
+    that kind; ``port`` and ``group`` as on a ``TopologyPlace``. It carries nothing that goes with
+    tokens. One whose limits contradict each other is refused."""
+
+    name: str
+    quantity: QuantityKind
+    port: Optional[bool] = None
+    capacity: Optional[_Amount] = None
+    minimum: Optional[_Amount] = None
+    tolerance: Optional[_Amount] = None
+    group: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _limits_agree(self) -> "TopologyQuantitativePlace":
+        kept = [name for name in _PLACE_OF_TOKENS if name in (self.model_extra or {})]
+        if kept:
+            raise ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}")
+        for name in ("capacity", "minimum", "tolerance"):
+            setattr(self, name, WrittenAmounts.read(self.quantity, getattr(self, name)))
+        found = QuantityPlaces.limits_contradiction(
+            self.quantity, 0 if self.minimum is None else self.minimum, self.capacity, self.tolerance,
+        )
+        if found is not None:
+            raise ValueError(f"quantitative place {self.name!r}: {found}")
+        return self
+
+
+# What only a place of tokens carries.
+_PLACE_OF_TOKENS = ("type_name", "serializable", "nested", "stepping", "keys", "style")
+
+
+def _place_form(place: Any) -> str:
+    """Which form a place of a topology is read in: one with a ``quantity`` holds an amount."""
+    of_an_amount = "quantity" in place if isinstance(place, dict) else isinstance(place, TopologyQuantitativePlace)
+    return "amount" if of_an_amount else "tokens"
+
+
 class TopologySubnetPlace(Tolerant):
     """A subnet place in the topology of the net around it (§5.1, §12.7):
     ``type_name`` the template that built its subnet (``""`` for none), ``ports``
@@ -369,7 +415,10 @@ class TopologySubnetPlace(Tolerant):
     name: str
     type_name: str
     subnet: Literal[True]
-    ports: list[TopologyPlace]
+    ports: list[Annotated[
+        Union[Annotated[TopologyPlace, Tag("tokens")], Annotated[TopologyQuantitativePlace, Tag("amount")]],
+        Discriminator(_place_form),
+    ]]
     stepping: SteppingName
     group: Optional[str] = None
 
@@ -411,9 +460,9 @@ class TopologyTransition(Tolerant):
     binding_function: Optional[dict[str, Any]] = None
     guard: Optional[dict[str, Any]] = None
     placement_function: Optional[dict[str, Any]] = None
-    runs: Literal["thread", "inline", "async"]
+    runs: Literal["thread", "inline", "async", "none"]
     waits_for_launch: bool
-    real_time_limit: float
+    real_time_limit: Optional[float] = None
     auto_concurrency: int
     per_thread: int
     priority: Union[float, str]
@@ -425,6 +474,28 @@ class TopologyTransition(Tolerant):
     wait_between_tries: Optional[dict[str, Any]] = None
     batch_at_least: Optional[Annotated[StrictInt, Field(ge=1)]] = None
     batch_at_most: Optional[Union[Annotated[StrictInt, Field(ge=1)], Literal["any"]]] = None
+
+    @model_validator(mode="after")
+    def _runs_what_it_says(self) -> "TopologyTransition":
+        """A transition carries a ``real_time_limit``, unless it has no transition function
+        (``"runs": "none"``), whose firing takes no time and cannot fail: it has one try, and
+        nothing switches it off."""
+        if self.runs != "none":
+            if self.real_time_limit is None:
+                raise ValueError(
+                    f"TopologyTransition lacks 'real_time_limit', which version {PROTOCOL_VERSION} of the protocol always sends "
+                    f"of a transition with a transition function, and {self.name!r} has one"
+                )
+            return self
+        told = [
+            name for name, given in (
+                ("detail", self.detail is not None), ("real_time_limit", self.real_time_limit is not None),
+                ("tries above 1", self.tries > 1), ("switched_off_when_failed", self.switched_off_when_failed),
+            ) if given
+        ]
+        if told:
+            raise ValueError(f"transition {self.name!r} has no transition function and carries {', '.join(told)}")
+        return self
 
     @model_validator(mode="after")
     def _batch_bounds(self) -> "TopologyTransition":
@@ -484,7 +555,7 @@ class _BindingFunctionJson:
     """A binding function as the topology carries it (§5.1), in a filter's shape:
     ``{"function": "declaration_order", "arcs": [...]}`` or ``even_shares`` alike, the
     arcs as named, none meaning every arc of all; ``{"function": "as_much_as_fits",
-    "arc"}``; ``{"function": "cut_to_limits", "binding_function": {"function": name}}``, a
+    "arc"}``, or ``"amount"`` in its place, the amount it gives; ``{"function": "cut_to_limits", "binding_function": {"function": name}}``, a
     designer's whose answer is cut; or a designer's by its name alone."""
 
     # What each standard binding function takes, one member each.
@@ -515,10 +586,12 @@ class _BindingFunctionJson:
                 f"its limits, at_least and at_most"
             )
         member = _BindingFunctionJson.MEMBERS[function]
+        if member == "arc" and "amount" in given:
+            member = "amount"
         if given != {member}:
             raise ValueError(f"the binding function {function!r} takes {member}, not {sorted(given)}")
         argument = value[member]
-        if member == "arc":
+        if member in ("arc", "amount"):
             fits = isinstance(argument, str) and bool(argument)
         elif member == "arcs":
             fits = isinstance(argument, list) and all(isinstance(arc, str) and arc for arc in argument)
@@ -708,8 +781,9 @@ class Arc(Tolerant):
     does: Optional[str] = None
     list_of: Optional[_ListOf] = None
     count: Optional[Union[_Counted, Literal["all"], AsManyAs]] = None
-    at_least: Optional[Union[_Counted, _ParameterNamed]] = None
-    at_most: Optional[Union[_OutputMost, _ParameterNamed]] = None
+    amount: Optional[Union[_Amount, str]] = None
+    at_least: Optional[Union[_Amount, _ParameterNamed]] = None
+    at_most: Optional[Union[_OutputMost, StrictFloat, _ParameterNamed]] = None
     passes_on: Optional[str] = None
     filter: Optional[dict[str, Any]] = None
     reaches: Optional[list[ReachEntry]] = None
@@ -731,7 +805,14 @@ class Arc(Tolerant):
         version does not know is a number too; an output arc carries its number
         in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` and
         ``chosen_by`` are on no output arc and no arc that reads or inhibits."""
-        said = f"{'output' if self.direction == 'out' else 'input'} arc {self.name!r}"
+        said = _arc_words(self)
+        if self.amount is not None:
+            _ArcAmount.check(self)
+            return self
+        if isinstance(self.at_least, (int, float)) and self.at_least < 0:
+            raise ValueError(f"{said} has at_least {self.at_least}; a least is 0 or more")
+        if self.direction == "in" and (isinstance(self.at_least, float) or isinstance(self.at_most, float)):
+            raise ValueError(f"{said} has a limit that is no whole number; tokens are counted")
         other = self.direction == "out" or self.does in ("read", "inhibit")
         has = f"{said} {'' if self.direction == 'out' else f'{self.does}s and '}has"
         if self.cancels_reserved and other:
@@ -760,10 +841,9 @@ class Arc(Tolerant):
             raise ValueError(f"{said} has list_of {JsonWords.of(self.list_of)}; an output arc carries a count or a range")
         if self.count == "all":
             raise ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc")
-        least = self.at_least
-        if isinstance(least, _ParameterNamed) or isinstance(self.at_most, _ParameterNamed):
-            raise ValueError(f"{said} reads its range from a net parameter; an output arc's is of numbers")
-        ArcNumbers.check(said, self.count, least, self.at_most, required=True)
+        # A real limit, or one that is a net parameter, is of an amount left to the transition
+        # function: judged with the arc's place (``Topology``).
+        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=True)
         return self
 
     def _limits_fit(self, said: str) -> None:
@@ -785,6 +865,87 @@ class Arc(Tolerant):
             raise ValueError(f"{said} has at_most {shown}; an input arc's most is a number of 1 or more, or a net parameter")
         if isinstance(least, int) and isinstance(most, int) and least > most:
             raise ValueError(f"{said} has at_least {least} above at_most {most}")
+
+
+def _arc_words(arc: Arc) -> str:
+    """An arc as a refusal to read it names it."""
+    return f"{'output' if arc.direction == 'out' else 'input'} arc {arc.name!r}"
+
+
+class _ArcAmount:
+    """What an arc on a quantitative place carries, as the topology reads it (§5.1)."""
+
+    # What goes with tokens, on no arc of an amount.
+    OF_TOKENS: ClassVar[tuple[str, ...]] = (
+        "list_of", "count", "passes_on", "filter", "reaches", "cancels_reserved", "chosen_by",
+    )
+
+    @staticmethod
+    def check(arc: Arc) -> None:
+        """Refuse, with ``ValueError``, an arc with an ``amount`` that no arc declares: one with
+        what goes with tokens; an amount that is no number above 0, no name on an arc that takes or
+        puts, and no ``"all"`` on one that reads; and a limit beside a fixed amount, a most of a
+        survey, one of another shape, or a least above its most."""
+        said, amount = _arc_words(arc), arc.amount
+        beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
+        if beside:
+            raise ValueError(f"{said} carries an amount and {', '.join(beside)}, which goes with tokens")
+        shown, moves = JsonWords.of(amount), arc.direction == "out" or arc.does == "take"
+        does = "" if arc.direction == "out" else f"{arc.does}s and "
+        if isinstance(amount, str):
+            surveys = arc.direction == "in" and arc.does == "read" and amount == "all"
+            if not surveys and (not moves or amount in ("", "all")):
+                raise ValueError(f"{said} {does}has amount {shown}, which is none it carries")
+        elif amount is not None and amount <= 0:
+            raise ValueError(f"{said} has amount {shown}; an arc's amount is above 0")
+        least, most = arc.at_least, arc.at_most
+        given = [name for name, limit in (("at_least", least), ("at_most", most)) if limit is not None]
+        if given and not isinstance(amount, str):
+            raise ValueError(f"{said} has a fixed amount and {', '.join(given)}")
+        if amount == "all" and (most is not None or isinstance(least, _ParameterNamed)):
+            raise ValueError(f"{said} surveys and has {'at_most' if most is not None else 'a net parameter as its at_least'}")
+        if isinstance(most, AsManyAs) or most == "any":
+            raise ValueError(f"{said} has at_most {JsonWords.of(most.wire() if isinstance(most, AsManyAs) else most)}")
+        if amount != "all" and isinstance(least, (int, float)) and least < 0:
+            raise ValueError(f"{said} has at_least {least}; a least is 0 or more")
+        _ArcAmount._limits_agree(said, least, most)
+
+    @staticmethod
+    def _limits_agree(said: str, least: Any, most: Any) -> None:
+        """Refuse a most of 0 or less, and a least above its most."""
+        if isinstance(most, (int, float)) and most <= 0:
+            raise ValueError(f"{said} has at_most {most}; a most is above 0")
+        if isinstance(least, (int, float)) and isinstance(most, (int, float)) and least > most:
+            raise ValueError(f"{said} has at_least {least} above at_most {most}")
+
+    @staticmethod
+    def check_at(arc: Arc, place: Union[TopologyPlace, TopologyQuantitativePlace]) -> None:
+        """Refuse, with ``ValueError``, an arc that does not fit its place, and read each number it
+        carries as one of the place's kind."""
+        said = _arc_words(arc)
+        if isinstance(place, TopologyPlace):
+            if arc.amount is not None:
+                raise ValueError(f"{said} carries an amount, and place {place.name!r} holds tokens")
+            if arc.direction == "out" and (isinstance(arc.at_least, _ParameterNamed) or isinstance(arc.at_most, _ParameterNamed)):
+                raise ValueError(f"{said} reads its range from a net parameter; an output arc's is of numbers")
+            if isinstance(arc.at_least, float) or isinstance(arc.at_most, float):
+                raise ValueError(f"{said} has a limit that is no whole number; tokens are counted")
+            return
+        on = f"{said} is on quantitative place {place.name!r} and carries"
+        beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
+        if beside or isinstance(arc.at_most, AsManyAs):
+            raise ValueError(f"{on} {', '.join(beside) or 'as many as an input arc took'}, which goes with tokens")
+        if arc.amount is None and arc.direction == "in":
+            raise ValueError(f"{on} no amount")
+        for name in ("amount", "at_least", "at_most"):
+            given = getattr(arc, name)
+            if isinstance(given, (int, float)):
+                read = WrittenAmounts.read(place.quantity, given)
+                unfit = QuantityKinds.contradiction(place.quantity, read, f"the {name}")
+                if unfit is not None:
+                    raise ValueError(f"{said}: {unfit}")
+                setattr(arc, name, read)
+        _ArcAmount._limits_agree(said, arc.at_least, arc.at_most)
 
 
 class Control(Tolerant):
@@ -810,7 +971,13 @@ class Topology(Tolerant):
     one (§5.1). Read tolerantly, with its places, transitions, arcs and controls
     (``Tolerant``)."""
 
-    places: list[Union[TopologyPlace, TopologySubnetPlace]]
+    places: list[Annotated[
+        Union[
+            Annotated[Union[TopologyPlace, TopologySubnetPlace], Tag("tokens")],
+            Annotated[TopologyQuantitativePlace, Tag("amount")],
+        ],
+        Discriminator(_place_form),
+    ]]
     transitions: list[TopologyTransition]
     arcs: list[Arc]
     groups: Optional[list[str]] = None
@@ -819,6 +986,24 @@ class Topology(Tolerant):
     selector: Optional[str] = None
     hints: Optional[dict[str, Any]] = None
     controls: Optional[list[Control]] = None
+
+    @model_validator(mode="after")
+    def _arcs_fit_their_places(self) -> "Topology":
+        """An arc on a quantitative place carries an amount, or, an output arc, the range the
+        transition function gives one in, in numbers of the place's kind, and nothing that goes
+        with tokens; an arc on a place of tokens carries none of that. An arc whose ``does`` this
+        version does not know, or whose place the topology does not list, is not judged."""
+        holding: dict[tuple[str, Optional[str]], Union[TopologyPlace, TopologyQuantitativePlace]] = {}
+        for place in self.places:
+            if isinstance(place, TopologySubnetPlace):
+                holding.update({(place.name, port.name): port for port in place.ports})
+            else:
+                holding[(place.name, None)] = place
+        for arc in self.arcs:
+            place = holding.get((arc.place, arc.port))
+            if place is not None and (arc.direction == "out" or arc.does in ("take", "read", "inhibit")):
+                _ArcAmount.check_at(arc, place)
+        return self
 
 
 class Counts(Wire):
