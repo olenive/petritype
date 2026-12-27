@@ -1339,11 +1339,11 @@ class NetJson:
     @staticmethod
     def _forget_setup(net: Net) -> None:
         """A net just restored starts, as a freshly built net does, with nothing to
-        tell: its version and what the nets around were told of it start at zero, and
-        so do every subnet's (``NetEvents.tell_as_it_is``). It numbers its firings on from
+        tell: its version starts at zero and the nets around were told nothing of it, and
+        so for every subnet (``NetEvents.tell_as_it_is``). It numbers its firings on from
         its counts, whatever its template's factory fired (``FiringIds.go_on``)."""
         net._version = 0
-        net._told = 0
+        net._told, net._told_to = None, None
         FiringIds.go_on(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
