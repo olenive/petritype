@@ -69,7 +69,8 @@ class ErrorCode(StrEnum):
     # present than before and fewer than the place's minimum (§3, §6.4, §6.6).
     PLACE_FULL = "place_full"
     BELOW_MINIMUM = "below_minimum"
-    # An amount added or removed that is no more than its place's absolute tolerance, and so nothing there.
+    # An amount added or removed that is no more than its place's absolute tolerance, or too small to
+    # change its number, and so nothing there.
     WITHIN_TOLERANCE = "within_tolerance"
     # The refusals of a launch (``fire``, ``step``, ``start``, a ``press`` that fires), in
     # the library's order (§3, §6.3).
@@ -1121,8 +1122,9 @@ class HeldBack(Wire):
     ``RoomReserved``, a carried net's the net of the oldest token that arc would
     take. No numbers of a place of tokens: the marking and the topology hold them.
 
-    At a quantitative place, ``asked``, the amount asked, and ``had``, the figure it was compared
-    with; and ``also``, every further reason that the same take does not fit, in the same form, absent
+    At a quantitative place, ``asked``, the amount asked, a put less the transition's own take there,
+    and ``had``, the figure it was compared with, for an amount too small to change the place's number
+    that number; and ``also``, every further reason that the same take does not fit, in the same form, absent
     where there is none. There ``limit`` may be ``"read"``, what other firings read, and in
     ``also`` ``"own_read"`` too, what the transition itself reads."""
 

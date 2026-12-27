@@ -74,7 +74,7 @@ def test_whole_numbers_are_allowed_no_difference():
     lambda: QuantityJudging.take(at(1e12 + 4500.0, of_firing("real", take=1e12)), 5000.0),  # what firings took
     lambda: QuantityJudging.put(at(1e12 - 4500.0, capacity=1e12), 5000.0),  # the capacity, and what is present
     lambda: QuantityJudging.put(at(0.0, of_firing("real", put=1e12 - 4500.0), capacity=1e12), 5000.0),  # coming, and the capacity
-    lambda: QuantityJudging.put(at(-4500.0, capacity=0.0), 1e12 + 5000.0, named_take=1e12),  # the amount asked
+    lambda: QuantityJudging.put(at(-4500.0, capacity=0.0), 1e12 + 5000.0, own_take=1e12),  # the amount asked
     lambda: QuantityJudging.read(at(1e12), 1e12 + 500.0),
     lambda: QuantityJudging.survey(at(1e12), 5000.0, take=1e12 - 4500.0),
 ])

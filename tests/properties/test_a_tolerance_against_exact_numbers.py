@@ -13,8 +13,8 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from petritype.core.quantities import (
-    ArcAmounts, BatchAmounts, BatchAmountsAt, QuantityComparing, QuantityHold, QuantityHolds, QuantityJudging,
-    QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
+    ArcAmounts, BatchAmounts, BatchAmountsAt, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds,
+    QuantityJudging, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityWrites,
 )
 
 pytestmark = pytest.mark.property
@@ -139,10 +139,15 @@ def test_an_amount_is_judged_otherwise_only_within_what_is_allowed_of_its_figure
             elif abs(over - within) > (abs(over) + within) * ROUNDING:
                 assert (by in told) == (over > within), by
 
-    judged(QuantityJudging.take(there, asked, own_read), {
-        by: (QuantityLevels.above(there, floor), (amount, out, floor)) for by, floor in floors.items() if floor is not None
-    })
-    if limits.capacity is not None:
+    if asked and number - asked == number:  # too small to change it, which is told alone
+        assert QuantityJudging.take(there, asked, own_read) == (QuantityHeldBack(by="minimum", asked=asked, had=number),)
+    else:
+        judged(QuantityJudging.take(there, asked, own_read), {
+            by: (QuantityLevels.above(there, floor), (amount, out, floor)) for by, floor in floors.items() if floor is not None
+        })
+    if asked and number + asked == number:
+        assert QuantityJudging.put(there, asked) == (QuantityHeldBack(by="room", asked=asked, had=number),)
+    elif limits.capacity is not None:
         judged(QuantityJudging.put(there, asked), {"room": (QuantityLevels.room(there), (amount, out, coming, top))})
     judged(QuantityJudging.read(there, asked), {"present": (amount, (amount, out))})
     judged(QuantityJudging.survey(there, asked, None, own_read), {"at_least": (left, (amount, out, own_read or 0.0))})
@@ -183,7 +188,7 @@ def test_a_firing_that_takes_from_a_full_place_and_puts_as_much_back_always_fits
     for _ in range(20):
         there = QuantityLevels.standing(limits, number)
         assert not QuantityJudging.take(there, amount)
-        assert not QuantityJudging.put(QuantityLevels.as_own_arcs_leave(there, take=amount), amount)
+        assert not QuantityJudging.put(there, amount, amount)
         number = QuantityNumbers.landed(limits, number, QuantityHolds.of_firing("real", amount, amount), amount)
         assert number == capacity
 
@@ -198,7 +203,7 @@ def test_a_batch_that_puts_back_what_it_takes_at_a_full_place_does_every_time_it
 
 
 @given(st.data(), places())
-def test_an_amount_added_or_removed_is_refused_as_nothing_up_to_the_tolerance_and_never_above_it(data, place):
+def test_an_amount_added_or_removed_is_refused_as_nothing_up_to_the_tolerance_or_where_it_changes_nothing(data, place):
     """And then for that alone, whatever stands at the place; so is a fixed amount of an arc."""
     limits, number = place
     tolerance: Any = limits.absolute_tolerance
@@ -208,11 +213,11 @@ def test_an_amount_added_or_removed_is_refused_as_nothing_up_to_the_tolerance_an
     some = st.none() | st.integers(1, 20).map(lambda n: n / 10)
     holds = [QuantityHolds.of_firing("real", data.draw(some), data.draw(some), data.draw(some))]
     nothing = Fraction(amount) <= Fraction(tolerance)
-    for write in (QuantityWrites.added, QuantityWrites.removed):
+    for write, after in ((QuantityWrites.added, number + amount), (QuantityWrites.removed, number - amount)):
         told = [refusal.reason for refusal in write(limits, number, holds, amount).refused]
-        assert (told == ["within_tolerance"]) == ("within_tolerance" in told) == nothing
+        assert (told == ["within_tolerance"]) == ("within_tolerance" in told) == (nothing or after == number)
         plain = write(limits.model_copy(update={"absolute_tolerance": 0.0}), number, holds, amount)
-        assert "within_tolerance" not in [refusal.reason for refusal in plain.refused]
+        assert ("within_tolerance" in [refusal.reason for refusal in plain.refused]) == (after == number)
     assert (ArcAmounts.contradiction("Syrup", limits, amount) is not None) == nothing
     assert ArcAmounts.move_nothing([(limits, amount), (limits, 0.0)]) == nothing
 
@@ -244,7 +249,7 @@ def test_the_number_at_rest_is_never_past_a_limit_nor_left_just_short_of_one_by_
             left = QuantityLevels.as_own_arcs_leave(there, take=take)
             put = None if act == "take" else amount_near(QuantityLevels.room(left))
             if (take is None or not QuantityJudging.take(there, take)) and (
-                put is None or not QuantityJudging.put(left, put)
+                put is None or not QuantityJudging.put(there, put, take)
             ):
                 firings.append((QuantityHolds.of_firing("real", take, put), put))
         elif act in ("land", "fail") and firings:
@@ -252,8 +257,8 @@ def test_the_number_at_rest_is_never_past_a_limit_nor_left_just_short_of_one_by_
             if act == "land":
                 number = QuantityNumbers.landed(limits, number, hold, put)
                 exact += Fraction(put or 0.0) - Fraction(hold.take)
-                acted = [amount for amount in (hold.take, put) if amount]
-                scale += acted
+                acted = [abs((put or 0.0) - hold.take)]
+                scale += [hold.take, put or 0.0]
                 moves += 1
             else:
                 assert QuantityNumbers.failed(limits, number, hold) == number

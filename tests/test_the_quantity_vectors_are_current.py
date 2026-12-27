@@ -52,7 +52,7 @@ def test_reals_halfway_between_two_shortest_texts_end_the_file():
 
 def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
-    assert 300 <= len(cases) <= 1300
+    assert 300 <= len(cases) <= 1400
     asked = Counter((case["question"], case["kind"]) for case in cases)
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
@@ -135,10 +135,14 @@ def test_an_amount_is_nothing_up_to_its_places_absolute_tolerance_as_exact_numbe
     for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
         question, answer = case["question"], case["answer"]
         if question in ("add", "remove"):
-            tolerance = case["place"].get("absolute_tolerance")
+            tolerance, number = case["place"].get("absolute_tolerance"), case["place"]["number"]
             told = [reason["reason"] for reason in answer["refused"]]
             answer, moved = told == ["within_tolerance"], [(tolerance, case["asked"])]
             assert answer == ("within_tolerance" in told)
+            if number + case["asked"] * (1 if question == "add" else -1) == number:
+                assert answer, "an amount too small to change the number is nothing there too"
+                asked["too small"] += 1
+                continue
         elif question == "fixed_amount":
             answer, moved = not answer, [(case["absolute_tolerance"], case["asked"])]
         elif question == "moves_nothing":
@@ -149,6 +153,7 @@ def test_an_amount_is_nothing_up_to_its_places_absolute_tolerance_as_exact_numbe
         asked[question, answer] += 1
     assert min(asked[question, answer] for question in ("add", "remove", "fixed_amount", "moves_nothing")
                for answer in (True, False)) >= 5
+    assert asked["too small"] >= 5
 
 
 def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():

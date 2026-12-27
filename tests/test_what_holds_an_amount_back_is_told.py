@@ -53,16 +53,16 @@ async def test_room_is_told_with_what_the_firing_and_others_hold_there():
     )
     own = net_of(QuantitativePlace("Tank", "whole", 4, capacity=5), takes=[("old", "Tank", 1)], puts=[("mix", "Tank", 3)])
     assert await told(own) == (
-        HeldBack(limit="room", arc="mix", place="Tank", asked=3, had=2),
-        "place 'Tank' has a capacity of 5 and holds 3 once the firing has taken 1, so it has room for 2 and not for the 3 of "
-        "output arc 'mix'",
+        HeldBack(limit="room", arc="mix", place="Tank", asked=2, had=1),
+        "place 'Tank' has a capacity of 5 and holds 4, so it has room for 1 and not for the 2 that output arc 'mix' puts "
+        "beyond the 1 the firing takes there",
     )
     busy = net_of(QuantitativePlace("Tank", "whole", 3, capacity=9), takes=[("old", "Tank", 1)], puts=[("mix", "Tank", 5)],
                   waits_for_launch=True, auto_concurrency=5)
     await NetOperations.fire(busy, "Pour")
     assert (await told(busy))[1] == (
-        "place 'Tank' has a capacity of 9 and holds 1 once the firing has taken 1, with 1 out and 4 coming by firings "
-        "reserved, in flight or between tries, so it has room for 3 and not for the 5 of output arc 'mix'"
+        "place 'Tank' has a capacity of 9 and holds 2, with 1 out and 4 coming by firings reserved, in flight or between "
+        "tries, so it has room for 2 and not for the 4 that output arc 'mix' puts beyond the 1 the firing takes there"
     )
 
 

@@ -98,18 +98,11 @@ def test_a_put_of_exactly_the_room_fits_and_one_more_is_held_back_by_it():
     assert QuantityJudging.put(crates, 5) == (back("room", 5, 4),)
 
 
-def test_a_put_beside_a_fixed_take_is_compared_with_the_room_that_take_leaves():
+def test_a_put_beside_a_take_of_its_firing_is_compared_less_that_take():
     standing = at("whole", 9, capacity=9)
-    left = QuantityLevels.as_own_arcs_leave(standing, take=2)
-    assert QuantityJudging.put(left, 2) == ()
-    assert QuantityJudging.put(left, 3) == (back("room", 3, 2),)
-
-
-def test_a_put_beside_a_named_take_is_compared_less_that_take():
-    standing = at("whole", 9, capacity=9)
-    assert QuantityJudging.put(standing, 2, named_take=2) == ()
-    assert QuantityJudging.put(standing, 1, named_take=2) == ()
-    assert QuantityJudging.put(standing, 3, named_take=2) == (back("room", 1, 0),)
+    assert QuantityJudging.put(standing, 2, own_take=2) == ()
+    assert QuantityJudging.put(standing, 1, own_take=2) == ()
+    assert QuantityJudging.put(standing, 3, own_take=2) == (back("room", 1, 0),)
 
 
 def test_the_range_holds_a_put_where_no_capacity_is_declared():

@@ -94,11 +94,12 @@ def test_ten_takes_of_a_tenth_in_flight_at_once():
 
 def test_a_put_beside_a_fixed_take_lands_at_the_capacity():
     mix = limits("real", 0, 0.5)
-    left = QuantityLevels.as_own_arcs_leave(standing(mix, 0.3), take=0.1)
-    handed = QuantityLevels.level(left)
+    there = standing(mix, 0.3)
+    handed = QuantityLevels.level(QuantityLevels.as_own_arcs_leave(there, take=0.1))
     assert (handed.amount, handed.room) == (0.19999999999999998, 0.30000000000000004)
-    room = NamedAmounts.as_much_as_fits((NamedAmountAt(standing=left, puts=True),))
-    assert room == handed.room and QuantityJudging.put(left, room) == ()
+    room = NamedAmounts.as_much_as_fits((NamedAmountAt(standing=there, puts=True, fixed_take=0.1),))
+    assert room == 0.3, "less the take, no more than the room of 0.2 before it"
+    assert QuantityJudging.put(there, room, 0.1) == QuantityJudging.put(there, handed.room, 0.1) == ()
     assert QuantityNumbers.landed(mix, 0.3, of_firing("real", 0.1, room), room) == 0.5
 
 
@@ -108,8 +109,8 @@ def test_a_put_beside_a_named_take_that_its_function_made_by_adding_fits_though_
     assert (handed.available, handed.room) == (0.3, 0.2)
     assert QuantityJudging.take(mix, 0.1) == ()
     assert (0.1 + 0.2) - 0.1 == 0.20000000000000004
-    assert QuantityJudging.put(mix, 0.1 + 0.2, named_take=0.1) == ()
-    (held_back,) = QuantityJudging.put(mix, 0.301, named_take=0.1)
+    assert QuantityJudging.put(mix, 0.1 + 0.2, own_take=0.1) == ()
+    (held_back,) = QuantityJudging.put(mix, 0.301, own_take=0.1)
     assert (held_back.by, held_back.asked, held_back.had) == ("room", 0.301 - 0.1, 0.2)
 
 

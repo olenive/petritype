@@ -78,7 +78,7 @@ def test_the_level_of_a_place_whose_firings_fitted_is_one_a_level_accepts(data: 
             left = QuantityLevels.as_own_arcs_leave(standing, take=take)
             put = some_of(QuantityLevels.room(left))
             if (take is None or not QuantityJudging.take(standing, take, read)) and (
-                put is None or not QuantityJudging.put(left, put)
+                put is None or not QuantityJudging.put(standing, put, take)
             ):
                 assert_standing_accepted(QuantityLevels.as_own_arcs_leave(standing, take, put, read))
                 firings.append((QuantityHolds.of_firing(kind, take, put, read), put))

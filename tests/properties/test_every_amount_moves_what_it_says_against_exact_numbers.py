@@ -1,14 +1,15 @@
-"""At real places of odd sizes, whatever fixed amounts are added, removed, taken and put back, a
-place's number changes by what moved, to within the difference allowed for each of them, held to
-exact numbers (``fractions.Fraction``); and no amount is moved again and again while the number
-stands still, or while more goes than there was."""
+"""At real places of odd sizes, whatever fixed amounts are added, removed, taken and put back, held to
+exact numbers (``fractions.Fraction``): the number stays within the place's limits; it changes by what
+moved, to within the difference allowed for each firing; no amount is moved one way while the number
+stands still, or while more goes than there was; and a firing that puts back what it took leaves the
+number where it stood, to the bit."""
 
 import math
 from fractions import Fraction
 from typing import Any, NamedTuple, Optional
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from petritype.core.quantities import (
@@ -72,14 +73,20 @@ def step(place: Tank, *asked: float) -> Fraction:
 @st.composite
 def amounts(draw: Any, place: Tank) -> float:
     """An amount from a part in ten million million of the place's size to all of it, as often one about
-    as large as the difference allowed; above the absolute tolerance."""
-    size = max(abs(place.limits.minimum), abs(place.limits.capacity or 0.0))
-    amount = draw(
-        st.floats(-13, 0).map(lambda power: 10**power * size)
-        | st.sampled_from([0.5, 0.999, 1.0, 1.001, 1.5, 2.0]).map(lambda part: part * float(allowed(place))),
-    )
+    as large as the difference allowed, or as one step of a float there; above the absolute tolerance."""
+    amount = draw(sizes(place))
     least = place.limits.absolute_tolerance or 0.0
     return amount if amount > least else math.nextafter(least + amount, math.inf)
+
+
+def sizes(place: Tank) -> st.SearchStrategy[float]:
+    """The sizes of ``amounts``, whatever the absolute tolerance."""
+    size = max(abs(place.limits.minimum), abs(place.limits.capacity or 0.0))
+    return (
+        st.floats(-13, 0).map(lambda power: 10**power * size)
+        | st.sampled_from([0.5, 0.999, 1.0, 1.00000004, 1.0000001, 1.001, 1.5, 2.0]).map(lambda part: part * float(allowed(place)))
+        | st.sampled_from([0.25, 0.5, 0.75, 1.0, 3.0]).map(lambda part: part * math.ulp(size))
+    )
 
 
 def moved(place: Tank, take: Optional[float], put: Optional[float]) -> Optional[float]:
@@ -88,7 +95,7 @@ def moved(place: Tank, take: Optional[float], put: Optional[float]) -> Optional[
     there = QuantityLevels.standing(limits, number, held)
     if take is not None and QuantityJudging.take(there, take):
         return None
-    if put is not None and QuantityJudging.put(QuantityLevels.as_own_arcs_leave(there, take=take), put):
+    if put is not None and QuantityJudging.put(there, put, take):
         return None
     return QuantityNumbers.landed(limits, number, QuantityHolds.of_firing("real", take, put), put)
 
@@ -97,7 +104,8 @@ FULL = tank(1000.0, 1000.0)
 
 
 def again_and_again(place: Tank, amount: float, adds: bool) -> None:
-    """Moves ``amount`` one way until it no longer fits, or 12 times, by a firing and from outside alike."""
+    """Moves ``amount`` one way until it no longer fits, or 12 times, by a firing and from outside alike:
+    each time the number changes."""
     limits, first, held = place
     there = QuantityLevels.standing(limits, first, held)
     bound = QuantityLevels.room(there) if adds else QuantityLevels.available(there)
@@ -109,12 +117,7 @@ def again_and_again(place: Tank, amount: float, adds: bool) -> None:
             return
         change = (Fraction(number) - Fraction(place.number)) * (1 if adds else -1)
         assert abs(change - Fraction(amount)) <= allowed(place, amount) + step(place, amount)
-        # What is less than a few steps of the place's own numbers may leave them as they were, as in
-        # any sum of floats, and so may what is as little above the difference allowed at the limit it stands at.
-        near = Fraction(limits.absolute_tolerance or 0) + Fraction(limits.relative_tolerance or 0) * max(
-            abs(Fraction(place.number)), Fraction(amount)
-        )
-        assert change > 0 or Fraction(amount) <= step(place, amount) or 0 <= Fraction(amount) - near <= step(place, amount)
+        assert change > 0 and limits.minimum <= number <= QuantityLevels.top(limits)
         assert done * Fraction(amount) <= Fraction(bound) + allowed(place, amount) + done * step(place, amount)
         place = place._replace(number=number)
 
@@ -125,33 +128,53 @@ def again_and_again(place: Tank, amount: float, adds: bool) -> None:
     (tank(1000.0, 1000.0, QuantityHolds.of_firing("real", read=1000.0)), 0.000001, False),
     (tank(1000.0, 0.0, QuantityHolds.of_firing("real", put=1000.0)), 0.000001, True),
     (tank(10.0, 0.0, absolute=0.25), 0.25000000001, True), (tank(10.0, 0.0, absolute=0.25), 0.25000000001, False),
+    (FULL, 0.0000010000000399900002, False), (FULL, 0.0000010000000543, False), (FULL, 0.00000000000005, False),
+    (tank(1000.0, 500.0), 0.00000000000001, True),
 ])
 def test_the_amounts_that_once_moved_without_end_do_not(place, amount, adds):
     again_and_again(place, amount, adds)
 
 
+@settings(max_examples=max(400, settings().max_examples))
 @given(st.data(), tanks(), st.booleans())
 def test_an_amount_moved_one_way_moves_the_number_each_time_and_no_more_goes_than_there_was(data, place, adds):
     again_and_again(place, data.draw(amounts(place)), adds)
 
 
-@given(st.data(), tanks())
-def test_what_a_firing_takes_and_puts_back_changes_the_number_by_the_two(data, place):
-    """To within the difference allowed for each firing; and one that puts back as much as it takes
-    leaves the number as it was, to the bit where that is a limit and the amount is larger than
-    the difference allowed."""
-    take = data.draw(amounts(place))
-    put = data.draw(st.just(take) | amounts(place))
-    first = place.number
-    for _ in range(6):
+def stirred(place: Tank, take: float, put: float) -> int:
+    """Fires what takes ``take`` and puts ``put`` until it no longer fits, or 12 times, which is answered."""
+    limits, first, _ = place
+    for done in range(12):
         number = moved(place, take, put)
         if number is None:
-            return
-        change = Fraction(number) - Fraction(place.number)
-        assert abs(change - (Fraction(put) - Fraction(take))) <= allowed(place, take, put) + step(place, take, put)
-        if take == put and Fraction(take) > allowed(place, take) + step(place, take):
-            assert first not in (place.limits.minimum, place.limits.capacity) or number == first
+            return done
+        assert limits.minimum <= number <= QuantityLevels.top(limits)
+        change, meant = Fraction(number) - Fraction(place.number), Fraction(put) - Fraction(take)
+        assert abs(change - meant) <= allowed(place, take, put) + step(place, take, put)
+        # However often it fires: the number is moved onto the limit it nears once, and that is all.
+        gone = Fraction(number) - Fraction(first) - (done + 1) * meant
+        assert abs(gone) <= 2 * allowed(place, take, put) + (done + 1) * step(place, take, put)
+        assert take != put or number == first
         place = place._replace(number=number)
+    return 12
+
+
+@pytest.mark.parametrize("place, take, put, done", [
+    (tank(10.0, 10.0, absolute=0.25), 1.0, 1.25, 0), (tank(10.0, 10.0, absolute=0.25), 1.25, 1.0, 12),
+    (FULL, 1.0, 1.0000005, 0), (FULL, 1.0000005, 1.0, 12), (FULL, 0.0000001, 0.0000001, 12), (tank(0.4, 0.4), 0.1, 0.1, 12),
+])
+def test_a_full_place_is_no_source_and_no_drain_for_a_firing_that_takes_and_puts(place, take, put, done):
+    assert stirred(place, take, put) == done
+
+
+@settings(max_examples=max(400, settings().max_examples))
+@given(st.data(), tanks())
+def test_what_a_firing_takes_and_puts_back_changes_the_number_by_the_difference(data, place):
+    """And by nothing where the two are equal."""
+    parts = st.sampled_from([0.1, 0.25, 1 / 3, 0.5]).map(lambda part: part * (place.number - place.limits.minimum))
+    take = data.draw(amounts(place) | parts.filter(lambda part: part > (place.limits.absolute_tolerance or 0.0)))
+    apart = data.draw(sizes(place)) * data.draw(st.sampled_from([-1, 0, 1, 1]))
+    stirred(place, take, max(take + apart, take / 2))
 
 
 @given(st.data(), tanks(), st.booleans())

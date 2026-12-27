@@ -1,7 +1,6 @@
 """How many times a batch firing may carry by the amounts its arcs move: the most for which
 the whole firing fits, each arc's amount multiplied once by the times (``BatchAmounts``)."""
 
-
 import pytest
 
 from petritype.core.quantities import (
@@ -76,7 +75,9 @@ def test_the_tolerance_counts_once_for_the_firing_and_not_for_each_time():
 def test_a_large_batch_is_worked_out_and_not_counted():
     assert most(at("whole", TOP, take=1)) == TOP
     assert most(at("whole", 0, put=3)) == TOP // 3, "the range holds a put where no capacity is declared"
-    assert most(at("real", 1e300, take=1.0)) == TOP
+    assert most(at("real", 0.0, put=1e-12)) == TOP
+    assert most(at("real", 1e300, take=1e290)) == 10**10
+    assert most(at("real", 1e300, take=1.0)) == 0, "one time is too small to change the number"
     assert most(at("real", 0.0, put=1e300)) == 179769313
     assert most(at("real", 1e9, take=1e-3, absolute_tolerance=1e-6)) == 10**12, "1 is allowed of 1e9, more than one time"
 
@@ -90,32 +91,35 @@ def test_rounding_makes_no_number_of_times_miss_at_a_full_place_given_back_what_
 
 
 def at_the_edge() -> BatchAmountsAt:
-    kept = of_firing("real", put=0.05 + 2.1 * 1e-9)
-    return at("real", 2.1, kept, capacity=2.1, take=0.1, put=0.1, absolute_tolerance=0.05)
+    return at("real", 0.9, capacity=0.9000000000000002, take=0.1, put=0.10000000000000006)
 
 
-def test_where_what_is_allowed_ends_rounding_may_still_make_one_number_miss_and_a_larger_one_fit():
-    """Room is kept in a full place for just what its tolerances allow, and each number of times
-    is within a step of that. The answer always fits, found by halving."""
+def test_where_each_time_adds_a_step_or_so_rounding_may_still_make_one_number_miss_and_a_larger_one_fit():
+    """Two steps of a float are left, and each time adds less than one. The answer always fits, found
+    by halving."""
     vat = at_the_edge()
-    assert [BatchAmounts.fits(vat, times) for times in range(1, 7)] == [True, False, True, False, True, True]
-    assert [most(vat, limit=limit) for limit in range(1, 7)] == [1, 1, 1, 1, 3, 6], "always halved the same way"
+    assert [BatchAmounts.fits(vat, times) for times in range(1, 9)] == [True] * 4 + [False, True, False, False]
+    assert [most(vat, limit=limit) for limit in range(4, 9)] == [4, 4, 4, 6, 6], "always halved the same way"
 
 
 def test_beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_the_halving_finds_less():
     vat = at_the_edge()
-    assert most(vat, at("real", 0.401, take=0.1)) == 1, "3 would fit, and halving passes it by"
-    assert most(at("whole", 6, take=1), vat, limit=6) == 6
-    assert most(vat, limit=4) == 1 and BatchAmounts.most_times((vat,), 4, least=3) == 3
-    assert BatchAmounts.most_times((vat,), 4, least=4) == 1, "4 times do not fit, so the least is not had"
+    assert most(vat, at("real", 0.301, take=0.1)) == 3
+    assert most(at("whole", 6, take=1), vat, limit=6) == 4, "6 would fit, and halving passes it by"
+    assert BatchAmounts.most_times((vat,), 6, least=6) == 6
+    assert BatchAmounts.most_times((vat,), 6, least=5) == 4, "5 times do not fit, so the least is not had"
 
 
 def test_it_takes_few_reckonings_whatever_the_number(monkeypatch):
     """Past 2**53 the division is some steps out, and those are not gone through one by one."""
+    def filled(room, **arcs):
+        return at("real", 0.0, capacity=room, **arcs)
+
     fits, asked = BatchAmounts.fits, []
     monkeypatch.setattr(BatchAmounts, "fits", staticmethod(lambda place, times: (asked.append(times), fits(place, times))[1]))
-    for place in (at("real", 7e16, take=0.3), at("real", 7e16, take=0.7), at("real", 9e16, take=0.3), at("whole", 10**18, take=7),
-                  at("real", 8081679119907268.0, take=0.0007761968982589478, at_least=3409721626161520.5)):
+    for place in (filled(7e16, put=0.3), filled(7e16, put=0.7), filled(9e16, put=0.3), at("whole", 10**18, take=7), at(
+        "real", 0.0, minimum=-8081679119907268.0, take=0.0007761968982589478, at_least=-3409721626161520.5,
+    )):
         asked.clear()
         times = most(place)
         assert fits(place, times) and not fits(place, times + 1) and len(asked) <= 24, (times, asked)

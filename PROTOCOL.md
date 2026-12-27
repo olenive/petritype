@@ -146,7 +146,7 @@ without parsing `message`:
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject` or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
-| `within_tolerance` | an amount added or removed is no more than its place's absolute tolerance, and so nothing there (§6.4) |
+| `within_tolerance` | an amount added or removed is no more than its place's absolute tolerance, or too small to change its number, and so nothing there (§6.4) |
 | `amount_being_read` | a write would leave a quantitative place less than a firing reads there, or would set its number while one reads it (§6.4); or a `fire` or press of a transition whose take waits for such a read to end (§5.2) |
 | `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function, where it is and why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
@@ -185,8 +185,9 @@ soon does:
    names included, `invalid_token`; a parameter's value of another kind,
    or one that has no JSON form it reads back from, and an amount that is no
    number the place takes, `invalid_params`; an amount within the place's
-   absolute tolerance, `within_tolerance`, told in place of what the place's limits
-   and reads would say;
+   absolute tolerance, or too small to change its number,
+   `within_tolerance`, told in place of what the place's limits and reads
+   would say;
 3. the net's definition does not let the write in, `encapsulated_net`: the
    place is not a port, then each encapsulated net around, the nearest first;
 4. the place as it stands: a token it does not hold, `unknown_token`, or else
@@ -931,9 +932,11 @@ once per generation and lays it out.
   Where several limits hold it back, the first in the library's order: an
   arc's own, then minimums, then room, each in arc order. No numbers: the marking and
   the topology hold them. `{"limit": "room", "arc": "lifted", "place":
-  "Crane"}`. At a quantitative place it adds `asked`, the amount asked, and
+  "Crane"}`. At a quantitative place it adds `asked`, the amount asked, a put
+  less the transition's own take there, and
   `had`, the figure it was compared with: what the minimum leaves, the room,
-  or the arc's own `at_most`, there an output arc's too; and `also`,
+  the arc's own `at_most`, there an output arc's too, or the place's number,
+  which the amount is too small to change; and `also`,
   every further reason the same take does not fit, in the same form, absent
   where there is none. Its `limit` may also be `"read"`, what other firings
   read there, and in `also` `"own_read"`, what the transition itself reads.

@@ -93,8 +93,8 @@ def test_a_take_is_judged_with_the_tolerance_against_its_own_read_and_others_too
 
 def test_a_put_within_the_tolerance_of_the_room_fits():
     mix = {"capacity": 0.5}
-    assert QuantityJudging.put(at(0.3, **mix), 0.1 + 0.2, named_take=0.1) == ()
-    assert QuantityJudging.put(at(0.3, **mix), 0.301, named_take=0.1) != ()
+    assert QuantityJudging.put(at(0.3, **mix), 0.1 + 0.2, own_take=0.1) == ()
+    assert QuantityJudging.put(at(0.3, **mix), 0.301, own_take=0.1) != ()
     assert QuantityJudging.put(at(1.0, capacity=2.0, absolute_tolerance=0.25), 1.25) == ()
     past = 1.25001
     assert reasons(QuantityJudging.put(at(1.0, capacity=2.0, absolute_tolerance=0.25), past)) == [("room", past, 1.0)]

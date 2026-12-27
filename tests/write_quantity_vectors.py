@@ -11,7 +11,9 @@ random ones from a fixed seed, then those of a place's tolerances, made the same
 with the next seed, then those of what a tolerance may be and of an amount no more than
 it, by hand, then those of a level made by hand, the last of them random ones with the
 seed after, then those added since (``Later``), at the end, the last of them random ones
-with the next seed, then those of an amount that the difference allowed does not help (``Larger``). ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+with the next seed, then those of an amount that the difference allowed does not help (``Larger``),
+then those of a firing that takes and puts at one place, and of an amount too small to change its
+number (``Beyond``), each with random ones from the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -32,12 +34,13 @@ landing and a failure there; a whole one has neither. The questions:
 - ``hold``: what a firing with this ``take``, ``put`` and ``read`` holds.
 - ``level``: the level of ``place``, as the fixed arcs ``own`` (``take``, ``put``,
   ``read``) of the transition that asks leave it, all ``null`` for a reading from outside.
-- ``take`` (with ``own_read``), ``put`` (with the fixed ``own_take`` and the ``named_take``
-  beside it), ``read``, ``survey`` (with its ``at_least`` and its firing's ``take`` and
+- ``take`` (with ``own_read``), ``put`` (less the ``own_take`` of its firing there, a fixed one,
+  or the ``named_take``, judged alike), ``read``, ``survey`` (with its ``at_least`` and its firing's ``take`` and
   ``read``) and ``inhibitor``: every reason ``asked`` does not fit at ``place``,
   ``{"by", "asked", "had"}``, none where it fits. A survey also answers what it ``hands``.
 - ``as_much_as_fits``: the largest amount that fits, ``least`` and ``most`` given, ``null``
-  where nothing can move, at ``places``, each ``{"place", "takes", "puts"}``.
+  where nothing can move, at ``places``, each ``{"place", "takes", "puts"}``, with a
+  ``fixed_take`` where the firing takes a fixed amount there beside a put of this one.
 - ``land`` (with ``put``) and ``fail``: the number once the firing of ``hold`` ends, at a
   place of ``minimum`` and ``capacity`` that keeps ``number``.
 - ``save``: the number a save of ``place`` writes.
@@ -253,8 +256,7 @@ class Asked:
 
     @staticmethod
     def put(place: Place, asked: Any, own_take: Any = None, named_take: Any = None) -> Case:
-        left = QuantityLevels.as_own_arcs_leave(QuantityLevels.standing(*place), take=own_take)
-        answer = QuantityJudging.put(left, asked, named_take)
+        answer = QuantityJudging.put(QuantityLevels.standing(*place), asked, named_take if own_take is None else own_take)
         return Asked._at("put", place, Asked._reasons(answer), asked=asked, own_take=own_take, named_take=named_take)
 
     @staticmethod
@@ -277,14 +279,16 @@ class Asked:
         return Asked._at("inhibitor", place, Asked._reasons(answer), asked=asked)
 
     @staticmethod
-    def as_much_as_fits(places: list[tuple[Place, bool, bool]], least: Any, most: Any) -> Case:
+    def as_much_as_fits(places: list[tuple[Place, bool, bool]], least: Any, most: Any, fixed_take: Any = None) -> Case:
+        """``fixed_take``, where given, is what the firing takes of a fixed amount at every one of ``places``."""
         at = tuple(
-            NamedAmountAt(standing=QuantityLevels.standing(*place), takes=takes, puts=puts)
+            NamedAmountAt(standing=QuantityLevels.standing(*place), takes=takes, puts=puts, fixed_take=fixed_take)
             for place, takes, puts in places
         )
+        beside = {} if fixed_take is None else {"fixed_take": Written.number(fixed_take)}
         return {
             "question": "as_much_as_fits", "kind": places[0][0][0].kind,
-            "places": [{"place": Written.place(place), "takes": takes, "puts": puts} for place, takes, puts in places],
+            "places": [{"place": Written.place(place), "takes": takes, "puts": puts, **beside} for place, takes, puts in places],
             "least": Written.number(least), "most": Written.number(most),
             "answer": Written.number(NamedAmounts.as_much_as_fits(at, least, most)),
         }
@@ -851,6 +855,78 @@ class Larger:
         yield Asked.inhibitor((limits, amount * chooser.choice([0.25, 0.75]), ()), amount)
 
 
+class Beyond:
+    """Functions that give the cases of a firing that takes from a place and puts into it, of a sum that
+    goes onto a limit only where it moved towards it, and of an amount too small to change the number:
+    those worked by hand, each with a name, and random ones."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, at, of, half = Examples.named, Examples.place, QuantityHolds.of_firing, 5e-14
+        tank, coarse = at("real", 1000.0, capacity=1000.0), at("real", 10.0, capacity=10.0, tolerance=0.25)
+        half_full, out = at("real", 500.0, capacity=1000.0), at("real", 1000.0, of("real", 900.0), capacity=1000.0)
+        vat = QuantityLimits(kind="real", minimum=1.0, capacity=3.0, absolute_tolerance=0.125)
+        jitter = at("real", 0.9, capacity=0.9000000000000002), {"take": 0.1, "put": 0.10000000000000006}
+        top = 2**63 - 1
+
+        def both(limits: QuantityLimits, number: float, take: Any, put: Any) -> Case:
+            return Asked.land(limits, number, of("real", take, put), put)
+
+        return [
+            *named("beyond a take: a full place", Asked.put(coarse, 1.25, 1.0), Asked.put(coarse, 1.0, 1.25), Asked.put(coarse, 1.0, 1.0),
+                   Asked.put(tank, 1.0000005, 1.0), Asked.put(tank, 1.0, 1.0000005), Asked.put(tank, 1e-7, 1e-7),
+                   Asked.put(tank, 0.10000000000002274, 0.1), Asked.put(at("whole", 9, capacity=9), 3, 2),
+                   Asked.put(at("real", 0.3, capacity=0.5), 0.1 + 0.2, 0.1)),
+            *named("beyond a take: as much as fits", *(
+                Asked.as_much_as_fits([(place, False, True)], least, None, take) for place, least, take in (
+                    (tank, 0.0, 0.1), (at("real", 0.3, capacity=0.5), 0.0, 0.1), (at("whole", 8, capacity=9), 1, 2),
+                    (at("real", 999.9999999, capacity=1000.0), 0.0, 0.1), (tank, 0.1000001, 0.1), (tank, 0.11, 0.1)))),
+            *named("beyond a take: a landing", both(coarse[0], 10.0, 1.25, 1.0), both(tank[0], 1000.0, 1.0000005, 1.0),
+                   both(tank[0], 0.9, 0.2, 0.2), both(vat, 2.5, 1.0, 1.4), both(vat, 1.5, 1.4, 1.0), both(vat, 2.9375, 1.0, 1.03125)),
+            *named("towards a limit: a landing", both(vat, 3.0, 0.126, None), both(vat, 1.0, None, 0.126),
+                   both(vat, 0.5, None, 0.4375), both(vat, 1.0625, 0.5, 0.375), both(vat, 2.9375, 0.375, 0.5)),
+            *named("towards a limit: a sliver above what is allowed", *(
+                ask for amount in (0.0000010000000399900002, 0.0000010000000543)
+                for ask in (Asked.write("remove", tank, amount), both(tank[0], 1000.0, amount, None)))),
+            *named("too small to change the number: from outside", Asked.write("remove", tank, half), Asked.write("add", half_full, 1e-14),
+                   Asked.write("remove", out, half), Asked.write("add", out, half),
+                   Asked.write("remove", at("real", 100.0, capacity=1000.0), half),
+                   Asked.write("add", at("real", 1e30, tolerance=0.25), 0.125)),
+            *named("too small to change the number: an arc", Asked.take(tank, half), Asked.take(out, half), Asked.put(half_full, 1e-14),
+                   Asked.put(half_full, 1.00000000000001, 1.0), Asked.put(half_full, 1.0, 1.00000000000001), Asked.read(tank, half),
+                   Asked.survey(tank, half), Asked.inhibitor(tank, half)),
+            *named("beyond a take: a batch's times", Asked.times(8, (coarse, {"take": 1.0, "put": 1.25})),
+                   Asked.times(8, (at("real", 9.0, capacity=10.0, tolerance=0.25), {"take": 1.0, "put": 1.25})),
+                   Asked.times(8, (at("real", 9.0, capacity=10.0, tolerance=0.25), {"take": 1.0, "put": 1.4})),
+                   *(Asked.times(limit, jitter) for limit in range(4, 9)),
+                   *(Asked.times(top, (half_full, arcs)) for arcs in ({"take": 1e-14}, {"put": 1e-14}))),
+        ]
+
+    @staticmethod
+    def round(chooser: random.Random) -> Iterator[Case]:
+        """One case of each question of a firing that takes from a full place, or one near a limit, and
+        puts there what it took or about as much, what lies between them within a few steps of the difference
+        allowed, or about half a step of a float."""
+        minimum, capacity = chooser.choice([0.0, 0.5, -2.0]), chooser.choice([1.0, 3.7, 1000.0])
+        limits = QuantityLimits(
+            kind="real", minimum=minimum, capacity=capacity, absolute_tolerance=chooser.choice([0.0, 0.0, 0.01]),
+            relative_tolerance=chooser.choice([1e-9, 1e-4]),
+        )
+        allowed = QuantityComparing.allowed(limits, (capacity,))
+        apart = chooser.choice([allowed, 2 * allowed, 0.5 * allowed, 0.0, math.ulp(capacity)]) * chooser.choice([-1, 1])
+        number = capacity - chooser.choice([0.0, 0.0, 0.5, 1.5]) * allowed
+        take = (capacity - minimum) / chooser.choice([3, 4, 7, 10])
+        put = take + apart
+        place, hold = (limits, number, ()), QuantityHolds.of_firing("real", take, put)
+        yield Asked.put(place, put, take)
+        yield Asked.land(limits, number, hold, put)
+        yield Asked.land(limits, minimum + take + apart, QuantityHolds.of_firing("real", take), None)
+        yield Asked.times(6, (place, {"take": take / 6, "put": take / 6 + apart / 6}))
+        small = math.ulp(number) * chooser.choice([0.25, 0.5, 0.5, 0.75])
+        yield Asked.take(place, small)
+        yield Asked.write(chooser.choice(["add", "remove"]), (limits, capacity / 2, ()), small)
+
+
 class ByHand:
     """Functions that give the cases of a level made by hand."""
 
@@ -1018,8 +1094,10 @@ class Vectors:
         later = [*Later.every(), *(case for _ in range(8) for case in Later.round(chooser))]
         chooser = random.Random(SEED + 4)
         larger = [*Larger.every(), *(case for _ in range(4) for case in Larger.round(chooser))]
+        chooser = random.Random(SEED + 5)
+        beyond = [*Beyond.every(), *(case for _ in range(4) for case in Beyond.round(chooser))]
         return [
-            *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger,
+            *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
         ]
 
     @staticmethod

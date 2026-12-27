@@ -15,7 +15,7 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from petritype.core.quantities import (
-    NamedAmountAt, NamedAmounts, QuantityHold, QuantityHolds, QuantityJudging, QuantityKinds, QuantityLevels,
+    NamedAmountAt, NamedAmounts, QuantityComparing, QuantityHold, QuantityHolds, QuantityJudging, QuantityKinds, QuantityLevels,
     QuantityLimits, QuantityNumbers, QuantityWrites,
 )
 
@@ -205,7 +205,13 @@ def test_as_much_as_fits_is_the_largest_amount_that_fits_at_every_arc(data, sour
     places = (NamedAmountAt(standing=first, takes=True), NamedAmountAt(standing=second, puts=True))
     fits = NamedAmounts.as_much_as_fits(places, most=most)
     assert fits is not None
-    assert QuantityJudging.take(first, fits) == () and QuantityJudging.put(second, fits) == ()
+    judged = [QuantityJudging.take(first, fits), QuantityJudging.put(second, fits)]
+    if QuantityComparing.too_small(first.number, -fits) or QuantityComparing.too_small(second.number, fits):
+        # What one place has to give is too small to change the number of the other: nothing fits there.
+        told = [reason.had for held_back in judged for reason in held_back]
+        assert told and set(told) <= {first.number, second.number}
+        return
+    assert judged == [(), ()]
     more = fits + 1 if kind == "whole" else fits + max(
         more_than_allowed(limits, number, *(hold.take + hold.coming for hold in holds))
         for limits, number, holds in (source, target)
@@ -257,7 +263,7 @@ def test_whatever_is_judged_to_fit_ends_within_the_limits_and_near_the_exact_num
             read = part_of(QuantityLevels.level(left).available) if data.draw(st.integers(0, 3)) == 3 else None
             fits = (
                 (take is None or not QuantityJudging.take(standing, take, read))
-                and (put is None or not QuantityJudging.put(left, put))
+                and (put is None or not QuantityJudging.put(standing, put, take))
                 and (read is None or not QuantityJudging.read(standing, read))
             )
             if fits:
@@ -334,3 +340,25 @@ def test_a_save_writes_what_every_firing_failing_would_leave(held):
         assert abs(saved - left) <= 2 * len(holds) * step_at(saved, left, number)
     if not any(hold.before_set for hold in holds):
         assert saved == number
+
+
+@example((QuantityLimits(kind="real", capacity=1000.0), 1000.0), 0.0001)
+@example((QuantityLimits(kind="real", capacity=0.5), 0.3), 1 / 3)
+@given(places().filter(lambda place: place[0].capacity is not None and place[1] > place[0].minimum), st.floats(0.0001, 1))
+def test_as_much_as_fits_beside_a_fixed_take_fits_and_fills_the_place(place, part):
+    limits, number = place
+    capacity: Any = limits.capacity
+    there = QuantityLevels.standing(limits, number)
+    available: Any = QuantityLevels.available(there)
+    take = max(int(available * part), 1) if limits.kind == "whole" else available * part
+    if QuantityJudging.take(there, take):
+        return
+    fits = NamedAmounts.as_much_as_fits((NamedAmountAt(standing=there, puts=True, fixed_take=take),))
+    assert fits is not None
+    judged = QuantityJudging.put(there, fits, take)
+    if judged:  # the room left is too small to change the number
+        assert limits.kind == "real" and judged[0].had == number
+        return
+    landed = QuantityNumbers.landed(limits, number, QuantityHolds.of_firing(limits.kind, take, fits), fits)
+    apart = abs(Fraction(capacity) - Fraction(landed))
+    assert apart <= (0 if limits.kind == "whole" else 8 * Fraction(math.ulp(max(abs(capacity), abs(number), fits, take))))

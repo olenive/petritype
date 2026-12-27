@@ -102,10 +102,10 @@ def test_an_inhibitor_of_a_small_amount_enables_at_an_empty_place():
 def test_a_put_less_a_named_take_is_the_amount_that_is_compared():
     """1.0 given and 1.25 put leaves 0.25 more, which a full place has no room for."""
     full = at(10.0, capacity=10.0, absolute_tolerance=0.25)
-    [reason] = QuantityJudging.put(full, 1.25, named_take=1.0)
+    [reason] = QuantityJudging.put(full, 1.25, own_take=1.0)
     assert (reason.by, reason.asked, reason.had) == ("room", 0.25, 0.0)
-    assert not QuantityJudging.put(full, 1.0, named_take=1.0)
-    assert not QuantityJudging.put(at(9.75, capacity=10.0, absolute_tolerance=0.25), 1.5, named_take=1.0)
+    assert not QuantityJudging.put(full, 1.0, own_take=1.0)
+    assert not QuantityJudging.put(at(9.75, capacity=10.0, absolute_tolerance=0.25), 1.5, own_take=1.0)
 
 
 def test_an_amount_a_function_gives_is_judged_by_its_own_size():
@@ -128,14 +128,14 @@ def test_as_much_as_fits_judges_a_small_least_exactly():
 # A landing --------------------------------------------------------------------------------
 
 
-def test_a_landing_goes_to_a_limit_only_where_each_amount_moved_is_larger_than_what_is_allowed():
+def test_a_landing_goes_to_a_limit_only_where_what_moved_the_number_is_larger_than_what_is_allowed():
     vat = real(minimum=1.0, capacity=3.0, absolute_tolerance=0.125)
     assert QuantityNumbers.landed(vat, 2.0, of_firing("real", take=0.9)) == 1.0
     assert QuantityNumbers.landed(vat, 1.2, of_firing("real", take=0.125)) == 1.2 - 0.125
     assert QuantityNumbers.landed(vat, 2.8, of_firing("real", put=0.125), 0.125) == 2.8 + 0.125
     both = of_firing("real", take=0.9, put=0.01)
-    assert QuantityNumbers.landed(vat, 2.0, both, 0.01) == 2.0 - 0.9 + 0.01
-    assert QuantityNumbers.landed(vat, 2.0, both, 0.0) == 1.0, "nothing put is no amount moved"
+    assert QuantityNumbers.landed(vat, 2.0, both, 0.01) == QuantityNumbers.landed(vat, 2.0, both, 0.0) == 1.0
+    assert QuantityNumbers.landed(vat, 1.1, of_firing("real", take=0.9, put=0.8), 0.8) == 1.1 - 0.9 + 0.8, "0.1 less"
 
 
 def test_what_a_firing_took_before_a_set_comes_back_as_an_amount_it_moves():

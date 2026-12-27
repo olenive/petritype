@@ -3308,12 +3308,14 @@ class QuantitativePlace(BaseModel):
     million, unless declared, and never less. Two amounts there that differ by no more than the
     first, plus the second times the largest number their comparison uses, are the same amount:
     0.1 + 0.2 fits where 0.3 does. That helps only an amount larger than the difference: any other
-    is compared exactly. What ends the same amount as the minimum or the capacity ends at it, where
-    what moved is larger than the difference. So a firing may be handed 0.1 where
+    is compared exactly. What a firing puts where it also takes is judged by what it adds beyond
+    its take. What ends the same amount as the minimum or the capacity ends at it, where what moved
+    the number towards it is larger than the difference. So a firing may be handed 0.1 where
     0.09999999999999998 stood, and the quantity is conserved only to within that difference for
     each firing. At the two limits it is less than half of the capacity less the minimum. An
     amount no more than the absolute tolerance is nothing there, and is refused where it is
     added, removed or declared on an arc: declare one well below the smallest amount that moves.
+    One too small to change the number the place keeps is nothing there while that is so.
     A tolerance is for what is measured. Money, and anything counted, belong in whole units,
     cents or millilitres, at a ``"whole"`` place, which is always exact, and where both are
     ``None``.
@@ -3487,9 +3489,9 @@ class UnfitAmountError(PetritypeError, ValueError):
 
 
 class WithinToleranceError(PetritypeError, ValueError):
-    """An amount added to a quantitative place or removed from it that is no more than the
-    place's absolute tolerance, and so is nothing there. It is told alone of what the place itself refuses
-    for, its limits and what is being read there, and with every reason of another kind, that
+    """An amount added to a quantitative place or removed from it that is nothing there: it is no
+    more than the place's absolute tolerance, or too small to change the number the place keeps.
+    It is told alone of what the place itself refuses for, its limits and what is being read there, and with every reason of another kind, that
     the place is no port, say (``PetritypeError.also``). Nothing changed.
 
     Attributes:
@@ -3562,8 +3564,12 @@ class _AmountRefusals:
         text = functools.partial(QuantityKinds.text, kind)
         asked, had, present = text(refusal.asked), text(refusal.had), QuantityKinds.within(kind, standing.amount)
         if refusal.reason == "within_tolerance":
-            words = QuantityComparing.nothing_words(place.name, refusal.asked, refusal.had)
-            return WithinToleranceError(key, act, refusal.asked, refusal.had, words)
+            tolerance = limits.absolute_tolerance or 0
+            if QuantityComparing.nothing(limits, amount):
+                words = QuantityComparing.nothing_words(place.name, amount, tolerance)
+            else:
+                words = QuantityComparing.too_small_words(f"the amount {asked}", refusal.had, f"quantitative place {place.name!r}")
+            return WithinToleranceError(key, act, amount, tolerance, words)
         if refusal.reason == "place_full":
             stays, held = standing.out + standing.coming, _AmountRefusals._under_way(standing)
             if not sets:
@@ -9758,8 +9764,9 @@ class HeldBack(BaseModel):
     place holds is ``PlaceLimits.holding``'s.
 
     At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
-    compared with: what is available for a take, the room for a put, as they stand once
-    the transition's own take there has gone. An amount that a binding function gives is so told,
+    compared with: what is available for a take, and for a put, less the transition's own take
+    there, the room. Of one too small to change the number the place keeps, ``had`` is that
+    number. An amount that a binding function gives is so told,
     and one above the ``at_most`` of an arc that moves it, an input arc or an output arc, with that
     arc. A take so given waits for no read, so what other firings read there may hold it back alone,
     ``"read"``. ``also`` is every further
@@ -10670,6 +10677,10 @@ class PlaceLimits:
         )
         if unlimited is None:
             return None  # a shortage of tokens holds it back, or an arc of an amount that is not met
+        if short is not None and not limits.amounts.named and _AmountArcs.move_nothing(transition, limits.amounts, any([
+            bool(item.indices) for item in unlimited.incoming if item.arc.does == "take"
+        ])):
+            return None  # it would move nothing, so it is no binding
         if transition.batch and Batches._extend(net, transition, maps, unlimited, None, limited=False, notes=notes)[0].times < (
             Batches.least(transition)
         ):
@@ -11747,9 +11758,9 @@ class _AmountArcs:
         places = tuple(
             NamedAmountAt(
                 standing=QuantityLevels.as_own_arcs_leave(
-                    _AmountArcs._standing(each, moving.ahead), take=each.take, put=each.put, read=each.read,
+                    _AmountArcs._standing(each, moving.ahead), put=each.put, read=each.read,
                 ),
-                takes=each.named_take is not None, puts=each.named_put is not None,
+                takes=each.named_take is not None, puts=each.named_put is not None, fixed_take=each.take,
             )
             for each in moving.amounts.places if each.named_take is not None or each.named_put is not None
         )
@@ -11778,14 +11789,16 @@ class _AmountArcs:
 
     @staticmethod
     def move_nothing(transition: Transition, amounts: _Amounts, takes_a_token: bool) -> bool:
-        """Whether a firing of ``transition`` that moves ``amounts``, as its binding function gave
-        them, would move nothing, and so is no binding: it takes no token, no output arc of it
+        """Whether a firing of ``transition`` that moves ``amounts``, fixed or as its binding function
+        gave them, would move nothing, and so is no binding: it takes no token, no output arc of it
         carries tokens or leaves its amount to the transition function, and each amount it takes or
-        puts is nothing at its place."""
+        puts is nothing at its place, or too small to change the number there."""
         if takes_a_token or transition._token_outputs:
             return False
         return ArcAmounts.move_nothing(
-            (each.place._limits, amount) for each in amounts.places for amount in (each.take, each.put) if amount is not None
+            (each.place._limits, amount) for each in amounts.places
+            for amount, change in ((each.take, -(each.take or 0)), (each.put, each.put or 0))
+            if amount is not None and not QuantityComparing.too_small(each.place._number, change)
         )
 
     # --- a batch firing (``Batches``) ---
@@ -11924,18 +11937,16 @@ class _AmountArcs:
 
     @staticmethod
     def _short_put(each: _AmountAt, standing: QuantityStanding) -> Optional[_Why]:
-        """Why what ``each`` puts does not fit in what its firing's own take there leaves, or
-        ``None`` where it does or there is none."""
+        """Why what ``each`` puts, less what its firing takes there itself, does not fit, or ``None``
+        where it does or there is none."""
         if each.put is None or (each.named_take is not None and each.take is None):
             return None  # what is put less a take that is named is judged once that is given
-        named_take = None if each.named_take is None else each.take
-        fixed_take = each.take is not None and each.named_take is None
-        left = QuantityLevels.as_own_arcs_leave(standing, take=each.take) if fixed_take else standing
-        for judged in QuantityJudging.put(left, each.put, named_take, one_time=each.one_put):
+        one_time = None if each.one_put is None else QuantityJudging.beyond(each.place.kind, each.one_put, each.one_take)
+        for judged in QuantityJudging.put(standing, each.put, each.take, one_time):
             assert each.put_arc is not None
             return _Why(
                 each.key, "room", each.put_arc, QuantityLevels.top(standing.limits), judged.had, judged.asked,
-                amount=_AmountShort(judged, left, each.take),
+                amount=_AmountShort(judged, standing, each.take),
             )
         return None
 
@@ -12093,7 +12104,14 @@ class _AmountArcs:
         asked, had = text(judged.asked), text(judged.had)
         present = text(QuantityKinds.within(limits.kind, standing.amount))
         may_be_taken = f"so {had} may be taken and not the {asked} of input arc {why.arc!r}"
-        if judged.by == "minimum":
+        beyond = f"{asked} of output arc {why.arc!r}" if short.taken is None else (
+            f"{asked} that output arc {why.arc!r} puts beyond the {text(short.taken)} the firing takes there"
+        )
+        if judged.by == "minimum" and QuantityComparing.too_small(standing.number, -judged.asked):
+            said = QuantityComparing.too_small_words(f"the {asked} of input arc {why.arc!r}", judged.had, named)
+        elif judged.by == "room" and QuantityComparing.too_small(standing.number, judged.asked):
+            said = QuantityComparing.too_small_words(f"the {beyond}", judged.had, named)
+        elif judged.by == "minimum":
             said = f"{named} keeps {text(limits.minimum)} and holds {present}, {may_be_taken}"
         elif judged.by == "own_read":
             assert short.own_read is not None
@@ -12114,10 +12132,9 @@ class _AmountArcs:
         elif judged.by == "inhibitor":
             said = f"{named} holds {had}, and inhibitor arc {why.arc!r} lets its transition fire while less than {asked} is there"
         else:
-            own = "" if short.taken is None else f" once the firing has taken {text(short.taken)}"
             said = (
-                f"{_AmountRefusals._most(named, limits)} and holds {present}{own}{_AmountRefusals._under_way(standing)}, "
-                f"so it has room for {had} and not for the {asked} of output arc {why.arc!r}"
+                f"{_AmountRefusals._most(named, limits)} and holds {present}{_AmountRefusals._under_way(standing)}, "
+                f"so it has room for {had} and not for the {beyond}"
             )
         return said
 
@@ -12256,20 +12273,21 @@ class _AmountArcs:
             return f"{how} (Arcs.output)"
         if most is not None:
             return None
-        # No room was kept. What the firing took there counts as gone, asked only where it matters.
+        # No room was kept. What the firing took there is taken off the put, asked only where it matters.
         standing = _QuantitativePlaces.standing(each.place)
         if amount <= QuantityLevels.room(standing):
             return None
         holds = each.place._holds
         own, others = holds[firing], [hold for key, hold in sorted(holds.items()) if key != firing]
-        number = each.place._number if own.before_set else QuantityKinds.step(kind, each.place._number - own.take)
-        standing = QuantityLevels.of_totals(limits, number, QuantityHolds.totals(kind, others))
-        room = QuantityLevels.room(standing)
-        numbers = QuantityJudging.numbers_of_the_room(standing, amount)
-        if QuantityComparing.no_more(limits, amount, room, numbers, amount):
+        own_take = 0 if own.before_set else own.take
+        standing = QuantityLevels.of_totals(limits, each.place._number, QuantityHolds.totals(kind, others))
+        beyond, room = QuantityJudging.beyond(kind, amount, own_take), QuantityLevels.room(standing)
+        numbers = QuantityJudging.numbers_of_the_room(standing, amount, own_take)
+        if QuantityComparing.no_more(limits, beyond, room, numbers, beyond):
             return None
+        took = f" beyond the {QuantityKinds.text(kind, own_take)} the firing took there" if own_take else ""
         return (
-            f"{_AmountRefusals._most(_place_words(each.key), limits)} and has room for {QuantityKinds.text(kind, room)}"
+            f"{_AmountRefusals._most(_place_words(each.key), limits)} and has room for {QuantityKinds.text(kind, room)}{took}"
         )
 
     @staticmethod
@@ -19854,9 +19872,9 @@ class NestedNets:
         (``PetritypeError.also``), in the order of a put's (``AmountWrites``): what is no such
         number, ``UnfitAmountError``; ``EncapsulatedNetError``; ``PlaceFullError`` for more than
         the room, what firings took and the room they reserved counted; then what a firing holds.
-        An amount no more than the place's absolute tolerance is nothing there: ``WithinToleranceError``,
-        in place of what the place's own limits and reads would say. ``KeyError`` for a place the
-        net does not have, ``ValueError`` for a place of tokens. A transition
+        An amount no more than the place's absolute tolerance, or too small to change its number,
+        is nothing there: ``WithinToleranceError``, in place of what the place's own limits and
+        reads would say. ``KeyError`` for a place the net does not have, ``ValueError`` for a place of tokens. A transition
         function changes no amount in a net it took: its firing's try fails, though it catches
         the refusal."""
         NestedNets._write_amount(net, place, "add", amount)
