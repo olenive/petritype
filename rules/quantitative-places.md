@@ -45,7 +45,12 @@ What is not built yet, and what happens meanwhile, is rule 44.
    what is present is less than its amount by more than that. The
    difference helps only an amount larger than it: an amount no more
    than the difference allowed, one time's amount on a batch transition,
-   is compared exactly. The numbers a place declares are compared
+   is compared exactly. A put at a place its firing also takes from,
+   fixed or given, is judged by what it adds beyond that take, one
+   time's on a batch transition, and 0 or less always fits. An amount
+   that would leave the place's number as it stood, too small for a
+   float beside it, does not fit there, and is nothing there (rule 9)
+   while that is so. The numbers a place declares are compared
    exactly. Where a capacity is declared above the minimum, the
    difference allowed at those two is less than half of the capacity
    less the minimum, so that no number is the same amount as both
@@ -69,14 +74,17 @@ What is not built yet, and what happens meanwhile, is rule 44.
    than was present is compared exactly, so that a place below its
    minimum is not set down a little at a time.
 10. No sum is rounded, but for one that ends at the place's number, and
-    a set: where it is the same amount as the minimum or the capacity
-    (rule 8), on either side, it lands at that limit, but only where the
-    amounts the firing moves there are more than the difference allowed.
-    A sum that is the same amount as both limits, at a place that stood
-    far outside them, lands only at one it has passed. A firing that
-    moves nothing there leaves the number as it is. So a firing may be
-    handed 0.1 where 0.09999999999999998 stood, and the quantity is
-    conserved only to within the difference allowed for each firing.
+    a set. One that has passed a limit lands at it. One that is the
+    same amount as the minimum or the capacity (rule 8) lands at that
+    limit only where its firing's put less its take there moved the
+    number towards that limit and is more than the difference allowed;
+    one that is the same amount as both limits, at a place that stood
+    far outside them, lands only at one it has passed. A set lands at a
+    limit it is the same amount as. A firing that puts back what it took
+    there leaves the number as it stood. So a firing may be handed 0.1
+    where 0.09999999999999998 stood, and the quantity is conserved only
+    to within the difference allowed for each firing: amounts are kept
+    well above the tolerances.
 11. A place that a firing over time takes from or puts into declares an
     absolute tolerance above 0, or its net is refused when built. What
     solves a firing over time uses each place's absolute tolerance as
@@ -146,8 +154,8 @@ line among the place's limits where it is other than its default.
     that take, read and survey more there in all than the capacity; and
     an arc that breaks rule 36.
 22. A transition is enabled only while its amounts fit: a take is no
-    more than `available`, and a put no more than `room` once the
-    firing's own take there has gone. Fixed amounts are judged before a
+    more than `available`, and a put, less the firing's own take there,
+    no more than `room` (rule 8). Fixed amounts are judged before a
     designer's function is asked, and a function that names an amount
     that does not fit is not asked.
 23. From its first moment a firing's takes are out and room is kept for
@@ -157,7 +165,7 @@ line among the place's limits where it is other than its default.
     changes meanwhile. The enabling degree counts each earlier firing
     so.
 24. A landing changes the number once, less the take and then plus the
-    put. What rounding alone would carry past a limit is at the limit;
+    put, and not at all where the two are equal. What rounding alone would carry past a limit is at the limit;
     only a place the firing took from is lifted to its minimum.
 25. A failure leaves the number as it was, but for what was taken before
     a set (rule 16). What the firing took is free at once, also while
