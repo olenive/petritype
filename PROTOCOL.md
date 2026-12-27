@@ -1911,7 +1911,9 @@ enforces that by its own means (§13.4).
   `inline`; one with a placement function carries `placement_function`,
   one with a binding function `binding_function`, the arcs it decides
   `chosen_by`, and its state and `enabled` entry `binding_failed` (§5.1,
-  §5.2); a failure's `kind` `"body"` is `"transition_function"`,
+  §5.2); an arc that takes `"all"` may carry `at_most`, and either of its
+  limits as `{"parameter": name}`, and `held_back`'s `limit` may be
+  `"at_most"` (§5.1, §5.2); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
   (§6.3, §7.1); `"token_copy"` and `"parameter_copy"` are new kinds; `function_returned` may
   carry `error` (§7.1); and the stop reasons `waiting_for_launch` and

@@ -132,10 +132,12 @@ Transition(
 A take or read supplies one token by default. `list_of=n` supplies a
 list of exactly `n` tokens, even for `n=1`. `list_of="all"` supplies
 all eligible tokens within the limits. It allows an empty list unless
-you set `at_least`. Each arc can filter its own tokens.
+you set `at_least`, and `at_most` caps what one firing takes. Each arc
+can filter its own tokens.
 
-The literature calls an arc that takes all a **reset arc**, one that
-reads a number a **read arc** and one that inhibits an **inhibitor arc**.
+The literature calls an arc that takes all with no `at_most` a
+**reset arc**, one that reads a number a **read arc** and one that
+inhibits an **inhibitor arc**.
 **Survey arc** is Petritype's own name for one that reads all.
 
 An output arc produces one new token by default. Set `count` for an
@@ -231,7 +233,8 @@ print(net.place("Totals").tokens)  # [7]
 
 For takes with `list_of="all"`, `BindingFunctions.as_much_as_fits`
 fills one arc. To divide limited room among arcs, use
-`declaration_order` or `even_shares`.
+`declaration_order` or `even_shares`. `cut_to_limits` cuts your own
+function's answer down to each arc's `at_most`.
 See [enabling and choice](https://github.com/olenive/petritype/blob/main/rules/enabling.md).
 
 ### Token keys and queries
