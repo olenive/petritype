@@ -696,27 +696,35 @@ class ArcAmounts:
         return QuantityComparing.nothing_words(place, amount, tolerance)
 
     @staticmethod
-    def declared_contradiction(place: str, limits: QuantityLimits, amount: Any, puts: bool) -> Optional[str]:
+    def declared_contradiction(
+        place: str, limits: QuantityLimits, amount: Any, puts: bool, least_times: int = 1,
+    ) -> Optional[str]:
         """Why no arc that takes from the place named ``place``, of ``limits``, or that ``puts``
         into it, may declare the fixed ``amount``, in words, or ``None`` where one may: it is a
         number of the place's kind, above 0, no net parameter, more than the place's tolerance
         (``contradiction``), and no more than the capacity less the minimum, one subtraction,
-        compared exactly as every figure declared is."""
+        compared exactly as every figure declared is. On a batch transition this last is asked of
+        its ``least_times`` times the amount (``BatchAmounts.of_times``)."""
         found = ArcAmounts._of_the_number(place, limits, amount, "an arc moves more than 0")
         if found is not None:
             return found
         never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
-        return ArcAmounts._more_than_the_limits_leave(limits, amount, "the amount", never)
+        whole = BatchAmounts.of_times(least_times, amount)
+        text = QuantityKinds.text
+        batch = f"{text(limits.kind, amount)} each time, {text(limits.kind, whole)} at its least of {least_times} times"
+        return ArcAmounts._more_than_the_limits_leave(limits, whole, "the amount", never, batch if least_times > 1 else None)
 
     @staticmethod
-    def _more_than_the_limits_leave(limits: QuantityLimits, value: Quantity, what: str, never: str) -> Optional[str]:
+    def _more_than_the_limits_leave(
+        limits: QuantityLimits, value: Quantity, what: str, never: str, shown: Optional[str] = None,
+    ) -> Optional[str]:
         """Why ``value``, declared as ``what``, that has to fit between the limits, never does,
-        one subtraction, compared exactly."""
+        one subtraction, compared exactly. It is written as ``shown``, where that is given."""
         kind, text = limits.kind, QuantityKinds.text
         if limits.capacity is None or value <= limits.capacity - limits.minimum:
             return None
         return (
-            f"{what} is {text(kind, value)}, more than the capacity {text(kind, limits.capacity)} less the "
+            f"{what} is {shown or text(kind, value)}, more than the capacity {text(kind, limits.capacity)} less the "
             f"minimum {text(kind, limits.minimum)}: {never}"
         )
 
@@ -918,25 +926,104 @@ class BatchAmounts:
         return put is None or not QuantityJudging.put(QuantityLevels.as_own_arcs_leave(standing, take=take), put)
 
     @staticmethod
-    def most_times(places: tuple[BatchAmountsAt, ...], limit: int) -> int:
+    def most_times(places: tuple[BatchAmountsAt, ...], limit: int, least: int = 1) -> int:
         """The most times, up to ``limit``, what the transition's other arcs and its own bounds
         allow, for which the whole firing fits at every one of ``places``, 0 where not even
-        once does. The range from 0 to ``limit`` is halved until one number is left: the
-        middle, the higher of two, is kept where it fits, and it and all above it are dropped
-        where it does not. So a large batch is not asked for one time after another, and a
-        second library comes to the same number.
+        once does. It is worked out from what stands there, and never by asking of one number of
+        times after another.
 
-        The answer always fits. It may be less than the most at a full real place that is
-        given back as much as is taken: rounding may make one number of times miss there and
-        a larger one fit, unless a tolerance takes both as fitting."""
+        At a place that is taken from or put into, not both, a firing of more times never fits
+        where one of fewer does not, and at one of whole numbers nothing is rounded. There the
+        most is what a division gives, put right by the numbers beside it (``_most``).
+
+        At a real place that is both, rounding may make one number of times miss and a larger
+        one fit: a full place that is given back as much as is taken. There the range from 0 to
+        ``limit`` is halved until one number is left: the middle, the higher of two, is kept
+        where it fits, and it and all above it are dropped where it does not. A second library
+        so comes to the same number. The answer always fits, and may be less than the most, but is
+        at least ``least``, the fewest times of the batch, where that fits."""
+        fits = BatchAmounts.fits
+        rounds = [
+            place.take is not None and place.put is not None and place.standing.limits.kind == "real" for place in places
+        ]
+        rounded = [place for place, is_ in zip(places, rounds) if is_]
+        # What is taken from such a place bounds the times as at any other.
+        most = BatchAmounts._most(
+            [place.model_copy(update={"put": None}) if is_ else place for place, is_ in zip(places, rounds)], limit,
+        )
+        if not rounded:
+            return most
         low, high = 0, limit
         while low < high:
             middle = high - (high - low) // 2
-            if all(BatchAmounts.fits(place, middle) for place in places):
+            if middle <= most and all(fits(place, middle) for place in rounded):
                 low = middle
             else:
                 high = middle - 1
+        return least if low < least <= most and all(fits(place, least) for place in rounded) else low
+
+    @staticmethod
+    def _most(places: Iterable[BatchAmountsAt], limit: int) -> int:
+        """``most_times`` at ``places`` where a firing of more times never fits where one of fewer
+        does not. The smallest number that a division gives (``_about``) is tried, and the one
+        above it or below it: past 2**53, where a real holds no longer every whole number, the
+        division may be further out, and the step to the next number tried is then doubled each
+        time and what is left halved."""
+        judged = tuple(places)
+
+        def fits(times: int) -> bool:
+            return all(BatchAmounts.fits(place, times) for place in judged)
+
+        if limit < 1 or not fits(1):
+            return 0
+        about = max(min([limit, *(BatchAmounts._about(place, limit) for place in judged)]), 1)
+        low, high, step = 1, limit + 1, 1  # ``low`` fits, and ``high`` does not or is past the limit
+        if about == 1 or fits(about):
+            low = about
+            while low + 1 < high:
+                above = min(low + step, limit)
+                if not fits(above):
+                    high = above
+                    break
+                low, step = above, step * 2
+        else:
+            high = about
+            while low < high - step:
+                if fits(high - step):
+                    low = high - step
+                    break
+                high, step = high - step, step * 2
+        while low + 1 < high:
+            middle = (low + high) // 2
+            if fits(middle):
+                low = middle
+            else:
+                high = middle
         return low
+
+    @staticmethod
+    def _about(place: BatchAmountsAt, limit: int) -> int:
+        """About the most times, up to ``limit``, that a firing fits at ``place``: what each limit
+        leaves there, divided by what one time takes from it, the smallest. A tolerance, less than
+        any fixed amount, adds one time at the most."""
+        standing, take, put = place.standing, place.take, place.put
+        zero = QuantityKinds.zero(standing.limits.kind)
+        ratios: list[tuple[Quantity, Quantity]] = []
+        if take is not None:
+            floors = [floor for floor in (standing.limits.minimum, standing.reading, place.read) if floor is not None]
+            ratios.append((QuantityLevels.above(standing, max(floors)), take))
+            if place.at_least is not None:
+                ratios.append((QuantityJudging.surveyed(standing, None, place.read) - place.at_least, take))
+        if put is not None and put > (take or zero):
+            ratios.append((QuantityLevels.room(standing), put - (take or zero)))
+        found = [limit]
+        for left, each in ratios:
+            if standing.limits.kind == "whole":
+                found.append(int(left // each))
+            else:
+                times = left / each
+                found.append(limit if times >= limit else int(times))
+        return min(found)
 
 
 class NamedAmountAt(BaseModel):

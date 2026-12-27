@@ -7,7 +7,7 @@ pytest.importorskip("rustworkx")
 
 from petritype import Arcs, NetOperations, QuantitativePlace, Transition  # noqa: E402
 from petritype.plotting.rustworkx_graph import RustworkxGraph, RustworkxInputArcData  # noqa: E402
-from petritype.plotting.rustworkx_to_graphviz import ArcMarks, RustworkxToGraphviz  # noqa: E402
+from petritype.plotting.rustworkx_to_graphviz import ArcMarks, NodeLabel, RustworkxToGraphviz  # noqa: E402
 
 
 @pytest.mark.parametrize("kind, amount, label", [
@@ -34,3 +34,15 @@ def test_an_arc_is_named_only_where_another_of_its_transition_goes_the_same_way_
         "Stir", lambda: None, inputs=[Arcs.take("old", "Mix", amount=2)], outputs=[Arcs.output("new", "Mix", amount=3)],
     )])
     assert [ArcMarks.name_of(edge) for edge in RustworkxGraph.from_net(net).edges()] == [{}, {}]
+
+
+def test_an_arc_of_a_batch_transition_draws_the_amount_of_one_time_and_the_box_says_batch():
+    net = NetOperations.build([
+        QuantitativePlace("Vat", "whole", 50), QuantitativePlace("Crates", "whole"),
+        Transition("Bottle", lambda: None, inputs=[Arcs.take("syrup", "Vat", amount=3)],
+                   outputs=[Arcs.output("crate", "Crates", amount=2)], batch_at_least=5, batch_at_most=10),
+    ])
+    taking, putting = RustworkxGraph.from_net(net).edges()
+    assert (ArcMarks.of_edge(taking)["taillabel"], ArcMarks.of_edge(putting)["headlabel"]) == ('"3"', '"2"')
+    assert NodeLabel.default_transition(net.transitions[0]).splitlines()[1] == "batch 5..10"
+    assert "as many times as its tokens, amounts and limits allow" in NodeLabel.transition_tooltip(net.transitions[0])

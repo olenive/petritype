@@ -185,3 +185,18 @@ async def test_every_under_way_case_times_a_firing_beside_the_firings_reserved(t
     written = json.loads(asked.json_path.read_text())
     assert [(each["case"], each["reserved"]) for each in written["under_way"]] == [(row.case, row.tokens) for row in rows]
     assert written["results"] == written["small_nets"] == written["many_nets"] == []
+
+
+async def test_the_batch_case_times_a_firing_of_an_amount_alone_few_times_and_many(tmp_path, monkeypatch):
+    monkeypatch.setattr(firing_benchmark, "TIMES", (2, 5_000))
+    cases = tuple(case for case, _how in firing_benchmark.BATCH_CASES)
+    assert cases == ("batch-amount",)
+    asked = firing_benchmark.Asked(cases=cases, tokens=(2,), runs=1, repeats=1, json_path=tmp_path / "figures.json")
+
+    rows = await firing_benchmark.Benchmark.run(asked)
+
+    assert [(row.case, row.tokens) for row in rows] == [("batch-amount", 2), ("batch-amount", 5_000)]
+    assert all(sample > 0 for row in rows for sample in row.samples)
+    written = json.loads(asked.json_path.read_text())
+    assert [(each["case"], each["times"]) for each in written["batches"]] == [("batch-amount", 2), ("batch-amount", 5_000)]
+    assert written["results"] == written["small_nets"] == written["many_nets"] == written["under_way"] == []

@@ -51,7 +51,7 @@ from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
-    ArcAmounts, NamedAmountAt, NamedAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
+    ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
     QuantityKinds, QuantityLevels, QuantityLimits, QuantityNumbers, QuantityPlaces, QuantityRefusal, QuantityStanding,
     QuantityTotals,
 )
@@ -5096,8 +5096,9 @@ class Transition(PositionalArgsBaseModel):
             parameter; a least above the most, and a bound beside ``batch=False``, are
             refused. Read once built: ``batch`` is ``True`` on a batch transition and
             ``batch_at_least`` its least, ``None`` on any other. Every arc of it that
-            takes declares a list of a number, and its transition function gives a
-            list along every output arc. Drawn, and sent in the topology.
+            takes declares a list of a number, or a fixed amount, which one firing moves
+            multiplied by its ``times``, and its transition function gives a list along
+            every output arc of tokens. Drawn, and sent in the topology.
 
     A transition is frozen once built, as in the Rust library:
     setting or deleting any of its attributes raises ``AttributeError``, and its
@@ -5562,9 +5563,10 @@ class Transition(PositionalArgsBaseModel):
         """Batch firing (``Batches``): ``batch=True`` or either bound alone declares
         it, and a batch transition reads ``batch=True`` and its least, 1 unless
         declared. Refused: a least above the most, and a bound beside ``batch=False``.
-        On a batch transition, refused too: a binding function, an arc that takes all,
-        a reach entry, an arc that takes a number and declares no list, and no arc that
-        takes a number at all."""
+        On a batch transition, refused too: a binding function, an amount that an arc
+        names, a guard that names an arc of an amount, an arc that takes all, a reach entry,
+        an arc that takes a number of tokens and declares no list, and no arc that takes a
+        number of tokens or an amount at all."""
         bounds = [
             f"{name}={getattr(self, name)}" for name in ("batch_at_least", "batch_at_most")
             if getattr(self, name) is not None
@@ -5587,24 +5589,34 @@ class Transition(PositionalArgsBaseModel):
         if least is None:
             self.__dict__["batch_at_least"] = 1
         said = f"transition {self.name!r} fires in batches"
+        naming = [
+            *(f"input arc {arc.name!r}" for arc in self._amount_inputs if _AmountArcs.names_its_amount(arc)),
+            *(f"output arc {arc.name!r}" for arc in self._amount_outputs if _AmountArcs.names_its_amount(arc)),
+        ]
+        named = (
+            f"{' and '.join(naming)} name{'s its' if len(naming) == 1 else ' their'} amount: a batch firing moves what "
+            f"each arc declares, multiplied by its times, and no binding function gives it an amount. Declare a number, "
+            f"amount=n"
+        ) if naming else ""
         if self.binding_function is not None:
             raise ValueError(
                 f"{said} and declares the binding function {self.binding_function._own_name!r}; a batch transition "
                 f"declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
-                f"for each time of a batch firing"
+                f"for each time of a batch firing" + (f"; also, {named}" if named else "")
             )
-        amounts = [
-            *(f"input arc {arc.name!r}" for arc in self._amount_inputs),
-            *(f"output arc {arc.name!r}" for arc in self._amount_outputs),
-        ]
-        if amounts:
-            verb = "move" if all(arc.does == "take" for arc in self._amount_inputs) else "declare"
-            raise ValueError(
-                f"{said}, but {', '.join(amounts)} {verb}{'s' if len(amounts) == 1 else ''} an amount; an amount on a "
-                f"batch transition is not built yet"
-            )
+        if named:
+            raise ValueError(f"{said}, but {named}")
+        amounts = {arc.name for arc in self._amount_inputs}
+        for part in GuardParts.of(self.guard) if amounts and self.guard is not None else ():
+            asked = next((name for name in part.asks if name in amounts), None)
+            if asked is not None and part.function != "same_key":  # which the net refuses, an amount having no key
+                raise ValueError(
+                    f"{said}, but its guard {part.function!r} names input arc {asked!r}, of an amount: a guard is asked of "
+                    f"each time of a batch firing on its own, and what it would be handed of an amount there is not "
+                    f"settled. Declare at_least on an arc that surveys the place, or a minimum on the place"
+                )
         for arc in self.inputs:
-            if arc.does != "take":
+            if arc.does != "take" or arc.amount is not None:
                 continue
             if arc.list_of == "all":
                 raise ValueError(
@@ -5625,7 +5637,8 @@ class Transition(PositionalArgsBaseModel):
         if not any(arc.does == "take" for arc in self.inputs):
             raise ValueError(
                 f"{said}, but none of its input arcs takes a number of tokens; its times are counted in the tokens "
-                f"each time takes, so one arc of it at least takes a number: Arcs.take(..., list_of=n)"
+                f"or the amounts each time takes, so one arc of it at least takes a number, Arcs.take(..., list_of=n), or "
+                f"a fixed amount, Arcs.take(..., amount=n)"
             )
         return self
 
@@ -10645,7 +10658,7 @@ class PlaceLimits:
         limits = PlaceLimits._plan(net, transition)
         if limits is None:
             return None
-        short = None if limits.amounts is None else _AmountArcs.held_back(limits.amounts, waits=True)
+        short = None if limits.amounts is None else _AmountArcs.why_not(transition, limits.amounts, waits=True)
         if short is None and (limits.amounts is None or not limits.amounts.named):
             return PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
         place_nodes, incoming, read = maps
@@ -10655,6 +10668,10 @@ class PlaceLimits:
         )
         if unlimited is None:
             return None  # a shortage of tokens holds it back, or an arc of an amount that is not met
+        if transition.batch and Batches._extend(net, transition, maps, unlimited, None, limited=False, notes=notes)[0].times < (
+            Batches.least(transition)
+        ):
+            return None  # its tokens alone give fewer times than its least
         if short is None and unlimited.amounts is not None:  # what its binding function gave does not fit
             short = _AmountArcs.held_back(unlimited.amounts, waits=True)
         found = PlaceLimits._why_of_tokens(net, transition, maps, notes, limits)
@@ -10687,7 +10704,7 @@ class PlaceLimits:
                 return None
             # A batch firing whose first time fits is held by what stopped its count below its least.
             first = NetOperations.bind_stage_1(
-                transition, incoming, place_nodes, read, net.params, net=net, answers=notes,
+                transition, incoming, place_nodes, read, net.params, net=net, answers=notes, once=limits.amounts is None,
             )
             if first is not None:
                 found, stopped = Batches._extend(net, transition, maps, first, None, explain=True, notes=notes)
@@ -11075,7 +11092,7 @@ class _AmountArcs:
                             if isinstance(limit, (float, Parameter))
                         )
                     continue
-                reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition.batch)
+                reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition)
                 if reasons:
                     unsound.add(arc.place)
                     if arc in naming.get(arc.amount, ()):
@@ -11270,7 +11287,7 @@ class _AmountArcs:
     ) -> Optional[str]:
         """Why the ``arcs`` of ``transition`` on ``place``, one of each kind, each of which may
         stand there alone, may not stand there together: what one takes, reads and surveys is
-        more than the place can hold."""
+        more than the place can hold. A batch transition is judged at its least (``Batches``)."""
         taking, reading, surveying = arcs.get("take"), arcs.get("read"), arcs.get("survey")
         kind, limits = place.kind, place._limits
         take, read, at_least = (
@@ -11279,22 +11296,25 @@ class _AmountArcs:
                 None if surveying is None else surveying.at_least,
             )
         )
+        least, each = Batches.least(transition), take
+        take = None if take is None else BatchAmounts.of_times(least, take)
         unmet = ArcAmounts.leaves_too_little(limits, take, read, at_least)
         if unmet is None:
             return None
         text = functools.partial(QuantityKinds.text, kind)
         named, capacity = _place_words(key), text(QuantityLevels.top(limits))
         if unmet == "read":
-            assert take is not None and read is not None
+            assert take is not None and each is not None and read is not None
+            taken = f"{text(each)} each time, {text(take)} at its least of {least} times," if least > 1 else text(take)
             return (
-                f"transition {transition.name!r} takes {text(take)} and reads {text(read)} at {named}, along arcs "
+                f"transition {transition.name!r} takes {taken} and reads {text(read)} at {named}, along arcs "
                 f"{taking.name!r} and {reading.name!r}, more than the capacity {capacity} in all: no firing could do both"
             )
         assert at_least is not None
         return (
             f"transition {transition.name!r} surveys at least {text(at_least)} at {named}, along arc {surveying.name!r}, "
             f"where its other arcs there leave no more than {text(ArcAmounts.most_left(limits, take, read))} of the "
-            f"capacity {capacity}: no firing could do both"
+            f"capacity {capacity}{f' at its least of {least} times' if least > 1 else ''}: no firing could do both"
         )
 
     @staticmethod
@@ -11342,18 +11362,16 @@ class _AmountArcs:
 
     @staticmethod
     def _of_the_arc(
-        arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any], batch: bool = False,
+        arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any], transition: Transition,
     ) -> list[str]:
-        """Why ``arc``, of a transition that fires in batches where ``batch``, may not stand on
-        ``place``, a quantitative place, as declared, with its net's ``params``."""
+        """Why ``arc`` of ``transition`` may not stand on ``place``, a quantitative place, as
+        declared, with its net's ``params``: a batch transition moves fixed amounts, judged at its
+        least (``Batches``)."""
         example = "amount=2" if place.kind == "whole" else "amount=2.0"
         if isinstance(arc.place, Port):
             return ["an arc of one net on an amount of a net inside it is not built yet"]
         if isinstance(arc, InputArc) and arc.does != "take":
-            found = _AmountArcs._of_an_arc_that_takes_nothing(arc, place, example)
-            if batch and not found:  # one that declares its amount is refused as the transition is made
-                found.append("an amount on a batch transition is not built yet")
-            return found
+            return _AmountArcs._of_an_arc_that_takes_nothing(arc, place, example)
         found = []
         if isinstance(arc, InputArc):
             of_tokens = {
@@ -11367,10 +11385,13 @@ class _AmountArcs:
             of_tokens = {"count": arc.count is not None, "passes_on": arc.passes_on is not None}
             bounds = {"at_least": arc.at_least is not None, "at_most": arc.at_most is not None}
             to_the_function = arc.amount is None and any(bounds.values())
-        if to_the_function:
+        if to_the_function and transition.batch:
+            found.append(
+                f"it leaves its amount to the transition function, and a batch transition moves fixed amounts, each "
+                f"multiplied by its times: declare a number, {example}"
+            )
+        elif to_the_function:
             found.extend(why for _read, why in _AmountArcs._of_the_limits(arc, place, params))
-            if batch:
-                found.append("an amount on a batch transition is not built yet")
         elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
             found.append(f"no arc takes all of an amount: declare a number, {example}")
         elif arc.amount is None:
@@ -11383,7 +11404,9 @@ class _AmountArcs:
                 f"amount=\"extent\", which a binding function gives"
             )
         else:
-            unfit = ArcAmounts.declared_contradiction(place.name, place._limits, arc.amount, isinstance(arc, OutputArc))
+            unfit = ArcAmounts.declared_contradiction(
+                place.name, place._limits, arc.amount, isinstance(arc, OutputArc), Batches.least(transition),
+            )
             if unfit is not None:
                 found.append(unfit)
         listed = [name for name, declared in of_tokens.items() if declared]
@@ -11659,7 +11682,7 @@ class _AmountArcs:
     @staticmethod
     def of_binding(amounts: _Amounts, binding: "Stage1Binding") -> _Amounts:
         """``amounts``, those of a transition, as a firing with ``binding`` moves them: what its
-        binding function gave, where it gives any."""
+        binding function gave, where it gives any, and those of every time of a batch firing."""
         return amounts if binding.amounts is None else binding.amounts
 
     @staticmethod
@@ -11672,12 +11695,22 @@ class _AmountArcs:
                 continue
             take = each.take if each.named_take is None else chosen[each.named_take]
             put = each.put if each.named_put is None else chosen[each.named_put]
-            by_key[each.key] = dataclasses.replace(
-                each, take=take, put=put, hold=QuantityHolds.of_firing(each.place.kind, take=take, put=put, read=each.read),
-            )
+            by_key[each.key] = _AmountArcs._moving(each, take, put)
+        return dataclasses.replace(_AmountArcs._moved(amounts, by_key), chosen=chosen)
+
+    @staticmethod
+    def _moving(each: _AmountAt, take: Optional[Quantity], put: Optional[Quantity]) -> _AmountAt:
+        """``each`` where a firing takes ``take`` and puts ``put`` there, with what it then holds."""
+        return dataclasses.replace(
+            each, take=take, put=put, hold=QuantityHolds.of_firing(each.place.kind, take=take, put=put, read=each.read),
+        )
+
+    @staticmethod
+    def _moved(amounts: _Amounts, by_key: Mapping[PlaceKey, _AmountAt]) -> _Amounts:
+        """``amounts`` with what a firing does at each place of ``by_key`` as given there, as its
+        functions are handed it too."""
         return dataclasses.replace(
             _AmountArcs._with(amounts, by_key), by_arc={name: by_key.get(each.key, each) for name, each in amounts.by_arc.items()},
-            chosen=chosen,
         )
 
     @staticmethod
@@ -11754,6 +11787,61 @@ class _AmountArcs:
         return ArcAmounts.move_nothing(
             (each.place._limits, amount) for each in amounts.places for amount in (each.take, each.put) if amount is not None
         )
+
+    # --- a batch firing (``Batches``) ---
+
+    @staticmethod
+    def of_times(amounts: _Amounts, times: int) -> _Amounts:
+        """``amounts``, those of one time, as a batch firing of ``times`` times moves them: each take
+        and each put multiplied once. A read, a survey and an inhibitor arc act once."""
+        if times == 1:
+            return amounts
+
+        def whole(amount: Optional[Quantity]) -> Optional[Quantity]:
+            return None if amount is None else BatchAmounts.of_times(times, amount)
+
+        return _AmountArcs._moved(amounts, {
+            each.key: _AmountArcs._moving(each, whole(each.take), whole(each.put))
+            for each in amounts.places if each.take is not None or each.put is not None
+        })
+
+    @staticmethod
+    def most_times(
+        transition: Transition, amounts: _Amounts, ahead: Optional[Mapping[int, QuantityTotals]] = None,
+        waits: bool = False, limit: Optional[int] = None,
+    ) -> int:
+        """The most times a batch firing of ``transition`` fits its quantitative places, up to
+        ``limit``, its ``batch_at_most`` where not given, by what stands there with the firings of
+        ``ahead`` counted (``BatchAmounts.most_times``); 0 where not even its least does, or where
+        an inhibitor arc is not met. With ``waits`` what other firings read holds nothing back, as
+        for ``held_back``."""
+        least = Batches.least(transition)
+        if limit is None:
+            limit = Batches.most(transition)
+        found = []
+        for each in amounts.places:
+            standing = _AmountArcs._standing(each, ahead)
+            if each.inhibitor is not None and QuantityJudging.inhibitor(standing, each.inhibitor):
+                return 0
+            if waits and standing.reading is not None:
+                standing = standing.model_copy(update={"reading": None})
+            found.append(BatchAmountsAt(
+                standing=standing, take=each.take, put=each.put, read=each.read, at_least=each.at_least,
+            ))
+        times = BatchAmounts.most_times(tuple(found), limit, least)
+        return times if times >= least else 0
+
+    @staticmethod
+    def why_not(
+        transition: Transition, amounts: _Amounts, ahead: Optional[Mapping[int, QuantityTotals]] = None, waits: bool = False,
+    ) -> Optional[_Why]:
+        """Why a firing of ``transition``, which moves ``amounts``, does not fit its places now, or
+        ``None`` where it does (``held_back``): a batch firing of its least times, where none of more
+        times fits either."""
+        why = _AmountArcs.held_back(_AmountArcs.of_times(amounts, Batches.least(transition)), ahead, waits)
+        if why is not None and transition.batch and _AmountArcs.most_times(transition, amounts, ahead, waits):
+            return None  # rounding lets more times fit where the least does not
+        return why
 
     # --- judging a firing ---
 
@@ -11887,9 +11975,12 @@ class _AmountArcs:
     @staticmethod
     def _waiting_for(net: Net, transition: Transition) -> Optional[tuple[_AmountAt, _Why]]:
         """The first amount ``transition`` would take that fits but for what other firings
-        read there, and why it does not; ``None`` where there is none."""
+        read there, and why it does not; ``None`` where there is none. Of a batch transition its
+        least times are asked for."""
         plan = PlaceLimits._plan(net, transition)
-        for each in plan.amounts.places if plan is not None and plan.amounts is not None else ():
+        if plan is None or plan.amounts is None:
+            return None
+        for each in _AmountArcs.of_times(plan.amounts, Batches.least(transition)).places:
             why = _AmountArcs._short_take(each, _AmountArcs._standing(each))
             if why is not None and why.limit == "read":
                 return each, why
@@ -12444,7 +12535,13 @@ class Batches:
     ``times``. An inhibitor arc is judged once, at the firing's first moment. A
     batch transition whose ``times`` would be below its ``batch_at_least`` is not
     enabled, in every sense, and a refusal to fire it names the place and the limit
-    where a limit stopped the count (``PlaceLimits.why_held_back``). ``times`` is
+    where a limit stopped the count (``PlaceLimits.why_held_back``).
+
+    How often its amounts fit is worked out from what stands at their places, whatever the
+    number (``_AmountArcs.most_times``), and the search for tokens goes no further. Each
+    amount taken or put is multiplied by ``times`` once, and judged, held and landed as
+    one take or one put; a read, a survey and an inhibitor arc act once, a survey handing
+    what every time leaves. A priority function is handed one time's amount. ``times`` is
     reckoned at the firing's first moment, its reservation or else its launch, and
     fixed from then: a try that fails tries the same tokens and ``times`` again.
 
@@ -12479,6 +12576,7 @@ class Batches:
                 for item in binding.incoming
             ),
             times=1,
+            amounts=None,
         )
 
     @staticmethod
@@ -12502,7 +12600,9 @@ class Batches:
             found = Batches._extend(net, transition, maps, first, held, notes=notes)[0]
             if found.times >= least:
                 return found, True
-        if not EnablingDegrees._may_be_in_use(transition, place_nodes, held):
+        if not EnablingDegrees._may_be_in_use(transition, place_nodes, held) and not (
+            any([arc.amount is not None for arc in transition.inputs]) and _AmountArcs.waits(net, transition)
+        ):
             return None, False
         first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net, answers=notes)
         if first is None:
@@ -12517,6 +12617,13 @@ class Batches:
         return transition.batch_at_least or 1
 
     @staticmethod
+    def most(transition: Transition) -> int:
+        """The most times one firing of the batch transition ``transition`` may do it by what it
+        declares: its ``batch_at_most``, and, where that is any, the largest whole number a place
+        may hold, so that a second library counts no further either."""
+        return transition.batch_at_most or int(QuantityKinds.highest("whole"))
+
+    @staticmethod
     def _extend(
         net: Net,
         transition: Transition,
@@ -12529,6 +12636,7 @@ class Batches:
         limited: bool = True,
         notes: Optional[dict] = None,
         counting: Optional[AbstractSet[str]] = None,
+        ahead: Optional[Mapping[int, QuantityTotals]] = None,
     ) -> tuple["Stage1Binding", Optional[_Why]]:
         """The batch firing of ``transition`` whose first time is ``first``, found
         with ``held``, ``aside`` and ``reserved`` as ``NetOperations.bind_stage_1``
@@ -12542,10 +12650,22 @@ class Batches:
         places' limits out, as ``bind_stage_1`` does, counting the tokens alone. ``notes`` are the working notes
         of the transition's answer, which every time's search shares (``_Asks``). What
         the times take is added to ``aside`` where given, which the caller counts on
-        with (``KeptAnswers._degree_of``). ``counting`` is ``bind_stage_1``'s."""
+        with (``KeptAnswers._degree_of``). ``counting`` and ``ahead`` are ``bind_stage_1``'s.
+
+        How often its amounts fit is worked out first (``_AmountArcs.most_times``) and is then the
+        most: no search is made for it. Nor is any where no arc takes a token, since every time is
+        then a binding as the first is (``_of_no_token``). With ``explain`` and without the limits
+        the amounts are left out, judged apart (``PlaceLimits._why``)."""
         place_nodes, incoming, read = maps
         most = transition.batch_at_most
         limits = PlaceLimits._plan(net, transition) if limited else None
+        amounts = None if limits is None or explain else limits.amounts
+        waits = held is None or counting is not None
+        if amounts is not None:
+            most = _AmountArcs.most_times(transition, amounts, ahead, waits)
+        if not first.incoming:
+            return Batches._of_no_token(transition, first, limits, most, aside, reserved, explain)
+        before = {} if amounts is None or aside is None else {key: len(each.order) for key, each in aside.items()}
         gone: dict[int, _Aside] = {} if aside is None else aside
         room: Optional[dict[int, int]] = None if limits is None else dict(reserved or {})
         only = {item.arc.name: frozenset(item.indices) for item in first.reads if not item.takes_every}
@@ -12559,7 +12679,7 @@ class Batches:
                 PlaceLimits._set_aside(limits, {item.arc.name: len(item.indices) for item in last.incoming}, room)
             following = NetOperations.bind_stage_1(
                 transition, incoming, place_nodes, read, net.params, held, gone, net=net, reserved=room, only=only,
-                inhibitors=False, limited=limited, answers=notes, counting=counting,
+                once=False, limited=limited, answers=notes, counting=counting,
             )
             if following is None:
                 stopped = True
@@ -12569,7 +12689,7 @@ class Batches:
         if explain and stopped and limits is not None:
             unlimited = NetOperations.bind_stage_1(
                 transition, incoming, place_nodes, read, net.params, held, gone, net=net, limited=False, only=only,
-                inhibitors=False, answers=notes,
+                once=False, answers=notes,
             )
             if unlimited is not None:
                 counts = {item.arc.name: len(item.indices) for item in unlimited.incoming}
@@ -12582,6 +12702,18 @@ class Batches:
                     PlaceLimits._present(place, aside)
                 )
                 why = dataclasses.replace(why, has=max(before, 0), needs=why.needs * Batches.least(transition))
+        if amounts is not None and most is not None and len(found) < most:
+            # Tokens allow fewer times than the amounts: at a place where rounding lets more fit
+            # and not so many, fewer still.
+            times = _AmountArcs.most_times(transition, amounts, ahead, waits, limit=len(found))
+            if times < len(found):
+                for key, each in gone.items():
+                    gone[key] = _Aside()
+                    gone[key].update(each.order[:before.get(key, 0)])
+                if not times:
+                    return dataclasses.replace(first, times=0), why
+                found = found[:times]
+        whole = None if amounts is None else _AmountArcs.of_times(amounts, len(found))
         if len(found) == 1:
             return first, why
         return Stage1Binding(
@@ -12597,7 +12729,29 @@ class Batches:
                 found[-1].reads[position] if item.takes_every else item for position, item in enumerate(first.reads)
             ),
             times=len(found),
+            amounts=whole,
         ), why
+
+    @staticmethod
+    def _of_no_token(
+        transition: Transition, first: "Stage1Binding", limits: Optional[_Limits], most: Optional[int],
+        aside: Optional[Mapping[int, "_Aside"]], reserved: Optional[Mapping[int, int]], explain: bool,
+    ) -> tuple["Stage1Binding", Optional[_Why]]:
+        """``_extend`` where no arc of ``transition`` takes a token: how many times its amounts fit,
+        ``most``, or, where they are left out, its least, all that is then asked; fewer where a place
+        its output arcs feed has no room for the tokens of so many. Each time puts as many there as
+        the first, so that is one division for each place."""
+        times = Batches.least(transition) if most is None or limits is None or explain else most
+        short: Optional[_Why] = None
+        for entry in () if limits is None else limits.capacities:
+            coming = PlaceLimits._coming(entry, {})
+            room = max(PlaceLimits._room(entry.place, aside, reserved), 0)
+            if coming and room // coming < times:
+                times = room // coming
+                needs = coming * Batches.least(transition)
+                short = short or _Why(entry.key, "room", entry.outputs[0].name, entry.place.capacity or 0, room, needs)
+        amounts = None if limits is None or explain or limits.amounts is None else _AmountArcs.of_times(limits.amounts, times)
+        return dataclasses.replace(first, times=times, amounts=amounts if times > 1 else None), short if explain else None
 
 
 @dataclass
@@ -12698,6 +12852,7 @@ class Firable:
         handed: dict[str, Any] = {}
         asks = set(declared.asks)
         parts: list[_Part] = []
+        whole = binding
         binding = Batches.first_time(binding)
         for item in (*binding.incoming, *binding.reads):
             if item.arc.name in asks:
@@ -12711,7 +12866,11 @@ class Firable:
         if plan is not None and plan.amounts is not None:
             amounts = _AmountArcs.of_binding(plan.amounts, binding)
             named = [name for name in declared.asks if name in amounts.by_arc or name in amounts.chosen]
-            for name, amount in _AmountArcs.handed(amounts, named).items():
+            found = _AmountArcs.handed(amounts, named)
+            if whole.times > 1:  # a survey hands what every time leaves, as an arc that reads all does
+                firing = _AmountArcs.of_binding(plan.amounts, whole)
+                found.update(_AmountArcs.handed(firing, [name for name in named if name == firing.by_arc[name].survey_arc]))
+            for name, amount in found.items():
                 handed[name] = amount
                 parts.append(_Part(name, "amount", figures=_AmountArcs.figures(amount)))
         for name in declared.asks:
@@ -14118,6 +14277,7 @@ class KeptAnswers:
                 if binding is not None and transition.batch:
                     binding = Batches._extend(
                         net, transition, (place_nodes, incoming, read), binding, reading, aside, reserved, notes=notes,
+                        ahead=ahead,
                     )[0]
                     if binding.times < Batches.least(transition):
                         binding = None
@@ -14188,6 +14348,8 @@ class KeptAnswers:
                 continue
             ids = item.place._token_ids
             parts.append((item.arc.name, tuple(ids[i] if i < len(ids) else ("at", i) for i in item.indices)))
+        if binding.times != 1:
+            parts.append(("times", binding.times))
         if binding.amounts is not None:
             parts.extend(("amount", name, amount) for name, amount in binding.amounts.chosen.items())
         return tuple(parts)
@@ -22372,8 +22534,8 @@ class Stage1Binding:
     # How many times a batch firing does its transition, each arc's indices those of
     # the first time, then the second's (``Batches``); 1 for any other firing.
     times: int = 1
-    # What it moves at quantitative places, where its binding function gave an amount
-    # (``_AmountArcs.of_binding``).
+    # What it moves at quantitative places, where its binding function gave an amount or a batch
+    # firing does its transition several times (``_AmountArcs.of_binding``).
     amounts: Optional[_Amounts] = None
 
 
@@ -26374,7 +26536,7 @@ class NetOperations:
         limited: bool = True,
         reserved: Optional[Mapping[int, int]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
-        inhibitors: bool = True,
+        once: bool = True,
         answers: Optional[dict] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         ahead: Optional[Mapping[int, QuantityTotals]] = None,
@@ -26411,8 +26573,8 @@ class NetOperations:
         tokens aside, by index and by the ``id`` of their place, as if they had left
         (``EnablingDegrees``), and ``only`` gives an arc the tokens it may choose
         among, by its name, as a batch firing's later times read what its first read
-        (``Batches``); ``inhibitors=False`` leaves the inhibitor arcs unasked, as a
-        batch firing's later times do, judged once at its first time.
+        (``Batches``); ``once=False`` leaves the inhibitor arcs unasked and the amounts
+        unjudged, as a batch firing's later times do, judged once for the whole firing.
 
         ``answers`` are the working notes of the transition's answer
         (``_Answer.notes``): its guard and filters answer this search as they
@@ -26442,7 +26604,7 @@ class NetOperations:
         amounts = plan.amounts if plan is not None else None
         moving: Optional[_Moving] = None
         if amounts is not None:
-            why = _AmountArcs.held_back(amounts, ahead, waits=held is None or counting is not None)
+            why = _AmountArcs.why_not(transition, amounts, ahead, held is None or counting is not None) if once else None
             if why is not None and (limited or why.limit not in _AmountArcs.LIMITS):
                 return None
             if amounts.guarded:
@@ -26452,7 +26614,7 @@ class NetOperations:
                 moving = _Moving(amounts, ahead, held is None or counting is not None, limited, why is not None)
 
         inhibited_by_amounts = amounts.inhibitors if amounts is not None else ()
-        for arc in transition.inputs if inhibitors else ():
+        for arc in transition.inputs if once else ():
             if arc.does != "inhibit" or arc.name in inhibited_by_amounts:
                 continue
             if NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):

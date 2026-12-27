@@ -177,7 +177,10 @@ def test_what_is_not_built_yet_says_so():
     assert refusal(QuantitativePlace("Vat", "whole"), Place("Orders", str), Transition(
         "Pour", lambda orders: None, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
         outputs=[Arcs.output("mix", "Vat", at_most=1)],
-    )) == "output arc 'mix' of transition 'Pour' on place 'Vat': an amount on a batch transition is not built yet"
+    )) == (
+        "output arc 'mix' of transition 'Pour' on place 'Vat': it leaves its amount to the transition function, and a batch "
+        "transition moves fixed amounts, each multiplied by its times: declare a number, amount=2"
+    )
     inner = NetOperations.build([QuantitativePlace("Keg", "whole", port=True)])
     assert "an arc of one net on an amount of a net inside it is not built yet" in refusal(
         SubnetPlace("Cellar", inner), Transition("Pour", gives, outputs=[Arcs.output("mix", Port("Cellar", "Keg"), at_most=1)]),

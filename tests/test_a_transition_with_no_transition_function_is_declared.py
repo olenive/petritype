@@ -97,9 +97,8 @@ def test_the_function_is_left_out_by_name_and_not_by_silence():
         Transition("Pump", inputs=[TAKE])  # type: ignore[call-arg]
 
 
-def test_a_batch_transition_with_none_is_refused_as_any_that_moves_an_amount():
-    with pytest.raises(ValueError, match="an amount on a batch transition is not built yet"):
-        Transition("Pump", None, batch=True, inputs=[TAKE])
+def test_a_batch_transition_that_moves_an_amount_may_have_none():
+    assert Transition("Pump", None, batch=True, inputs=[TAKE]).function is None
 
 
 def test_a_copy_with_a_function_is_judged_anew():

@@ -29,6 +29,9 @@ up afresh; there the others take, or, in ``under-way-reads``, read. In
 ``under-way-no-function`` the firing timed has no transition function, where in the others it is
 an inline one, and in ``under-way-named`` its binding function gives its amounts besides. The report gives microseconds a call.
 
+The batch case (``batch-amount``) times one batch firing of an amount alone, which does its
+transition 10 times or 1 000 000 times and should cost the same.
+
     just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
 
 prints nanoseconds per firing, the median, least and most of R timed samples (9
@@ -144,6 +147,9 @@ UNDER_WAY_CASES = (
 )
 # The firings reserved in the under-way cases.
 UNDER_WAY = (10, 1_000)
+# The batch cases, in the order they run, and the times each firing of theirs does its transition.
+BATCH_CASES = (("batch-amount", "a batch firing of an amount alone, inline"),)
+TIMES = (10, 1_000_000)
 # The nets of the many-nets cases, and the calls of each sample but the load's, one.
 NETS = (3, 3_000)
 CALLS = 30
@@ -774,11 +780,45 @@ class UnderWay:
         return Row(case=case, how=how, tokens=reserved, firings=CALLS, runs=1, samples=samples)
 
 
+class BatchFiring:
+    """Functions that build the net of the batch case and time its firings."""
+
+    @staticmethod
+    def build(times: int) -> Net:
+        """Syrup, which holds ``times``, and Bottled, with room for as much; Bottle, a batch
+        transition whose every time moves one from Syrup into Bottled; and Empty, which moves it
+        back."""
+        moving = (("Bottle", "Syrup", "Bottled"), ("Empty", "Bottled", "Syrup"))
+        return NetOperations.build([
+            QuantitativePlace("Syrup", "whole", times, capacity=times), QuantitativePlace("Bottled", "whole", capacity=times),
+            *(Transition(name, UnderWay.nothing, inline=True, batch=True, inputs=[Arcs.take("taken", source, amount=1)],
+                         outputs=[Arcs.output("put", target, amount=1)]) for name, source, target in moving),
+        ])
+
+    @staticmethod
+    async def row(case: str, how: str, times: int, repeats: int) -> Row:
+        """Time ``repeats`` samples of ``CALLS`` firings each, after ``WARM_UP`` not timed, each
+        firing of Bottle or Empty moving all there is, in turn."""
+        net, samples = BatchFiring.build(times), []
+        for sample in range(WARM_UP + repeats):
+            gc.collect()
+            started = time.perf_counter_ns()
+            for each in range(CALLS):
+                await NetOperations.fire(net, "Empty" if each % 2 else "Bottle")
+            elapsed = time.perf_counter_ns() - started
+            if sample >= WARM_UP:
+                samples.append(elapsed / CALLS)
+        Checks.equal(case, "what Syrup holds", NestedNets.level(net, "Syrup").amount, times, "the net says")
+        landed = FiringCounts.of_transition(net, "Bottle").landed
+        Checks.equal(case, "the firings of Bottle", landed, (WARM_UP + repeats) * CALLS // 2, "each moves all there is, so")
+        return Row(case=case, how=how, tokens=times, firings=CALLS, runs=1, samples=samples)
+
+
 class Row(BaseModel):
     """The figures of one case at one number of tokens, in nanoseconds per firing:
     ``firings`` in each run, ``runs`` runs in each sample. For a many-nets case, of
     ``tokens`` nets, in nanoseconds a call, ``firings`` calls in each sample; for an under-way
-    case likewise, ``tokens`` the firings reserved."""
+    case likewise, ``tokens`` the firings reserved; for a batch case, the times of each firing."""
 
     case: str
     how: str
@@ -1033,9 +1073,28 @@ class Report:
         ])
 
     @staticmethod
+    def batches(rows: list[Row]) -> str:
+        """What one batch firing costs that does its transition few times and many; empty for none."""
+        found = [
+            (case, how, {row.tokens: Figures.median(row) / 1000 for row in rows if row.case == case})
+            for case, how in BATCH_CASES
+        ]
+        if not any(sized for _case, _how, sized in found):
+            return ""
+        return "\n".join([
+            "",
+            "batches: what one firing costs by how many times it does its transition, in microseconds, the median",
+            f"{'case':<14} {'how':<58} " + " ".join(f"{f'{times} times':>14}" for times in TIMES),
+            *(
+                f"{case:<14} {how:<58} " + " ".join(f"{sized[times]:>14.1f}" for times in TIMES)
+                for case, how, sized in found if sized
+            ),
+        ])
+
+    @staticmethod
     def as_json(setting: Setting, repeats: int, rows: list[Row]) -> str:
         many = {case for case, _how in MANY_CASES}
-        under_way = {case for case, _how in UNDER_WAY_CASES}
+        under_way, batches = {case for case, _how in UNDER_WAY_CASES}, {case for case, _how in BATCH_CASES}
         return json.dumps({
             "benchmark": "firing",
             "library": "petritype",
@@ -1055,7 +1114,7 @@ class Report:
                     "median": round(Figures.median(row), 1), "min": round(Figures.least(row), 1),
                     "max": round(Figures.most(row), 1), "samples": [round(sample, 1) for sample in row.samples],
                 }
-                for row in rows if row.case not in many | under_way
+                for row in rows if row.case not in many | under_way | batches
             ],
             "many_nets": [
                 {
@@ -1070,6 +1129,13 @@ class Report:
                     "us_per_call": round(Figures.median(row) / 1000, 2),
                 }
                 for row in rows if row.case in under_way
+            ],
+            "batches": [
+                {
+                    "case": row.case, "how": row.how, "times": row.tokens, "calls": row.firings,
+                    "us_per_call": round(Figures.median(row) / 1000, 2),
+                }
+                for row in rows if row.case in batches
             ],
             "small_nets": [
                 {
@@ -1098,7 +1164,7 @@ class CommandLine:
     def parse(argv: list[str], invocation: Optional[str]) -> Asked:
         """``invocation``, the folder ``just`` was started in, is what a relative
         ``--json`` path is read from; without one, the current folder."""
-        names = [name for name, _ in (*CASES, *MANY_CASES, *UNDER_WAY_CASES)]
+        names = [name for name, _ in (*CASES, *MANY_CASES, *UNDER_WAY_CASES, *BATCH_CASES)]
         parser = argparse.ArgumentParser(prog="firing_benchmark", description="What one firing of a small net costs.")
         parser.add_argument("--case", choices=names, help="run this case alone")
         parser.add_argument(
@@ -1152,8 +1218,8 @@ class Benchmark:
         setting = Here.setting()
         print(Report.header(setting, asked.repeats, asked.runs), flush=True)
         registry = RunnerCase.registry()
-        hows = dict((*CASES, *MANY_CASES, *UNDER_WAY_CASES))
-        many, under_way = dict(MANY_CASES), dict(UNDER_WAY_CASES)
+        hows = dict((*CASES, *MANY_CASES, *UNDER_WAY_CASES, *BATCH_CASES))
+        many, under_way, batches = dict(MANY_CASES), dict(UNDER_WAY_CASES), dict(BATCH_CASES)
         rows = []
         for case in asked.cases:
             if case in many:
@@ -1161,6 +1227,9 @@ class Benchmark:
                 continue
             if case in under_way:
                 rows.extend([await UnderWay.row(case, hows[case], each, asked.repeats) for each in UNDER_WAY])
+                continue
+            if case in batches:
+                rows.extend([await BatchFiring.row(case, hows[case], times, asked.repeats) for times in TIMES])
                 continue
             for tokens in SMALL_TOKENS if case in SMALL_CASES else asked.tokens:
                 row = await Measure.row(case, hows[case], tokens, asked.repeats, registry, asked.runs)
@@ -1175,6 +1244,9 @@ class Benchmark:
         beside_others = Report.under_way(rows)
         if beside_others:
             print(beside_others, flush=True)
+        by_times = Report.batches(rows)
+        if by_times:
+            print(by_times, flush=True)
         if asked.json_path is not None:
             asked.json_path.write_text(Report.as_json(setting, asked.repeats, rows))
             print(f"\nwritten to {asked.json_path}")

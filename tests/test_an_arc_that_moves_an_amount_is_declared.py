@@ -202,15 +202,6 @@ def test_no_number_of_tokens_follows_an_amount():
             )
 
 
-def test_an_amount_on_a_batch_transition_is_not_built_yet():
-    with pytest.raises(ValueError, match=(
-        "transition 'Bottle' fires in batches, but input arc 'syrup', output arc 'crate' move an amount; an amount on a "
-        "batch transition is not built yet"
-    )):
-        Transition("Bottle", nothing, batch=True, inputs=[Arcs.take("syrup", "Vat", amount=1)],
-                   outputs=[Arcs.output("crate", "Crates", amount=1)])
-
-
 def test_a_binding_function_that_asks_for_the_arc_as_a_level_and_a_key_of_it_are_refused():
     def share(syrup: Level) -> Optional[dict]:
         return {}

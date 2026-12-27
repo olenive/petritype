@@ -90,6 +90,26 @@ def test_rounding_may_make_one_number_of_times_miss_and_a_larger_one_fit():
     assert most(at("real", 2.1, **full, tolerance=1e-9), limit=4) == 4
 
 
+def test_beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_the_halving_finds_less():
+    vat = at("real", 2.1, capacity=2.1, take=0.1, put=0.1)
+    assert most(vat) == 21, "all that is there"
+    assert most(vat, at("real", 0.7, take=0.1)) == 1, "6 would fit, and halving passes it by"
+    assert most(at("whole", 16, take=1), vat) == 16
+    assert most(vat, limit=4) == 1 and BatchAmounts.most_times((vat,), 4, least=3) == 3
+    assert BatchAmounts.most_times((vat,), 4, least=4) == 1, "4 times do not fit, so the least is not had"
+
+
+def test_it_takes_few_reckonings_whatever_the_number(monkeypatch):
+    """Past 2**53 the division is some steps out, and those are not gone through one by one."""
+    fits, asked = BatchAmounts.fits, []
+    monkeypatch.setattr(BatchAmounts, "fits", staticmethod(lambda place, times: (asked.append(times), fits(place, times))[1]))
+    for place in (at("real", 7e16, take=0.3), at("real", 7e16, take=0.7), at("real", 9e16, take=0.3), at("whole", 10**18, take=7),
+                  at("real", 8081679119907268.0, take=0.0007761968982589478, at_least=3409721626161520.5)):
+        asked.clear()
+        times = most(place)
+        assert fits(place, times) and not fits(place, times + 1) and len(asked) <= 24, (times, asked)
+
+
 @pytest.mark.parametrize("kind", ["whole", "real"])
 def test_it_is_the_most_found_by_trying_each(kind):
     for number in range(0, 40):

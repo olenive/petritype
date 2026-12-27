@@ -294,13 +294,7 @@ def test_no_number_of_tokens_follows_an_amount_that_is_read():
             Transition("Look", nothing, inputs=[arc], outputs=[Arcs.output("out", "Out", count=Arcs.as_many_as("gauge"))])
 
 
-def test_on_a_batch_transition_and_on_a_port_of_a_net_inside_neither_is_built_yet():
-    for arc in (Arcs.read("gauge", "Vat", amount=1), Arcs.read("gauge", "Vat", amount="all"), Arcs.inhibit("gauge", "Vat", amount=1)):
-        with pytest.raises(ValueError, match="input arc 'gauge' declares an amount; an amount on a batch transition is not built yet"):
-            Transition("Look", nothing, batch=True, inputs=[Arcs.take("slip", "Slips", list_of=1), arc])
-    assert refusal(QuantitativePlace("Vat", "whole"), Place("Slips", str), Transition(
-        "Look", nothing, batch=True, inputs=[Arcs.take("slip", "Slips", list_of=1), Arcs.inhibit("gauge", "Vat")],
-    )) == "input arc 'gauge' of transition 'Look' on place 'Vat': an amount on a batch transition is not built yet"
+def test_on_a_port_of_a_net_inside_none_is_built_yet():
     for arc in (Arcs.read("beer", Port("Cellar", "Keg"), amount=1), Arcs.read("beer", Port("Cellar", "Keg"), amount="all"),
                 Arcs.inhibit("beer", Port("Cellar", "Keg"))):
         cellar = NetOperations.build([QuantitativePlace("Keg", "whole", 3, port=True)])

@@ -267,7 +267,8 @@ class NodeLabel:
             least, most = node.batch_at_least or 1, node.batch_at_most
             rows.append((
                 "batch" if least == 1 and most is None else f"batch {least}..{'any' if most is None else most}",
-                f"batch firing: one firing does its transition as many times as its tokens and limits allow, "
+                f"batch firing: one firing does its transition as many times as its "
+                f"{'tokens, amounts' if node._amount_inputs or node._amount_outputs else 'tokens'} and limits allow, "
                 f"{least} at least and {'any number' if most is None else most} at most",
             ))
         if node.per_thread != 1:
