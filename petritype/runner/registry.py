@@ -22,8 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from pydantic import TypeAdapter
 
-from petritype.core.characters import Characters, JsonWords
-from petritype.core.finite_numbers import FiniteNumbers
+from petritype.core.characters import Characters
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
 from petritype.runner.translate import NetNames, StrictJson, TypeNames, WireTimes
@@ -232,10 +231,7 @@ class NetEntries:
         if adapter is None:
             return value
         try:
-            decoded = StrictJson.validate(adapter, value)
-            if isinstance(decoded, float) and not FiniteNumbers.fits(decoded):  # pydantic makes 1 and 400 zeros an infinity
-                raise ValueError(f"expected a finite number, got {JsonWords.of(value)}")
-            return decoded
+            return StrictJson.validate(adapter, value)
         except ValueError as error:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,

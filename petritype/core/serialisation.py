@@ -73,11 +73,12 @@ import itertools
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, PydanticUserError, TypeAdapter
+from pydantic import BaseModel, PydanticUserError, RootModel, TypeAdapter
 
 from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
@@ -160,6 +161,10 @@ def _unwritable_float(dumped: Any, path: str = "") -> Optional[tuple[str, float]
                 return found
     return None
 
+
+# A whole number that may be past the largest a ``float`` holds, which has 309 digits: ``json`` writes no
+# number with a fraction so long.
+_TOO_LONG_FOR_A_FLOAT = re.compile(r"[0-9]{309,}")
 
 # An instant as it is written (PROTOCOL.md §2): in UTC, with or without three digits of milliseconds.
 _INSTANT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}))?Z")
@@ -317,16 +322,76 @@ class JsonForm:
         or a ``set``), strict JSON mode takes them. It accepts a JSON integer
         for a ``float`` and makes it a ``float``. The value is re-serialised
         with ``json.dumps`` (never ``NaN``), so a value that is not plain JSON
-        raises ``ValueError`` too, as does one that holds half a character."""
+        raises ``ValueError`` too, as does one that holds half a character, and one that
+        gives a whole number too large for a ``float`` where ``target`` has one, at any
+        depth, which pydantic makes an infinity (``_ensure_finite``)."""
         try:
             text = json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as error:
             raise ValueError(f"not plain JSON: {error}") from error
         if "\\ud" in text:  # half of a character, or both, as ``json`` writes them in ASCII
             Characters.ensure_whole(value, "it")
+        decoded = JsonForm._validated(target, text)
+        if _TOO_LONG_FOR_A_FLOAT.search(text):
+            JsonForm._ensure_finite(target, text, decoded)
+        return decoded
+
+    @staticmethod
+    def _validated(target: Any, text: str) -> Any:
         if isinstance(target, TypeAdapter):
             return target.validate_json(text, strict=True)
         return target.model_validate_json(text, strict=True)
+
+    @staticmethod
+    def _ensure_finite(target: Any, text: str, decoded: Any) -> None:
+        """Refuse with ``ValueError`` ``decoded``, read from ``text``, for the first infinity or
+        NaN that a whole number given made there, naming where. One that is there as well with
+        the largest number a ``float`` holds given in its place, a default say, is the type's own."""
+        found = list(JsonForm._not_finite(decoded))
+        if not found:
+            return
+        try:
+            within = JsonForm._validated(target, _TOO_LONG_FOR_A_FLOAT.sub(str(int(sys.float_info.max)), text))
+            own = set(JsonForm._not_finite(within))
+        except ValueError:
+            own = set()
+        for at in found:
+            if at not in own:
+                raise ValueError(
+                    f"expected a finite number{f' at {at}' if at else ''}, got a whole number too large for a number with "
+                    f"a fraction"
+                )
+
+    @staticmethod
+    def _not_finite(value: Any, at: str = "") -> Iterator[str]:
+        """The path to each infinity and NaN in ``value``, decoded from JSON, a dict's key
+        included: a field by the name JSON gives it. Not what a net in it holds, each of
+        whose tokens and parameters is decoded on its own."""
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                yield at
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                yield from JsonForm._not_finite(key, f"{at}[{key!r}]")
+                yield from JsonForm._not_finite(item, f"{at}[{key!r}]")
+        elif isinstance(value, (list, tuple, set, frozenset, collections.deque)):
+            for index, item in enumerate(value):
+                yield from JsonForm._not_finite(item, f"{at}[{index}]")
+        elif isinstance(value, RootModel):  # its JSON is its root's
+            yield from JsonForm._not_finite(value.root, at)
+        else:
+            if isinstance(value, BaseModel):  # a net holds nothing here (``members``)
+                alias = {name: each.validation_alias for name, each in type(value).model_fields.items()}
+                held = [
+                    (given if isinstance(given := alias.get(name), str) else name, item)
+                    for name, item in JsonForm.members(value)
+                ]
+            elif dataclasses.is_dataclass(value):
+                held = [(each.name, getattr(value, each.name, None)) for each in dataclasses.fields(value)]
+            else:
+                held = []
+            for name, item in held:
+                yield from JsonForm._not_finite(item, f"{at}.{name}" if at else name)
 
     @staticmethod
     def message(error: ValueError) -> str:
