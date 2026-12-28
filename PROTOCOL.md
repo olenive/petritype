@@ -933,8 +933,7 @@ once per generation and lays it out.
   arc's own, then minimums, then room, each in arc order. No numbers: the marking and
   the topology hold them. `{"limit": "room", "arc": "lifted", "place":
   "Crane"}`. At a quantitative place it adds `asked`, the amount asked, a put
-  less the transition's own take there, or the end of the range where a batch
-  firing's whole take or put is past it, and
+  less the transition's own take there, and
   `had`, the figure it was compared with: what the minimum leaves, the room,
   the arc's own `at_most`, there an output arc's too, or the place's number,
   which the amount is too small to change; and `also`,

@@ -18,6 +18,7 @@ import functools
 import math
 import sys
 from collections.abc import Iterable
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, InstanceOf, ValidationInfo, field_validator, model_validator
@@ -129,15 +130,11 @@ class QuantityKinds:
     @staticmethod
     def whole_text(kind: QuantityKind, whole: Quantity) -> str:
         """``whole``, what every time of a batch firing moves, in writing: as ``text``, or, where it
-        is past the range and so no number of ``kind``, that it is (``past_the_range``)."""
-        if whole <= QuantityKinds.highest(kind):
+        is past the range and so no number of ``kind``, that it is."""
+        highest = QuantityKinds.highest(kind)
+        if whole <= highest:
             return QuantityKinds.text(kind, whole)
-        return f"{QuantityKinds.past_the_range(kind)},"
-
-    @staticmethod
-    def past_the_range(kind: QuantityKind) -> str:
-        """That an amount is more than any number of ``kind``, in words that follow what it is."""
-        return f"past {QuantityKinds.text(kind, QuantityKinds.highest(kind))}, the end of the range of a {kind} number"
+        return f"past {QuantityKinds.text(kind, highest)}, the end of the range of a {kind} number,"
 
 
 class WrittenAmounts:
@@ -855,15 +852,21 @@ class ArcAmounts:
         number of the place's kind, above 0, no net parameter, more than the place's absolute
         tolerance (``contradiction``), and no more than the capacity less the minimum, one subtraction,
         compared exactly as every figure declared is. On a batch transition this last is asked of
-        its ``least_times`` times the amount (``BatchAmounts.of_times``)."""
+        its ``least_times`` times the amount (``BatchAmounts.of_times``), which is also within the
+        range, at any place: no firing could move more. Both reasons are told where both hold."""
         found = ArcAmounts._of_the_number(place, limits, amount, "an arc moves more than 0")
         if found is not None:
             return found
-        never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
         whole = BatchAmounts.of_times(least_times, amount)
+        past_the_range = whole > QuantityKinds.highest(limits.kind)
+        if puts and not past_the_range:
+            never = "it would fit only while the place stands below its minimum"
+        else:
+            never = f"no firing could {'put' if puts else 'take'} it"
         each, all_told = QuantityKinds.text(limits.kind, amount), QuantityKinds.whole_text(limits.kind, whole)
         batch = f"{each} each time, {all_told} at its least of {least_times} times"
-        return ArcAmounts._more_than_the_limits_leave(limits, whole, "the amount", never, batch if least_times > 1 else None)
+        found = ArcAmounts._more_than_the_limits_leave(limits, whole, "the amount", never, batch if least_times > 1 else None)
+        return f"the amount is {batch}: {never}" if found is None and past_the_range else found
 
     @staticmethod
     def _more_than_the_limits_leave(
@@ -1056,8 +1059,13 @@ class BatchAmounts:
     @staticmethod
     def of_times(times: int, amount: Quantity) -> Quantity:
         """What ``times`` times ``amount`` comes to, one multiplication: a whole number exactly,
-        whatever its size, and a real rounded once, so not what as many additions give."""
-        return times * amount
+        whatever its size, and a real rounded once, so not what as many additions give: an infinity
+        where it is past the range, also for so many ``times`` that no float holds them."""
+        try:
+            return times * amount
+        except OverflowError:
+            exact = times * Fraction(amount)
+            return float(exact) if exact <= Fraction(sys.float_info.max) else math.inf
 
     @staticmethod
     def fits(place: BatchAmountsAt, times: int) -> bool:

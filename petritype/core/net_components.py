@@ -9771,8 +9771,7 @@ class HeldBack(BaseModel):
     At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
     compared with: what is available for a take, and for a put, less the transition's own take
     there, the room. Of one too small to change the number the place keeps, ``had`` is that
-    number. Where a batch firing's whole take or whole put is past the range, ``asked`` is the
-    end of the range. An amount that a binding function gives is so told,
+    number. An amount that a binding function gives is so told,
     and one above the ``at_most`` of an arc that moves it, an input arc or an output arc, with that
     arc. A take so given waits for no read, so what other firings read there may hold it back alone,
     ``"read"``. ``also`` is every further
@@ -11048,7 +11047,6 @@ class _AmountShort:
     own_read: Optional[tuple[str, Quantity]] = None
     further: tuple[QuantityHeldBack, ...] = ()
     puts: bool = False  # of an arc's own most, whether the arc puts
-    past_the_range: bool = False  # whether the whole take or put of a batch firing is past the range
 
 
 class _AmountArcs:
@@ -11328,8 +11326,7 @@ class _AmountArcs:
         named, capacity = _place_words(key), text(QuantityLevels.top(limits))
         if unmet == "read":
             assert take is not None and each is not None and read is not None
-            whole = QuantityKinds.whole_text(kind, take)
-            taken = f"{text(each)} each time, {whole} at its least of {least} times," if least > 1 else text(take)
+            taken = f"{text(each)} each time, {text(take)} at its least of {least} times," if least > 1 else text(take)
             return (
                 f"transition {transition.name!r} takes {taken} and reads {text(read)} at {named}, along arcs "
                 f"{taking.name!r} and {reading.name!r}, more than the capacity {capacity} in all: no firing could do both"
@@ -11940,10 +11937,7 @@ class _AmountArcs:
         own_read = None if each.read is None or each.read_arc is None else (each.read_arc, each.read)
         return _Why(
             each.key, first.by, each.take_arc, standing.limits.minimum, first.had, first.asked,
-            amount=_AmountShort(
-                first, standing, own_read=own_read, further=tuple(further),
-                past_the_range=each.take > QuantityKinds.highest(each.place.kind),
-            ),
+            amount=_AmountShort(first, standing, own_read=own_read, further=tuple(further)),
         )
 
     @staticmethod
@@ -11957,9 +11951,7 @@ class _AmountArcs:
             assert each.put_arc is not None
             return _Why(
                 each.key, "room", each.put_arc, QuantityLevels.top(standing.limits), judged.had, judged.asked,
-                amount=_AmountShort(
-                    judged, standing, each.take, past_the_range=each.put > QuantityKinds.highest(each.place.kind),
-                ),
+                amount=_AmountShort(judged, standing, each.take),
             )
         return None
 
@@ -12116,9 +12108,7 @@ class _AmountArcs:
         text = functools.partial(QuantityKinds.text, limits.kind)
         asked, had = text(judged.asked), text(judged.had)
         present = text(QuantityKinds.within(limits.kind, standing.amount))
-        past = f", which is {QuantityKinds.past_the_range(limits.kind)}"
-        taking = f"whole take of input arc {why.arc!r}{past}" if short.past_the_range else f"{asked} of input arc {why.arc!r}"
-        may_be_taken = f"so {had} may be taken and not the {taking}"
+        may_be_taken = f"so {had} may be taken and not the {asked} of input arc {why.arc!r}"
         beyond = f"{asked} of output arc {why.arc!r}" if short.taken is None else (
             f"{asked} that output arc {why.arc!r} puts beyond the {text(short.taken)} the firing takes there"
         )
@@ -12147,10 +12137,9 @@ class _AmountArcs:
         elif judged.by == "inhibitor":
             said = f"{named} holds {had}, and inhibitor arc {why.arc!r} lets its transition fire while less than {asked} is there"
         else:
-            putting = f"whole put of output arc {why.arc!r}{past}" if short.past_the_range else beyond
             said = (
                 f"{_AmountRefusals._most(named, limits)} and holds {present}{_AmountRefusals._under_way(standing)}, "
-                f"so it has room for {had} and not for the {putting}"
+                f"so it has room for {had} and not for the {beyond}"
             )
         return said
 
