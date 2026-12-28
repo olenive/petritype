@@ -86,6 +86,9 @@ FIRING_ARGUMENT = "firing"
 # inner net across the moves of the token that holds it (``Net.net_id``).
 _net_ids = itertools.count(1)
 
+# What the memo of a deep copy, whose other keys are ids, names the outermost net it copies by.
+_OUTERMOST_COPIED: Any = "petritype: the outermost net copied"
+
 # Every live net by its ``net_id``, so that a net can say which net it is inside by
 # id alone (``Net._inside``, ``Containment``): nothing is kept alive, no
 # net refers to the one around it, and a net pickles and copies as before.
@@ -1475,7 +1478,8 @@ class KeyFailedError(PetritypeError, ValueError):
     """A key that cannot be read (``Place.keys``), its function raising, its error the
     cause, or answering a value not of its kind, not finite or that holds half a
     character, the check of it the cause, a ``TypeError`` or a ``ValueError``: as its
-    token lands, which refuses the token, and a firing that would land it fails; and as
+    token lands, which refuses the token, and a firing that would land it fails; as a net is
+    duplicated or loaded, which is refused; and as
     a net its token carries changes, at any depth, once the change is whole, where the
     change stands and the token rests without keys until a later change gives it lawful ones
     (``rules/nets-and-tokens.md`` 12).
@@ -6186,9 +6190,12 @@ class Net(BaseModel):
         places in the copy, each where it was among the others (``_unmade``); so is a
         firing of the net around a subnet that took at its ports. Every start of a
         timed transition starts over in the copy, as in a net just made
-        (``TimedTransitions``)."""
+        (``TimedTransitions``). A copy in which a key of a token cannot be read is refused,
+        as a restore refuses its save, once every net copied with it is whole, and the
+        original is as it was (``_KeptKeys.duplicated``)."""
         EncapsulatedNets.ensure_may_read(self, "copying it")
         memo = {} if memo is None else memo
+        outermost = memo.setdefault(_OUTERMOST_COPIED, self) is self
         memo.setdefault(id(self._holds), [])  # the holds are this net's, not the copy's
         memo.setdefault(id(self._reading), [])  # and so are the firings that read its tokens
         memo.setdefault(id(self._abandoned), [])  # and its abandoned functions
@@ -6204,7 +6211,10 @@ class Net(BaseModel):
         if self._limits is not None:
             memo.setdefault(id(self._limits), None)  # and what limits bear on, worked out again
         copy = super().__deepcopy__(memo)
+        copy._inside = None  # no net is around the copy yet: what changes in it marks none around the original
         Net._unmade(self, copy, memo)
+        if KeptAnswers.has_firings(self):
+            copy._changes += 1  # as each net around a firing never made: a key that reads into it is worked out again
         TokenIds._renumber(copy)
         FiringCounts._as_restored(copy)
         KeptAnswers.forget(copy)
@@ -6232,13 +6242,13 @@ class Net(BaseModel):
         copy._version = 0
         copy._told = {}
         copy._observer_failures = 0
-        # No place holds the copy yet, and the nets inside it are inside it, not
-        # inside the original.
-        copy._inside = None
         copy._timed, copy._timed_marked, copy._timed_chosen, copy._timed_reasked = {}, set(), set(), set()
         _NETS_BY_ID[copy.net_id] = copy
         NetClocks._copied(copy)
-        Containment._note_all(copy)
+        Containment._note_all(copy)  # the nets inside it are inside it, not inside the original
+        if outermost:
+            del memo[_OUTERMOST_COPIED]
+            _KeptKeys.duplicated(copy)
         TimedTransitions.start_over(copy)
         Net._told_as_loaded(copy)
         return copy
@@ -6288,9 +6298,10 @@ class Net(BaseModel):
         firing reserved or in flight, in it or in a net inside it at any depth, or a
         subnet whose port a firing of the net around took from, is saved as its deep copy
         is, that firing as if never made (``__deepcopy__``): the keys of a token that
-        carries such a net are then worked out again."""
+        carries such a net are then worked out again. So is a net in which a token rests
+        without keys, which is refused where they cannot be read still."""
         EncapsulatedNets.ensure_may_read(self, "pickling it")
-        if KeptAnswers.has_firings(self):
+        if KeptAnswers.has_firings(self) or _KeptKeys.lacking(self):
             return deepcopy(self).__getstate__()
         state = super().__getstate__()
         private = state.get("__pydantic_private__")
@@ -16897,6 +16908,103 @@ class _KeptKeys:
                 entries[index] = (tokens[index], keys, carried)
 
     @staticmethod
+    def _unread(entry: _Entry) -> bool:
+        """Whether a place has no keys to use for the token of ``entry``: none worked out, or
+        none that could be, or those of its nets as they were before a change."""
+        _token, keys, carried = entry
+        return keys is None or isinstance(keys, _Keyless) or any([inner._changes != count for inner, count in carried])
+
+    @staticmethod
+    def lacking(net: Net) -> bool:
+        """Whether a place of ``net``, or of a net inside it at any depth, has no keys to use
+        for one of its tokens (``_unread``)."""
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                if _KeptKeys.lacking(place.subnet):
+                    return True
+            elif isinstance(place, Place) and (
+                (place.keys and any([_KeptKeys._unread(entry) for entry in place._keys]))
+                or any(_KeptKeys.lacking(inner) for token in place._tokens for inner in _KeptKeys._copied_with(token))
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _copied_with(token: Any) -> Iterator[Net]:
+        """Each net a copy of ``token`` copies and a save of it writes: those it carries, and
+        one in a field of a model, or in a list, tuple or dict, that the token does not say it carries."""
+        waiting, seen = [token], set()
+        while waiting:
+            part = waiting.pop()
+            if type(part) in _FROZEN_TYPES or id(part) in seen:  # a token may hold itself
+                continue
+            seen.add(id(part))
+            if isinstance(part, Net):
+                yield part
+            elif isinstance(part, BaseModel):
+                waiting += reversed([*vars(part).values(), *Containment.carried(part)])
+            elif isinstance(part, (list, tuple)):
+                waiting += reversed(part)
+            elif isinstance(part, dict):
+                waiting += reversed(list(part.values()))
+            else:
+                waiting += reversed(Containment.carried(part))
+
+    @staticmethod
+    def duplicated(net: Net) -> None:
+        """Work out the keys that the places of ``net``, a copy made whole, have none to use
+        for (``_unread``), at every depth, and raise what refuses it where one cannot be read:
+        what a restore of the original's save raises (``NetJson``), every reason at once and
+        in its order, of its kind and in its words, ``a duplicate`` for ``a load``
+        (``rules/from-outside.md`` 15). A key that stands is not asked again."""
+        from petritype.core.outside_writes import OutsideWrites  # the module imports this one
+        given: list[PetritypeError] = []
+        unread: list[PetritypeError] = []
+        _KeptKeys._duplicated(net, (), given, unread)
+        if given or unread:
+            raise OutsideWrites.refusal(net, [*given, *unread])
+
+    @staticmethod
+    def _duplicated(
+        net: Net, within: tuple[str, ...], given: list[PetritypeError], unread: list[PetritypeError],
+    ) -> None:
+        """``duplicated`` of ``net``, the subnet of the subnet places ``within``, the outermost
+        first: each token with a net in it that is refused for itself is added to ``given``, asked
+        for no key of its own, and each key of the others that cannot be read to ``unread``."""
+        act = "a duplicate" + "".join(f" of subnet place {place!r}" for place in reversed(within))
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                _KeptKeys._duplicated(place.subnet, (*within, place.name), given, unread)
+                continue
+            if not isinstance(place, Place):
+                continue
+            refused: set[int] = set()
+            for index, token in enumerate(place._tokens):
+                try:
+                    for inner in _KeptKeys._copied_with(token):
+                        _KeptKeys.duplicated(inner)
+                except (LookupError, TypeError, ValueError) as error:  # those a token is refused for as it is decoded
+                    refusal = TypeMismatchError(
+                        place.name, place.type, type(token),
+                        f"a token of {place.name!r} does not decode as {place.type}: Value error, not a saved net: {error}",
+                        act,
+                    )
+                    refusal.__cause__ = error
+                    given.append(_Refusals.inside(refusal, within))
+                    refused.add(index)
+            if not place.keys:
+                continue
+            entries = place._keys
+            asked = [
+                index for index, entry in enumerate(entries) if index not in refused and _KeptKeys._unread(entry)
+            ]
+            kept, failures = _KeptKeys.answered(place, [entries[index][0] for index in asked], act)
+            unread += [_Refusals.inside(failure, within) for failure in failures]
+            for index, own in zip(asked, kept):
+                if own is not None:
+                    entries[index] = (entries[index][0], *own)
+
+    @staticmethod
     def current(kept: _Kept) -> Optional[dict[str, KeyValue]]:
         """The keys of ``kept`` while no net its token carries has changed since
         they were worked out; ``None`` once one has, or where nothing is kept."""
@@ -20174,7 +20282,10 @@ class NestedNets:
     def duplicate(token: Any) -> Any:
         """A copy of a nested token whose inner nets are new nets: a deep copy,
         which gives every net in it its own ``net_id`` (same markings,
-        parameters, switches and stepping rules; nothing shared with the original). The
+        parameters, switches and stepping rules; nothing shared with the original). One in
+        which a key of a token cannot be read is refused as a restore is, with
+        ``KeyFailedError``, or ``TypeMismatchError`` where the token is in a net that
+        another token carries. The
         clone of a nested token the design asks for, done by copying rather than by
         rebuilding from the template and importing the marking."""
         return deepcopy(token)

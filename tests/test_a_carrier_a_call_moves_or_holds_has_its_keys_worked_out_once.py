@@ -840,7 +840,7 @@ def test_what_is_inside_a_carrier_a_firing_holds_is_asked_as_the_call_ends(monke
 
 def test_a_copy_made_in_the_middle_of_a_call_is_no_part_of_it():
     """An observer copies the net while a firing holds a bay the call changed: the copy
-    has the bay back in its place, and its keys are its reader's to ask."""
+    has the bay back in its place, and its keys, asked once as it is made, as a restore asks them."""
     keys = Keys()
     held = Templates.build("held-bay")
     net = NetOperations.build([
@@ -864,8 +864,8 @@ def test_a_copy_made_in_the_middle_of_a_call_is_no_part_of_it():
         await NetOperations.fire(net, "Leave")
 
     run(go())
-    assert len(copies) == 1 and keys.take() == []
-    assert keys_of(copies[0], "Bays") == [{"crates": 2}] and keys.take() == ["Bays(2)"]
+    assert len(copies) == 1 and keys.take() == ["Bays(2)"], "the copy's alone"
+    assert keys_of(copies[0], "Bays") == [{"crates": 2}] and keys.take() == []
 
 
 @pytest.fixture(autouse=True)
