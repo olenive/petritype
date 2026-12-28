@@ -197,7 +197,8 @@ def test_a_subnet_held_at_its_port_says_which_the_firing_is(act: str, depth: int
         inside = ", which it is inside," if depth and act not in ("a write at the port", "a scope") else ""
         assert str(error).endswith(
             f"the subnet of 'Level'{inside} is held still while firing {enter.id} of transition 'Enter', which has an arc "
-            f"on one of its ports, is {'reserved' if state == 'reserved' else f'between tries, {ENDS}'}"
+            f"on one of its ports, is {'reserved' if state == 'reserved' else f'between tries, {ENDS}'}. "
+            f"Make the change once that firing has ended."
         )
         assert error.firing == enter.id
         assert (error.reserved, error.between_tries) == (state == "reserved", state == "between tries")

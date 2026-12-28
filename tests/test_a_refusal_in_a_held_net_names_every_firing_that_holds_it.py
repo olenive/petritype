@@ -1,20 +1,25 @@
 """A refusal in a net that several firings hold names each of them by its id and transition, in the
 order holders are listed, the first to begin first (PROTOCOL.md §12.3): of a launch or a cancel over
-the wire, and of the library's own calls; a write's names the first three."""
+the wire, and of the library's own calls; a write's names the first three. It says when the change
+can be made: once that firing, or each of those told, has ended."""
 
 import asyncio
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
 from petritype import (
-    Arcs, Clock, HeldByFiringError, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, SubnetHeldError,
+    Arcs, Clock, HeldByFiringError, ManualTime, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, SubnetHeldError,
     SubnetPlace, Transition, petri_net,
 )
 from tests.test_runner_owner import Harness, result
 
 ALSO = "; also, "
+ONCE_IT_ENDED, ONCE_THEY_ENDED = (
+    f". Make the change once {firings} ended." for firings in ("that firing has", "those firings have")
+)
 
 
 def reads(name: str, place: Any, **declared: Any) -> Transition:
@@ -74,7 +79,7 @@ async def test_a_launch_and_a_cancel_over_the_wire_name_every_one(method, params
     nested_id = result(await harness.send("get_state", {"path": path}))["nested_id"]
     [refused] = await harness.send(method, {**params, "path": path})
     assert refused["error"] == {
-        "code": "held_by_firing", "message": f"{act} on net 'Cellar' (nested_id {nested_id}) is refused: {EACH}",
+        "code": "held_by_firing", "message": f"{act} on net 'Cellar' (nested_id {nested_id}) is refused: {EACH}{ONCE_THEY_ENDED}",
     }
 
 
@@ -91,7 +96,7 @@ async def test_the_library_names_every_one_and_keeps_each_as_a_refusal_of_its_ow
         with pytest.raises(SubnetHeldError) as refused:
             await call()
         error = refused.value
-        assert str(error).endswith(f" on net 'Cellar' is refused: {EACH}"), name
+        assert str(error).endswith(f" on net 'Cellar' is refused: {EACH}{ONCE_THEY_ENDED}"), name
         assert [(each.firing, each.transition) for each in (error, *error.also) if isinstance(each, SubnetHeldError)] == list(
             enumerate(ORDER, start=1)
         )
@@ -100,7 +105,7 @@ async def test_the_library_names_every_one_and_keeps_each_as_a_refusal_of_its_ow
         with NestedNets.subnet_scope(net, "Cellar"):
             raise AssertionError("the block is not entered")
 
-    assert words(scope) == EACH
+    assert words(scope) == EACH + ONCE_THEY_ENDED
 
 
 @pytest.mark.asyncio
@@ -109,7 +114,8 @@ async def test_a_write_names_the_first_three_in_the_same_order():
     await begun(net, *ORDER)
     inside = net.subnet("Cellar")
     assert inside is not None
-    three = ALSO.join(held(at, name) for at, name in enumerate(ORDER[:3], start=1))
+    first, *others = (held(at, name) for at, name in enumerate(ORDER[:3], start=1))
+    three = ALSO.join([first + ONCE_IT_ENDED.removesuffix("."), *others])
     for write in (lambda: NestedNets.add_amount(inside, "Keg", 1), lambda: NestedNets.add_amount(net, Port("Cellar", "Keg"), 1)):
         assert words(write).endswith(f" is refused: {three}, and 1 more")
 
@@ -130,7 +136,7 @@ async def test_firings_at_the_ports_of_two_nets_around_are_told_the_first_to_beg
     listen, others = held(1, "Listen", "Crypt"), [held(1, "Taste", inside=True), held(2, "Pour", inside=True)]
     with pytest.raises(SubnetHeldError) as refused:
         await NetOperations.fire(crypt, "Leak")
-    assert str(refused.value).endswith("is refused: " + ALSO.join([listen, *others] if seconds else [*others, listen]))
+    assert str(refused.value).endswith("is refused: " + ALSO.join([listen, *others] if seconds else [*others, listen]) + ONCE_THEY_ENDED)
 
 
 @pytest.mark.asyncio
@@ -150,8 +156,10 @@ async def test_a_net_held_by_its_token_and_at_a_port_names_the_firings_of_both()
         await NetOperations.fire(subnet, "Leak")
     said = str(refused.value)
     assert "firing 1 of transition 'Look'" in said
-    assert said.endswith(ALSO + held(1, "Peek") + ALSO + held(2, "Pour"))
-    assert "landed; also, " in said
+    assert said.endswith(
+        ALSO + held(1, "Peek") + ALSO + held(2, "Pour") + ". Make the change once each firing that holds it has ended."
+    )
+    assert said.count("Make the change") == 1, "said once, for the firings of both"
     # A firing at a port keeps no call from landing what has returned, so a catch-up is not refused for one.
     with pytest.raises(HeldByFiringError) as refused:
         await NetOperations.catch_up(subnet)
@@ -165,8 +173,40 @@ def test_nothing_is_held_once_they_end():
         assert inside is not None
         await begun(net, "Peek", "Pour")
         await NetOperations.cancel(net, "Peek")
-        assert words(lambda: NestedNets.add_amount(inside, "Keg", 1)).endswith(f"is refused: {held(2, 'Pour')}")
+        assert words(lambda: NestedNets.add_amount(inside, "Keg", 1)).endswith(f"is refused: {held(2, 'Pour')}{ONCE_IT_ENDED}")
         await NetOperations.cancel(net, "Pour")
         NestedNets.add_amount(inside, "Keg", 1)
 
     asyncio.run(go())
+
+
+@pytest.mark.asyncio
+async def test_a_net_an_abandoned_function_keeps_and_a_firing_holds_at_a_port_says_when_both_let_go():
+    """``Look``, past its real-time limit, runs on with the token that carries the tavern it was
+    handed, and ``Peek`` in the tavern has an arc on the cellar's port."""
+    returns = threading.Event()
+    inside = tavern()
+    subnet = inside.subnet("Cellar")
+    assert subnet is not None
+    source = ManualTime(datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    def look(net: Net) -> None:
+        returns.wait(5)
+
+    yard = NetOperations.build([
+        Place("Spot", Net, [inside], nested=True),
+        Transition("Look", look, inputs=[Arcs.read("net", "Spot")], real_time_limit=1),
+    ], exposed=True, clock=Clock.simulated(datetime(2026, 1, 1, tzinfo=timezone.utc), rate=0, source=source))
+    await begun(inside, "Peek")
+    await NetOperations.fire(yard, "Look")
+    source.move_on(timedelta(seconds=2))
+    await NetOperations.catch_up(yard)
+    try:
+        with pytest.raises(HeldByFiringError) as refused:
+            await NetOperations.fire(subnet, "Leak")
+    finally:
+        returns.set()
+    assert str(refused.value).endswith(
+        ALSO + held(1, "Peek")
+        + ". Make the change once each firing that holds it has ended and each abandoned function has returned."
+    )

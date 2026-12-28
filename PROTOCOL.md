@@ -2744,8 +2744,8 @@ the list counted from 0.
     or a `cancel`, since every other such method acts on the outer net alone
     (below). The message names each holding firing by its id and
     transition, an `inject`'s the first three (§3), and says the change can be
-    made once it has landed, or, for an abandoned function, once it has
-    returned. Every other refusal of the `inject` leads: `invalid_params`,
+    made once it has landed, or, for a firing at a port, once it has ended, or,
+    for an abandoned function, once it has returned. Every other refusal of the `inject` leads: `invalid_params`,
     `unknown_place` and `not_serializable`, each told alone, then
     `invalid_token`, `encapsulated_net` and `place_full`, which this one
     follows in `data.also` (§3), as does one for each firing more; of a

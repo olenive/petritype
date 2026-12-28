@@ -951,7 +951,8 @@ class TestAHeldLevel:
         lines = await h.send("launch", {"transition": "Walk In", "path": path}, land=False)
         assert error(lines) == "held_by_firing"
         assert lines[-1]["error"]["message"].endswith(
-            f"is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, {state}"
+            f"is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, {state}. "
+            f"Make the change once that firing has ended."
         )
         for launch in h.pending:  # not followed: a try waits for a clock no one moves
             launch.coroutine.close()

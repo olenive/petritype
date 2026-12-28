@@ -442,9 +442,9 @@ def test_a_subnet_held_still_by_two_firings():
     assert str(leads[0]).endswith(
         " is refused: " + "; also, ".join(
             f"the subnet of 'Room' is held still while firing {firing} of transition 'Enter', which has an arc on one of "
-            f"its ports, is reserved" for firing in (1, 2)
+            f"its ports, is reserved{once}" for firing, once in ((1, ". Make the change once that firing has ended"), (2, ""))
         )
-    ), "said alike where it leads and where it follows"
+    ), "the one that leads says when the change can be made"
     for write in (
         lambda: NestedNets.put(net, Port("Room", "Door"), ["x", 9]), lambda: NestedNets.put(room, "Door", ["x", 9]),
     ):

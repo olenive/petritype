@@ -227,6 +227,10 @@ _BUSY_WHY = (
 # What ends the hold of a firing between tries, which no request launches.
 _BETWEEN_TRIES_UNTIL = "until it lands, fails for good or is cancelled"
 
+# When what a firing at a port of a subnet keeps from being done there can be done: of one, and of several told together.
+_ONCE_IT_ENDED = "Make the change once that firing has ended."
+_ONCE_THEY_ENDED = "Make the change once those firings have ended."
+
 # A firing that waits, ``Retries.waiting_state`` its state, in words: what it is, until when it
 # holds what it took, and once what it has let go.
 _WAITING_SAID = {
@@ -443,7 +447,8 @@ class PetritypeError(Exception):
     """
 
     also: tuple[Exception, ...] = ()
-    _names_each: bool = False  # whether the message tells every one of ``also``
+    # Where the message tells every one of ``also``, the sentence it ends with, for them all.
+    _names_each: Optional[str] = None
     # Why a refusal refuses, without what was refused, for it to follow another (``_Refusals.reason``):
     # the words, or, where they name nets, the words as a function of how a net is named.
     _reason: Optional[str] = None
@@ -1640,8 +1645,8 @@ class _Refusals:
     ) -> str:
         """``SubnetHeldError``'s sentence: ``act`` on ``net``, named as first named,
         refused since the subnet of ``place``, the net or one it is ``inside``, is
-        held still; the bare reason without an ``act``. It names ``firing``, whose id an
-        error a program made itself may lack."""
+        held still, saying when it can be done; the bare reason without an ``act``. It names
+        ``firing``, whose id an error a program made itself may lack."""
         state = (
             f"between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries else "reserved" if reserved else "in flight"
         )
@@ -1650,7 +1655,7 @@ class _Refusals:
             f"{'a firing' if firing is None else f'firing {firing}'} of transition {transition!r}, which has an arc on "
             f"one of its ports, is {state}"
         )
-        return held if act is None else f"{act} on {net} is refused: {held}"
+        return held if act is None else f"{act} on {net} is refused: {held}. {_ONCE_IT_ENDED}"
 
     @staticmethod
     def subnet_held(
@@ -2108,19 +2113,24 @@ class _Refusals:
         """The message of ``error``, which tells other reasons (``PetritypeError.also``):
         ``own``, its own words, then each other's reason (``reason``), its nets named by
         ``name``; three of each kind (``kind``, ``three_of_each_kind``), or every one where
-        it names each firing that holds a net (``naming_each``)."""
-        return _Refusals.three_of_each_kind([
-            (at if error._names_each else _Refusals.kind(each),
+        it names each firing that holds a net (``naming_each``), and then when each has let
+        go, in one sentence for all."""
+        each_named = error._names_each
+        if each_named is not None:
+            own = own.removesuffix(f" {_ONCE_IT_ENDED}")
+        told = _Refusals.three_of_each_kind([
+            (_Refusals.kind(each) if each_named is None else at,
              lambda each=each: own if each is error else _Refusals.reason(each, name))
             for at, each in enumerate((error, *error.also))
         ])
+        return told if each_named is None else f"{told.removesuffix('.')}. {each_named}"
 
     @staticmethod
-    def naming_each(found: Sequence["HeldByFiringError"]) -> "HeldByFiringError":
+    def naming_each(found: Sequence["HeldByFiringError"], once: str = _ONCE_THEY_ENDED) -> "HeldByFiringError":
         """The first of ``found``, the refusals of one call for each firing that holds its net,
-        telling every other after its own."""
+        telling every other after its own and ending with ``once``, when all have let go."""
         first, *others = found
-        first.also, first._names_each = tuple(others), True
+        first.also, first._names_each = tuple(others), once
         return first
 
     @staticmethod
@@ -2393,10 +2403,11 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         self._why = None
         self._who = None
         self._inside = inside
-        Exception.__init__(self, _Refusals.subnet_held_words(
+        words = _Refusals.subnet_held_words(
             act, _Refusals.library_words(net)[0] if net is not None else "", place, transition_name, reserved, inside,
             between_tries, firing,
-        ))
+        )
+        Exception.__init__(self, words if act is not None else f"{words}. {_ONCE_IT_ENDED}")
 
 
 class TimedOutError(PetritypeError, TimeoutError):
@@ -9750,9 +9761,12 @@ class HeldTokens:
         ]
 
     @staticmethod
-    def still_words(holds: Sequence[_Holds]) -> tuple[Callable[[Callable[["Net"], str]], str], str]:
+    def still_words(
+        holds: Sequence[_Holds], closes: bool = True,
+    ) -> tuple[Callable[[Callable[["Net"], str]], str], str]:
         """Who holds a net still, ``holds``, at least one, as a function of how a net is
-        named, and why that holds it (``held_still``)."""
+        named, and why that holds it (``held_still``), with when the change can be made
+        where the message ``closes`` with it."""
         def who(name: Callable[["Net"], str]) -> str:
             return "; ".join(
                 HeldTokens.holder_said(each.firing, each.transition, each.does, each.how, each.what, f" of {name(each.net)}")
@@ -9765,7 +9779,8 @@ class HeldTokens:
         once = ([f"{'that firing has' if landing == 1 else 'those firings have'} landed"] if landing else []) + (
             [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
         )
-        return who, f"{', and '.join(reasons)}. Make the change once {' and '.join(once)}."
+        why = f"{', and '.join(reasons)}."
+        return who, f"{why} Make the change once {' and '.join(once)}." if closes else why
 
 
 class _HoldsAtPort(NamedTuple):
@@ -18943,12 +18958,16 @@ class EncapsulatedNets:
         the refusal names those firings too."""
         holds = HeldTokens.holding_still(net)
         if holds:
-            who, why = HeldTokens.still_words(holds)
+            at_ports = [] if landing else EncapsulatedNets._refused_at_ports(net, act)
+            who, why = HeldTokens.still_words(holds, closes=not at_ports)
             refusal = _Refusals.held_by_firing(
                 net, act, "other", why=why, who=who, firing=holds[0].firing, transition=holds[0].transition,
             )
-            if not landing:
-                refusal = _Refusals.naming_each([refusal, *EncapsulatedNets._refused_at_ports(net, act)])
+            if at_ports:
+                kept = " and each abandoned function has returned" if any(hold.does == "keeps" for hold in holds) else ""
+                refusal = _Refusals.naming_each(
+                    [refusal, *at_ports], f"Make the change once each firing that holds it has ended{kept}.",
+                )
             EncapsulatedNets.note(net, refusal)
             raise refusal
         if not landing:
