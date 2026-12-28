@@ -362,8 +362,15 @@ class Keys:
 
 def _of_kind(value: Any, kind: type) -> bool:
     """Whether ``value`` is a value of a key of ``kind``: a whole number stands for
-    a number with a fraction, and true and false are never numbers."""
-    return type(value) is kind or (kind is float and type(value) is int)
+    a number with a fraction where a ``float`` holds it, and true and false are never numbers."""
+    return type(value) is kind or (kind is float and type(value) is int and FiniteNumbers.fits(value))
+
+
+def _kind_said(value: Any, kind: type) -> str:
+    """What ``value``, none of a key of ``kind`` (``_of_kind``), is, in words."""
+    if kind is float and type(value) is int:
+        return "a whole number too large for a number with a fraction"
+    return _KIND_WORDS.get(type(value), type(value).__name__)
 
 
 def _one_kind(value: Any, target: Any) -> Optional[tuple[Any, Any]]:
@@ -558,7 +565,7 @@ class Filtering:
                 if not _of_kind(value, kind):
                     return (
                         f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with {JsonWords.of(value)}, "
-                        f"{_KIND_WORDS.get(type(value), type(value).__name__)}"
+                        f"{_kind_said(value, kind)}"
                     )
             if part.parameter is not None:
                 if part.parameter not in params:
@@ -570,7 +577,7 @@ class Filtering:
                 if not _of_kind(value, kind):
                     return (
                         f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with parameter "
-                        f"{part.parameter!r}, which is {JsonWords.of(value)}, {_KIND_WORDS.get(type(value), type(value).__name__)}"
+                        f"{part.parameter!r}, which is {JsonWords.of(value)}, {_kind_said(value, kind)}"
                     )
         return None
 

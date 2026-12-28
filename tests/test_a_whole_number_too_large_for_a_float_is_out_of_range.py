@@ -15,7 +15,8 @@ import pytest
 from pydantic import AliasChoices, BaseModel, Field, RootModel
 
 from petritype import (
-    Clock, Key, NestedNets, Net, NetOperations, Place, QuantitativePlace, TypeMismatchError, UnfitAmountError, petri_net,
+    Arcs, Clock, Filters, Key, NestedNets, Net, NetOperations, Place, QuantitativePlace, Query, Transition, TypeMismatchError,
+    UnfitAmountError, petri_net,
 )
 from petritype.core.firings import Launching
 from petritype.core.net_components import NetParams, ParamNotSerializableError, ParamTypeMismatchError
@@ -278,3 +279,69 @@ def test_a_launch_value_and_an_amount_never_come_out_as_an_infinity(huge):
         with pytest.raises(UnfitAmountError):
             write(net, "Water", huge)
     assert NestedNets.level(net, "Water").amount == 1.0
+
+
+# --- a filter's value beside a key with a fraction -----------------------------------------------
+
+
+def scales(most: int = 1) -> Net:
+    return NetOperations.build([
+        Place("Crates", Crate, [Crate(kilograms=2)], keys={
+            "kilograms": Key(lambda crate: crate.kilograms / 2, float), "grams": Key(lambda crate: crate.kilograms * 1000, int),
+            "name": Key(lambda crate: "a", str),
+        }),
+    ], params={"most": most}, exposed=True)
+
+
+ORDERS = pytest.mark.parametrize("function", ["at_most", "at_least", "less_than", "greater_than"])
+
+
+def too_large(function: str, huge: int, given: str = "") -> str:
+    return (
+        f"filter '{function}' compares key 'kilograms' of 'Crates', a number with a fraction, with {given}{huge}, a "
+        f"whole number too large for a number with a fraction"
+    )
+
+
+@HUGES
+@ORDERS
+def test_a_filter_with_one_on_a_key_with_a_fraction_is_an_invalid_param(function, huge):
+    async def go() -> None:
+        wire = Wire(petri_net(name="scales")(scales))
+        await wire.answer("load", {"net": "scales"})
+        fixed = {"function": function, "key": "kilograms", "value": huge}
+        named = {"function": function, "key": "kilograms", "parameter": "most"}
+        joined = {"function": "all_of", "filters": [{"function": "present", "key": "grams"}, fixed]}
+        assert "result" in await wire.answer("query", {"filter": named})
+        await wire.answer("set_param", {"param": "most", "value": huge})
+        before = (await wire.answer("get_state", {}))["result"]["marking"]
+        for method in ("query", "set_filter"):
+            for filter, given in ((fixed, ""), (joined, ""), (named, "parameter 'most', which is ")):
+                answer = await wire.answer(method, {"filter": filter})
+                assert answer["error"]["code"] == "invalid_params"
+                assert answer["error"]["message"] == too_large(function, huge, given)
+        assert (await wire.answer("get_state", {}))["result"]["marking"] == before
+        whole = await wire.answer("query", {"filter": {"function": function, "key": "grams", "value": huge}})
+        assert whole["result"]["count"] == ((huge > 0) == (function in ("at_most", "less_than")))
+
+    asyncio.run(go())
+
+
+@HUGES
+@ORDERS
+def test_the_library_refuses_such_a_filter_as_one_of_a_value_of_another_kind(function, huge):
+    net = scales()
+    wrong_kind, too_long = [getattr(Filters, function)("kilograms", value) for value in ("heavy", huge)]
+    with pytest.raises(ValueError, match="with \"heavy\", a string$") as refused:
+        Query.matches(net, wrong_kind)
+    with pytest.raises(ValueError) as met:
+        Query.matches(net, too_long)
+    with pytest.raises(ValueError, match=f"with {huge}, a whole number$"):
+        Query.matches(net, getattr(Filters, function)("name", huge))
+    assert type(met.value) is type(refused.value)
+    assert str(met.value) == too_large(function, huge)
+    with pytest.raises(ValueError, match="too large for a number with a fraction"):
+        NetOperations.build([
+            Place("Crates", Crate, keys={"kilograms": Key(lambda crate: crate.kilograms / 2, float)}),
+            Transition("Ship", lambda crate: None, inputs=[Arcs.take("crate", "Crates", filter=too_long)]),
+        ])
