@@ -2217,6 +2217,8 @@ class Owner:
     def _distinct(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``distinct`` (§13.3): the values of a key in order of first appearance."""
         key = _string(params, "key")
+        if Characters.holds_half_a_character(key):  # the answer tells the key
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, 'the text at "/params/key" holds half a character')
         record = self._target(params)
         places = params.get("places")
         if places is not None:

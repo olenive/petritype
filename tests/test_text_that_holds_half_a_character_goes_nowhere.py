@@ -240,6 +240,18 @@ async def test_so_are_the_text_of_a_press_and_of_a_launch():
 # --- a key --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [HALF, "\udc00", "\ud83d"])
+async def test_a_distinct_of_such_a_key_is_refused_as_it_is_asked(key):
+    """Its answer would tell the key, which no line can carry."""
+    harness = Harness(petri_net(name="shelf")(lambda: NetOperations.build([Place("In", str)])))
+    await harness.send("load", {"net": "shelf"})
+    [refused] = await harness.send("distinct", {"key": key, "places": ["Nowhere"], "nested_id": "no net"})
+    assert refused["error"] == {"code": "invalid_params", "message": 'the text at "/params/key" holds half a character'}
+    [told] = await harness.send("distinct", {"key": "\U0001f600"})
+    assert told["result"]["key"] == "\U0001f600"
+
+
 def shouted(text: str) -> str:
     """The key of a whole token that is half a character."""
     return HALF if text == "half" else text
