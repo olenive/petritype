@@ -150,6 +150,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - **A duplicate in which a key of a token cannot be read is refused**, as a restore of the original's save is, every reason at once: `KeyFailedError`, `a duplicate is refused: key 'waiting' of a token in 'Quay' cannot be read: ...`, and `TypeMismatchError` for a token that carries a net in which one cannot. A copy, `NestedNets.duplicate` and a pickle of the net, refused as it is written, are duplicates. It was made, and each later read of the key could raise. The original is as it was: a duplicate of a net with a firing reserved or in flight in a net inside it no longer has the original's keys worked out again (`rules/from-outside.md` 15).
 
 - **`NetOperations.recheck_in` asks first**, as the Rust library's does: it is a reading, in which each transition that reads external state and says how often to ask is asked once, so it answers for one never asked, where it said `None`, and counts from now. `NetOperations.next_due` tells the instant and asks nothing (`rules/time.md` 19).
+- **A firing in flight in the net around holds no outer-first net back.** The nets of an outer-first place fire once the net around them and its take-turns nets have nothing they can launch, a firing of the net around in flight or not: a fire that names no transition, a run and a started net fire them then, where they waited for that firing to end (`rules/nets-inside-nets.md` 23, PROTOCOL.md §12.3).
 
 ### Other changes
 

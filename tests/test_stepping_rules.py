@@ -446,9 +446,9 @@ class TestTheCursorIsNeitherSavedNorCopied:
 class TestATransitionFunctionInFlight:
 
     @pytest.mark.parametrize("stepping, goes", [
-        ("inner_first", True), ("take_turns", True), ("outer_first", False), ("passive", False),
+        ("inner_first", True), ("take_turns", True), ("outer_first", True), ("passive", False),
     ])
-    def test_outer_first_waits_for_a_transition_function_in_flight_and_the_other_rules_do_not(self, stepping, goes):
+    def test_no_rule_holds_a_net_back_for_a_transition_function_in_flight_around_it(self, stepping, goes):
         gate = threading.Event()
 
         def held(n: int) -> int:
@@ -459,23 +459,45 @@ class TestATransitionFunctionInFlight:
         forward = run(NetOperations.fire(net, "Forward"))  # in flight while its transition function runs
         fired = run(NestedNets.take_turn(net, "ahead")) or run(NestedNets.take_turn(net, "behind"))
         assert (fired is not None) == goes, stepping
+        assert forward.outcome is None, "in flight all the while"
         gate.set()
         run(NetOperations.wait(net, [forward]))
-        if stepping == "outer_first":
-            assert run(NestedNets.take_turn(net, "behind")) is not None, "once it has landed, the worker's turn"
 
-    def test_the_concurrent_runtime_fires_a_take_turns_net_beside_a_transition_function_and_outer_first_waits(self):
+    def test_a_fire_naming_none_fires_an_outer_first_net_beside_a_firing_in_flight_once_the_net_has_nothing(self):
+        """The net's own firing in flight holds nothing back (``rules/nets-inside-nets.md``
+        23): what holds an outer-first net back is work of the net around it that can
+        launch now, here ``Also``'s."""
+        gate = threading.Event()
+
+        def held(n: int) -> int:
+            gate.wait(5)
+            return n
+
+        inner = worker(2)
+        net = NetOperations.build([
+            Place("Desk", Net, [inner], nested=True, stepping="outer_first"),
+            Place("Inbox", int, [0]), Place("Tray", int, [0]), Place("Outbox", int),
+            Transition("Forward", held, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("out", "Outbox")]),
+            Transition("Also", pass_on, inline=True, inputs=[Arcs.take("n", "Tray")],
+                       outputs=[Arcs.output("out", "Outbox")]),
+        ])
+        forward = run(NetOperations.fire(net, "Forward"))
+        fired = [run(NetOperations.fire(net)) for _ in range(4)]
+        assert [None if each is None else each.transition for each in fired] == ["Also", "Work", "Work", None]
+        assert forward.outcome is None and todo(inner) == 0
+        gate.set()
+        run(NetOperations.wait(net, [forward]))
+
+    def test_the_concurrent_runtime_fires_a_take_turns_and_an_outer_first_net_beside_a_transition_function(self):
         """``Slow``'s function waits for a gate that only the ring's worker opens, so
         the run ends only if that worker fires while ``Slow`` is in flight; it then
-        stays in flight until ``Fast`` and that worker's firing have landed and the run
-        has had more rounds, while nothing else has work but the late worker, which, outer first, fires only after ``Slow`` has landed."""
+        stays in flight until ``Fast``, that worker's firing and the late worker's, which
+        is outer first, have landed."""
         gate = {}
 
         async def slow(n: int) -> int:
             await gate["open"].wait()
-            await asyncio.wait_for(gate["both landed"].wait(), 5)
-            for _ in range(50):  # rounds enough for a run that did not wait for it to fire the late worker
-                await asyncio.sleep(0)
+            await asyncio.wait_for(gate["all landed"].wait(), 5)
             return n
 
         def opening(n: int) -> int:
@@ -499,13 +521,13 @@ class TestATransitionFunctionInFlight:
 
         async def go():
             gate["open"], landed = asyncio.Event(), []
-            gate["opens"], gate["both landed"] = set_from_a_thread(gate["open"]), asyncio.Event()
+            gate["opens"], gate["all landed"] = set_from_a_thread(gate["open"]), asyncio.Event()
 
             def observer(event, _path, _net) -> None:
-                if isinstance(event, Landed) and event.transition in {"Fast", "Open"}:
+                if isinstance(event, Landed) and event.transition in {"Fast", "Open", "Work"}:
                     landed.append(event.transition)
-                    if len(landed) == 2:
-                        gate["both landed"].set()
+                    if len(landed) == 3:
+                        gate["all landed"].set()
 
             NetOperations.observe(net, observer)
             return await asyncio.wait_for(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), 5)
@@ -519,7 +541,7 @@ class TestATransitionFunctionInFlight:
         log = [transition for _inside, transition in landings(net.drain_events())]
         # Fast's transition function and Open's are on threads, and a round does not wait
         # for Fast's.
-        assert sorted(log[:2]) == ["Fast", "Open"] and log[2:] == ["Slow", "Work"]
+        assert sorted(log[:3]) == ["Fast", "Open", "Work"] and log[3:] == ["Slow"]
 
     def test_a_token_an_outer_transition_function_holds_is_not_stepped_while_the_function_runs(self):
         """``Inspect`` takes the box and waits for a gate the opener opens; the box's

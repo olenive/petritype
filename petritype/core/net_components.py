@@ -19497,8 +19497,8 @@ class NestedNets:
        ``"take_turns"``, in walk order, starting after the member that fired last
        and going round once. The net's own turn is one firing chosen by its own
        selector; any other member's turn is a deep step of that net;
-    3. every net in a place whose rule is ``"outer_first"``, in walk order, while
-       nothing of the net itself is in flight: a deep step of that net.
+    3. every net in a place whose rule is ``"outer_first"``, in walk order: a deep
+       step of that net.
 
     A ``"passive"`` place is in no band: only the program steps its nets. **Walk
     order** is places in declaration order, a place's tokens oldest first, a
@@ -19828,9 +19828,7 @@ class NestedNets:
         order they are tried. ``"ahead"`` are the turns before the net's own: the
         inner-first members, then the ring's members after the cursor.
         ``"behind"`` are the turns after it: the rest of the ring, then the
-        outer-first members, offered only while nothing of this net is in flight
-        (until a firing out here lands, this net may still have something to
-        fire).
+        outer-first members. A firing in flight holds none of them back.
 
         The ring is this net and its take-turns members in walk order, entered
         after the cursor: after this net, every take-turns member comes before its
@@ -19847,18 +19845,15 @@ class NestedNets:
             start = next((at + 1 for at, member in enumerate(ring) if member.net.net_id == cursor), len(ring))
         if part == "ahead":
             return [member for member in members if member.stepping == "inner_first"] + ring[start:]
-        later = [member for member in members if member.stepping == "outer_first"] if not net.in_flight else []
-        return ring[:start] + later
+        return ring[:start] + [member for member in members if member.stepping == "outer_first"]
 
     @staticmethod
     def in_step_order(net: Net, enters: Callable[[Net], bool]) -> list[Net]:
         """``net`` and the nets inside it a deep step enters (``members``), at any depth,
         in the order a deep step comes to them: the turns ahead of its own (``turns``),
-        each with the nets inside it, the net itself, then the turns behind, and last
-        the members those turns pass over for now, an outer-first place's nets while
-        something of ``net`` is in flight, each with the nets inside it. A net
-        ``enters`` turns away is left out with the nets inside it; a net met twice is
-        taken once."""
+        each with the nets inside it, the net itself, then the turns behind, each with
+        the nets inside it. A net ``enters`` turns away is left out with the nets inside
+        it; a net met twice is taken once."""
         order: list[Net] = []
         seen = {id(net)}
 
@@ -19872,8 +19867,6 @@ class NestedNets:
             behind: list[Member] = []
             if NestedNets.any_nested(current):
                 ahead, behind = NestedNets.turns(current, "ahead"), NestedNets.turns(current, "behind")
-                taken = {id(member.net) for member in (*ahead, *behind)}
-                behind += [member for member in NestedNets.members(current) if id(member.net) not in taken]
             for member in ahead:
                 enter(member.net)
             order.append(current)

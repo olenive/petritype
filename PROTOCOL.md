@@ -2641,9 +2641,8 @@ the list counted from 0.
   3. every net in a place of `N` whose rule is `outer_first`, in walk
      order: a deep step of that net.
 
-  Nets in a `passive` place are never tried. While a firing of `N`'s own is
-  in flight, the nets of its `outer_first` places wait: until it lands, `N`
-  may still have something to fire. **Walk order** is places in
+  Nets in a `passive` place are never tried. A firing in flight in `N` or in
+  a net below it holds no turn back. **Walk order** is places in
   declaration order, a place's tokens oldest first, and a token's nets in
   their declared order; a subnet place counts as one net, its subnet, at its
   place's position. A port place is a place of its subnet, so the nets of

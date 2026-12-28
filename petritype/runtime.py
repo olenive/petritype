@@ -60,7 +60,7 @@ Layers built so far:
   none); the concurrent loops take the same three parts round the outer net's launch
   steps, which are the outer net's turn: an inner firing ahead of it
   (inner-first places, then the ring after its cursor), else the sweep, else one behind it
-  (the rest of the ring, then the outer-first places once nothing outer is in flight). An
+  (the rest of the ring, then the outer-first places). An
   inner firing runs inline while outer firings may be in flight, never in a token one of
   them holds through a read arc, and never in the subnet of a subnet place one of whose
   ports an outer firing reserved or in flight has an arc on, other than an inhibitor arc. An inner
@@ -1854,8 +1854,7 @@ async def _fire_inner(
 ) -> bool:
     """A concurrent run's turn for the nets inside: one inner firing, its transition
     function run here, among the turns of one part of the outer net's round
-    (``Launching.turn``): ``"ahead"`` of its launch steps, or ``"behind"`` them, where
-    the outer-first places wait until nothing outer is in flight. The nets of tokens
+    (``Launching.turn``): ``"ahead"`` of its launch steps, or ``"behind"`` them. The nets of tokens
     an outer firing in flight reads are skipped (``HeldTokens``), and so is the
     subnet of a subnet place while a firing reserved or in flight has an arc other
     than an inhibitor arc on one of its ports. The run's ``fuse`` is asked just before
@@ -2936,8 +2935,8 @@ class Runner:
                             goes_on=goes_on, due_by=due_by,
                         )
                         if not chosen and (goes_on is None or goes_on()):
-                            # The turns behind the outer net's own: the rest of the ring,
-                            # firings in flight or not, then the outer-first places once none is.
+                            # The turns behind the outer net's own: the rest of the ring, then the
+                            # outer-first places, firings in flight or not.
                             inner_turn = await _fire_inner(ctx, "behind", later, begun, fuse, due_by)
 
                 if until is not None and (
