@@ -5,6 +5,8 @@ net. A write is done whole or refused whole, telling every reason."""
 
 import asyncio
 import math
+import re
+import sys
 from typing import Any, Callable
 
 import pytest
@@ -550,3 +552,43 @@ def test_a_place_below_its_minimum_is_not_set_down_a_tolerance_at_a_time():
     assert isinstance(refused(NestedNets.set_amount, net, "Water", 0.5), BelowMinimumError)
     NestedNets.set_amount(net, "Water", 0.625)
     assert now(net, "Water") == 0.625
+
+
+END, TOP = sys.float_info.max, 2**63 - 1  # the ends of the two ranges
+
+
+@pytest.mark.parametrize("kind, number, minimum, held, out, coming", [
+    ("whole", TOP, -(2**63), {"take": 5 * 10**18}, TOP, 0),
+    ("whole", -(2**63), -(2**63), {"put": 5 * 10**18}, 0, TOP),
+    ("real", END, -END, {"take": 1e308}, END, 0.0),
+])
+def test_what_firings_hold_is_told_as_the_end_of_the_range_where_it_adds_up_to_more(
+    kind, number, minimum, held, out, coming,
+):
+    end = TOP if kind == "whole" else END
+    net = of(
+        QuantitativePlace("Vat", kind, number, minimum=minimum), QuantitativePlace("Slips", "whole", 1),
+        Transition(
+            "Fill", None, inputs=[Arcs.take("slip", "Slips", amount=1)], outputs=[Arcs.output("mix", "Vat", amount=end)],
+        ),
+    )
+    holds(net, "Vat", first=held, second=held, third=held)
+    under_way = f"with {out} out and {coming} coming by firings reserved, in flight or between tries"
+    a_set = refused(NestedNets.set_amount, net, "Vat", end)
+    added = refused(NestedNets.add_amount, net, "Vat", end)
+    with pytest.raises(ValueError) as fired:
+        asyncio.run(NetOperations.fire(net, "Fill"))
+    assert isinstance(a_set, PlaceFullError) and isinstance(added, PlaceFullError)
+    for told in (a_set, added, fired.value):
+        assert under_way in str(told) and not {"inf", "nan"} & set(re.findall(r"\w+", str(told)))
+        assert all(abs(int(figure)) <= 2**63 for figure in re.findall(r"\b\d{19,}\b", str(told)))
+    assert a_set.held == end
+
+
+def test_what_a_place_holds_is_no_infinity_where_what_firings_took_is_past_the_range():
+    """A firing took from it before the number was set, and another after."""
+    net = of(QuantitativePlace("Vat", "real", 0.0, minimum=-END))
+    holds(net, "Vat", first={"take": 1e308}, second={"take": 1e308})
+    place: Any = net.place_named("Vat")
+    place._holds[(0, 1)] = QuantityHolds.as_a_set_leaves([place._holds[(0, 1)]])[0]
+    assert refused(NestedNets.add_amount, net, "Vat", 5e307).held == END

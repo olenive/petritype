@@ -1046,6 +1046,19 @@ class Leaves:
         ]
 
     @staticmethod
+    def held_past_the_range() -> list[Case]:
+        """The level of a place where what firings hold adds up to more than the range, each figure told as its end."""
+        at, of, level = Examples.place, QuantityHolds.of_firing, Asked.level
+        end, top, deep = sys.float_info.max, 2**63 - 1, {"minimum": -(2**63)}
+        taken = of("real", 1e308)
+        return Examples.named(
+            "a level: what firings hold is past the range",
+            level(at("whole", top, *[of("whole", 5 * 10**18)] * 2, **deep)),
+            level(at("whole", -(2**63), *[of("whole", None, 5 * 10**18)] * 3, **deep, capacity=top)),
+            level(at("real", 0.0, *QuantityHolds.as_a_set_leaves([taken]), taken, minimum=-end)),
+        )
+
+    @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
         """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
         of a float more: whether the put fits, and the number it leaves where it does."""
@@ -1231,7 +1244,7 @@ class Vectors:
         chooser = random.Random(SEED + 6)
         leaves = [
             *Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere(), *Leaves.slivers(),
-            *Leaves.slivers_elsewhere(), *Leaves.past_the_range(),
+            *Leaves.slivers_elsewhere(), *Leaves.past_the_range(), *Leaves.held_past_the_range(),
         ]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,

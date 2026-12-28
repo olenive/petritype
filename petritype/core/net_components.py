@@ -1087,7 +1087,8 @@ class PlaceFullError(PetritypeError, ValueError):
 
     At a quantitative place each figure is a number of the place's kind: ``capacity`` the end
     of the range where the place declares none, and ``adding`` the amount added or, of a set or
-    a load, the number given, ``held`` then being what stays beside it, out and coming.
+    a load, the number given, ``held`` then being what stays beside it, out and coming. A sum past
+    the range is told as its end.
     """
 
     def __init__(
@@ -3584,7 +3585,7 @@ class _AmountRefusals:
                 past = f"{text(amount)} is above it" if not held else f"{text(amount)}{held}, comes to {asked}"
                 why = f"{_AmountRefusals._most(named, limits).removesuffix(',')}, and {past}"
             return PlaceFullError(
-                act, key, QuantityLevels.top(limits), stays, present, amount, _why=why)
+                act, key, QuantityLevels.top(limits), QuantityKinds.within(kind, stays), present, amount, _why=why)
         if refusal.reason == "below_minimum":
             why = f"{named} keeps {text(limits.minimum)} and holds {text(present)}" + (
                 f", and {asked} is less than both" if sets else f", so {had} may be removed and not {asked}"
@@ -3616,12 +3617,14 @@ class _AmountRefusals:
 
     @staticmethod
     def _under_way(standing: QuantityStanding) -> str:
-        """What firings hold at a place, in words that follow what it holds; empty for nothing."""
+        """What firings hold at a place, in words that follow what it holds, a figure past the
+        range as its end; empty for nothing."""
         if not standing.out + standing.coming:
             return ""
-        text = functools.partial(QuantityKinds.text, standing.limits.kind)
+        kind = standing.limits.kind
+        out, coming = (QuantityKinds.text(kind, QuantityKinds.within(kind, held)) for held in (standing.out, standing.coming))
         return (
-            f", with {text(standing.out)} out and {text(standing.coming)} coming by firings reserved, in flight or "
+            f", with {out} out and {coming} coming by firings reserved, in flight or "
             f"between tries"
         )
 
