@@ -1330,7 +1330,7 @@ class NetJson:
                 fitting = False
                 found.add(found.params, within, unfit)
         if fitting:  # else what refuses one would be told of an arc that reads it too
-            found.add(found.params, within, *NetParams.breaks_limits(net, params, act))
+            found.add(found.params, within, *NetParams.unfit_for_arcs(net, params, act))
         built_with = saved.get("built_with", {})
         if not isinstance(built_with, dict):
             found.add(found.params, within, MalformedSaveError("built_with", "built_with must be an object", act))

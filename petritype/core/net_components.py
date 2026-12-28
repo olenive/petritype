@@ -833,10 +833,10 @@ class ParamNotSerializableError(PetritypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, self._reason))
 
 
-class _ParamBreaksLimits(PetritypeError, ValueError):
+class _ParamUnfitForArc(PetritypeError, ValueError):
     """A value of a net parameter with which an arc that reads its ``at_least`` or
-    ``at_most`` from it would have no such limit, or a least above its most
-    (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed. A program
+    ``at_most`` from it would have no such limit, or a least above its most, or whose
+    standard filter would compare a key with a value of another kind (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed. A program
     catches it as a ``ValueError`` or a ``PetritypeError``: it has no public name of its own.
 
     Attributes:
@@ -18228,8 +18228,9 @@ class NetParams:
         part of what a net is, not a free store. A transition function of the net
         around a net, holding it, is refused with ``HeldByFiringError``
         (``EncapsulatedNets``), and a value of another kind than the parameter's
-        with ``TypeError`` (``_kept_kind``), and one a save cannot write and read back
-        with ``ParamNotSerializableError``."""
+        with ``TypeError`` (``_kept_kind``), one a save cannot write and read back
+        with ``ParamNotSerializableError``, and one an arc's limit or filter cannot use
+        with ``ValueError`` (``unfit_for_arcs``)."""
         act = f"setting parameter {name!r}"
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
         if not OutsideWrites.judges(net):
@@ -18248,25 +18249,27 @@ class NetParams:
     ) -> tuple[Any, list[PetritypeError]]:
         """``value`` as the declared parameter ``name`` takes it, for ``act``, a setting
         from outside a firing, and every reason it is refused for, in order: its kind or
-        that it cannot be saved (``taken``), or else each arc whose limits it contradicts
-        (``breaks_limits``), then
-        each firing that holds the net or its subnet still (``OutsideWrites.held``)."""
+        that it cannot be saved (``taken``), or else each arc whose limits it contradicts or
+        whose filter cannot compare a key with it (``unfit_for_arcs``), then each firing that holds the net or its subnet still (``OutsideWrites.held``)."""
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
         value, unfit = NetParams.taken(net, name, value, act)
-        found: list[PetritypeError] = NetParams.breaks_limits(net, {name: value}, act) if unfit is None else [unfit]
+        found: list[PetritypeError] = NetParams.unfit_for_arcs(net, {name: value}, act) if unfit is None else [unfit]
         found += OutsideWrites.held(net, act, knob=True, by_control=by_control)
         return value, found
 
     @staticmethod
-    def breaks_limits(net: Net, values: Mapping[str, Any], act: Optional[str]) -> list[PetritypeError]:
-        """Each arc of ``net`` whose limits its parameters could not give once they held
-        ``values``, set together by ``act``."""
+    def unfit_for_arcs(net: Net, values: Mapping[str, Any], act: Optional[str]) -> list[PetritypeError]:
+        """Each arc of ``net`` whose limits its parameters could not give, or whose standard
+        filter could not be asked, once they held ``values``, set together by ``act``."""
         params, naming = {**net.params, **values}, KeptAnswers.index(net).by_param
         reading = {name for value in values for name in naming.get(value, ())}
         return [
-            _ParamBreaksLimits(next(name for name in read if name in values), transition.name, why, act)
+            _ParamUnfitForArc(next(name for name in read if name in values), transition.name, why, act)
             for transition in net.transitions if transition.name in reading
-            for read, why in (*_ArcLimits.contradictions(transition, params), *_AmountArcs.limits_broken(net, transition, params))
+            for read, why in (
+                *_ArcLimits.contradictions(transition, params), *_AmountArcs.limits_broken(net, transition, params),
+                *NetCheck.unfit_filter_parameters(net, transition, values),
+            )
             if not values.keys().isdisjoint(read)
         ]
 
@@ -18338,9 +18341,9 @@ class NetParams:
         fraction takes only that kind, a whole number serving, as a number with a
         fraction, for the last; another type takes only that type; ``None`` serves
         where declared, and a parameter built as ``None`` with no declared kind is of
-        any kind, and takes what plain JSON holds (``taken``). A build checks a parameter's value only where a filter compares a
-        key with it, and admits there only a value of the key's kind, so it refuses
-        nothing this does not."""
+        any kind, and takes what plain JSON holds (``taken``). What an arc's filter compares
+        a key with is refused where it is not of the key's kind, though the parameter takes it
+        (``unfit_for_arcs``)."""
         kind, nothing = net._param_kinds[name]
         if _of_param_kind(value, kind, nothing):
             return value
@@ -20495,6 +20498,22 @@ class NetCheck:
                     why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place))
                     if why is not None:
                         raise ValueError(f"{said}: {why}")
+
+    @staticmethod
+    def unfit_filter_parameters(
+        net: Net, transition: Transition, values: Mapping[str, Any],
+    ) -> list[tuple[tuple[str, ...], str]]:
+        """Why the standard filters of the input arcs of ``transition``, of ``net``, could not
+        be asked once the parameters they compare a key with held ``values``, each with the
+        parameter it reads, in the words a build refuses it (``ensure_filters_are_sound``)."""
+        from petritype.core.keys import Filtering  # the module imports this one
+        places = MapPlaceNames.to_places(net)
+        return [
+            ((name,), f"input arc {arc.name!r} of transition {transition.name!r}: {why}")
+            for arc in transition._token_inputs
+            if arc.filter is not None and (place := places.get(arc.place)) is not None
+            for name, why in Filtering.unfit_parameters(arc.filter, place.key_kinds, values, _named(arc.place))
+        ]
 
     @staticmethod
     def _ensure_one_function(

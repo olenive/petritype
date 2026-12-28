@@ -373,6 +373,18 @@ def _kind_said(value: Any, kind: type) -> str:
     return _KIND_WORDS.get(type(value), type(value).__name__)
 
 
+def _unfit_parameter(part: Filter, key: str, kind: type, value: Any, place: str) -> Optional[str]:
+    """Why the standard filter ``part`` cannot compare ``key``, of ``kind``, of ``place``
+    with ``value``, what its parameter holds or would, or ``None``: it is none of the
+    key's kind."""
+    if _of_kind(value, kind):
+        return None
+    return (
+        f"filter {part.function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with parameter "
+        f"{part.parameter!r}, which is {JsonWords.of(value)}, {_kind_said(value, kind)}"
+    )
+
+
 def _one_kind(value: Any, target: Any) -> Optional[tuple[Any, Any]]:
     """``value`` and ``target`` as two values of one kind, a whole number target
     standing for a number with a fraction; ``None`` for two kinds, which are
@@ -573,13 +585,24 @@ class Filtering:
                         f"filter {function!r} on key {key!r} of {place} names parameter {part.parameter!r}, which "
                         f"the net does not have"
                     )
-                value = params[part.parameter]
-                if not _of_kind(value, kind):
-                    return (
-                        f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with parameter "
-                        f"{part.parameter!r}, which is {JsonWords.of(value)}, {_kind_said(value, kind)}"
-                    )
+                why = _unfit_parameter(part, key, kind, params[part.parameter], place)
+                if why is not None:
+                    return why
         return None
+
+    @staticmethod
+    def unfit_parameters(
+        filter: Filter, kinds: Mapping[str, type], values: Mapping[str, Any], place: str,
+    ) -> list[tuple[str, str]]:
+        """Of the parameters ``filter``'s standard parts compare a key with, each that
+        ``values`` would give a value not of its key's kind, with why, in the words
+        ``unfit`` has for one a net is built with."""
+        return [
+            (part.parameter, why) for part in Filtering.parts(filter)
+            if part.function in STANDARD and part.parameter is not None and part.parameter in values
+            and (key := _key(part)) in kinds
+            and (why := _unfit_parameter(part, key, kinds[key], values[part.parameter], place)) is not None
+        ]
 
 
 # --- queries ---------------------------------------------------------------------------------

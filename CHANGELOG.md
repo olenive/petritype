@@ -161,6 +161,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
   - A net held still for a firable transition that waits for a busy token (`rules/nets-inside-nets.md` 21) now arises in ordinary runs.
   - A run's fuse that blows in a net's own step leaves the turn after that net, where the step had launched something.
 
+- **A set or a load that gives a parameter a value a filter cannot compare its key with is refused** as the build refuses it, naming the arc, `ValueError` and `invalid_params` on the wire: a whole number too large for a key with a fraction, `None` where the parameter may be it, and a value of another type that the parameter's declared kind lets in. The first raised `OverflowError` at the next choice (`rules/arcs.md` 14).
+
 ### Other changes
 
 - **Quantitative places, begun.** `QuantitativePlace(name, kind, amount)` declares a place that holds one number, `"whole"` or `"real"`, in place of tokens, with a `capacity`, a `minimum`, a `port` and a `group`. `NestedNets.level(net, place)` reads its level, and the Graphviz drawing shows it as a level that fills. An act on tokens there raises `QuantitativePlaceError`. See [quantitative places](https://github.com/olenive/petritype/blob/main/rules/quantitative-places.md).

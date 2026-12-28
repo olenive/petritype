@@ -156,7 +156,7 @@ from petritype.core.net_components import (
     NoSuchTokenError,
     ParamNotSerializableError,
     ParamTypeMismatchError,
-    _ParamBreaksLimits,
+    _ParamUnfitForArc,
     PetritypeError,
     ReachWithoutMostError,
     TypeMismatchError,
@@ -269,7 +269,7 @@ WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
     (QuantitativePlaceError, ErrorCode.QUANTITATIVE_PLACE),
     (NoSuchTokenError, ErrorCode.UNKNOWN_TOKEN),
     (
-        (ParamTypeMismatchError, ParamNotSerializableError, _ParamBreaksLimits, UnfitAmountError),
+        (ParamTypeMismatchError, ParamNotSerializableError, _ParamUnfitForArc, UnfitAmountError),
         ErrorCode.INVALID_PARAMS,
     ),
     ((TypeMismatchError, KeyFailedError, NetInTwoPlacesError, ReachWithoutMostError), ErrorCode.INVALID_TOKEN),
@@ -3657,7 +3657,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         try:
             self._apply(outer, SetParam(param=param, value=value))
-        except (ParamNotSerializableError, _ParamBreaksLimits) as error:
+        except (ParamNotSerializableError, _ParamUnfitForArc) as error:
             refused = self._write_refused(error, error.act or f"setting parameter {param!r}")
             assert refused is not None
             raise refused from error
