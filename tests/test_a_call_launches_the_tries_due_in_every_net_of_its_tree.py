@@ -12,6 +12,7 @@ nothing, and by a runner's wake the test holds; the clock stands still or reads 
 time moved by hand. No test waits by time."""
 
 import datetime
+import threading
 from typing import Any, Callable, Optional
 
 import pytest
@@ -38,7 +39,7 @@ from petritype import (
     petri_net,
 )
 from petritype import runtime
-from petritype.core.firings import Launching
+from petritype.core.firings import Flights, Launching
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import Gates, counted, double
 from tests.test_runner_owner import Harness
 
@@ -364,8 +365,23 @@ async def test_a_run_s_land_phase_lands_every_net_before_it_launches_a_try_due(w
         monkeypatch.setattr(Launching, "choice", staticmethod(
             lambda *args, **kwargs: returns_first(choice, *args, **kwargs)))
     else:
-        fire_inner = runtime._fire_inner
-        monkeypatch.setattr(runtime, "_fire_inner", lambda *args: returns_first(fire_inner, *args))
+        launch_new, came, back = runtime._launch_new, Flights._returned, threading.Event()
+
+        def told_back(*args: Any) -> None:
+            came(*args)
+            back.set()
+
+        def back_first(*args: Any, **kwargs: Any) -> int:
+            """The launch phase gives no other task a turn: ``Work``, on its thread, returns in it."""
+            if not returned:
+                returned.append(True)
+                assert outermost.between_tries and inside.between_tries, "the tries due wait for the thread Work holds"
+                gates.open[1].set()
+                assert back.wait(5) and work.outcome is None, "returned, not landed"
+            return launch_new(*args, **kwargs)
+
+        monkeypatch.setattr(Flights, "_returned", staticmethod(told_back))
+        monkeypatch.setattr(runtime, "_launch_new", back_first)
     await Runner.run(RunContext(outer, mode=mode, threads=1))
     assert returned
     assert tries_launched(outer) == ["outermost", "inside"]

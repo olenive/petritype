@@ -318,32 +318,38 @@ async def test_the_runner_s_requests_land_across_the_tree_before_they_judge_the_
 
 
 async def ten_times(x: int) -> int:
+    """It takes a few turns of the loop, so that a concurrent run waits for it."""
+    for _ in range(5):
+        await asyncio.sleep(0)
     return x * 10
 
 
 @pytest.mark.parametrize("by", ["sequential run", "concurrent run", "fire"])
 @pytest.mark.parametrize("lands", ["outermost", "inside"])
 @pytest.mark.asyncio
-async def test_a_turn_inside_whose_firing_another_call_landed_meanwhile_lands_it_no_more(by, lands, monkeypatch):
-    """A turn that falls to the subnet, a run's or a fire's that names nothing, waits for
-    its firing's transition function to end. Meanwhile the program's catch-up, on the
+async def test_a_firing_inside_that_another_call_landed_meanwhile_lands_no_more(by, lands, monkeypatch):
+    """A turn that falls to the subnet, a sequential run's or a fire's that names nothing,
+    waits for its firing's transition function to end, and a concurrent run whose round
+    changed nothing for any in its tree. Meanwhile the program's catch-up, on the
     net around or on the subnet, lands it, as every call that lands may anywhere in its
-    tree. The turn lands it no more: it lands once, its result placed once."""
+    tree. The turn, or the run, lands it no more: it lands once, its result placed once."""
     inner = construct([
         Place("In", int, [1]), Place("Out", int),
         Transition("Work", ten_times, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], exposed=True, record_events=True)
     outer = construct([SubnetPlace("Room", inner)], exposed=True)
-    original = Flights.function_ended
+    waits = "until_any_returns_or_starts" if by == "concurrent run" else "function_ended"
+    original = getattr(Flights, waits)
     meanwhile: list[Firing] = []
 
-    async def ended(flight) -> None:
-        await original(flight)
+    async def ended(*args, **kwargs) -> None:
+        flights = list(inner._live.values())
+        await original(*args, **kwargs)
         if not meanwhile:
-            meanwhile.append(flight.handle)
+            meanwhile.extend(flight.handle for flight in flights)
             await NetOperations.catch_up(outer if lands == "outermost" else inner)  # the program's call
 
-    monkeypatch.setattr(Flights, "function_ended", staticmethod(ended))
+    monkeypatch.setattr(Flights, waits, staticmethod(ended))
     if by == "fire":
         fired = await NetOperations.fire(outer)
         assert fired is not None and fired.outcome is not None and fired.outcome.landed

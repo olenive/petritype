@@ -67,8 +67,7 @@ def _reference_launchable(net, transition, maps, held, bindings=None):
 
 
 def _reference_sweep(
-    net, thread_limit, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset(), begun=None,
-    goes_on=None,
+    net, thread_limit, *, before_launch=None, after_launch=None, timed_chosen=frozenset(), begun=None, goes_on=None,
     due_by=None, in_a_run=False,
 ):
     """One maximal step: the transitions offered as it starts are its members; each time
@@ -76,7 +75,7 @@ def _reference_sweep(
     level whose transition functions fit the thread limit are handed to the selector. These
     nets have no timed transition, so none is chosen before the step. The net is noted in
     ``begun``, as a step notes it."""
-    assert not timed_chosen and goes_on is None and due_by is None
+    assert not timed_chosen and due_by is None
     if Firable.holding_it(net) is not None:
         return []
     if begun is not None:
@@ -89,7 +88,7 @@ def _reference_sweep(
     level = offer.level
     members = set(offer.bindings)
     launched: list = []
-    while limit is None or len(launched) < limit:
+    while goes_on is None or goes_on():
         candidates = []
         bindings = {}
         held = HeldTokens.by_place(net, place_nodes)

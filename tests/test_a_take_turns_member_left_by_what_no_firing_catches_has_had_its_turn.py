@@ -30,7 +30,7 @@ def member(name: str, *, inline: bool, exits: bool) -> Net:
 CALLS: dict[str, Callable[[Net], Any]] = {
     "fire": lambda net: NetOperations.fire(net),
     "sequential run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.SEQUENTIAL)),
-    "concurrent run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT)),
+    "concurrent run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
 }
 
 

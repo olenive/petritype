@@ -150,7 +150,16 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - **A duplicate in which a key of a token cannot be read is refused**, as a restore of the original's save is, every reason at once: `KeyFailedError`, `a duplicate is refused: key 'waiting' of a token in 'Quay' cannot be read: ...`, and `TypeMismatchError` for a token that carries a net in which one cannot. A copy, `NestedNets.duplicate` and a pickle of the net, refused as it is written, are duplicates. It was made, and each later read of the key could raise. The original is as it was: a duplicate of a net with a firing reserved or in flight in a net inside it no longer has the original's keys worked out again (`rules/from-outside.md` 15).
 
 - **`NetOperations.recheck_in` asks first**, as the Rust library's does: it is a reading, in which each transition that reads external state and says how often to ask is asked once, so it answers for one never asked, where it said `None`, and counts from now. `NetOperations.next_due` tells the instant and asks nothing (`rules/time.md` 19).
+
 - **A firing in flight in the net around holds no outer-first net back.** The nets of an outer-first place fire once the net around them and its take-turns nets have nothing they can launch, a firing of the net around in flight or not: a fire that names no transition, a run and a started net fire them then, where they waited for that firing to end (`rules/nets-inside-nets.md` 23, PROTOCOL.md §12.3).
+
+- **A concurrent run launches in every net it fires in, in every round.** Each net inside launches a maximal step in its turn, as the run's own net does, until nothing more launches, so that firings in different nets, and several in one net inside, are in flight together and count against the thread limit. A round launched one firing inside at most and waited for its transition function: meanwhile nothing landed or launched, no input was taken, and no real-time limit, due instant or due try was noticed. What a program can see change (`rules/firing.md` 4, `rules/nets-inside-nets.md` 23):
+  - Of the nets inside, inner first, take turns and outer first now order launches alone. The net around launches in the round after one that launched in its inner-first nets, though a function there still runs; it waited for that function's first try. Where the net around must wait for a firing inside to end, let it need what that firing puts at a port, or the token that carries its net.
+  - Other firings may happen: two transitions of a net inside that compete for its tokens both fire in a round, and a limit on launches is spent across the nets in the order they are visited.
+  - An inline transition function's result, or its failure, is found once every net of the round has launched, so a net may have launched beside one that failed.
+  - The firings of a round land net by net, a net before the nets inside it; the one firing inside landed last.
+  - A net held still for a firable transition that waits for a busy token (`rules/nets-inside-nets.md` 21) now arises in ordinary runs.
+  - A run's fuse that blows in a net's own step leaves the turn after that net, where the step had launched something.
 
 ### Other changes
 

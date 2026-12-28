@@ -19468,9 +19468,10 @@ class NestedNets:
     dict[str, Net]`` naming the nets it holds. A ``SubnetPlace``
     holds one net, its subnet, for the outer net's whole life. The outer net then:
 
-    - runs the inner nets as part of running itself, by one **deep step** at a
-      time (``NetOperations.fire`` naming none), in the order the places' stepping
-      rules give (below);
+    - runs the inner nets as part of running itself, in the order the places' stepping
+      rules give (below): by one **deep step** at a time (``NetOperations.fire`` naming
+      none), or, in a concurrent run, by rounds that launch in every one of them
+      (``petritype.runtime``);
     - gathers their events into its own log as ``Nested`` records (``drain``), with
       the path to the net they happened in and the net's stable ``net_id``;
     - lets an outer transition function reach inside the tokens it holds (``put``,
@@ -19821,6 +19822,23 @@ class NestedNets:
         return False
 
     @staticmethod
+    def _groups(net: Net, members: Sequence[Member]) -> tuple[list[Member], list[Optional[Member]], list[Member]]:
+        """The three groups this net gives the turn to, in that order, of its ``members``:
+        the inner-first ones, its ring and the outer-first ones. The ring is this net
+        itself, ``None``, and its take-turns members in walk order, from the one after the
+        cursor; with no cursor, or one that names no member, from this net itself."""
+        ring: list[Optional[Member]] = [None, *(member for member in members if member.stepping == "take_turns")]
+        cursor = net._ring_cursor
+        start = 0 if cursor is None else next((
+            at + 1 for at, member in enumerate(ring) if (net if member is None else member.net).net_id == cursor
+        ), 0)
+        return (
+            [member for member in members if member.stepping == "inner_first"],
+            ring[start:] + ring[:start],
+            [member for member in members if member.stepping == "outer_first"],
+        )
+
+    @staticmethod
     def turns(
         net: Net, part: Literal["ahead", "behind"],
     ) -> list[Member]:
@@ -19830,22 +19848,16 @@ class NestedNets:
         ``"behind"`` are the turns after it: the rest of the ring, then the
         outer-first members. A firing in flight holds none of them back.
 
-        The ring is this net and its take-turns members in walk order, entered
-        after the cursor: after this net, every take-turns member comes before its
-        own turn; after the member at ``k``, those after ``k`` come before it and
-        those up to ``k`` after it; with no cursor, or one that names no member,
-        all of them come after it."""
+        The ring is as ``_groups`` gives it: after this net's own turn, every
+        take-turns member comes before its next; after the member at ``k``, those
+        after ``k`` come before it and those up to ``k`` after it; with no cursor, or
+        one that names no member, all of them come after it."""
         EncapsulatedNets.ensure_may_read(net, "reading the turns of its round")
-        members = NestedNets.members(net)
-        ring = [member for member in members if member.stepping == "take_turns"]
-        cursor = net._ring_cursor
-        if cursor == net.net_id:
-            start = 0
-        else:
-            start = next((at + 1 for at, member in enumerate(ring) if member.net.net_id == cursor), len(ring))
+        inner_first, ring, outer_first = NestedNets._groups(net, NestedNets.members(net))
+        own = ring.index(None)
         if part == "ahead":
-            return [member for member in members if member.stepping == "inner_first"] + ring[start:]
-        return ring[:start] + [member for member in members if member.stepping == "outer_first"]
+            return inner_first + [member for member in ring[:own] if member is not None]
+        return [member for member in ring[own + 1:] if member is not None] + outer_first
 
     @staticmethod
     def in_step_order(net: Net, enters: Callable[[Net], bool]) -> list[Net]:
@@ -19909,7 +19921,7 @@ class NestedNets:
         EncapsulatedNets.ensure_not_driven(net, "a turn")
         launched: list[Any] = []
         try:
-            handle = await Launching.turn(net, part, ThreadLimits.of_net(net), land=True, into=launched)
+            handle = await Launching.turn(net, part, ThreadLimits.of_net(net), into=launched)
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise

@@ -177,7 +177,8 @@ def test_a_firing_inside_that_then_failed_is_noted_on_its_error(call: str):
 @pytest.mark.parametrize("kind", [Launched, Landed])
 @pytest.mark.parametrize("call", ["fire", "sequential run", "concurrent run"])
 def test_the_net_whose_firing_it_was_told_of_has_had_its_turn(call: str, kind: type):
-    """Two nets take turns, two teapots each: after the first's firing the second's comes."""
+    """Two nets take turns, two teapots each: after the first's firing the second's comes. A
+    run is given a limit of one launch, since a concurrent one launches in both in a round."""
     kilns = [NetOperations.build([
         Place("Rack", str, ["Teapot", "Cup"]), Place("Shelf", str),
         Transition("Dry", lambda pot: pot, inline=True, inputs=[Arcs.take("pot", "Rack")],
@@ -186,7 +187,8 @@ def test_the_net_whose_firing_it_was_told_of_has_had_its_turn(call: str, kind: t
     outer = NetOperations.build([Place("Ring", Net, list(kilns), nested=True, stepping="take_turns")], exposed=True)
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "fire": lambda: NetOperations.fire(outer),
-        **{name: lambda mode=mode: Runner.run(RunContext(net=outer, mode=mode)) for name, mode in RUNS.items()},
+        **{name: lambda mode=mode: Runner.run(RunContext(net=outer, mode=mode), stop_after_n_firings=1)
+           for name, mode in RUNS.items()},
     }
 
     def seen(event: Any, _path: Any, _net: Any) -> None:

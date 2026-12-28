@@ -668,9 +668,10 @@ class TestTheRuntime:
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
 class TestAFiringTheRunLaunchedInside:
-    """The net around an inner-first place fires once each firing the run launched there has
-    ended its first try (rules/nets-inside-nets.md 23): by landing or, where another try
-    follows, by failing. A later try holds it back no more."""
+    """A sequential run waits for the first try of a firing it launched in an inner-first
+    place, so the net around fires once it has ended: by landing or, where another try
+    follows, by failing. A concurrent run waits for no function that runs
+    (rules/nets-inside-nets.md 23): the net around fires in its next round."""
 
     @staticmethod
     def office(declines: int, wait: int = 0) -> tuple[Net, list[tuple[str, str]]]:
@@ -708,29 +709,30 @@ class TestAFiringTheRunLaunchedInside:
 
     @staticmethod
     def ran(net: Net, mode: ExecutionMode) -> RunSummary:
-        """A run that held ``Release`` back until ``Work`` landed would never end."""
+        """A run that held ``Release`` back until ``Work``'s later try landed would never end."""
         return run(asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5))
 
-    def test_one_with_no_other_try_holds_it_back_until_it_lands(self, mode):
+    def test_one_with_no_other_try(self, mode):
         net, told = self.office(declines=0)
         assert self.ran(net, mode).quiesced
-        assert told == [("Launched", "Work"), ("Landed", "Work"), ("Launched", "Release"), ("Landed", "Release")]
+        work, release = [("Landed", "Work")], [("Launched", "Release"), ("Landed", "Release")]
+        assert told == [("Launched", "Work"), *(release + work if mode is ExecutionMode.CONCURRENT else work + release)]
 
-    def test_one_whose_next_try_is_due_at_once_holds_it_back_for_its_first(self, mode):
+    def test_one_whose_next_try_is_due_at_once(self, mode):
         net, told = self.office(declines=1)
         assert self.ran(net, mode).quiesced
+        tries, release = [("TryFailed", "Work"), ("TryLaunched", "Work")], [("Launched", "Release"), ("Landed", "Release")]
         assert told == [
-            ("Launched", "Work"), ("TryFailed", "Work"), ("TryLaunched", "Work"),
-            ("Launched", "Release"), ("Landed", "Release"), ("Landed", "Work"),
+            ("Launched", "Work"), *(release + tries if mode is ExecutionMode.CONCURRENT else tries + release),
+            ("Landed", "Work"),
         ]
 
-    def test_one_that_waits_for_its_next_try_holds_it_back_no_more(self, mode):
+    def test_one_that_waits_for_its_next_try(self, mode):
         net, told = self.office(declines=1, wait=5)
         summary = self.ran(net, mode)
         assert not summary.quiesced and isinstance(summary.waiting, ClockWaiting) and summary.waiting.what == "try"
-        assert told == [
-            ("Launched", "Work"), ("TryFailed", "Work"), ("Launched", "Release"), ("Landed", "Release"),
-        ]
+        failed, release = [("TryFailed", "Work")], [("Launched", "Release"), ("Landed", "Release")]
+        assert told == [("Launched", "Work"), *(release + failed if mode is ExecutionMode.CONCURRENT else failed + release)]
 
 
 # --- the build error -------------------------------------------------------------------------
