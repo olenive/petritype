@@ -57,9 +57,49 @@ def test_it_is_0_beside_places_that_leave_more_and_beside_a_fixed_take():
         assert NamedAmounts.as_much_as_fits(places) == 0.0
 
 
+def held(capacity: float, number: float, out: float) -> NamedAmountAt:
+    limits = QuantityLimits(kind="real", capacity=capacity)
+    return NamedAmountAt(standing=QuantityLevels.standing(limits, number, (of_firing("real", out),)), puts=True)
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_it_is_0_where_a_place_that_does_not_bound_it_finds_it_too_small(order):
+    """The well gives all it holds, which changes its own number and not that of the tank."""
+    well_, half_full = NamedAmountAt(standing=QuantityLevels.standing(QuantityLimits(kind="real"), 0.1 + 0.2 - 0.3), takes=True), tank(0.5, 0.1)
+    assert NamedAmounts.as_much_as_fits((well_,)) == 0.1 + 0.2 - 0.3
+    assert NamedAmounts.as_much_as_fits((well_, half_full)[::order]) == 0.0
+    assert NamedAmounts.as_much_as_fits((well_, half_full)[::order], 1e-17) is None
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_it_is_0_where_two_places_bound_it_alike_and_one_finds_it_too_small(order):
+    cup, bowl = held(0.5, 0.49999999999999994, 0.156), held(0.5, 0.5, 0.15)
+    assert QuantityLevels.room(cup.standing) == QuantityLevels.room(bowl.standing) == 2.7755575615628914e-17
+    assert NamedAmounts.as_much_as_fits((cup, bowl)[::order]) == 0.0
+
+
+def test_it_is_0_where_its_most_is_too_small():
+    assert NamedAmounts.as_much_as_fits((tank(0.5, 0.1),), 0.0, 1e-17) == 0.0
+    assert NamedAmounts.as_much_as_fits((well(0.5, 0.1),), 0.0, 1e-17) == 0.0
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_it_is_0_where_a_fixed_take_it_comes_down_to_is_too_small_elsewhere(order):
+    """The spring gives a sliver more than the take of the vat, which holds that back; and that take, 0.125, is
+    too small to change the sea, where what the spring gives is not."""
+    vat = held(1.0, 0.9999999999999999, 0.875).model_copy(update={"fixed_take": 0.125})
+    spring = NamedAmountAt(standing=QuantityLevels.standing(QuantityLimits(kind="real"), 0.12500000000000003), takes=True)
+    sea = NamedAmountAt(standing=QuantityLevels.standing(QuantityLimits(kind="real"), 2.0**50), puts=True)
+    assert NamedAmounts.as_much_as_fits((vat, spring)) == 0.125
+    assert QuantityJudging.put(sea.standing, 0.125) and not QuantityJudging.put(sea.standing, 0.12500000000000003)
+    assert NamedAmounts.as_much_as_fits((vat, spring, sea)[::order]) == 0.0
+
+
 def test_an_amount_that_changes_the_number_is_given_however_small():
     nearly = NamedAmountAt(standing=QuantityLevels.standing(QuantityLimits(kind="real", capacity=1.0), 1.0 - 2**-53), puts=True)
     assert NamedAmounts.as_much_as_fits((nearly,)) == 2**-53
+    unnamed = held(2.0, 1.0, 0.1).model_copy(update={"puts": False})
+    assert NamedAmounts.as_much_as_fits((nearly, unnamed)) == 2**-53, "no arc moves it at the other place"
     assert NamedAmounts.as_much_as_fits((well(0.98, 0.0),)) == 1.0 - 0.98
 
 
@@ -146,6 +186,31 @@ async def test_a_transition_that_empties_a_place_is_enabled_and_takes_0_where_no
     assert TransitionStatuses.of(net, "Draw").enabling.enabled
     await NetOperations.fire(net, "Draw", wait=True)
     assert (NestedNets.level(net, "Well").amount, NestedNets.level(net, "Well").out) == (1.0 - taken, taken)
+
+
+def pouring(holds: float, **declared: Any) -> Net:
+    """``Top`` takes a slip and moves as much as fits from ``Well``, which ``holds`` that, into a half-full ``Tank``."""
+    def top(slip: str) -> None:
+        return None
+
+    return NetOperations.build([
+        QuantitativePlace("Well", "real", holds), QuantitativePlace("Tank", "real", 0.5, capacity=1.0), slips(),
+        Transition(
+            "Top", top, inputs=[Arcs.take("slip", "Slips"), Arcs.take("off", "Well", amount="much", **declared)],
+            outputs=[Arcs.output("up", "Tank", amount="much")], binding_function=FITS, inline=True,
+        ),
+    ])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds, declared", [
+    (0.0, {}), (1.734723475976807e-17, {}), (0.1 + 0.2 - 0.3, {}), (1.0, {"at_most": 1e-17}),
+])
+async def test_a_transition_that_has_a_sliver_to_move_is_enabled_and_moves_0(holds, declared):
+    net = pouring(holds, **declared)
+    assert TransitionStatuses.of(net, "Top").enabling.enabled
+    await NetOperations.fire(net, "Top", wait=True)
+    assert (NestedNets.level(net, "Well").amount, NestedNets.level(net, "Tank").amount) == (holds, 0.5)
 
 
 @pytest.mark.asyncio

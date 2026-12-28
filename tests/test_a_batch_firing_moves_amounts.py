@@ -3,6 +3,8 @@ in one multiplication: ``times`` is the most for which the whole firing fits, wo
 limits, together with what its tokens allow (rules/firing.md, rules/quantitative-places.md)."""
 
 import datetime
+import re
+import sys
 from typing import Any, Optional
 
 import pytest
@@ -20,6 +22,7 @@ pytestmark = pytest.mark.asyncio
 
 START = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
 SECOND = datetime.timedelta(seconds=1)
+END = sys.float_info.max  # the end of the range of a real number
 
 
 def nothing(**_: Any) -> None:
@@ -286,6 +289,28 @@ async def test_a_batch_whose_whole_put_would_be_past_the_range_fires_the_times_t
     assert degree(net) == (False, 0)
     told = held_back(net)
     assert told is not None and (told.limit, told.place) == ("room", "Syrup")
+
+
+@pytest.mark.parametrize("arcs, limit, arc, had", [
+    ([take(1e300)], "minimum", "syrup", 1e9),
+    ([take(1, "Water"), put(1e300, "Syrup")], "room", "crate", END),
+    ([take(1.0), put(1e300, "Syrup")], "room", "crate", END),
+])
+async def test_what_a_batch_asks_past_the_range_is_told_as_the_end_of_the_range(arcs, limit, arc, had):
+    """The least times 1e300 is past the range, and no real number is an infinity."""
+    net = build(
+        syrup(1e9, "real"), QuantitativePlace("Water", "whole", 10**10),
+        batch("Bottle", *arcs, batch_at_least=10**9, batch_at_most=10**9),
+    )
+    assert held_back(net) == HeldBack(limit=limit, arc=arc, place="Syrup", asked=END, had=had)
+    with pytest.raises(ValueError) as refused:
+        await NetOperations.fire(net, "Bottle")
+    assert "1.7976931348623157e+308" in str(refused.value) and not {"inf", "nan"} & set(re.findall(r"\w+", str(refused.value)))
+
+
+async def test_a_whole_amount_a_batch_asks_past_the_range_is_told_as_the_end_of_the_range():
+    net = build(syrup(5), batch("Bottle", take(2**62), batch_at_least=4, batch_at_most=4))
+    assert held_back(net) == HeldBack(limit="minimum", arc="syrup", place="Syrup", asked=2**63 - 1, had=5)
 
 
 async def test_what_rounding_would_carry_past_the_capacity_lands_at_it():

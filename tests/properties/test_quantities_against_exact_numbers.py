@@ -205,13 +205,11 @@ def test_as_much_as_fits_is_the_largest_amount_that_fits_at_every_arc(data, sour
     places = (NamedAmountAt(standing=first, takes=True), NamedAmountAt(standing=second, puts=True))
     fits = NamedAmounts.as_much_as_fits(places, most=most)
     assert fits is not None
-    judged = [QuantityJudging.take(first, fits), QuantityJudging.put(second, fits)]
-    if QuantityComparing.too_small(first.number, -fits) or QuantityComparing.too_small(second.number, fits):
-        # What one place has to give is too small to change the number of the other: nothing fits there.
-        told = [reason.had for held_back in judged for reason in held_back]
-        assert told and set(told) <= {first.number, second.number}
+    assert [QuantityJudging.take(first, fits), QuantityJudging.put(second, fits)] == [(), ()]
+    bound = min(QuantityLevels.available(first), QuantityLevels.room(second), *(() if most is None else (most,)))
+    if QuantityComparing.too_small(first.number, -bound) or QuantityComparing.too_small(second.number, bound):
+        assert fits == 0, "all there is to move is too small to change the number of one of them"
         return
-    assert judged == [(), ()]
     more = fits + 1 if kind == "whole" else fits + max(
         more_than_allowed(limits, number, *(hold.take + hold.coming for hold in holds))
         for limits, number, holds in (source, target)

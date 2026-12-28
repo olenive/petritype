@@ -666,7 +666,8 @@ class QuantityHeldBack(BaseModel):
     - ``"at_most"``: an amount its binding function gave, against the most its arc declares.
 
     A take or a put that is too small to change the number its place keeps
-    (``QuantityComparing.too_small``) has that number for ``had``, and no other reason. Frozen."""
+    (``QuantityComparing.too_small``) has that number for ``had``, and no other reason. An amount
+    asked past the range, of every time of a batch, is told as its end. Frozen."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -708,7 +709,7 @@ class QuantityJudging:
         ]
         above = [(by, floor, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
         return tuple(
-            QuantityHeldBack(by=by, asked=asked, had=had) for by, floor, had in above
+            QuantityHeldBack(by=by, asked=QuantityKinds.within(limits.kind, asked), had=had) for by, floor, had in above
             if not QuantityComparing.no_more(limits, asked, had, (asked, amount, out, floor), amount_moved)
         )
 
@@ -751,7 +752,7 @@ class QuantityJudging:
         )):
             return ()
         else:
-            held_back = QuantityHeldBack(by="room", asked=beyond, had=room)
+            held_back = QuantityHeldBack(by="room", asked=QuantityKinds.within(limits.kind, beyond), had=room)
         return () if QuantityJudging.within_what_the_take_leaves(standing, asked, own_take) else (held_back,)
 
     @staticmethod
@@ -1227,10 +1228,10 @@ class NamedAmounts:
         below its ``least``. An arc that takes bounds it by what is available, and one that puts by
         the room, with its firing's fixed take there (``_most_put``); one that puts back into a place
         the amount is taken from sets no bound, since the put less the take is 0. Where the smallest
-        bound is too small to change the number of its place, with no fixed take there, the answer is
-        0, and with a least above 0 nothing can move. Where it is still held back beside a fixed take,
-        what it adds there too small to change the number, it is that take, the largest of several,
-        asked again until every put beside one fits. A fixed put beside a named take may still not
+        bound is still held back beside a fixed take, what it adds there too small to change the
+        number, it is that take, the largest of several, asked again until every put beside one fits.
+        Where what is then left is too small to change the number of any place with no fixed take, the
+        answer is 0, and with a least above 0 nothing can move. A fixed put beside a named take may still not
         fit, and is judged as every amount is. The least is judged at the place whose figure bounds
         the amount, the first where two bound it alike, as a take or a put of the least is judged
         there, and the answer is that figure itself. What contradicts itself is a ``ValueError``
@@ -1248,11 +1249,14 @@ class NamedAmounts:
         if most is not None:
             bounds.append((QuantityKinds.settled(kind, most), None))
         fits, by = min(bounds, key=lambda bound: bound[0])
-        if by is not None and by.fixed_take is None and QuantityComparing.too_small(by.standing.number, -fits if by.takes else fits):
-            return QuantityKinds.zero(kind) if least <= 0 else None
         beside = [(place, place.fixed_take) for place in places if place.fixed_take is not None]
         while held := [(take, place) for place, take in beside if QuantityJudging.put(place.standing, fits, take)]:
             fits, by = max(held, key=lambda bound: bound[0])
+        if any(
+            QuantityComparing.too_small(place.standing.number, -fits if place.takes else fits)
+            for place in places if (place.takes or place.puts) and place.fixed_take is None
+        ):
+            return QuantityKinds.zero(kind) if least <= 0 else None
         if least <= fits or by is None:
             return fits
         if by.takes:

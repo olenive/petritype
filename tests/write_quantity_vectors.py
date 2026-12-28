@@ -1008,6 +1008,24 @@ class Leaves:
         ]
 
     @staticmethod
+    def slivers_elsewhere() -> list[Case]:
+        """As much as fits where what is left is too small at a place that does not bound it, at one of two that
+        bound it alike, in either order, or where its most is too small."""
+        named, at, of, fits = Examples.named, Examples.place, QuantityHolds.of_firing, Asked.as_much_as_fits
+        half_full = at("real", 0.5, capacity=1.0), False, True
+        wells = [(at("real", holds), True, False) for holds in (1.734723475976807e-17, 0.1 + 0.2 - 0.3)]
+        cup, bowl = ((at("real", holds, of("real", out), capacity=0.5), False, True) for holds, out in ((0.49999999999999994, 0.156), (0.5, 0.15)))
+        vat = at("real", 0.9999999999999999, of("real", 0.875), capacity=1.0), False, True
+        spring, sea = (at("real", 0.12500000000000003), True, False), (at("real", 2.0**50), False, True)
+        return [
+            *named("as much as fits: too small at another place", *(fits([well, half_full], 0.0, None) for well in wells),
+                   fits([half_full, wells[1]], 0.0, None), fits([wells[1], half_full], 1e-17, None),
+                   fits([vat, spring, sea], 0.0, None, 0.125)),
+            *named("as much as fits: too small at one of two that bound it alike", fits([cup, bowl], 0.0, None), fits([bowl, cup], 0.0, None)),
+            *named("as much as fits: its most is too small", fits([(at("real", 1.0), True, False), half_full], 0.0, 1e-17)),
+        ]
+
+    @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
         """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
         of a float more: whether the put fits, and the number it leaves where it does."""
@@ -1193,6 +1211,7 @@ class Vectors:
         chooser = random.Random(SEED + 6)
         leaves = [
             *Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere(), *Leaves.slivers(),
+            *Leaves.slivers_elsewhere(),
         ]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
