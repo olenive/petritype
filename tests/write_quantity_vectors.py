@@ -14,7 +14,8 @@ seed after, then those added since (``Later``), at the end, the last of them ran
 with the next seed, then those of an amount that the difference allowed does not help (``Larger``),
 then those of a firing that takes and puts at one place, and of an amount too small to change its
 number (``Beyond``), then those of a put no more than the room its firing's take leaves (``Leaves``), each with
-random ones from the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+random ones from the next seed, and last those of a sliver that is left, and of a batch whose whole amounts
+would pass the range. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -984,6 +985,29 @@ class Leaves:
         )
 
     @staticmethod
+    def slivers() -> list[Case]:
+        """As much as fits where a sliver is left, too small to change the number of its place, or lies above
+        a fixed take; and a batch's times where the whole put, or the whole take, would be an infinity."""
+        named, at, of, end = Examples.named, Examples.place, QuantityHolds.of_firing, sys.float_info.max
+        tanks = [at("real", holds, of("real", None, kept), capacity=1.0) for holds, kept in ((0.9, 0.1), (0.98, 0.02), (0.7, 0.3))]
+        wells = [at("real", 1.0, of("real", taken), minimum=left) for taken, left in ((0.5, 0.5), (0.98, 0.02), (0.7, 0.3))]
+        fits, times, roomy = Asked.as_much_as_fits, Asked.times, at("real", 5.0)
+        return [
+            *named("as much as fits: what is left is too small", *(fits([(tank, False, True)], 0.0, None) for tank in tanks),
+                   *(fits([(well, True, False)], 0.0, None) for well in wells),
+                   fits([(roomy, True, False), (tanks[1], False, True)], 0.0, None)),
+            *named("as much as fits: what is left is too small, with a least", *(
+                fits([(place, takes, not takes)], least, None) for place, takes in ((tanks[1], False), (wells[1], True))
+                for least in (0.1, math.nextafter(1e-9, 1.0)))),
+            *named("a batch's times: the whole amounts are finite", times(10**9, (at("real", 1e9), {"take": 1.0, "put": 1e300})),
+                   times(10**9, (at("real", end), {"take": 1e300, "put": 1e300})), times(10**9, (at("real", end), {"take": 1e300}))),
+            *named("beside a take: as much as fits, a sliver above it elsewhere", fits(
+                [(at("real", 4.0, of("real", 0.53), capacity=4.0), False, True), (at("real", 0.19000000000000006), True, False)],
+                0.0, None, 0.19,
+            )),
+        ]
+
+    @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
         """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
         of a float more: whether the put fits, and the number it leaves where it does."""
@@ -1167,7 +1191,9 @@ class Vectors:
         chooser = random.Random(SEED + 5)
         beyond = [*Beyond.every(), *(case for _ in range(4) for case in Beyond.round(chooser))]
         chooser = random.Random(SEED + 6)
-        leaves = [*Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere()]
+        leaves = [
+            *Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere(), *Leaves.slivers(),
+        ]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
             *leaves,

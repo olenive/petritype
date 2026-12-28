@@ -110,6 +110,16 @@ def test_beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_
     assert BatchAmounts.most_times((vat,), 6, least=5) == 4, "5 times do not fit, so the least is not had"
 
 
+def test_the_whole_put_and_the_whole_take_are_finite_numbers():
+    """1e300 may be moved 179769313 times: once more comes to an infinity, which no real number is."""
+    end = 1.7976931348623157e308
+    assert 179769313 * 1e300 < end and 179769314 * 1e300 == float("inf")
+    assert most(at("real", 1e9, take=1.0, put=1e300), limit=10**9) == 179769313
+    assert most(at("real", end, take=1e300, put=1e300), limit=10**9) == 179769313
+    assert most(at("real", 0.0, put=1e300)) == most(at("real", end, take=1e300)) == 179769313
+    assert BatchAmounts.most_times((at("real", 1e9, take=1.0, put=1e300),), 10**9, least=179769314) == 179769313
+
+
 def test_it_takes_few_reckonings_whatever_the_number(monkeypatch):
     """Past 2**53 the division is some steps out, and those are not gone through one by one."""
     def filled(room, **arcs):

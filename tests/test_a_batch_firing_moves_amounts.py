@@ -279,6 +279,15 @@ async def test_times_is_fixed_as_it_is_reserved():
     assert figures(net, "Syrup") == (11, 0, 0)
 
 
+async def test_a_batch_whose_whole_put_would_be_past_the_range_fires_the_times_that_are_not():
+    net = build(syrup(1e9, "real"), batch("Bottle", take(1.0), put(1e300, "Syrup"), batch_at_most=10**9))
+    assert await fire(net) == 179769313
+    net = build(syrup(1e9, "real"), batch("Bottle", take(1.0), put(1e300, "Syrup"), batch_at_least=179769314, batch_at_most=10**9))
+    assert degree(net) == (False, 0)
+    told = held_back(net)
+    assert told is not None and (told.limit, told.place) == ("room", "Syrup")
+
+
 async def test_what_rounding_would_carry_past_the_capacity_lands_at_it():
     net = build(syrup(10), QuantitativePlace("Crates", "real", 0.3, capacity=0.9), batch("Bottle", take(1), put(0.2)))
     assert 0.3 + 3 * 0.2 > 0.9, "the sum is a step past the capacity"

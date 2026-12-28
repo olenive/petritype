@@ -122,3 +122,10 @@ def test_the_room_told_and_as_much_as_fits_fit_while_other_firings_hold_somethin
     for places in ((beside,), (beside, NamedAmountAt(standing=well, takes=True))):
         much = NamedAmounts.as_much_as_fits(places)
         assert much is not None and much >= min(vat.take, well.amount) and QuantityJudging.put(there, much, vat.take) == ()
+    held_too = QuantityLimits(kind="real", minimum=vat.capacity - held.take, absolute_tolerance=vat.absolute)
+    drained = QuantityLevels.standing(held_too, vat.capacity, (held,))
+    put, take = (NamedAmounts.as_much_as_fits((place,)) for place in (
+        NamedAmountAt(standing=there, puts=True), NamedAmountAt(standing=drained, takes=True),
+    ))
+    assert put is not None and QuantityJudging.put(there, put) == ()
+    assert take is not None and QuantityJudging.take(drained, take) == ()
