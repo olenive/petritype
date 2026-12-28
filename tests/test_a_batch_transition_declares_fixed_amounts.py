@@ -230,11 +230,14 @@ def test_an_amount_past_the_range_at_the_least_of_the_batch_is_refused_at_any_pl
     assert refusal(place, Place("Orders", str), bottle(*arcs, batch_at_least=least)) == said
 
 
-def test_a_least_that_no_float_holds_is_judged_too():
-    """Past about 1.8e308 times, which Python multiplies with no float."""
-    told = f"{TAKES} 1.0 {PAST_REAL} {10**400} times: no firing could take it"
-    assert refusal(vat("real"), bottle(take(1.0), batch_at_least=10**400)) == told
-    NetOperations.build([vat("real"), bottle(take(1e-300), batch_at_least=10**400)])
+def test_the_largest_least_is_judged_too_and_one_past_it_is_refused_for_itself():
+    """No firing may be of more times than 2^63 - 1 (``rules/firing.md`` 29), whatever the arc moves."""
+    told = f"{TAKES} 1e+300 {PAST_REAL} {TOP} times: no firing could take it"
+    assert refusal(vat("real"), bottle(take(1e300), batch_at_least=TOP)) == told
+    NetOperations.build([vat("real"), bottle(take(1.0), batch_at_least=TOP)])
+    for least in (TOP + 1, 10**400):
+        with pytest.raises(ValueError, match=f"it is a whole number, {TOP} or less: the fewest times one batch firing"):
+            bottle(take(1.0), batch_at_least=least)
 
 
 @pytest.mark.parametrize("kind, amount, least", [

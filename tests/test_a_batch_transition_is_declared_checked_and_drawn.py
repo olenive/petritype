@@ -1,7 +1,7 @@
 """A batch transition's declaration: ``batch``, a least ``batch_at_least`` (1
 unless declared) and a most ``batch_at_most`` (any unless declared), either bound
-alone declaring it. Refused when it is built: a bound that is not a whole number of
-1 or more, a least above the most, a bound beside ``batch=False``; and, on a batch
+alone declaring it. Refused when it is built: a bound that is not a whole number from
+1 to 2^63 - 1, a least above the most, a bound beside ``batch=False``; and, on a batch
 transition, an arc that takes all, a reach entry, an arc that takes a number and
 declares no list, and no arc that takes a number. When the net is built its places'
 limits are judged with every number multiplied by the least, and a return
@@ -14,7 +14,10 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, Guards, NetOperations, Parameter, PassOn, Place, Transition
+from petritype import (
+    Arcs, Guards, Net, NetJson, NetOperations, Parameter, PassOn, Place, QuantitativePlace, Templates, Transition,
+)
+from petritype.core.serialisation import JsonForm
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel
 
 
@@ -61,6 +64,51 @@ class TestTheDeclaration:
         with pytest.raises(ValueError) as refused:
             transition(**{bound: value})
         assert f"the {bound} of transition 'React' is {value!r}; it is a whole number, 1 or more:" in str(refused.value)
+
+    @pytest.mark.parametrize("inputs", [None, [Arcs.take("water", "Tank", amount=1.0)]], ids=["tokens", "an amount"])
+    @pytest.mark.parametrize("bound, what", [("batch_at_least", "the fewest"), ("batch_at_most", "the most")])
+    def test_a_bound_past_the_most_times_a_firing_may_be_is_refused(self, bound, what, inputs):
+        """With an arc of an amount and without (``rules/firing.md`` 29, 34)."""
+        most = 9223372036854775807
+        assert getattr(transition(inputs=inputs, **{bound: most}), bound) == most
+        with pytest.raises(ValueError) as refused:
+            transition(inputs=inputs, **{bound: most + 1})
+        [told] = refused.value.errors()
+        assert told["msg"] == (
+            f"Value error, the {bound} of transition 'React' is 9223372036854775808; it is a whole number, "
+            f"9223372036854775807 or less: {what} times one batch firing does its transition"
+        )
+
+    def test_a_bound_too_long_to_write_out_is_refused_by_its_size(self):
+        with pytest.raises(ValueError, match="it is a whole number, 9223372036854775807 or less: the most times"):
+            transition(batch_at_most=10**5000)
+
+    def test_both_bounds_past_it_are_told_at_once_with_every_other_reason(self):
+        with pytest.raises(ValueError) as refused:
+            transition(batch_at_least=2**63, batch_at_most=2**63 + 1, tries=0)
+        assert [each["loc"] for each in refused.value.errors()] == [("tries",), ("batch_at_least",), ("batch_at_most",)]
+
+    def test_a_net_that_arrives_or_is_loaded_with_such_a_bound_is_refused(self):
+        """Its template builds it, with what the form gives, so it is refused as any net built is."""
+        def works(least: int):
+            return NetOperations.build([
+                QuantitativePlace("Tank", kind="real"), Place("Water", str),
+                transition(lambda water: ["w"], [Arcs.take("water", "Tank", amount=1.0)], batch_at_least=least),
+            ], params={"least": least}, template="Water Works")
+
+        Templates.register("Water Works", works)
+        try:
+            form = NetJson.save(Templates.build("Water Works", {"least": 3}))
+            assert NetJson.restore(form).transition_named("React").batch_at_least == 3
+            form["params"]["least"] = 2**63
+            said = "the batch_at_least of transition 'React' is 9223372036854775808; it is a whole number, 9223372036854775807 or less"
+            for arrives in (NetJson.restore, lambda form: NetOperations.build([
+                Place("Yard", Net, [JsonForm.decode(Net, form)], nested=True),
+            ])):
+                with pytest.raises(ValueError, match=said):
+                    arrives(form)
+        finally:
+            Templates.forget("Water Works")
 
     def test_a_bound_from_a_net_parameter_is_refused(self):
         with pytest.raises(ValueError) as refused:

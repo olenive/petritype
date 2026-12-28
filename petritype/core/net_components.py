@@ -5105,7 +5105,7 @@ class Transition(PositionalArgsBaseModel):
             its transition several times, its ``times``, as many as the search finds a
             binding with what the earlier times take set aside, from ``batch_at_least``
             (1 unless declared) up to ``batch_at_most`` (``None``, any, unless
-            declared). Each bound is a whole number, 1 or more, never a net
+            declared). Each bound is a whole number from 1 to 2^63 - 1, never a net
             parameter; a least above the most, and a bound beside ``batch=False``, are
             refused. Read once built: ``batch`` is ``True`` on a batch transition and
             ``batch_at_least`` its least, ``None`` on any other. Every arc of it that
@@ -5558,16 +5558,21 @@ class Transition(PositionalArgsBaseModel):
     @field_validator("batch_at_least", "batch_at_most", mode="before")
     @classmethod
     def _a_batch_bound(cls, value: Any, info: ValidationInfo) -> Any:
-        """A whole number, 1 or more, or nothing: a boolean, a number of another type,
-        text and a net parameter are refused, as are 0 and below."""
+        """A whole number from 1 to 2^63 - 1, the most times a firing may be
+        (``rules/quantitative-places.md`` 45), or nothing: a boolean, a number of another
+        type, text and a net parameter are refused, as is a whole number outside those."""
         if value is None:
             return None
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        whole = isinstance(value, int) and not isinstance(value, bool)
+        most = int(QuantityKinds.highest("whole"))
+        if not whole or not 1 <= value <= most:
             what = "the fewest" if info.field_name == "batch_at_least" else "the most"
             parameter = ", never a net parameter" if type(value).__name__ == "Parameter" else ""
+            shown = QuantityKinds._shown(value) if whole else repr(value)
+            limit = f"{most} or less" if whole and value > most else "1 or more"
             raise ValueError(
-                f"the {info.field_name} of transition {info.data.get('name')!r} is {value!r}; it is a whole "
-                f"number, 1 or more{parameter}: {what} times one batch firing does its transition"
+                f"the {info.field_name} of transition {info.data.get('name')!r} is {shown}; it is a whole "
+                f"number, {limit}{parameter}: {what} times one batch firing does its transition"
             )
         return value
 

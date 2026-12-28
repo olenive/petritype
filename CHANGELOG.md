@@ -316,6 +316,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A refused save, and a refused `export_marking`, names three reasons of each kind and how many more of it there are, as a refused load does, and each reason in a subnet names its subnet place, the first of all included. It named the first three of all, so that four tokens no save writes hid a subnet built without a template (`rules/from-outside.md` 2, 13).
 - A whole number too large for a `float`, 1 and 400 zeros say, is refused where a number with a fraction belongs as any number out of range there: `invalid_token` for an `inject` at a place of floats, or of a token whose key it would be, and `invalid_params` for `advance`'s `by`, a clock's `rate`, and a parameter that is a number with a fraction or a length, in a `load` and a `set_param`. Each was answered `internal`, or `load_failed` by a `load`; in Python a saved form, `NetParams.set` and `Clock.simulated` raised an `OverflowError` (PROTOCOL.md §6.3, §6.4).
 - A `Net` given what is no place among its places, or no transition among its transitions, `Net(places=5)` or `Net(places=[5], transitions=[])` say, is refused with a `ValidationError` that names what was given and where: it raised a `TypeError` or an `AttributeError`.
+- A bound of a batch, `batch_at_least` or `batch_at_most`, past 9223372036854775807, the most times a firing may be, is refused as the transition is built, as one below 1 is. A least past it was built and could never fire (`rules/firing.md` 29, 34).
 
 ## 0.7.0, 2026-12-15
 
