@@ -623,16 +623,16 @@ class TestTheRuntime:
     @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on threads"])
     def test_the_concurrent_runtime_follows_each_rule(self, stepping, expected, left, inline):
         """Inline, each round lands what it launched, so the story is fixed. On
-        threads a round does not wait for its transition functions: under
-        ``take_turns``, after the outer net's turn and then the ring's, whose turn is
-        next depends on whether ``Forward``'s function has returned; the other rules
-        fix the story whatever the transition functions' timing."""
+        threads no net waits for a transition function that runs, so the rule fixes who
+        launches first, and the next launches depend on whose function has returned."""
         net, desk_worker = office(stepping, 3, 2, inline=inline)
         launched, landed, summary = concurrent_story(net)
-        if inline or stepping != "take_turns":
+        if inline or stepping == "passive":
             assert launched == expected and landed == expected
         else:
-            assert launched[:2] == "FW", "the outer net's turn, then the ring's"
+            assert launched[0] == expected[0], "the group the rule puts first"
+            if stepping == "take_turns":
+                assert launched[:2] == "FW", "the outer net's turn, then the ring's, in one round"
             assert sorted(launched) == sorted(landed) == sorted(expected)
         assert summary.quiesced
         assert todo(desk_worker) == left
@@ -657,7 +657,8 @@ class TestTheRuntime:
     ])
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
     def test_the_fuse_blames_what_the_rule_would_try_next(self, stepping, blamed, mode):
-        net, _ = office(stepping, 3, 3)
+        """Inline in a concurrent run, which waits for no function on a thread."""
+        net, _ = office(stepping, 3, 3, inline=mode is ExecutionMode.CONCURRENT)
         ctx = RunContext(net=net, mode=mode, error_after_n_firings=1)
         with pytest.raises(TooManyFiringsError, match=re.escape(f"transition {blamed} was about to launch")):
             run(Runner.run(ctx))

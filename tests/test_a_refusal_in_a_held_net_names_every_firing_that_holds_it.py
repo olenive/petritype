@@ -184,13 +184,14 @@ def test_nothing_is_held_once_they_end():
 async def test_a_net_an_abandoned_function_keeps_and_a_firing_holds_at_a_port_says_when_both_let_go():
     """``Look``, past its real-time limit, runs on with the token that carries the tavern it was
     handed, and ``Peek`` in the tavern has an arc on the cellar's port."""
-    returns = threading.Event()
+    began, returns = threading.Event(), threading.Event()
     inside = tavern()
     subnet = inside.subnet("Cellar")
     assert subnet is not None
     source = ManualTime(datetime(2026, 1, 1, tzinfo=timezone.utc))
 
     def look(net: Net) -> None:
+        began.set()
         returns.wait(5)
 
     yard = NetOperations.build([
@@ -199,6 +200,7 @@ async def test_a_net_an_abandoned_function_keeps_and_a_firing_holds_at_a_port_sa
     ], exposed=True, clock=Clock.simulated(datetime(2026, 1, 1, tzinfo=timezone.utc), rate=0, source=source))
     await begun(inside, "Peek")
     await NetOperations.fire(yard, "Look")
+    assert began.wait(5)
     source.move_on(timedelta(seconds=2))
     await NetOperations.catch_up(yard)
     try:
