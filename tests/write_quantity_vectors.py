@@ -280,16 +280,20 @@ class Asked:
         return Asked._at("inhibitor", place, Asked._reasons(answer), asked=asked)
 
     @staticmethod
-    def as_much_as_fits(places: list[tuple[Place, bool, bool]], least: Any, most: Any, fixed_take: Any = None) -> Case:
-        """``fixed_take``, where given, is what the firing takes of a fixed amount at every one of ``places``."""
+    def as_much_as_fits(places: list[tuple[Place, bool, bool]], least: Any, most: Any, *fixed_takes: Any) -> Case:
+        """``fixed_takes`` are what the firing takes of a fixed amount at the first of ``places``, in order."""
+        taken = [*fixed_takes, *[None] * (len(places) - len(fixed_takes))]
         at = tuple(
-            NamedAmountAt(standing=QuantityLevels.standing(*place), takes=takes, puts=puts, fixed_take=fixed_take)
-            for place, takes, puts in places
+            NamedAmountAt(standing=QuantityLevels.standing(*place), takes=takes, puts=puts, fixed_take=take)
+            for (place, takes, puts), take in zip(places, taken, strict=True)
         )
-        beside = {} if fixed_take is None else {"fixed_take": Written.number(fixed_take)}
         return {
             "question": "as_much_as_fits", "kind": places[0][0][0].kind,
-            "places": [{"place": Written.place(place), "takes": takes, "puts": puts, **beside} for place, takes, puts in places],
+            "places": [
+                {"place": Written.place(place), "takes": takes, "puts": puts,
+                 **({} if take is None else {"fixed_take": Written.number(take)})}
+                for (place, takes, puts), take in zip(places, taken, strict=True)
+            ],
             "least": Written.number(least), "most": Written.number(most),
             "answer": Written.number(NamedAmounts.as_much_as_fits(at, least, most)),
         }
@@ -962,6 +966,24 @@ class Leaves:
         ]
 
     @staticmethod
+    def bounded_elsewhere() -> list[Case]:
+        """As much as fits where another place's figure is held back beside a fixed take."""
+        named, at, of = Examples.named, Examples.place, QuantityHolds.of_firing
+        cup, bowl = at("real", 0.49999999999999994, of("real", 0.105), capacity=0.5), at("real", 0.9999999999999999, of("real", 0.47), capacity=1.0)
+        tank, keg = (at("real", 3.9999999999999996, of("real", out), capacity=4.0) for out in (0.28800000000000003, 0.28))
+        return named(
+            "beside a take: as much as fits, bounded by another place",
+            Asked.as_much_as_fits(
+                [(cup, False, True), (tank, False, True), (at("real", 0.03000000000000004), True, False)], 0.0, None,
+                0.03, 0.030000000000000016,
+            ),
+            Asked.as_much_as_fits(
+                [(bowl, False, True), (keg, False, True), (at("real", 0.05000000000000005), True, False)], 0.0, None,
+                0.05, 0.050000000000000044,
+            ),
+        )
+
+    @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
         """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
         of a float more: whether the put fits, and the number it leaves where it does."""
@@ -1145,7 +1167,7 @@ class Vectors:
         chooser = random.Random(SEED + 5)
         beyond = [*Beyond.every(), *(case for _ in range(4) for case in Beyond.round(chooser))]
         chooser = random.Random(SEED + 6)
-        leaves = [*Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser))]
+        leaves = [*Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere()]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
             *leaves,

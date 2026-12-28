@@ -13,7 +13,7 @@ from petritype import (
 )
 from petritype.core.binding_functions import AmountArc
 from petritype.core.quantities import (
-    BatchAmounts, BatchAmountsAt, QuantityHolds, QuantityJudging, QuantityLevels, QuantityLimits, QuantityNumbers,
+    BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, QuantityHolds, QuantityJudging, QuantityLevels, QuantityLimits, QuantityNumbers,
 )
 
 of_firing = QuantityHolds.of_firing
@@ -175,6 +175,65 @@ async def test_as_much_as_fits_beside_a_fixed_take_is_not_held_back_while_anothe
     await NetOperations.fire(net, "Stir")
     assert (NestedNets.level(net, "Vat").out, NestedNets.level(net, "Vat").amount) == (out, 1.0 - out)
     assert NestedNets.level(net, "Well").amount == 5000.0 - 0.1
+
+
+@pytest.mark.asyncio
+async def test_as_much_as_fits_is_not_held_back_where_another_place_bounds_it_a_sliver_above_the_take():
+    """The well holds 0.10000000000000005, which adds too little to 0.9999999999999999 beyond a take of 0.1."""
+    net = NetOperations.build([
+        QuantitativePlace("Vat", "real", 0.9999999999999999, capacity=1.0), QuantitativePlace("Dish", "real"),
+        QuantitativePlace("Well", "real", 0.10000000000000005),
+        Transition(
+            "Sip", None, inputs=[Arcs.take("sip", "Vat", amount=0.07)], outputs=[Arcs.output("into", "Dish", amount=1.0)],
+            waits_for_launch=True,
+        ),
+        Transition(
+            "Stir", None, inputs=[Arcs.take("out", "Vat", amount=0.1), Arcs.take("water", "Well", amount="much")],
+            outputs=[Arcs.output("back", "Vat", amount="much")], binding_function=BindingFunctions.as_much_as_fits("much"),
+        ),
+    ])
+    await NetOperations.fire(net, "Sip")
+    assert enabled(net)
+    await NetOperations.fire(net, "Stir")
+    assert NestedNets.level(net, "Vat").amount == 0.9999999999999999 - 0.07
+    assert NestedNets.level(net, "Well").amount == 0.0, "what is left is within the difference allowed of 0"
+
+
+def beside(capacity: float, number: float, out: float, take: float) -> NamedAmountAt:
+    """A place that the amount is put into beside a fixed take, with out taken by another firing."""
+    there = QuantityLevels.standing(QuantityLimits(kind="real", capacity=capacity), number, (of_firing("real", out),))
+    return NamedAmountAt(standing=there, puts=True, fixed_take=take)
+
+
+def well(number: float) -> NamedAmountAt:
+    return NamedAmountAt(standing=QuantityLevels.standing(QuantityLimits(kind="real"), number, ()), takes=True)
+
+
+def held_back(place: NamedAmountAt, put: float) -> bool:
+    return QuantityJudging.put(place.standing, put, place.fixed_take) != ()
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_as_much_as_fits_beside_a_take_at_each_of_two_places_is_held_back_at_neither(order):
+    """The well's 0.03000000000000004 is held back at the tank, and what the tank takes is then at the cup."""
+    cup, tank = beside(0.5, 0.49999999999999994, 0.105, 0.03), beside(4.0, 3.9999999999999996, 0.28800000000000003, 0.030000000000000016)
+    assert not held_back(cup, 0.03000000000000004) and held_back(tank, 0.03000000000000004)
+    assert held_back(cup, 0.030000000000000016)
+    assert NamedAmounts.as_much_as_fits((cup, tank, well(0.03000000000000004))[::order]) == 0.03
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_as_much_as_fits_held_back_at_two_places_is_the_larger_take_where_that_fits_at_both(order):
+    cup, tank = beside(1.0, 0.9999999999999999, 0.47, 0.05), beside(4.0, 3.9999999999999996, 0.28, 0.050000000000000044)
+    assert held_back(cup, 0.05000000000000005) and held_back(tank, 0.05000000000000005)
+    assert NamedAmounts.as_much_as_fits((cup, tank, well(0.05000000000000005))[::order]) == 0.050000000000000044
+
+
+def test_the_least_of_as_much_as_fits_is_judged_where_a_take_bounds_it():
+    """The well has the least, and the vat holds it back."""
+    vat = beside(1.0, 0.9999999999999999, 0.07, 0.1)
+    assert NamedAmounts.as_much_as_fits((vat, well(0.10000000000000005)), 0.1) == 0.1
+    assert NamedAmounts.as_much_as_fits((vat, well(0.10000000000000005)), 0.10000000000000005) is None
 
 
 # A batch -------------------------------------------------------------------------------------

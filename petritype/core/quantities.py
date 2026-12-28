@@ -1223,12 +1223,15 @@ class NamedAmounts:
     ) -> Optional[Quantity]:
         """The largest amount that fits at every arc naming it, a put beside a take by what it adds
         beyond that take, up to its ``most``, or ``None``, that nothing can move, where that is
-        below its ``least``. An arc that takes bounds it by what is available, and one that puts by the room, with its firing's fixed
-        take there (``_most_put``); one that puts back into a place the amount is taken from
-        sets no bound, since the put less the take is 0. A fixed put beside a named take may still not fit, and is judged as every amount
-        is. The least is judged at the place whose figure bounds the amount, the first where two
-        bound it alike, as a take or a put of the least is judged there, and the answer is that
-        figure itself. What contradicts itself is a ``ValueError`` (``contradiction``)."""
+        below its ``least``. An arc that takes bounds it by what is available, and one that puts by
+        the room, with its firing's fixed take there (``_most_put``); one that puts back into a place
+        the amount is taken from sets no bound, since the put less the take is 0. Where the smallest
+        bound is still held back beside a fixed take, what it adds there too small to change the
+        number, it is that take, the largest of several, asked again until every put beside one fits.
+        A fixed put beside a named take may still not fit, and is judged as every amount is. The least
+        is judged at the place whose figure bounds the amount, the first where two bound it alike, as a
+        take or a put of the least is judged there, and the answer is that figure itself. What
+        contradicts itself is a ``ValueError`` (``contradiction``)."""
         found = NamedAmounts.contradiction(places, least, most)
         if found is not None:
             raise ValueError(found)
@@ -1242,6 +1245,9 @@ class NamedAmounts:
         if most is not None:
             bounds.append((QuantityKinds.settled(kind, most), None))
         fits, by = min(bounds, key=lambda bound: bound[0])
+        beside = [(place, place.fixed_take) for place in places if place.fixed_take is not None]
+        while held := [(take, place) for place, take in beside if QuantityJudging.put(place.standing, fits, take)]:
+            fits, by = max(held, key=lambda bound: bound[0])
         if least <= fits or by is None:
             return fits
         if by.takes:

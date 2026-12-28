@@ -109,13 +109,16 @@ def test_a_put_of_more_than_the_room_told_fits_by_the_difference_alone(data, vat
 
 
 @settings(max_examples=max(400, settings().max_examples))
-@given(vats(), st.floats(0, 0.5) | st.integers(0, 50).map(lambda part: part / 100), st.booleans())
-def test_the_room_told_and_as_much_as_fits_fit_while_other_firings_hold_something(vat, part, takes):
+@given(vats(), st.floats(0, 0.5) | st.integers(0, 50).map(lambda part: part / 100), st.booleans(), st.integers(0, 12))
+def test_the_room_told_and_as_much_as_fits_fit_while_other_firings_hold_something(vat, part, takes, steps):
     limits = QuantityLimits(kind="real", capacity=vat.capacity, absolute_tolerance=vat.absolute)
     held = QuantityHolds.of_firing("real", part * vat.number, None if takes else vat.capacity - vat.number + part * vat.number)
     there = QuantityLevels.standing(limits, vat.number, (held,))
     assume(not QuantityJudging.take(there, vat.take))
     told = QuantityLevels.level(QuantityLevels.as_own_arcs_leave(there, take=vat.take)).room
     assert told is not None and QuantityJudging.put(there, told, vat.take) == ()
-    much = NamedAmounts.as_much_as_fits((NamedAmountAt(standing=there, puts=True, fixed_take=vat.take),))
-    assert much is not None and QuantityJudging.put(there, much, vat.take) == ()
+    beside = NamedAmountAt(standing=there, puts=True, fixed_take=vat.take)
+    well = QuantityLevels.standing(QuantityLimits(kind="real"), vat.take + steps * math.ulp(vat.take), ())
+    for places in ((beside,), (beside, NamedAmountAt(standing=well, takes=True))):
+        much = NamedAmounts.as_much_as_fits(places)
+        assert much is not None and much >= min(vat.take, well.amount) and QuantityJudging.put(there, much, vat.take) == ()
