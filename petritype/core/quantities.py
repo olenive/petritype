@@ -126,6 +126,19 @@ class QuantityKinds:
         writes it, the fewest digits that read back as the same float."""
         return repr(QuantityKinds.settled(kind, number))
 
+    @staticmethod
+    def whole_text(kind: QuantityKind, whole: Quantity) -> str:
+        """``whole``, what every time of a batch firing moves, in writing: as ``text``, or, where it
+        is past the range and so no number of ``kind``, that it is (``past_the_range``)."""
+        if whole <= QuantityKinds.highest(kind):
+            return QuantityKinds.text(kind, whole)
+        return f"{QuantityKinds.past_the_range(kind)},"
+
+    @staticmethod
+    def past_the_range(kind: QuantityKind) -> str:
+        """That an amount is more than any number of ``kind``, in words that follow what it is."""
+        return f"past {QuantityKinds.text(kind, QuantityKinds.highest(kind))}, the end of the range of a {kind} number"
+
 
 class WrittenAmounts:
     """Amounts as JSON holds them, in a save and on the wire alike (PROTOCOL.md §2): how one is
@@ -666,8 +679,9 @@ class QuantityHeldBack(BaseModel):
     - ``"at_most"``: an amount its binding function gave, against the most its arc declares.
 
     A take or a put that is too small to change the number its place keeps
-    (``QuantityComparing.too_small``) has that number for ``had``, and no other reason. An amount
-    asked past the range, of every time of a batch, is told as its end. Frozen."""
+    (``QuantityComparing.too_small``) has that number for ``had``, and no other reason. Where
+    the whole take or the whole put of a batch is past the range, the end of the range is told as
+    ``asked``, whatever the firing takes there. Frozen."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -736,10 +750,11 @@ class QuantityJudging:
         there. It fits where what it adds ``beyond`` that take is 0 or less, or where it is
         ``within_what_the_take_leaves``; else what it adds is not too small to change the number of
         the place, which is told alone, and no more than the room, and ``asked``, the whole put of a
-        batch firing, is a finite number. What is allowed helps it, or, for
+        batch firing, is within the range. What is allowed helps it, or, for
         the put of every time of a batch firing, ``one_time``, what one time adds beyond its take,
         where that is larger; and it is what one time adds that may be too small."""
         limits = standing.limits
+        past_the_range = asked > QuantityKinds.highest(limits.kind)
         beyond = QuantityJudging.beyond(limits.kind, asked, own_take)
         amount_moved = beyond if one_time is None else one_time
         if amount_moved <= 0:
@@ -747,12 +762,13 @@ class QuantityJudging:
         room = QuantityLevels.room(standing)
         if QuantityComparing.too_small(standing.number, amount_moved):
             held_back = QuantityHeldBack(by="room", asked=amount_moved, had=standing.number)
-        elif asked != math.inf and (beyond <= room or QuantityComparing.no_more(
+        elif not past_the_range and (beyond <= room or QuantityComparing.no_more(
             limits, beyond, room, QuantityJudging.numbers_of_the_room(standing, asked, own_take or 0), amount_moved,
         )):
             return ()
         else:
-            held_back = QuantityHeldBack(by="room", asked=QuantityKinds.within(limits.kind, beyond), had=room)
+            told = QuantityKinds.within(limits.kind, asked if past_the_range else beyond)
+            held_back = QuantityHeldBack(by="room", asked=told, had=room)
         return () if QuantityJudging.within_what_the_take_leaves(standing, asked, own_take) else (held_back,)
 
     @staticmethod
@@ -845,8 +861,8 @@ class ArcAmounts:
             return found
         never = "it would fit only while the place stands below its minimum" if puts else "no firing could take it"
         whole = BatchAmounts.of_times(least_times, amount)
-        text = QuantityKinds.text
-        batch = f"{text(limits.kind, amount)} each time, {text(limits.kind, whole)} at its least of {least_times} times"
+        each, all_told = QuantityKinds.text(limits.kind, amount), QuantityKinds.whole_text(limits.kind, whole)
+        batch = f"{each} each time, {all_told} at its least of {least_times} times"
         return ArcAmounts._more_than_the_limits_leave(limits, whole, "the amount", never, batch if least_times > 1 else None)
 
     @staticmethod
@@ -1159,6 +1175,8 @@ class BatchAmounts:
         if put is not None and put > (take or zero):
             beyond = put - (take or zero)
             ratios.append((QuantityLevels.room(standing), beyond, standing.limits.capacity or zero, beyond))
+            if take is not None:  # the whole put is within the range, which the room holds a put alone to
+                ratios.append((QuantityKinds.highest(standing.limits.kind), put, zero, put))
         found = [limit]
         for left, each, by, amount in ratios:
             if standing.limits.kind == "whole":

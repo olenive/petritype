@@ -23,6 +23,7 @@ pytestmark = pytest.mark.asyncio
 START = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
 SECOND = datetime.timedelta(seconds=1)
 END = sys.float_info.max  # the end of the range of a real number
+TOP = 2**63 - 1  # and of a whole number
 
 
 def nothing(**_: Any) -> None:
@@ -311,6 +312,51 @@ async def test_what_a_batch_asks_past_the_range_is_told_as_the_end_of_the_range(
 async def test_a_whole_amount_a_batch_asks_past_the_range_is_told_as_the_end_of_the_range():
     net = build(syrup(5), batch("Bottle", take(2**62), batch_at_least=4, batch_at_most=4))
     assert held_back(net) == HeldBack(limit="minimum", arc="syrup", place="Syrup", asked=2**63 - 1, had=5)
+
+
+async def test_a_batch_whose_whole_put_would_be_past_64_bits_fires_the_times_that_are_not():
+    net = build(syrup(0, minimum=-(2**63)), batch("Bottle", take(2**61), put(2**62, "Syrup"), batch_at_most=3))
+    assert await fire(net) == 1 and figures(net, "Syrup") == (2**61, 0, 0)
+
+
+@pytest.mark.parametrize("place, arcs, told, why", [
+    (syrup(0, minimum=-(2**63)), [take(2**61), put(2**62, "Syrup")], ("room", "crate", TOP, TOP),
+     "place 'Syrup' may hold at most 9223372036854775807, the end of the range of a whole number, and holds 0, so it has room "
+     "for 9223372036854775807 and not for the whole put of output arc 'crate', which is past 9223372036854775807, the end of "
+     "the range of a whole number"),
+    (syrup(5), [take(1), put(2**62, "Syrup")], ("room", "crate", TOP, TOP - 5),
+     "place 'Syrup' may hold at most 9223372036854775807, the end of the range of a whole number, and holds 5, so it has room "
+     "for 9223372036854775802 and not for the whole put of output arc 'crate', which is past 9223372036854775807, the end of "
+     "the range of a whole number"),
+    (syrup(5), [take(2**62)], ("minimum", "syrup", TOP, 5),
+     "place 'Syrup' keeps 0 and holds 5, so 5 may be taken and not the whole take of input arc 'syrup', which is past "
+     "9223372036854775807, the end of the range of a whole number"),
+    (syrup(1e9, "real"), [take(1.0), put(1e308, "Syrup")], ("room", "crate", END, END),
+     "place 'Syrup' may hold at most 1.7976931348623157e+308, the end of the range of a real number, and holds 1000000000.0, so "
+     "it has room for 1.7976931348623157e+308 and not for the whole put of output arc 'crate', which is past "
+     "1.7976931348623157e+308, the end of the range of a real number"),
+    (syrup(1e9, "real"), [take(1e308)], ("minimum", "syrup", END, 1e9),
+     "place 'Syrup' keeps 0.0 and holds 1000000000.0, so 1000000000.0 may be taken and not the whole take of input arc "
+     "'syrup', which is past 1.7976931348623157e+308, the end of the range of a real number"),
+])
+async def test_a_refusal_says_that_the_whole_amount_of_a_batch_is_past_the_range(place, arcs, told, why):
+    limit, arc, asked, had = told
+    net = build(place, batch("Bottle", *arcs, batch_at_least=2))
+    assert held_back(net) == HeldBack(limit=limit, arc=arc, place="Syrup", asked=asked, had=had)
+    with pytest.raises(ValueError) as refused:
+        await NetOperations.fire(net, "Bottle")
+    assert str(refused.value) == f"firing 'Bottle' by name is refused: transition 'Bottle' is not enabled: {why}"
+
+
+@pytest.mark.parametrize("arcs, why", [
+    ([take(TOP // 7)], "so 5 may be taken and not the 9223372036854775807 of input arc 'syrup'"),
+    ([take(1, "Water"), put(TOP // 7, "Syrup")],
+     "so it has room for 9223372036854775802 and not for the 9223372036854775807 of output arc 'crate'"),
+])
+async def test_a_whole_amount_that_is_the_end_of_the_range_itself_is_told_as_it_is(arcs, why):
+    net = build(syrup(5), QuantitativePlace("Water", "whole", 7), batch("Bottle", *arcs, batch_at_least=7))
+    with pytest.raises(ValueError, match=why):
+        await NetOperations.fire(net, "Bottle")
 
 
 async def test_what_rounding_would_carry_past_the_capacity_lands_at_it():

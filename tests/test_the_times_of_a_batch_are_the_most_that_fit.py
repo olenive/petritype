@@ -120,6 +120,17 @@ def test_the_whole_put_and_the_whole_take_are_finite_numbers():
     assert BatchAmounts.most_times((at("real", 1e9, take=1.0, put=1e300),), 10**9, least=179769314) == 179769313
 
 
+def test_the_whole_put_and_the_whole_take_are_64_bit_numbers():
+    """A place whose range is all there takes no whole amount past 64 bits, though what the put adds
+    beyond the take has room."""
+    deep = {"minimum": -(2**63)}
+    vat = at("whole", 0, **deep, take=2**61, put=2**62)
+    assert [BatchAmounts.fits(vat, times) for times in (1, 2, 3)] == [True, False, False]
+    assert most(vat) == most(at("whole", 0, **deep, put=2**62)) == most(at("whole", TOP, **deep, take=2**62)) == 1
+    assert most(at("whole", 0, **deep, take=2**62 - 2, put=2**62 - 1)) == 2, "one less than the end, twice"
+    assert most(at("whole", 0, **deep, take=1, put=TOP)) == most(at("whole", 0, put=TOP)) == 1, "the end itself fits"
+
+
 def test_it_takes_few_reckonings_whatever_the_number(monkeypatch):
     """Past 2**53 the division is some steps out, and those are not gone through one by one."""
     def filled(room, **arcs):
@@ -128,6 +139,7 @@ def test_it_takes_few_reckonings_whatever_the_number(monkeypatch):
     fits, asked = BatchAmounts.fits, []
     monkeypatch.setattr(BatchAmounts, "fits", staticmethod(lambda place, times: (asked.append(times), fits(place, times))[1]))
     for place in (filled(7e16, put=0.3), filled(7e16, put=0.7), filled(9e16, put=0.3), at("whole", 10**18, take=7), at(
+        "whole", 0, minimum=-(2**63), take=600, put=1000), at(
         "real", 0.0, minimum=-8081679119907268.0, take=0.0007761968982589478, at_least=-3409721626161520.5,
     )):
         asked.clear()

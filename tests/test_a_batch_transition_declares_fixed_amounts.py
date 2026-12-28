@@ -1,6 +1,7 @@
 """What a batch transition may declare on quantitative places is judged as it is made or as the net
 is built: arcs of fixed amounts alone, each judged at the least of the batch."""
 
+import sys
 from typing import Any
 
 import pytest
@@ -134,6 +135,49 @@ def test_what_the_least_of_the_batch_could_never_move_is_refused(arcs, said):
     nodes = [QuantitativePlace("Vat", "whole", 5, capacity=10), Place("Orders", str)]
     assert refusal(*nodes, bottle(*arcs, batch_at_least=4)) == said
     NetOperations.build([*nodes, bottle(*arcs, batch_at_least=3)])
+
+
+@pytest.mark.parametrize("place, arc, least, said", [
+    (QuantitativePlace("Vat", "real", 1.0, capacity=5e300), Arcs.take("syrup", "Vat", amount=1e300), 10**9,
+     "input arc 'syrup' of transition 'Bottle' on place 'Vat': the amount is 1e+300 each time, past 1.7976931348623157e+308, the "
+     "end of the range of a real number, at its least of 1000000000 times, more than the capacity 5e+300 less the minimum "
+     "0.0: no firing could take it"),
+    (QuantitativePlace("Vat", "whole", 1, capacity=10), Arcs.take("syrup", "Vat", amount=2**62), 4,
+     "input arc 'syrup' of transition 'Bottle' on place 'Vat': the amount is 4611686018427387904 each time, past "
+     "9223372036854775807, the end of the range of a whole number, at its least of 4 times, more than the capacity 10 less the "
+     "minimum 0: no firing could take it"),
+    (QuantitativePlace("Vat", "real", 1.0, capacity=5e300), Arcs.output("back", "Vat", amount=1e300), 10**9,
+     "output arc 'back' of transition 'Bottle' on place 'Vat': the amount is 1e+300 each time, past 1.7976931348623157e+308, "
+     "the end of the range of a real number, at its least of 1000000000 times, more than the capacity 5e+300 less the "
+     "minimum 0.0: it would fit only while the place stands below its minimum"),
+    (QuantitativePlace("Vat", "whole", 1, capacity=10), Arcs.take("syrup", "Vat", amount=(2**63 - 1) // 7), 7,
+     "input arc 'syrup' of transition 'Bottle' on place 'Vat': the amount is 1317624576693539401 each time, "
+     "9223372036854775807 at its least of 7 times, more than the capacity 10 less the minimum 0: no firing could take it"),
+])
+def test_an_amount_past_the_range_at_the_least_of_the_batch_is_told_so(place, arc, least, said):
+    arcs = [arc] if isinstance(arc, InputArc) else [Arcs.take("order", "Orders", list_of=1), arc]
+    assert refusal(place, Place("Orders", str), bottle(*arcs, batch_at_least=least)) == said
+
+
+@pytest.mark.parametrize("kind, end, amount, least, said", [
+    ("real", sys.float_info.max, 1e300, 10**9,
+     "transition 'Bottle' takes 1e+300 each time, past 1.7976931348623157e+308, the end of the range of a real number, at its "
+     "least of 1000000000 times, and reads 1.0 at place 'Vat', along arcs 'syrup' and 'gauge', more than the capacity "
+     "1.7976931348623157e+308 in all: no firing could do both"),
+    ("whole", 2**63 - 1, 2**62, 2,
+     "transition 'Bottle' takes 4611686018427387904 each time, past 9223372036854775807, the end of the range of a whole "
+     "number, at its least of 2 times, and reads 1 at place 'Vat', along arcs 'syrup' and 'gauge', more than the capacity "
+     "9223372036854775807 in all: no firing could do both"),
+])
+def test_a_take_past_the_range_beside_a_read_is_refused_at_a_place_that_spans_the_range(kind, end, amount, least, said):
+    """The take alone is compared with the capacity less the minimum, which is past the range too, and
+    may be declared; beside the read it is compared with the capacity less the read."""
+    lowest = -end if kind == "real" else -end - 1
+    one = 1.0 if kind == "real" else 1
+    vat = QuantitativePlace("Vat", kind, one, minimum=lowest, capacity=end)
+    syrup, gauge = Arcs.take("syrup", "Vat", amount=amount), Arcs.read("gauge", "Vat", amount=one)
+    assert refusal(vat, bottle(syrup, gauge, batch_at_least=least)) == said
+    NetOperations.build([vat, bottle(syrup, batch_at_least=least)])
 
 
 def test_a_read_acts_once_and_is_not_multiplied():

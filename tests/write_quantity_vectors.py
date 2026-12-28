@@ -1026,6 +1026,26 @@ class Leaves:
         ]
 
     @staticmethod
+    def past_the_range() -> list[Case]:
+        """A batch's times where its whole put, or its whole take, would be past the range: in whole numbers at a
+        place whose range is all there, and beside a read in both kinds."""
+        named, at, times = Examples.named, Examples.place, Asked.times
+        end, top, deep = sys.float_info.max, 2**63 - 1, {"minimum": -(2**63)}
+        return [
+            *named("a batch's times: the whole amounts are of 64 bits",
+                   times(1, (at("whole", 0, **deep), {"take": 2**61, "put": 2**62})),
+                   *(times(limit, (at("whole", 0, **deep), {"take": 2**61, "put": 2**62})) for limit in (2, 3, 10**9)),
+                   times(3, (at("whole", 0, **deep), {"take": 2**62 - 2, "put": 2**62 - 1})),
+                   times(3, (at("whole", 0, **deep), {"take": 1, "put": top})),
+                   times(3, (at("whole", 0, **deep), {"put": 2**62})),
+                   times(3, (at("whole", top, **deep), {"take": 2**62})),
+                   times(top, (at("whole", 0, **deep), {"take": 600, "put": 1000}))),
+            *named("a batch's times: a take beside a read where the place spans the range",
+                   times(10**9, (at("real", end, minimum=-end, capacity=end), {"take": 1e300, "read": 1.0})),
+                   times(3, (at("whole", top, **deep, capacity=top), {"take": 2**62, "read": 1}))),
+        ]
+
+    @staticmethod
     def round(chooser: random.Random) -> Iterator[Case]:
         """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
         of a float more: whether the put fits, and the number it leaves where it does."""
@@ -1211,7 +1231,7 @@ class Vectors:
         chooser = random.Random(SEED + 6)
         leaves = [
             *Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere(), *Leaves.slivers(),
-            *Leaves.slivers_elsewhere(),
+            *Leaves.slivers_elsewhere(), *Leaves.past_the_range(),
         ]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
