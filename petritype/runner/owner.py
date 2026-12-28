@@ -466,7 +466,7 @@ class _NetRecord:
     last_waiting: set[str] = field(default_factory=set)
     # Why a place's limit held each transition back when ``enabled`` last told it, by name.
     last_held_back: dict[str, wire.HeldBack] = field(default_factory=dict)
-    # The last path this inner net was found at, for a line written while its token is in flight.
+    # The last path this inner net was found at, for a line about it once it is in no token any more.
     last_path: tuple[wire.PathStep, ...] = ()
     last_progress_at: Optional[datetime] = None
     # The connection's projection of this net (§13.4), and the ids it has been shown.
@@ -517,15 +517,14 @@ class _Flying:
 class _Holding:
     """A net that a token a firing took or read carries directly (PROTOCOL.md §12.3):
     the net, the token's place as the firing's net names it, the token's id, the net's
-    name in the token, whether the firing took the token, the net's path while the
-    firing holds it, and the places of the net where the firing reserved room."""
+    name in the token, whether the firing took the token, and the places of the net where
+    the firing reserved room."""
 
     net: Net
     place: PlaceKey
     token: int
     name: str
     took: bool
-    path: tuple[wire.PathStep, ...]
     room: tuple[str, ...] = ()
 
 
@@ -1586,14 +1585,14 @@ class Owner:
             return loaded.outer
         record = loaded.inner.get(net.net_id)
         if record is None:
-            if not path:
-                found = NestedNets.find(loaded.outer.net, net.net_id)
-                path = Paths.of_steps(found[0]) if found is not None else ()
+            path = path or self._way_to(net) or ()
             subnet = bool(path) and path[-1].token is None
             record = self._new_net(net, 0, nested_id=net.net_id)
             loaded.inner[net.net_id] = record
             if subnet:
-                record.parent = self._net_for(self._net_at(path[:-1]), path[:-1])
+                around = Containment.around(net)
+                assert around is not None  # its subnet place is in one
+                record.parent = self._net_for(around, path[:-1])
                 record.subnet_place = path[-1].place
             record.last_enabled = self._enablings(record)
             record.last_waiting = self._waiting_for_thread(record, record.last_enabled)
@@ -1602,13 +1601,12 @@ class Owner:
             record.last_path = path
         return record
 
-    def _net_at(self, steps: tuple[wire.PathStep, ...]) -> Net:
-        """The net a path names, from the loaded net down; ``LookupError`` if a
-        step names none."""
-        net = self._loaded.outer.net
-        for step in steps:
-            net = _descend(net, step)
-        return net
+    def _way_to(self, net: Net) -> Optional[tuple[wire.PathStep, ...]]:
+        """The path of ``net`` as the marking stands, one whose token a firing has, or a net
+        inside one, by where that token was taken from (``Waits.way_down``); ``None`` where it
+        is no net inside the loaded one."""
+        steps = Waits.way_down(self._loaded.outer.net, net)
+        return None if steps is None else Paths.of_steps(steps)
 
     def _subnet_of(self, record: _NetRecord, place: str) -> _NetRecord:
         """The record of the subnet that ``record``'s subnet place ``place`` holds."""
@@ -1843,13 +1841,13 @@ class Owner:
         return loaded.outer
 
     def _path_of(self, record: _NetRecord) -> tuple[wire.PathStep, ...]:
-        """The path of a net as the marking stands (its last known path while the
-        token holding it is in flight); the empty path for the loaded net."""
+        """The path of a net as the marking stands (``_way_to``), its last known path where
+        it is in no token any more; the empty path for the loaded net."""
         if record.is_outer:
             return ()
-        found = NestedNets.find(self._loaded.outer.net, record.nested_id)
-        if found is not None:
-            record.last_path = Paths.of_steps(found[0])
+        way = self._way_to(record.net)
+        if way is not None:
+            record.last_path = way
         return record.last_path
 
     def _net_name(self, record: _NetRecord) -> str:
@@ -3983,18 +3981,18 @@ class Owner:
         loaded = self._loaded
         key = (net.net_id, event.firing)
         if isinstance(event, (core_events.Reserved, core_events.Launched)) and event.tokens is not None:
-            holdings = self._holdings(net, path, event)
+            holdings = self._holdings(net, event)
             if not holdings:
                 return
             loaded.holding[key] = holdings
-            notes = [self._held_note(holding.net, holding.path, holding.room) for holding in holdings]
+            notes = [self._held_note(holding.net, _held_at(holding, path), holding.room) for holding in holdings]
         else:
             holdings = loaded.holding.get(key, [])
             if isinstance(event, (core_events.Launched, core_events.TryFailed, core_events.TryLaunched)):
                 # Who holds the net changes, how is told apart (§12.3); the room it holds does not.
-                notes = [self._held_note(holding.net, holding.path, ()) for holding in holdings]
+                notes = [self._held_note(holding.net, _held_at(holding, path), ()) for holding in holdings]
             elif isinstance(event, core_events.Failed) and event.abandoned:
-                notes = [self._held_note(holding.net, holding.path, holding.room) for holding in holdings if holding.room]
+                notes = [self._held_note(holding.net, _held_at(holding, path), holding.room) for holding in holdings if holding.room]
             else:
                 loaded.holding.pop(key, None)
                 returned = isinstance(event, core_events.FunctionReturned)
@@ -4070,18 +4068,16 @@ class Owner:
         except Exception:
             return None
 
-    def _holdings(self, net: Net, path: tuple, event) -> list[_Holding]:
+    def _holdings(self, net: Net, event) -> list[_Holding]:
         """The nets that the tokens a firing of ``net`` took or read, as its ``Reserved``
         or ``Launched`` lists them, carry directly, in the order of its tokens and of
-        the nets in a token (``_Holding``), each with its path while held: where its
-        token stands, or stood when taken (§12.3), and the places where the firing
-        reserved room in it."""
+        the nets in a token (``_Holding``), each with the places where the firing reserved
+        room in it."""
         carrying = [token for token in event.tokens if net.place(token.place).nested]
         # The firing's own flight, at its moment: one look, not a list of every firing.
         by_token = _firing_values(net, event.firing) if carrying else {}
         if not by_token:
             return []
-        around = Paths.of_steps(path)
         rooms = [_carried_key(place) + (place.place,) for place, _room in event.room_reserved
                  if isinstance(place, CarriedPlace)]
         holdings: list[_Holding] = []
@@ -4093,10 +4089,7 @@ class Owner:
                 room = tuple(dict.fromkeys(
                     place for (key, token_id, holder, place) in rooms if (key, token_id, holder) == (token.place, token.id, name)
                 ))
-                holdings.append(_Holding(
-                    carried, token.place, token.id, name, token.does == "take",
-                    (*around, *_token_steps(token.place, token.id, name)), room,
-                ))
+                holdings.append(_Holding(carried, token.place, token.id, name, token.does == "take", room))
         return holdings
 
     def _let_go_at(self, net: Net, path: tuple, event, holding: _Holding) -> Optional[tuple[wire.PathStep, ...]]:
@@ -4106,7 +4099,7 @@ class Owner:
         where the firing put it, or wherever the net now is; ``None`` for a net gone
         with its token."""
         if not holding.took or not isinstance(event, core_events.Landed):
-            return holding.path
+            return _held_at(holding, path)
         for produced in event.produced:
             for name, carried in _carried_by(net, produced.place, produced.id):
                 if carried is holding.net:
@@ -4880,6 +4873,12 @@ def _direct_holders(net: Net) -> tuple[Holder, ...]:
         for firing_ids, transition, side, _took, own in HeldTokens.net_holds(net)
         if own and firing_ids.firing is not None
     )
+
+
+def _held_at(holding: _Holding, around: tuple) -> tuple[wire.PathStep, ...]:
+    """The path of the net ``holding`` names while the firing holds it: where its token stands, or
+    stood when taken, ``around`` the library's path of the firing's net as that stands now."""
+    return (*Paths.of_steps(around), *_token_steps(holding.place, holding.token, holding.name))
 
 
 def _token_steps(key: PlaceKey, token_id: int, name: str) -> tuple[wire.PathStep, ...]:

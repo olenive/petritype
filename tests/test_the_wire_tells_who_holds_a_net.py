@@ -25,6 +25,7 @@ from petritype import (
     Arcs, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, SubnetPlace, Transition, petri_net,
 )
 from petritype.core.events import Port
+from petritype.core.waiting import Waits
 from tests.test_runner_owner import NOW, Harness, methods, result
 from tests.firing_helpers import HeldStarts
 
@@ -554,3 +555,114 @@ async def test_a_change_of_the_threads_in_use_alone_sends_no_net_inside_an_enabl
     assert [event["params"]["transitions"] for event in inside(lines, clock) if event["method"] == "enabled"] == [
         tick(1, False),
     ]
+
+
+# --- a net inside a net whose token moved and was then taken -----------------------------------
+
+
+def dock() -> Net:
+    """A ship at ``Quay`` that ``Sail`` moves to ``Sea``, where ``Return`` takes it and waits for its
+    launch. The ship has a cabin on a token of its own, which ``Clean`` moves once launched, and a hold."""
+    cabin = NetOperations.build([
+        Place("Bunk", str, ["Ann"]), Transition("Wake", lambda s: None, inputs=[Arcs.take("s", "Bunk")], inline=True),
+    ], exposed=True)
+    ship = NetOperations.build([
+        Place("Cabin", Net, [cabin], nested=True), Place("Cleaned", Net, nested=True), Place("Bell", str),
+        SubnetPlace("Hold", NetOperations.build([Place("Crates", str, ["c"])], exposed=True)),
+        Transition(
+            "Clean", lambda c, b: PassOn(c), inputs=[Arcs.take("c", "Cabin"), Arcs.take("b", "Bell")],
+            outputs=[Arcs.output("c", "Cleaned", passes_on="c")], waits_for_launch=True, inline=True,
+        ),
+    ], exposed=True)
+    return NetOperations.build([
+        Place("Quay", Net, [ship], nested=True, stepping="passive"), Place("Sea", Net, nested=True, stepping="passive"),
+        Transition(
+            "Sail", hold_ship, inputs=[Arcs.take("ship", "Quay")],
+            outputs=[Arcs.output("ship", "Sea", passes_on="ship")], inline=True,
+        ),
+        Transition(
+            "Return", hold_ship, inputs=[Arcs.take("ship", "Sea")],
+            outputs=[Arcs.output("ship", "Quay", passes_on="ship")], waits_for_launch=True, inline=True,
+        ),
+    ], exposed=True)
+
+
+def hold_ship(ship: Net) -> PassOn[Net]:
+    return PassOn(ship)
+
+
+async def docked() -> tuple[Harness, Net, dict[str, Net]]:
+    harness = Harness(petri_net(name="dock")(dock))
+    result(await harness.send("load", {"net": "dock", "threads": THREADS}))
+    loaded = harness.owner._loaded
+    assert loaded is not None
+    net = loaded.outer.net
+    [ship] = net.place("Quay").tokens
+    [cabin] = ship.place("Cabin").tokens
+    return harness, net, {"ship": ship, "cabin": cabin, "hold": ship.subnet("Hold")}
+
+
+def step(place: str, token: str | None = "1") -> dict:
+    return {"place": place} if token is None else {"place": place, "token": token, "net": ""}
+
+
+async def test_a_net_inside_one_whose_token_moved_and_was_taken_tells_where_it_was_taken_from():
+    harness, net, nets = await docked()
+    ids = {name: str(each.net_id) for name, each in nets.items()}
+    result(await harness.send("fire", {"transition": "Sail"}))
+    result(await harness.send("fire", {"transition": "Return"}))
+    cabin = [step("Sea"), step("Cabin")]
+    listed = result(await harness.send("get_place_tokens", {"place": "Cabin", "nested_id": ids["ship"]}))
+    assert [each["path"] for token in listed["tokens"] for each in token["nets"]] == [cabin]
+    [token] = listed["tokens"]
+    alone = result(await harness.send("get_token", {"id": token["id"], "nested_id": ids["cabin"]}))
+    assert alone["path"] == cabin
+    paths = {"ship": [step("Sea")], "cabin": cabin, "hold": [step("Sea"), step("Hold", None)]}
+    for name in ("hold", "cabin", "ship"):
+        state = result(await harness.send("get_state", {"nested_id": ids[name]}))
+        assert state["path"] == paths[name], name
+        assert state.get("waiting", {}).get("path", paths[name]) == paths[name], name
+    ship = result(await harness.send("get_state", {"nested_id": ids["ship"]}))
+    assert ship["marking"]["places"]["Hold"]["subnet"]["path"] == paths["hold"]
+    # The library's own way down is the same one.
+    for name, inner in nets.items():
+        way = [step(each.place, None if each.token is None else str(each.token)) for each in Waits.path(net, inner)]
+        assert way == paths[name], name
+
+
+async def test_a_held_line_tells_the_path_by_where_the_net_around_is_now():
+    """``Clean`` is reserved in the ship at ``Quay``, which then sails: launched at ``Sea``, its lines
+    about the cabin it took tell the way through ``Sea``."""
+    harness, _net, nets = await docked()
+    ship, cabin = nets["ship"], str(nets["cabin"].net_id)
+    NestedNets.put(ship, "Bell", ["ding"])
+    await NetOperations.fire(ship, "Clean")
+    result(await harness.send("fire", {"transition": "Sail"}))
+    assert result(await harness.send("get_state", {"nested_id": cabin}))["path"] == [step("Sea"), step("Cabin")]
+    lines = await harness.send("launch", {"transition": "Clean", "nested_id": str(ship.net_id)})
+    told = [
+        line["params"]["path"] for line in lines
+        if line.get("method") == "nested" and line["params"]["nested_id"] == cabin
+        and line["params"]["event"]["method"] == "held"
+    ]
+    assert told == [[step("Sea"), step("Cabin")], [step("Sea"), step("Cleaned")]]
+
+
+async def test_a_net_first_known_while_a_firing_has_its_token_tells_where_it_was_taken_from():
+    """A net the program puts in and a firing takes before the runner has looked."""
+    harness, net, nets = await docked()
+    fresh = NestedNets.duplicate(nets["ship"])
+    NestedNets.put(net, "Sea", [fresh])
+    await NetOperations.fire(net, "Return")
+    hold = fresh.subnet("Hold")
+    state = result(await harness.send("get_state", {"nested_id": str(hold.net_id)}))
+    token = state["path"][0]["token"]
+    assert (state["net"], state["path"]) == ("Hold", [step("Sea", token), step("Hold", None)])
+
+
+async def test_a_net_gone_with_its_token_keeps_the_last_path_it_was_found_at():
+    harness, net, nets = await docked()
+    record = harness.owner._net_by_id(nets["cabin"].net_id)
+    assert record is not None
+    NestedNets.take(net, "Quay")
+    assert [each.place for each in harness.owner._path_of(record)] == ["Quay", "Cabin"]

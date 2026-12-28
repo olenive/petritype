@@ -319,6 +319,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A whole number too large for a `float`, 1 and 400 zeros say, is refused where a number with a fraction belongs as any number out of range there: `invalid_token` for an `inject` at a place of floats, or of a token whose key it would be, and `invalid_params` for `advance`'s `by`, a clock's `rate`, and a parameter that is a number with a fraction or a length, in a `load` and a `set_param`. Each was answered `internal`, or `load_failed` by a `load`; in Python a saved form, `NetParams.set` and `Clock.simulated` raised an `OverflowError` (PROTOCOL.md §6.3, §6.4).
 - A `Net` given what is no place among its places, or no transition among its transitions, `Net(places=5)` or `Net(places=[5], transitions=[])` say, is refused with a `ValidationError` that names what was given and where: it raised a `TypeError` or an `AttributeError`.
 - A bound of a batch, `batch_at_least` or `batch_at_most`, past 9223372036854775807, the most times a firing may be, is refused as the transition is built, as one below 1 is. A least past it was built and could never fire (`rules/firing.md` 29, 34).
+- The `path` of a net inside a carried net is where the token around it was taken from, also once that token had moved (PROTOCOL.md §12.3): after a ship moved from `Quay` to `Sea` and a firing took it there, its cabin was told at `Quay`. A `held` line of a firing reserved in a net that then moved tells the way through where that net is now.
 
 ## 0.7.0, 2026-12-15
 
