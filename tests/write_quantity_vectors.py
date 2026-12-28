@@ -13,7 +13,8 @@ it, by hand, then those of a level made by hand, the last of them random ones wi
 seed after, then those added since (``Later``), at the end, the last of them random ones
 with the next seed, then those of an amount that the difference allowed does not help (``Larger``),
 then those of a firing that takes and puts at one place, and of an amount too small to change its
-number (``Beyond``), each with random ones from the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+number (``Beyond``), then those of a put no more than the room its firing's take leaves (``Leaves``), each with
+random ones from the next seed. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -927,6 +928,53 @@ class Beyond:
         yield Asked.write(chooser.choice(["add", "remove"]), (limits, capacity / 2, ()), small)
 
 
+class Leaves:
+    """Functions that give the cases of a put that is no more than the room its firing's own take leaves,
+    the room a binding function is told: those worked by hand, each with a name, and random ones."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, at, of, huge = Examples.named, Examples.place, QuantityHolds.of_firing, sys.float_info.max
+        tank, half_full = at("real", 1000.0, capacity=1000.0), at("real", 500.0, capacity=1000.0)
+        nearly, coarse = at("real", 999.9999999, capacity=1000.0), at("real", 10.0, capacity=10.0, tolerance=0.25)
+        shared = at("real", 960.0, of("real", 60.0), of("real", None, 40.0), capacity=1000.0)
+        room, above, sliver = 1000.0 - (1000.0 - 0.1), math.nextafter(1000.0 - (1000.0 - 0.1), 1.0), 1.0000000000000002
+        batch = tank, {"take": 0.1, "put": room}
+        return [
+            *named("the room a take leaves: a full place", Asked.level(tank, 0.1), *(
+                Asked.put(place, put, 0.1) for place in (tank, shared) for put in (room, above, room / 2))),
+            *named("the room a take leaves: nearly full", Asked.level(nearly, 0.1), Asked.put(nearly, 1000.0 - (999.9999999 - 0.1), 0.1),
+                   Asked.put(nearly, math.nextafter(1000.0 - (999.9999999 - 0.1), 1.0), 0.1)),
+            *named("the room a take leaves: no difference is allowed", Asked.put(coarse, 1.25, 1.0), Asked.put(tank, 1.00000000000005, 1.0)),
+            *named("the room a take leaves: a sliver more than was taken", Asked.put(half_full, sliver, 1.0),
+                   Asked.put(at("real", 500.0), sliver, 1.0), Asked.put(half_full, sliver, None, 1.0), Asked.put(half_full, 1e-14, 0.0),
+                   Asked.put(at("real", huge), huge - (huge - 1e299), 1e299)),
+            *named("the room a take leaves: a landing", *(
+                Asked.land(place[0], place[1], of("real", take, put), put) for place, take, put in (
+                    (tank, 0.1, room), (nearly, 0.1, 1000.0 - (999.9999999 - 0.1)), (half_full, 1.0, sliver),
+                    (at("real", 0.9, capacity=2.0), 0.21, 0.21000000000000002)))),
+            *named("the room a take leaves: a batch's times", *(Asked.times(limit, batch) for limit in (1, 2, 3)),
+                   Asked.times(5, (half_full, {"take": 1.0, "put": sliver})),
+                   Asked.times(10**6, (half_full, {"take": 1.0, "put": sliver}))),
+            *named("beside a take: as much as fits while another firing has taken", *(
+                Asked.as_much_as_fits([(at("real", 1.0, of("real", out), capacity=1.0), False, True)], 0.0, None, 0.1)
+                for out in (0.02, 0.05))),
+        ]
+
+    @staticmethod
+    def round(chooser: random.Random) -> Iterator[Case]:
+        """A firing that takes from a full place, or one near full, and puts the room that leaves, or a step
+        of a float more: whether the put fits, and the number it leaves where it does."""
+        capacity = chooser.choice([0.4, 3.7, 1000.0, 1e6 * chooser.random()])
+        limits = QuantityLimits(kind="real", capacity=capacity, absolute_tolerance=chooser.choice([0.0, 0.01 * capacity]))
+        number = capacity - chooser.choice([0.0, math.ulp(capacity), 1e-10 * capacity])
+        take = capacity * chooser.choice([0.0123, 0.1, 0.3])
+        room = QuantityLevels.room(QuantityLevels.as_own_arcs_leave(QuantityLevels.standing(limits, number), take))
+        yield Asked.put((limits, number, ()), room, take)
+        yield Asked.put((limits, number, ()), math.nextafter(room, math.inf), take)
+        yield Asked.land(limits, number, QuantityHolds.of_firing("real", take, room), room)
+
+
 class ByHand:
     """Functions that give the cases of a level made by hand."""
 
@@ -1096,8 +1144,11 @@ class Vectors:
         larger = [*Larger.every(), *(case for _ in range(4) for case in Larger.round(chooser))]
         chooser = random.Random(SEED + 5)
         beyond = [*Beyond.every(), *(case for _ in range(4) for case in Beyond.round(chooser))]
+        chooser = random.Random(SEED + 6)
+        leaves = [*Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser))]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,
+            *leaves,
         ]
 
     @staticmethod

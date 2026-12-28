@@ -3309,13 +3309,15 @@ class QuantitativePlace(BaseModel):
     first, plus the second times the largest number their comparison uses, are the same amount:
     0.1 + 0.2 fits where 0.3 does. That helps only an amount larger than the difference: any other
     is compared exactly. What a firing puts where it also takes is judged by what it adds beyond
-    its take. What ends the same amount as the minimum or the capacity ends at it, where what moved
-    the number towards it is larger than the difference. So a firing may be handed 0.1 where
+    its take, and also fits where it is no more than the room that take leaves. What ends the same
+    amount as the minimum or the capacity ends at it, where what moved the number towards it is
+    larger than the difference. So a firing may be handed 0.1 where
     0.09999999999999998 stood, and the quantity is conserved only to within that difference for
     each firing. At the two limits it is less than half of the capacity less the minimum. An
     amount no more than the absolute tolerance is nothing there, and is refused where it is
     added, removed or declared on an arc: declare one well below the smallest amount that moves.
-    One too small to change the number the place keeps is nothing there while that is so.
+    One too small to change the number the place keeps is nothing there while that is so, but for a
+    put that fits by the room its firing's take leaves.
     A tolerance is for what is measured. Money, and anything counted, belong in whole units,
     cents or millilitres, at a ``"whole"`` place, which is always exact, and where both are
     ``None``.
@@ -12284,6 +12286,8 @@ class _AmountArcs:
         beyond, room = QuantityJudging.beyond(kind, amount, own_take), QuantityLevels.room(standing)
         numbers = QuantityJudging.numbers_of_the_room(standing, amount, own_take)
         if QuantityComparing.no_more(limits, beyond, room, numbers, beyond):
+            return None
+        if QuantityJudging.within_what_the_take_leaves(standing, amount, own_take):
             return None
         took = f" beyond the {QuantityKinds.text(kind, own_take)} the firing took there" if own_take else ""
         return (

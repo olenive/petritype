@@ -358,7 +358,8 @@ class QuantityComparing:
     of a batch transition: any other is compared exactly, so that no small amount is moved out of
     a place, or into one, again and again while its number stands still. A number that is set
     is no amount moved, and has none. One too small to change the number at all does not fit
-    (``too_small``).
+    (``too_small``), but for a put that is no more than the room its firing's own take leaves
+    (``QuantityJudging.within_what_the_take_leaves``).
 
     Whole numbers are compared exactly. No number given is ``nan``, which is refused wherever
     a number enters."""
@@ -680,8 +681,9 @@ class QuantityJudging:
     figure handed, so an answer of exactly that figure fits, and at a real place one that is
     the same amount as that figure and larger than the difference allowed
     (``QuantityComparing``). A put beside its firing's own take is compared less that take, with
-    the room before it. What is allowed there goes by the amount asked, what is present,
-    what firings took, and the limit compared with; for a put what is coming too. Each answers
+    the room before it, and also fits where it is no more than the room that take leaves. What is
+    allowed there goes by the amount asked, what is present, what firings took, and the limit
+    compared with; for a put what is coming too. Each answers
     every reason the amount does not fit, none where it fits."""
 
     @staticmethod
@@ -730,25 +732,34 @@ class QuantityJudging:
     ) -> tuple[QuantityHeldBack, ...]:
         """Judges a put of ``asked``, fixed, named or the most left to the transition
         function, by what stands before any arc of its own firing, which takes ``own_take``
-        there. What is judged is what it adds ``beyond`` that take. It fits where that is 0 or
-        less; else it is not too small to change the number of the place, which is told alone, and
-        no more than the room. What is allowed helps it, or, for the put of every time of a batch
-        firing, ``one_time``, what one time adds beyond its take, where that is larger; and it is
-        what one time adds that may be too small."""
+        there. It fits where what it adds ``beyond`` that take is 0 or less, or where it is
+        ``within_what_the_take_leaves``; else what it adds is not too small to change the number of
+        the place, which is told alone, and no more than the room. What is allowed helps it, or, for
+        the put of every time of a batch firing, ``one_time``, what one time adds beyond its take,
+        where that is larger; and it is what one time adds that may be too small."""
         limits = standing.limits
         beyond = QuantityJudging.beyond(limits.kind, asked, own_take)
         amount_moved = beyond if one_time is None else one_time
         if amount_moved <= 0:
             return ()
-        if QuantityComparing.too_small(standing.number, amount_moved):
-            return (QuantityHeldBack(by="room", asked=amount_moved, had=standing.number),)
         room = QuantityLevels.room(standing)
-        if beyond <= room:
+        if QuantityComparing.too_small(standing.number, amount_moved):
+            held_back = QuantityHeldBack(by="room", asked=amount_moved, had=standing.number)
+        elif beyond <= room or QuantityComparing.no_more(
+            limits, beyond, room, QuantityJudging.numbers_of_the_room(standing, asked, own_take or 0), amount_moved,
+        ):
             return ()
-        numbers = QuantityJudging.numbers_of_the_room(standing, asked, own_take or 0)
-        if QuantityComparing.no_more(limits, beyond, room, numbers, amount_moved):
-            return ()
-        return (QuantityHeldBack(by="room", asked=beyond, had=room),)
+        else:
+            held_back = QuantityHeldBack(by="room", asked=beyond, had=room)
+        return () if QuantityJudging.within_what_the_take_leaves(standing, asked, own_take) else (held_back,)
+
+    @staticmethod
+    def within_what_the_take_leaves(standing: QuantityStanding, put: Quantity, own_take: Optional[Quantity]) -> bool:
+        """Whether ``put`` is no more than the room once its firing's ``own_take`` there has gone, the
+        room a binding function is told, compared exactly: a function that puts no more than it is
+        told is so never held back. What it adds beyond the take may then be too small to change the
+        number, which stays as it stood (``QuantityNumbers.landed``). False where nothing is taken there."""
+        return bool(own_take) and put <= QuantityLevels.room(QuantityLevels.as_own_arcs_leave(standing, take=own_take))
 
     @staticmethod
     def numbers_of_the_room(standing: QuantityStanding, *asked: Quantity) -> tuple[Quantity, ...]:
@@ -1033,7 +1044,7 @@ class BatchAmounts:
     @staticmethod
     def fits(place: BatchAmountsAt, times: int) -> bool:
         """Whether a firing of ``times`` times fits at ``place``. Its whole take is judged as one
-        take and its whole put as one put, less that take, and what is allowed helps neither
+        take and its whole put as one put beside that take, and what is allowed helps neither
         unless one time's amount, or what one time adds beyond its take, is larger than it; its
         read is made once, and its survey is handed what every time leaves."""
         def whole(amount: Optional[Quantity]) -> Optional[Quantity]:
@@ -1210,9 +1221,9 @@ class NamedAmounts:
     def as_much_as_fits(
         places: tuple[NamedAmountAt, ...], least: Quantity = 0, most: Optional[Quantity] = None,
     ) -> Optional[Quantity]:
-        """The largest amount that fits at every arc naming it, up to its ``most``, or
-        ``None``, that nothing can move, where that is below its ``least``. An arc that takes
-        bounds it by what is available, and one that puts by the room, with its firing's fixed
+        """The largest amount that fits at every arc naming it, a put beside a take by what it adds
+        beyond that take, up to its ``most``, or ``None``, that nothing can move, where that is
+        below its ``least``. An arc that takes bounds it by what is available, and one that puts by the room, with its firing's fixed
         take there (``_most_put``); one that puts back into a place the amount is taken from
         sets no bound, since the put less the take is 0. A fixed put beside a named take may still not fit, and is judged as every amount
         is. The least is judged at the place whose figure bounds the amount, the first where two
@@ -1242,12 +1253,15 @@ class NamedAmounts:
     @staticmethod
     def _most_put(place: NamedAmountAt) -> Quantity:
         """The most that may be put at ``place``: the room and the ``fixed_take`` there, one
-        addition, or the number a step below that where, less the take, it is more than the room."""
+        addition, or the number a step below that where, less the take, it is more than the room; or
+        the take alone where that is still held back, what it adds too small to change the number."""
         kind, room, take = place.standing.limits.kind, QuantityLevels.room(place.standing), place.fixed_take
         if take is None:
             return room
         most = QuantityKinds.within(kind, room + take)
-        return most if kind == "whole" or most - take <= room else math.nextafter(most, 0.0)
+        if kind != "whole" and most - take > room:
+            most = math.nextafter(most, 0.0)
+        return take if QuantityJudging.put(place.standing, most, take) else most
 
 
 class QuantityRefusal(BaseModel):
@@ -1313,18 +1327,18 @@ class QuantityNumbers:
     ) -> Quantity:
         """The number once the firing of ``hold`` lands and gives ``put`` there: less its take
         and then plus the put. What it took before a set is no longer in the number, so it only
-        adds its put. A firing that puts back what it took, or moves nothing, one that only
-        reads there for one, does not touch it."""
+        adds its put. A firing that puts back what it took, or more by too little to change the
+        number (``QuantityComparing.too_small``), or moves nothing, one that only reads there for
+        one, does not touch it."""
         kind = limits.kind
         zero = QuantityKinds.zero(kind)
         take = zero if hold.before_set else hold.take
         put = zero if put is None else put
-        if take == put:
+        beyond = QuantityJudging.beyond(kind, put, take)
+        if take == put or (beyond > 0 and QuantityComparing.too_small(number, beyond)):
             return number
         left = QuantityKinds.step(kind, number - take)
-        return QuantityNumbers.at_rest(
-            limits, left + put, (number, take, put), (QuantityJudging.beyond(kind, put, take),), take > 0,
-        )
+        return QuantityNumbers.at_rest(limits, left + put, (number, take, put), (beyond,), take > 0)
 
     @staticmethod
     def failed(limits: QuantityLimits, number: Quantity, hold: QuantityHold) -> Quantity:

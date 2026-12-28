@@ -1,5 +1,6 @@
 """At a place that one firing both takes from and puts into, its put is judged by what it adds beyond its
-take, and one that puts back what it took leaves the number as it stood. A number is moved onto a limit
+take, and one that puts back what it took leaves the number as it stood (by the room the take leaves:
+``test_a_put_beside_a_take_also_fits_by_the_room_the_take_leaves.py``). A number is moved onto a limit
 only by a firing that moved it towards that limit. An amount too small to change the number a place keeps
 does not fit there, and is nothing there (``QuantityJudging``, ``QuantityNumbers``)."""
 
@@ -212,7 +213,7 @@ def test_an_amount_too_small_is_told_in_place_of_the_limits_and_judged_by_the_nu
 ])
 def test_an_amount_too_small_to_change_the_number_holds_its_transition_back(take, put, limit, arc, asked):
     net = NetOperations.build([
-        QuantitativePlace("Vat", "real", 1000.0, capacity=2000.0), QuantitativePlace("Dish", "real"),
+        QuantitativePlace("Vat", "real", 1000.0, capacity=1000.0), QuantitativePlace("Dish", "real"),
         Transition(
             "Stir", None, inputs=[] if take is None else [Arcs.take("out", "Vat", amount=take)],
             outputs=[Arcs.output("into", "Dish", amount=1.0), *([] if put is None else [Arcs.output("back", "Vat", amount=put)])],
@@ -268,10 +269,12 @@ def test_a_given_amount_too_small_is_judged_alike(wells, limit):
 
 def test_a_batch_of_an_amount_too_small_each_time_is_held_back_however_many_times():
     there = QuantityLevels.standing(QuantityLimits(kind="real", capacity=2000.0), 1000.0, ())
-    for arcs in ({"take": HALF_A_STEP}, {"put": HALF_A_STEP}, {"take": 1.0, "put": 1.00000000000005}):
-        assert BatchAmounts.most_times((BatchAmountsAt(standing=there, **arcs),), 10**6) == 0
-
-
+    full = QuantityLevels.standing(QuantityLimits(kind="real", capacity=1000.0), 1000.0, ())
+    for place in (
+        BatchAmountsAt(standing=there, take=HALF_A_STEP), BatchAmountsAt(standing=there, put=HALF_A_STEP),
+        BatchAmountsAt(standing=full, take=1.0, put=1.00000000000005),
+    ):
+        assert BatchAmounts.most_times((place,), 10**6) == 0
     for arcs in ({"take": HALF_A_STEP}, {"put": HALF_A_STEP}):
         assert not BatchAmounts.fits(BatchAmountsAt(standing=there, **arcs), 1000), "though all of them would change it"
 
