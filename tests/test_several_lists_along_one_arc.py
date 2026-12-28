@@ -431,8 +431,8 @@ class TestTheBuild:
         with pytest.raises(ValueError, match="may carry any number of tokens, 0..any, but its place has a capacity"):
             bounded(at_least=0, at_most="any")
         bounded(count=2)
-        with pytest.raises(ValueError):
-            Arcs.output("batches", "Batches", at_least=3, at_most=2)
+        with pytest.raises(ValueError, match="has at_least=3 above at_most=2"):
+            bounded(at_least=3, at_most=2)
 
 
 def test_the_disposition_of_a_list_at_a_place_of_lists_follows_the_arc():

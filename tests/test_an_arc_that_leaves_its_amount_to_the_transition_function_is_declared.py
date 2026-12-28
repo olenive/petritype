@@ -7,7 +7,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Net, NetOperations, Place, Placement, Placements, Port, QuantitativePlace,
+    Arcs, Net, NetOperations, Parameter, Place, Placement, Placements, Port, QuantitativePlace,
     Results, SubnetPlace, Transition,
 )
 
@@ -27,7 +27,7 @@ def built(kind: Any = "whole", function: Any = gives, outputs: Any = (), limits:
     return NetOperations.build([
         QuantitativePlace("Vat", kind, 1, **limits), Place("Slips", str),
         Transition("Pour", function, outputs=[Arcs.output("mix", "Vat", **declared), *outputs]),
-    ])
+    ], params={"load": 1})
 
 
 def refused(kind: Any = "whole", function: Any = gives, outputs: Any = (), limits: Optional[dict] = None, **declared: Any) -> str:
@@ -52,6 +52,14 @@ def test_a_least_and_a_most_within_the_limits_are_declared(kind, declared, limit
 
 NEVER = "it would fit only while the place stands below its minimum"
 KEEPS = "a firing keeps room for the most its transition function may give, so declare a number"
+ALSO = "; also, output arc 'mix' of transition 'Pour' on place 'Vat': "
+
+
+def no_most(least: str) -> str:
+    return (
+        f"it declares at_least={least} and no at_most: declare a most, a number, at_most=2, or at_most=\"any\" where the "
+        f"place has no capacity"
+    )
 
 
 @pytest.mark.parametrize("kind, declared, limits, words", [
@@ -71,9 +79,38 @@ KEEPS = "a firing keeps room for the most its transition function may give, so d
      f"the at_most is 7.5, more than the capacity 6.0 less the minimum 1.0: {NEVER}"),
     ("real", {"at_most": 0.1}, {"absolute_tolerance": 0.1},
      "the at_most 0.1 is no more than the absolute tolerance 0.1 of quantitative place 'Vat', and so is nothing there"),
+    ("whole", {"at_least": -1, "at_most": 12}, None,
+     f"the at_least is -1: an arc puts 0 or more{ALSO}the at_most is 12, more than the capacity 6 less the minimum 1: {NEVER}"),
+    ("real", {"at_least": -1, "at_most": 12}, None,
+     f"the at_least is -1.0: an arc puts 0 or more{ALSO}the at_most is 12.0, more than the capacity 6.0 less the minimum 1.0: "
+     f"{NEVER}"),
+    ("whole", {"at_least": -1, "at_most": 0}, None,
+     f"the at_least is -1: an arc puts 0 or more{ALSO}the at_most is 0: an arc's most is above 0"),
+    ("whole", {"at_most": -3}, {}, "the at_most is -3: an arc's most is above 0"),
+    ("whole", {"at_least": 5, "at_most": 3}, None, "the at_least is 5, above the at_most 3"),
+    ("whole", {"at_least": 2}, None, no_most("2")),
+    ("whole", {"at_least": 0}, {}, no_most("0")),
+    ("real", {"at_least": 0.5}, None, no_most("0.5")),
+    ("whole", {"at_least": Parameter("load")}, {}, no_most("Parameter('load')")),
+    ("whole", {"at_least": -1}, None, f"the at_least is -1: an arc puts 0 or more{ALSO}{no_most('-1')}"),
+    ("whole", {"at_least": 7}, None,
+     f"the at_least is 7, more than the capacity 6 less the minimum 1: {NEVER}{ALSO}{no_most('7')}"),
 ])
 def test_what_no_firing_could_put_is_refused(kind, declared, limits, words):
     assert refused(kind, limits=limits, **declared) == words
+
+
+def test_the_range_of_an_arc_into_a_port_is_judged_by_the_place_the_port_is():
+    def around(port: str, **declared: Any) -> str:
+        inside = NetOperations.build([QuantitativePlace("Vat", "whole", capacity=6, port=True), Place("Slips", str, port=True)])
+        return refusal(SubnetPlace("Cellar", inside), Transition("Pour", gives, outputs=[
+            Arcs.output("mix", Port("Cellar", port), **declared),
+        ]))
+
+    assert around("Vat", at_least=-1, at_most=7).split("; also, ")[1].endswith(
+        f"the at_most is 7, more than the capacity 6 less the minimum 0: {NEVER}"
+    )
+    assert "has at_least=-1; a least is a number of tokens, 0 or more" in around("Slips", at_least=-1, at_most=7)
 
 
 def test_what_goes_with_tokens_is_refused_beside_it():

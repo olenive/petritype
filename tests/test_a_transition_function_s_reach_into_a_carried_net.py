@@ -178,7 +178,7 @@ class TestRefusedWhenTheNetIsBuilt:
         """The one difference from an output arc: the most is then any."""
         assert Arcs.allows(Arcs.reach("Bays", at_least=2)) == (2, None)
         with pytest.raises(ValueError, match="no most"):
-            Arcs.output("out", "Out", at_least=2)
+            NetOperations.build([Place("Out", int), Transition("Make", list, outputs=[Arcs.output("out", "Out", at_least=2)])])
 
     def test_a_most_of_0_is_refused_as_on_an_output_arc_and_an_entry_that_only_removes_puts_none(self):
         """A transition function that puts nothing there states what it removes and
@@ -195,7 +195,7 @@ class TestRefusedWhenTheNetIsBuilt:
             with pytest.raises(ValueError, match="has at_most=0; a most for what the transition function puts is 1 or more"):
                 Arcs.reach("Bays", **declared)
         with pytest.raises(ValueError, match="output arc 'out' to 'Out' has at_most=0; a most is 1 or more"):
-            Arcs.output("out", "Out", at_most=0)
+            NetOperations.build([Place("Out", int), Transition("Make", list, outputs=[Arcs.output("out", "Out", at_most=0)])])
         with pytest.raises(ValueError, match="an exact count is 1 or more"):
             Arcs.output("out", "Out", count=0)
 

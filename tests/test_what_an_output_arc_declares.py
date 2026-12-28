@@ -150,7 +150,7 @@ class TestRefusedWhenBuilt:
     ])
     def test_a_number_an_arc_cannot_carry(self, declared, said):
         with pytest.raises(ValidationError) as refused:
-            Arcs.output("out", "Out", **declared)
+            NetOperations.build([Place("Out", int), Transition("Make", list, outputs=[Arcs.output("out", "Out", **declared)])])
         assert f"output arc 'out' to 'Out' {said}" in str(refused.value)
 
     @pytest.mark.parametrize("declared", [{"count": True}, {"count": 1.0}, {"at_most": "many"}, {"at_least": "0"}])
@@ -161,7 +161,7 @@ class TestRefusedWhenBuilt:
     @pytest.mark.parametrize("least", [0, 1, 3])
     def test_a_least_with_no_most_is_refused_unless_the_arc_passes_on(self, least):
         with pytest.raises(ValidationError) as refused:
-            Arcs.output("out", "Out", at_least=least)
+            NetOperations.build([Place("Out", int), Transition("Make", list, outputs=[Arcs.output("out", "Out", at_least=least)])])
         message = str(refused.value)
         assert f"has at_least={least} and no most; declare a most" in message
         assert 'at_most=12' in message and 'at_most="any"' in message and 'Arcs.as_many_as("arc")' in message

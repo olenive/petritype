@@ -4229,7 +4229,9 @@ class OutputArc(BaseModel):
     def _sound(self) -> "OutputArc":
         """What one output arc may declare: refused here, with what to write
         instead. What needs its transition's input arcs is checked with them
-        (``Transition.check_output_counts``)."""
+        (``Transition.check_output_counts``), and the numbers of a range with its
+        place, since they are of tokens or of an amount (``Net.check_ranges_of_tokens``,
+        ``_AmountArcs``)."""
         _ensure_named(self.name, f"an output arc to {_named(self.place)}")
         if self.amount is not None:
             return self  # judged with its place, whose kind and limits it needs
@@ -4245,18 +4247,6 @@ class OutputArc(BaseModel):
             raise ValueError(
                 f"{said} has count {self.count}; an exact count is 1 or more. For an arc that may carry none, "
                 f"declare a range: at_least=0 and a most"
-            )
-        if isinstance(self.at_most, int) and self.at_most < 1:
-            raise ValueError(f"{said} has at_most={self.at_most}; a most is 1 or more")
-        # A float is judged with its place, as only an amount may be one (``_AmountArcs``).
-        if isinstance(self.at_least, int) and self.at_least < 0:
-            raise ValueError(f"{said} has at_least={self.at_least}; a least is a number of tokens, 0 or more")
-        if isinstance(self.at_most, int) and isinstance(self.at_least, int) and self.at_least > self.at_most:
-            raise ValueError(f"{said} has at_least={self.at_least} above at_most={self.at_most}")
-        if self.at_least is not None and self.at_most is None and self.passes_on is None:
-            raise ValueError(
-                f"{said} has at_least={self.at_least} and no most; declare a most: a number, at_most=12, any, "
-                f"at_most=\"any\", or as many as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
             )
         return self
 
@@ -6723,6 +6713,16 @@ class Net(BaseModel):
                         f"a net's {field_name} are {words}, not {reprlib.repr(node)}, given at position {position}"
                     )
         return values
+
+    @model_validator(mode="after")
+    def check_ranges_of_tokens(self) -> "Net":
+        """The range of an output arc at a place of tokens is one an arc can keep to
+        (``NetCheck.ensure_range_of_tokens``), before anything else is asked of it."""
+        for transition in self.transitions:
+            for arc in transition._token_outputs:
+                if not isinstance(self.place_named(arc.place), QuantitativePlace):
+                    NetCheck.ensure_range_of_tokens(arc)
+        return self
 
     @model_validator(mode="after")
     def check_quantitative_places(self) -> "Net":
@@ -11472,11 +11472,17 @@ class _AmountArcs:
             return lacking
         if isinstance(arc.at_most, AsManyAs):
             return [(read, f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens")]
+        no_most = arc.amount is None and arc.at_most is None
         found = ArcAmounts.limits_contradictions(
             place.name, place._limits, _ArcLimits.value(arc.at_least, params), _ArcLimits.value(arc.at_most, params),
-            "take" if isinstance(arc, InputArc) else "left" if arc.amount is None else "put",
+            "take" if isinstance(arc, InputArc) else "left" if arc.amount is None and not no_most else "put",
             *(limit.name if isinstance(limit, Parameter) else "" for limit in (arc.at_least, arc.at_most)),
         )
+        if no_most:
+            found = (*found, (
+                f"it declares at_least={_ArcLimits.shown(arc.at_least)} and no at_most: declare a most, a number, at_most=2, "
+                f"or at_most=\"any\" where the place has no capacity"
+            ))
         return [(read, why) for why in found]
 
     @staticmethod
@@ -21445,6 +21451,25 @@ class NetCheck:
             return isinstance(place, QuantitativePlace)
 
         return tuple(arc for arc in transition._token_outputs if not of_an_amount(arc.place))
+
+    @staticmethod
+    def ensure_range_of_tokens(arc: OutputArc) -> None:
+        """Refused: a range of ``arc``, an output arc that carries tokens, with a most below 1, a
+        least below 0 or above a most that is a number, or a least with no most where the arc
+        passes on nothing."""
+        said = f"output arc {arc.name!r} to {_named(arc.place)}"
+        if isinstance(arc.at_most, int) and arc.at_most < 1:
+            raise ValueError(f"{said} has at_most={arc.at_most}; a most is 1 or more")
+        # A float is no number of tokens, and is refused as that (``_AmountArcs.contradictions``).
+        if isinstance(arc.at_least, int) and arc.at_least < 0:
+            raise ValueError(f"{said} has at_least={arc.at_least}; a least is a number of tokens, 0 or more")
+        if isinstance(arc.at_most, int) and isinstance(arc.at_least, int) and arc.at_least > arc.at_most:
+            raise ValueError(f"{said} has at_least={arc.at_least} above at_most={arc.at_most}")
+        if arc.at_least is not None and arc.at_most is None and arc.passes_on is None:
+            raise ValueError(
+                f"{said} has at_least={arc.at_least} and no most; declare a most: a number, at_most=12, any, "
+                f"at_most=\"any\", or as many as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
+            )
 
     @staticmethod
     def ensure_outputs_fit_results(transition: Transition, places_by_name: dict) -> None:
