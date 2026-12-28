@@ -13,7 +13,7 @@ from typing import Any, Literal, Optional, Union
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS, _ASKED, _PRESS_WHY, CarriedWrites, Containment, EncapsulatedNetError, EncapsulatedNets,
-    FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, NestedNets, PetritypeError, Place, PlaceLimits, RemovedAlreadyError, TypeMismatchError, _Holds,
+    FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, PetritypeError, Place, PlaceLimits, RemovedAlreadyError, TypeMismatchError, _Holds,
     _AmountRefusals, _Kept, _KeptKeys, _QuantitativePlaces, _Refusals, _place_words, QuantitativePlace,
     UnfitAmountError,
 )
@@ -283,8 +283,8 @@ class OutsideWrites:
     ) -> Iterator[HeldByFiringError]:
         """The refusal of ``act`` for each firing that holds ``net``, or a net it is
         inside, in the order holders are listed (``HeldTokens.holding_still``), then for
-        each that holds a subnet still which ``net`` is or is inside, the nearest first,
-        or that of ``place``, a ``Port`` pair. A ``knob``, a parameter or a switch, what a
+        each that holds a subnet still which ``net`` is or is inside, or that of ``place``, a
+        ``Port`` pair, in the same order (``EncapsulatedNets.holding_at_ports``). A ``knob``, a parameter or a switch, what a
         control does, named ``by_control``, and a load, ``whole_state``, are refused in words
         of their own on the very net a firing holds."""
         itself = bool(net._holds) and (knob or whole_state or by_control is not None)
@@ -295,10 +295,10 @@ class OutsideWrites:
             yield OutsideWrites._held_by(net, said, hold, place, itself, why, whole_state)
         if itself and not holds:
             yield _Refusals.held_by_firing(net, said, "other", whole_state, why=why, place=place)
-        for around, subnet_place, _transition, _waits, inside in EncapsulatedNets._held_at_ports(net):
-            yield from OutsideWrites._held_subnet(net, act, around, subnet_place, inside)
-        if isinstance(place, Port):
-            yield from OutsideWrites._held_subnet(net, act, net, place.place, False)
+        for at in EncapsulatedNets.holding_at_ports(net, place.place if isinstance(place, Port) else None):
+            yield _Refusals.subnet_held(
+                net, act, at.place, at.transition, at.state == "reserved", at.inside, at.state == "between_tries", at.firing,
+            )
 
     @staticmethod
     def _held_by(
@@ -316,14 +316,6 @@ class OutsideWrites:
             net, act, "other", why=why, who=who, place=place, firing=hold.firing, transition=hold.transition,
         )
 
-    @staticmethod
-    def _held_subnet(net: Net, act: str, around: Net, place: str, inside: bool) -> Iterator[HeldByFiringError]:
-        """The refusal of ``act`` for each firing of ``around`` that holds the subnet of
-        ``place`` still (``NestedNets.holding_subnet``)."""
-        for transition, state, firing in NestedNets.holding_subnet(around, place):
-            yield _Refusals.subnet_held(
-                net, act, place, transition, state == "reserved", inside, state == "between_tries", firing,
-            )
 
 
 class AmountWrites:

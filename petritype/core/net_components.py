@@ -437,10 +437,13 @@ class PetritypeError(Exception):
             of these is an error of its own, in the order ``rules/from-outside.md`` 2 gives, or, of an
             ``advance``, the earliest due first (``DueFirstError``). The
             message tells them after its own, of one kind the first three and how many
-            more. Empty where there is one reason, and for every other error.
+            more. Of a run, a launch, a cancel or a scope refused in a net that firings hold, a refusal
+            for each firing more that holds a subnet at a port, and the message tells every one.
+            Empty where there is one reason, and for every other error.
     """
 
     also: tuple[Exception, ...] = ()
+    _names_each: bool = False  # whether the message tells every one of ``also``
     # Why a refusal refuses, without what was refused, for it to follow another (``_Refusals.reason``):
     # the words, or, where they name nets, the words as a function of how a net is named.
     _reason: Optional[str] = None
@@ -2104,11 +2107,21 @@ class _Refusals:
     ) -> str:
         """The message of ``error``, which tells other reasons (``PetritypeError.also``):
         ``own``, its own words, then each other's reason (``reason``), its nets named by
-        ``name``; three of each kind (``kind``, ``three_of_each_kind``)."""
+        ``name``; three of each kind (``kind``, ``three_of_each_kind``), or every one where
+        it names each firing that holds a net (``naming_each``)."""
         return _Refusals.three_of_each_kind([
-            (_Refusals.kind(each), lambda each=each: own if each is error else _Refusals.reason(each, name))
-            for each in (error, *error.also)
+            (at if error._names_each else _Refusals.kind(each),
+             lambda each=each: own if each is error else _Refusals.reason(each, name))
+            for at, each in enumerate((error, *error.also))
         ])
+
+    @staticmethod
+    def naming_each(found: Sequence["HeldByFiringError"]) -> "HeldByFiringError":
+        """The first of ``found``, the refusals of one call for each firing that holds its net,
+        telling every other after its own."""
+        first, *others = found
+        first.also, first._names_each = tuple(others), True
+        return first
 
     @staticmethod
     def three_of_each_kind(reasons: Sequence[tuple[Any, Callable[[], str]]]) -> str:
@@ -2353,11 +2366,10 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
 
     Attributes:
         place: The subnet place, of the net around the subnet.
-        transition_name: The first transition, in declaration order, with an arc
-            other than an inhibitor arc on one of the subnet's ports and a firing in
-            flight, else the first with one reserved or between tries.
-        reserved: Whether that transition's firing, the first of those listed, is
-            reserved and waits for its launch.
+        transition_name: The transition of the firing told: of several with an arc other than an
+            inhibitor arc on one of the subnet's ports, the one that began first, the others
+            in ``also``.
+        reserved: Whether that firing is reserved and waits for its launch.
         between_tries: Whether it waits between tries.
         firing: That firing's id.
         transition: The transition, as ``transition_name``.
@@ -9147,6 +9159,10 @@ class _Holds(NamedTuple):
     what: str
 
 
+# Before any instant a firing began at.
+_BEFORE_ANY = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+
+
 class HeldTokens:
     """Functions over the tokens firings in flight read: readers
     share, takers are alone. A firing that reads a token holds it, shared, from its
@@ -9269,7 +9285,7 @@ class HeldTokens:
         the net nearer the outermost net first, ``outward`` counting the nets from the
         one held outward (the net around a subnet before the subnet, at a port); then by
         firing id."""
-        at = firing_ids.reserved_at or datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        at = firing_ids.reserved_at or _BEFORE_ANY
         return at, -outward, firing_ids.firing
 
     @staticmethod
@@ -9750,6 +9766,18 @@ class HeldTokens:
             [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
         )
         return who, f"{', and '.join(reasons)}. Make the change once {' and '.join(once)}."
+
+
+class _HoldsAtPort(NamedTuple):
+    """A firing that holds a subnet still at a port (``EncapsulatedNets.holding_at_ports``):
+    the subnet's place, the firing's transition, what it is and its id, and whether the net
+    asked about is inside that subnet rather than the subnet itself."""
+
+    place: str
+    transition: str
+    state: Literal["in_flight", "reserved", "between_tries"]
+    firing: Optional[int]
+    inside: bool
 
 
 class Holding(BaseModel):
@@ -18908,13 +18936,16 @@ class EncapsulatedNets:
         transition function other than that firing's. The refusal names every firing
         that holds it. Then, unless the act only lands what has returned
         (``landing``), refuse it with ``SubnetHeldError`` on a subnet held still at a
-        port, or a net inside one (``ensure_not_held_at_a_port``)."""
+        port, or a net inside one (``ensure_not_held_at_a_port``); of a net held both ways,
+        the refusal names those firings too."""
         holds = HeldTokens.holding_still(net)
         if holds:
             who, why = HeldTokens.still_words(holds)
             refusal = _Refusals.held_by_firing(
                 net, act, "other", why=why, who=who, firing=holds[0].firing, transition=holds[0].transition,
             )
+            if not landing:
+                refusal = _Refusals.naming_each([refusal, *EncapsulatedNets._refused_at_ports(net, act)])
             EncapsulatedNets.note(net, refusal)
             raise refusal
         if not landing:
@@ -18956,23 +18987,46 @@ class EncapsulatedNets:
             inner = outer
 
     @staticmethod
+    def holding_at_ports(net: Net, port_of: Optional[str] = None) -> list[_HoldsAtPort]:
+        """Each firing that holds ``net`` still at a port (``held_at_a_port``), or, with
+        ``port_of``, a subnet place of ``net``, that subnet, in the order holders are listed
+        (``HeldTokens.order``)."""
+        if net._inside is None and port_of is None:
+            return []
+        places = [] if port_of is None else [(net, port_of, False)]
+        places += [(around, place, inside) for around, place, _first, _waits, inside in EncapsulatedNets._held_at_ports(net)]
+        found = []
+        for outward, (around, place, inside) in enumerate(places):
+            for transition, state, firing in NestedNets.holding_subnet(around, place):
+                flight = None if firing is None else around._live.get(firing)
+                order = (_BEFORE_ANY, -outward, firing or 0) if flight is None else HeldTokens.order(flight.firing_ids, outward)
+                found.append((order, _HoldsAtPort(place, transition, state, firing, inside)))
+        found.sort(key=lambda each: each[0])
+        return [hold for _order, hold in found]
+
+    @staticmethod
+    def _refused_at_ports(net: Net, act: str) -> list["SubnetHeldError"]:
+        """The refusal of ``act`` on ``net`` for each firing that holds it still at a port."""
+        return [_Refusals.subnet_held(
+            net, act, hold.place, hold.transition, hold.state == "reserved", hold.inside, hold.state == "between_tries",
+            hold.firing,
+        ) for hold in EncapsulatedNets.holding_at_ports(net)]
+
+    @staticmethod
     def ensure_not_held_at_a_port(net: Net, act: str) -> None:
         """Refuse with ``SubnetHeldError`` ``act`` from outside on a subnet, or a net
         inside one at any depth, while a firing of the net around the subnet, reserved
         or in flight, has an arc other than an inhibitor arc on one of its ports
         (``held_at_a_port``): it fires nothing and nothing from outside changes it
-        until that firing ends. A write from outside tells each such firing
-        (``OutsideWrites.held``); a firing's arcs, and a transition function's writes into a
-        net its firing holds, never come here."""
-        found = EncapsulatedNets.held_at_a_port(net)
-        if found is None:
+        until that firing ends. The refusal names each such firing, and so does a write's
+        from outside (``OutsideWrites.held``); a firing's arcs, and a transition function's
+        writes into a net its firing holds, never come here."""
+        if net._inside is None:
+            return  # as most nets a run is on, at no further call
+        found = EncapsulatedNets._refused_at_ports(net, act)
+        if not found:
             return
-        around, subnet_place, transition, waits, inside = found
-        between = waits and Retries.waiting_state(around, transition) == "between_tries"
-        refusal = _Refusals.subnet_held(
-            net, act, subnet_place, transition, waits and not between, inside, between,
-            Containment.busy_id(around, transition, waits),
-        )
+        refusal = _Refusals.naming_each(found)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -20225,14 +20279,12 @@ class NestedNets:
         subnet = net.subnet(place)
         if subnet is None:
             raise LookupError(f"{place!r} is no subnet place of the net")
-        holder = NestedNets.held_subnets(net).get(place)
-        if holder is not None:
-            waits = holder not in net.in_flight
-            between = waits and Retries.waiting_state(net, holder) == "between_tries"
-            raise SubnetHeldError(
-                place, holder, reserved=waits and not between, between_tries=between,
-                firing=Containment.busy_id(net, holder, waits),
-            )
+        holding = EncapsulatedNets.holding_at_ports(net, place)
+        if holding:
+            raise _Refusals.naming_each([SubnetHeldError(
+                place, hold.transition, reserved=hold.state == "reserved", between_tries=hold.state == "between_tries",
+                firing=hold.firing,
+            ) for hold in holding])
         holds = EncapsulatedNets.pass_on(net, subnet)
         try:
             yield subnet

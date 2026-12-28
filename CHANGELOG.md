@@ -320,6 +320,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A `Net` given what is no place among its places, or no transition among its transitions, `Net(places=5)` or `Net(places=[5], transitions=[])` say, is refused with a `ValidationError` that names what was given and where: it raised a `TypeError` or an `AttributeError`.
 - A bound of a batch, `batch_at_least` or `batch_at_most`, past 9223372036854775807, the most times a firing may be, is refused as the transition is built, as one below 1 is. A least past it was built and could never fire (`rules/firing.md` 29, 34).
 - The `path` of a net inside a carried net is where the token around it was taken from, also once that token had moved (PROTOCOL.md §12.3): after a ship moved from `Quay` to `Sea` and a firing took it there, its cabin was told at `Quay`. A `held` line of a firing reserved in a net that then moved tells the way through where that net is now.
+- A launch, a cancel, a run or a scope refused in a net that several firings hold names each of them, over the wire and in the library, where of those at a port of a subnet it named one: `SubnetHeldError` is the refusal for the first, and its `also` holds one for each other. These and a refused write tell those at a port in the order holders are listed, the first to begin first, and no longer in the order their transitions are declared (PROTOCOL.md §12.3).
 
 ## 0.7.0, 2026-12-15
 
