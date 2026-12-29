@@ -219,7 +219,7 @@ def test_a_run_whose_net_one_holds_that_cannot_launch_looks_once_and_waits_on(mo
         await looks()
         rounds: list[RunContext] = []
         launch_due = runtime._launch_due
-        monkeypatch.setattr(runtime, "_launch_due", lambda ctx, *given: rounds.append(ctx) or launch_due(ctx, *given))
+        monkeypatch.setattr(runtime, "_launch_due", lambda ctx, *given, **named: rounds.append(ctx) or launch_due(ctx, *given, **named))
         NetOperations.advance(net, by=MINUTE)
         await looks()
         assert lock.between_tries and not run.done() and len(rounds) <= 2, "a round's two looks"

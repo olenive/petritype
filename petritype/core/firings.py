@@ -1518,6 +1518,7 @@ class Flights:
         ended: Optional[list[Firing]] = None,
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
+        until_none_due: bool = False,
     ) -> list[_Flight]:
         """What a call on ``net`` that lands does once it has landed and failed and
         before it chooses anything new: launch the tries due in every net of the tree
@@ -1527,11 +1528,12 @@ class Flights:
         happened. ``ended``, given, has the firings of ``net`` that ended here appended,
         in order; those of the other nets are told to their nets' observers and logs.
         ``into``, given, has the firing of each try appended as the try launches, once
-        however often it is tried, and ``goes_on`` is as for ``launch_due_in``."""
+        however often it is tried, and ``goes_on`` and ``until_none_due`` are as for
+        ``launch_due_in``."""
         outermost = Containment.outermost(net)
         return Flights.launch_due_in(
             lambda: Flights.tree(outermost), thread_limit, ended=ended, own=net,
-            after=lambda: NestedNets.drain(outermost), into=into, goes_on=goes_on,
+            after=lambda: NestedNets.drain(outermost), into=into, goes_on=goes_on, until_none_due=until_none_due,
         )
 
     @staticmethod
@@ -1557,6 +1559,7 @@ class Flights:
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
         again: Optional[_Flight] = None,
+        until_none_due: bool = False,
     ) -> list[_Flight]:
         """Launch each try that is due in the nets ``walk`` gives, in the order the
         tree is walked (``tree``), one clock for them all (``Retries``): the earliest
@@ -1581,7 +1584,8 @@ class Flights:
         judged afresh, since what it gave back may let a try before it launch; but what
         came due since the call first looked, by the clock's reading then, waits for the
         next call that lands, a deadline that passed too, but for one of a firing whose
-        try was due. ``again``, given, is a firing whose inline try the caller landed,
+        try was due. With ``until_none_due``, of a run about to choose, it looks again, by the
+        clock's reading then, each time what it found has gone, until none it finds launches. ``again``, given, is a firing whose inline try the caller landed,
         failed, its next due at once: that alone is tried. A firing whose cancel was asked
         is passed over (``_waiting_for_a_try``). ``after`` is called once each firing has
         ended here or each try has launched, an inline one landed: what it raises ends the
@@ -1598,6 +1602,8 @@ class Flights:
         launched: list[_Flight] = []
 
         def moved(flight: _Flight) -> None:
+            nonlocal went
+            went = True
             if ended is not None and flight.handle.ended and (own is None or flight.net is own):
                 ended.append(flight.handle)
             if after is not None:
@@ -1605,6 +1611,7 @@ class Flights:
 
         alone = again is not None
         looked: Optional[int] = None  # the clock's reading as this call looked for what is due
+        went = False  # a firing ended or a try launched since then
 
         def due_at(net: Net, flight: _Flight) -> Optional[int]:
             """The instant the next try of ``flight`` was due, where it was as this call looked
@@ -1681,7 +1688,9 @@ class Flights:
                     again = flight if Retries.at_once(flight) else None
                     break  # it landed or failed: what it gave back is judged afresh
             else:
-                return launched
+                if not (until_none_due and went):
+                    return launched
+                looked, went, again = None, False, None  # what came due meanwhile goes too
 
     @staticmethod
     def _waiting_for_a_try(net: Net) -> list[_Flight]:
@@ -3386,7 +3395,8 @@ class Launching:
         whose choice it begins, where given. ``goes_on``, given, is asked before each
         try launches (``Flights.launch_due_in``), and
         ``chooses``, given, once what has returned has landed, before a due try launches
-        and before an unnamed fire chooses: nothing launches once it says no. ``due_by``
+        and before an unnamed fire chooses: nothing launches once it says no; such a fire is a
+        started net's turn, and so launches every try that comes due before it chooses. ``due_by``
         is as for ``choice``. ``own``, given, gathers what the call changes itself."""
         def may_try(due: int) -> bool:
             return (chooses is None or chooses()) and (goes_on is None or goes_on(due))
@@ -3398,7 +3408,7 @@ class Launching:
         launched: list[_Flight] = [] if own is None else own.flights
         try:
             thread_limit = Launching.thread_limit(net, threads)
-            Flights.launch_due(net, thread_limit, into=tried, goes_on=may_try)
+            Flights.launch_due(net, thread_limit, into=tried, goes_on=may_try, until_none_due=chooses is not None)
             if own is not None:
                 Launching._own_begins(own)
             if transition is not None:

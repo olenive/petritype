@@ -1566,6 +1566,7 @@ def _abandoned_waited_for(
 
 def _launch_due(
     ctx: RunContext, goes_on: Optional[Callable[[int], bool]] = None, landed: Sequence[_Flight] = (),
+    until_none_due: bool = False,
 ) -> int:
     """Launch the tries that are due in every net of the tree the run's net is in, that
     net, every net inside it, the nets of passive places included, and the nets around
@@ -1579,7 +1580,8 @@ def _launch_due(
     it ends or a wait follows a try, one after another (``rules/firing.md`` 27). An inline
     try lands as it launches, and a failure told then in the run's net or a net inside it
     ends the run, nothing more launched, one around it ending no run, and once
-    ``goes_on``, given, says no none launches (``_goes_on``, ``_was_due_by``). Returns how many tries launched or ended. A
+    ``goes_on``, given, says no none launches (``_goes_on``, ``_was_due_by``). With
+    ``until_none_due``, what comes due as an inline try runs launches too. Returns how many tries launched or ended. A
     net inside none that holds no nets and none of whose transitions' tries come to more
     than 1 (``_Index``) has no firing between tries, and is not looked at. The events of
     what a try moves are gathered into the run's net's log, or, where a firing around it
@@ -1615,7 +1617,7 @@ def _launch_due(
         for flight in landed:
             if flight.transition.inline and Retries.at_once(flight):
                 Flights.launch_due_in(walk, ctx.thread_limit, after=moved, goes_on=goes_on, again=flight)
-        Flights.launch_due_in(walk, ctx.thread_limit, after=moved, goes_on=goes_on)
+        Flights.launch_due_in(walk, ctx.thread_limit, after=moved, goes_on=goes_on, until_none_due=until_none_due)
     finally:
         NestedNets.drain(top)
     after = between()
@@ -2844,7 +2846,8 @@ class Runner:
         down (``_land_returned`` with ``first``), before it reads its thread limit;
         then takes the input that has arrived, landing each inline firing a command
         launches before the next command (``_take_input``); then launches the tries due in every net of that tree, the
-        earliest due first (``_launch_due``); then, when
+        earliest due first, and those that come due as an inline one of them runs, until
+        none is due (``_launch_due``); then, when
         nothing of the net is in flight and the limit is not reached
         (``_launches_left``, the input's launches counted; once it is, the run carries on
         what is under way and ends, ``_at_its_limit``) and no firing around the net
@@ -2909,7 +2912,7 @@ class Runner:
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 ctx._inside = net._inside is not None
                 if not waiting_on:
-                    took += _launch_due(ctx, may_try)
+                    took += _launch_due(ctx, may_try, until_none_due=True)
                 fired = chose = False
                 net_held = ctx._inside and _net_held(net)
                 if not waiting_on and not net_held and not Flights.in_flight(net) and (goes_on is None or goes_on()) \

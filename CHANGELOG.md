@@ -171,6 +171,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A press whose value its control cannot have is refused by `apply_control`** with the new `ControlValueError`, a `ValueError` with `act`, `control`, `kind`, `value` and `why`, for the reason the protocol runner's `press` gives: a value for a button, none for another kind, one of another kind, a number outside a slider's range, an option a select does not list. The control's function was handed it (PROTOCOL.md §6.6). A marimo select that shows nothing chosen presses nothing.
 
+- **A run that fires one firing at a time launches every try that has come due before it chooses a new firing**, one that came due while an inline try ran included, and so does the runner's started net (`rules/firing.md` 27). It chose a new firing first, and launched the try a round later. A fire, a step and a launch still look once.
+
 ### Other changes
 
 - **Quantitative places, begun.** `QuantitativePlace(name, kind, amount)` declares a place that holds one number, `"whole"` or `"real"`, in place of tokens, with a `capacity`, a `minimum`, a `port` and a `group`. `NestedNets.level(net, place)` reads its level, and the Graphviz drawing shows it as a level that fills. An act on tokens there raises `QuantitativePlaceError`. See [quantitative places](https://github.com/olenive/petritype/blob/main/rules/quantitative-places.md).
