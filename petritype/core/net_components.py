@@ -9504,22 +9504,26 @@ class HeldTokens:
     def reader(
         net: "Net", place: PlaceKey, token_ids: Iterable[int], reserved: bool = True,
     ) -> Optional[tuple[str, FiringTokenIds, "Net"]]:
-        """The transition, the ids and the net of the first firing that holds one of
-        ``token_ids`` at ``place`` of ``net`` (``holds``), a firing of ``net`` or, at a
-        port, of the net across it (``sides``); or ``None``. Without ``reserved``, a
+        """The transition, the ids and the net of the first firing, in the order holders are
+        listed (``order``), that holds one of ``token_ids`` at ``place`` of ``net``
+        (``holds``), a firing of ``net`` or, at a port, of the net across it (``sides``);
+        or ``None``. Without ``reserved``, a
         firing that waits for its launch is passed over."""
         node = net.place(place)
         if not node.port and not net._reading:
             return None
         wanted = set(token_ids)
-        for side in HeldTokens.sides(net, place, node):
+        first: Optional[tuple[tuple, tuple[str, FiringTokenIds, Net]]] = None
+        for rank, side in enumerate(HeldTokens.sides(net, place, node)):
             for transition, firing_ids in side._reading:
+                if not any(token_id in wanted and side.place(key) is node for key, token_id in HeldTokens.holds(firing_ids)):
+                    continue
                 if not reserved and HeldTokens.holder(side, transition, firing_ids).reserved:
                     continue
-                for key, token_id in HeldTokens.holds(firing_ids):
-                    if token_id in wanted and side.place(key) is node:
-                        return transition, firing_ids, side
-        return None
+                order = HeldTokens.order(firing_ids, rank)
+                if first is None or order < first[0]:
+                    first = order, (transition, firing_ids, side)
+        return None if first is None else first[1]
 
     @staticmethod
     def side_words(net: "Net", side: "Net", name: Callable[["Net"], str] = _Refusals.library_name) -> str:
