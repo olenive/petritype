@@ -976,8 +976,10 @@ async def test_a_cancel_leaves_the_work_that_had_ended_to_land_once_the_moving_f
 async def test_so_does_an_async_function_that_had_ended_as_the_cancel_looks(had, ends):
     """Its task has ended, or its limit passed, and no call of the task's has said so."""
     source, gate, stopped, move = ManualTime(NINE), asyncio.Event(), [], Work(pass_on)
+    began = asyncio.Event()
 
     async def load(x: int) -> int:
+        began.set()
         try:
             await gate.wait()
         except asyncio.CancelledError:
@@ -988,6 +990,7 @@ async def test_so_does_an_async_function_that_had_ended_as_the_cancel_looks(had,
     work = player(load, real_time_limit=5)
     net = hall(work, assign(move, real_time_limit=1000), clock=Clock.simulated(NINE, rate=1, source=source))
     loading = await NetOperations.fire(work, "Load")
+    await began.wait()
     assigning = await moving(net, move)
     if had == "ended":
         gate.set()
