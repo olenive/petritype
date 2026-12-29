@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, IncompleteSaveError, MalformedSaveError, NestedNets, Net, NetJson, NetOperations,
+    Arcs, BuiltOtherwiseError, IncompleteSaveError, MalformedSaveError, NestedNets, Net, NetJson, NetOperations,
     ParamNotSerializableError, ParamTypeMismatchError, Place, SubnetPlace, Templates, Transition, petri_net,
 )
 from petritype.core.net_components import NetParams
@@ -406,6 +406,26 @@ def test_a_net_that_lives_takes_a_form_of_what_it_was_built_with_whatever_it_has
     NetJson.load_into(net, form(2, 2))
     assert net.params == {"pumps": 2} and net.built_with == {"pumps": 2}
     refused(lambda: NetJson.load_into(grown(), form(3, 2)), ValueError, OTHERWISE)
+
+
+def test_a_form_that_names_no_template_and_gives_no_built_with_is_refused_in_true_words(templates):
+    """It does not say what its net was built with, which may have been what this one was: it loads
+    into a net of a template only where its parameters are what that net was built with
+    (``rules/from-outside.md`` 10)."""
+    def nameless(pumps: int, **parts: Any) -> dict:
+        return {name: value for name, value in {**form(pumps, 2), **parts}.items() if name != "template"}
+
+    words = (
+        "the saved net gives parameter 'pumps' another value than this net was built with, and does not say what its own "
+        "was built with"
+    )
+    net = grown()
+    refused(lambda: NetJson.load_into(net, nameless(3)), BuiltOtherwiseError, words)
+    assert NetJson.save(net) == GROWN
+    NetJson.load_into(net, nameless(2))
+    assert net.params == {"pumps": 2}
+    refused(lambda: NetJson.load_into(grown(), nameless(3, built_with={"pumps": 4})), BuiltOtherwiseError, OTHERWISE)
+    refused(lambda: NetJson.load_into(grown(), form(3, 2)), BuiltOtherwiseError, OTHERWISE)
 
 
 def test_a_subnet_places_entry_with_no_built_with_is_held_to_its_params(templates):

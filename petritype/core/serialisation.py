@@ -1368,10 +1368,13 @@ class NetJson:
         otherwise = [name for name in net.params if name in names(said)
                      and NetJson._built_otherwise(net, name, said[name], NetJson._act(within))[0]]
         if otherwise:
-            found.otherwise.append(
-                f"{NetJson._within(within)}the saved net was built with another value of parameter "
-                f"{NetJson._first_three(otherwise)} than this net"
-            )
+            named = NetJson._first_three(otherwise)
+            found.otherwise.append(NetJson._within(within) + (
+                # Such a form does not say what its net was built with, which may be what this one was.
+                f"the saved net gives parameter {named} another value than this net was built with, and does not say what "
+                f"its own was built with" if template is None and "built_with" not in saved else
+                f"the saved net was built with another value of parameter {named} than this net"
+            ))
             found.others.append(found.otherwise[-1])
             found.unknown += unknown
             leaves_out(built_with=unbuilt)
