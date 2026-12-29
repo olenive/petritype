@@ -160,13 +160,15 @@ class CommandLine:
     @staticmethod
     def heartbeat_period(environ: Union[dict, os._Environ]) -> float:
         """Seconds between heartbeats: ``PETRITYPE_RUNNER_HEARTBEAT_MS`` when it
-        is a positive integer, else 30."""
+        is a positive integer, else 30; no longer than a thread can wait."""
         raw = environ.get(HEARTBEAT_ENV, "").strip()
         try:
             ms = CommandLine._whole_number(raw)
         except ValueError:
             return DEFAULT_HEARTBEAT_S
-        return ms / 1000.0 if ms > 0 else DEFAULT_HEARTBEAT_S
+        if ms <= 0:
+            return DEFAULT_HEARTBEAT_S
+        return threading.TIMEOUT_MAX if ms >= threading.TIMEOUT_MAX * 1000 else ms / 1000.0
 
     @staticmethod
     def _whole_number(text: str) -> int:

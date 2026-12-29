@@ -5081,9 +5081,13 @@ def _maybe_iso(moment: Optional[datetime]) -> Optional[str]:
 def _token_id(text: str) -> Optional[int]:
     """A protocol id as the net's integer, or ``None`` if it is not one (only
     the canonical decimal spelling names a token)."""
-    if not text.isdecimal() or not text.isascii() or str(int(text)) != text:
+    if not text.isdecimal() or not text.isascii():
         return None
-    return int(text)
+    try:
+        number = int(text)
+    except ValueError:  # longer than Python turns into a number, so nothing has it
+        return None
+    return number if str(number) == text else None
 
 
 def _string(params: dict, key: str) -> str:

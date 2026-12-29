@@ -438,7 +438,11 @@ class NetNames:
         def named(found: re.Match[str]) -> str:
             if found["id"] not in nets:
                 return found[0]
-            first, again = name(int(found["id"]))
+            try:
+                net_id = int(found["id"])
+            except ValueError:  # longer than Python turns into a number, so no net has it
+                net_id = 0
+            first, again = name(net_id) if net_id else NetNames.unknown(net_id)
             return (first if found["net"] else again).replace("'", found["quote"])
 
         return _LIBRARY_ID.sub(named, text) if nets else text
