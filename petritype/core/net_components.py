@@ -12262,18 +12262,20 @@ class _AmountArcs:
     @staticmethod
     def given(
         transition: Transition, amounts: _Amounts, results: Union[Results, Placement], firing_ids: FiringTokenIds, net: Net,
-    ) -> tuple[Results, _Amounts]:
+    ) -> tuple[Results, _Amounts, dict[ArgumentName, str]]:
         """What the transition function of ``transition`` gave along the arcs that leave their
-        amount to it (``_Amounts.left``), judged: the rest of ``results``, its tokens, and
-        ``amounts`` with each such put as it was given. An arc left out, or given ``None``, puts
-        nothing. ``ValueError``, telling every arc at fault, for what is no number of the place's
+        amount to it (``_Amounts.left``), judged: the rest of ``results``, its tokens;
+        ``amounts`` with each such put as it was given; and each arc at fault, with why in words,
+        for the landing to tell with the tokens at fault (``NetOperations._add_tokens_to_places``).
+        An arc left out, or given ``None``, puts nothing. At fault is what is no number of the place's
         kind, below 0, or outside the arc's limits (``ArcAmounts.outside``), and, where the most
         is any, for more than the place has room for. A limit that is a net parameter is read as
         it stands now. One set higher since the firing's first moment lets it put no more than it
         keeps room for."""
         assert isinstance(results, Results), "a placement function beside such an arc is refused as the net is built"
         by_arc = dict(results.by_arc)
-        faults, put = [], {}
+        faults: dict[ArgumentName, str] = {}
+        put = {}
         for each in amounts.puts:
             if each.left is None or each.put_arc is None:
                 continue
@@ -12289,13 +12291,11 @@ class _AmountArcs:
                 continue
             least, most = (QuantityKinds.text(each.place.kind, limit) if limit is not None else "any" for limit in now)
             shown = "nothing" if value is None else _short_repr(value)
-            faults.append(
+            faults[each.put_arc] = (
                 f"output arc {each.put_arc!r} to {_place_words(each.key)} declares {least}..{most} for each firing, and "
                 f"this firing gave {shown} along it: {fault}"
             )
-        if faults:
-            raise ValueError(f"transition {transition.name!r}: {'; also, '.join(faults)}")
-        return Results(**by_arc), _AmountArcs._with(amounts, put)
+        return Results(**by_arc), _AmountArcs._with(amounts, put), faults
 
     @staticmethod
     def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Optional[str]:
@@ -28405,12 +28405,16 @@ class NetOperations:
         transition: Optional[str] = None,
         inputs: Sequence[InputArc] = (),
         judge_only: bool = False,
+        left: Collection[ArgumentName] = (),
+        unfit_amounts: Optional[Mapping[ArgumentName, str]] = None,
     ) -> dict[PlaceNodeName, Place]:
         """Land a firing's result, by output arc name or a placement, along ``outputs``,
-        its transition's output arcs, all or nothing: every output is
+        its transition's output arcs, but those of a fixed or a named amount, all or nothing: every output is
         checked before any token lands, its arc's name, its type, the nets a nested
         place's token must carry and its keys, so one that does not fit raises with
-        no place changed, telling of a result by name every fault, the first of each arc; with ``judge_only`` nothing lands, the checks alone made. A
+        no place changed, telling of a result by name every fault, the first of each arc in the order declared, those
+        ``left`` to give an amount among them, whose faults, in words, are ``unfit_amounts``
+        (``_AmountArcs.given``); with ``judge_only`` nothing lands, the checks alone made. A
         name that is not one of ``outputs`` raises ``ValueError``,
         and so do a number of tokens along an arc that it does not allow, a token
         passed on along an arc that does not declare passing on its input arc, and a
@@ -28450,7 +28454,7 @@ class NetOperations:
         arc of ``inputs`` that cancels what is reserved took is cancelled
         (``CancelsReserved``).
         """
-        arcs_by_name = {arc.name: arc for arc in outputs}
+        arcs_by_name = {arc.name: arc for arc in outputs if arc.name not in left}
         unknown = [name for name in results.by_arc if name not in arcs_by_name] if isinstance(results, Results) else []
         unfit: list[Fault] = []
         if unknown:
@@ -28479,7 +28483,14 @@ class NetOperations:
         if isinstance(results, Placement):
             deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state)
         by_arc = results.by_arc if isinstance(results, Results) else {}
+        follows_an_amount = False  # whether the fault told last is an amount's, which has named the transition
         for arc in outputs if isinstance(results, Results) else ():
+            if arc.name in left:
+                why = None if unfit_amounts is None else unfit_amounts.get(arc.name)
+                if why is not None:
+                    unfit.append(Fault(ValueError(why if follows_an_amount else f"transition {transition!r}: {why}")))
+                    follows_an_amount = True
+                continue
             token = by_arc.get(arc.name)
             place_name = arc.place
             place = place_names_to_nodes[place_name]
@@ -28510,6 +28521,7 @@ class NetOperations:
                                  NetOperations._landing_keys(arc, place, deposited, rested, landing_state)))
             except (TypeError, ValueError) as error:  # each arc tells its first
                 unfit.append(Fault(error))
+                follows_an_amount = False
         if unfit:
             Faults.raise_one(unfit)
 
@@ -28723,24 +28735,28 @@ class NetOperations:
         tokens it took put back where they were (``put_back_taken``) and ``Failed``
         recorded, of kind ``"result"``, and raises ``TransitionFailedError`` carrying
         them, the error it met its cause, as a transition function that raises does.
-        An amount left to the transition function is judged first (``_AmountArcs.given``), and
+        An amount left to the transition function is judged first (``_AmountArcs.given``), told with
+        the tokens at fault, each arc in its turn, and
         the amounts land once the tokens have (``_AmountArcs.landed``).
         Shared by sequential firing and the concurrent runner's completion paths, so
         both report every firing exactly once."""
         amounts = firing_ids.amounts
         left = () if amounts is None else amounts.left
+        unfit_amounts: Mapping[ArgumentName, str] = {}
         try:
             results = ResultsByArc.of(transition, result, place_names_to_nodes)
             if amounts is not None and left:
-                results, amounts = _AmountArcs.given(transition, amounts, results, firing_ids, net)
+                results, amounts, unfit_amounts = _AmountArcs.given(transition, amounts, results, firing_ids, net)
             NetOperations._add_tokens_to_places(
                 results=results,
-                outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
+                outputs=[arc for arc in transition.outputs if arc.amount is None],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,
                 transition=transition.name,
                 inputs=transition.inputs,
+                left=left,
+                unfit_amounts=unfit_amounts,
             )
         except Exception as exception:
             NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
@@ -28768,19 +28784,22 @@ class NetOperations:
         it could not have placed (``Flights``)."""
         amounts = firing_ids.amounts
         left = () if amounts is None else amounts.left
+        unfit_amounts: Mapping[ArgumentName, str] = {}
         try:
             results = ResultsByArc.of(transition, result, place_names_to_nodes)
             if amounts is not None and left:
-                results, _ = _AmountArcs.given(transition, amounts, results, firing_ids, net)
+                results, _, unfit_amounts = _AmountArcs.given(transition, amounts, results, firing_ids, net)
             NetOperations._add_tokens_to_places(
                 results=results,
-                outputs=[arc for arc in transition.outputs if arc.amount is None and arc.name not in left],
+                outputs=[arc for arc in transition.outputs if arc.amount is None],
                 place_names_to_nodes=place_names_to_nodes,
                 net=net,
                 firing_ids=firing_ids,
                 transition=transition.name,
                 inputs=transition.inputs,
                 judge_only=True,
+                left=left,
+                unfit_amounts=unfit_amounts,
             )
         except Exception as error:
             return error
