@@ -2,7 +2,7 @@
 the saved form of a net that a nested token carries (nets as tokens, R5).
 
 - ``JsonForm``: which place types have a JSON form (a pydantic model, a JSON
-  scalar or a subclass of one, or ``Net`` itself), how a token is
+  scalar or a subclass of one, ``Net`` itself, or a list or a union of these), how a token is
   encoded and how one is decoded back, strictly, from the JSON it arrived as.
   The protocol runner's ``inject`` and ``get_token`` use these rules
   (``petritype.runner.translate`` re-exports them), so a token saved here is a
@@ -67,6 +67,7 @@ import collections
 import copy
 import dataclasses
 import datetime
+import enum
 import functools
 import inspect
 import itertools
@@ -76,10 +77,11 @@ import re
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
-from typing import Any, Callable, ClassVar, Optional, Union, get_args, get_origin
+from types import MappingProxyType, UnionType
+from typing import Any, Callable, ClassVar, Literal, Optional, Union, get_args, get_origin
 
 from pydantic import BaseModel, PydanticUserError, RootModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 
 from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
@@ -121,6 +123,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.outside_writes import OutsideWrites
 from petritype.core.quantities import QuantityKinds, WrittenAmounts
+from petritype.core.type_names import TypeNames
 
 JSON_SCALARS = (bool, int, float, str)
 # What pydantic writes in place of half a character in the key of a dict.
@@ -277,6 +280,128 @@ class WrittenTimes:
             raise ValueError(f"is too long: {value!r} seconds") from error
 
 
+# What a JSON value may be.
+_JSON_KINDS = frozenset(("null", "boolean", "number", "text", "array", "object"))
+
+
+class JsonTypes:
+    """Functions of the types whose tokens have a JSON form: a JSON scalar or a subclass of one, a
+    pydantic model, a list of such a type, and a union of such types, ``None`` among them, that JSON
+    tells apart, so that a token is read back as the type it was."""
+
+    @staticmethod
+    def members(kind: Any) -> Optional[tuple[Any, ...]]:
+        """The types ``kind`` joins, a union or an optional, or ``None`` for any other type."""
+        return get_args(kind) if get_origin(kind) in (Union, UnionType) else None
+
+    @staticmethod
+    def element(kind: Any) -> Any:
+        """The type of the elements of ``kind``, a list that says it, or ``None`` for any other type."""
+        arguments = get_args(kind)
+        return arguments[0] if get_origin(kind) is list and len(arguments) == 1 else None
+
+    @staticmethod
+    def lacking(kind: Any) -> Optional[str]:
+        """Why no token of the type ``kind`` has a JSON form, in words that follow ``has no JSON
+        form``, none where one of its types alone has none; ``None`` where it has one."""
+        members = JsonTypes.members(kind)
+        if members is not None:
+            each = [member for member in members if member is not type(None)]
+            why = next((why for why in map(JsonTypes.lacking, each) if why is not None), None)
+            if why is not None:
+                return why
+            for at, other in enumerate(members):
+                for one in members[:at]:
+                    if not JsonTypes._told_apart(one, other):
+                        return f", since JSON cannot tell a value of {TypeNames.of(one)} from one of {TypeNames.of(other)}"
+            return None
+        element = JsonTypes.element(kind)
+        if element is not None:
+            return JsonTypes.lacking(element)
+        if not isinstance(kind, type) or get_origin(kind) is not None:
+            return ""
+        if JsonForm.scalar(kind) is not None or (issubclass(kind, BaseModel) and _model_has_json_schema(kind)):
+            return None
+        return ""
+
+    @staticmethod
+    def written_as(kind: Any) -> frozenset[str]:
+        """What JSON writes a value of the type ``kind`` as, of ``_JSON_KINDS``: every one of them
+        for a type that is not known to write some alone."""
+        members = JsonTypes.members(kind)
+        if members is not None:
+            return frozenset().union(*map(JsonTypes.written_as, members))
+        if kind is None or kind is type(None):
+            return frozenset(("null",))
+        origin = get_origin(kind) or kind
+        if origin is Literal:
+            return frozenset().union(*(JsonTypes.written_as(type(value)) for value in get_args(kind)))
+        if not isinstance(origin, type):
+            return _JSON_KINDS
+        scalar = JsonForm.scalar(origin)
+        if scalar is not None and not issubclass(origin, enum.Enum):
+            return frozenset(({bool: "boolean", str: "text"}.get(scalar, "number"),))
+        if issubclass(origin, (list, tuple, set, frozenset)):
+            return frozenset(("array",))
+        if origin is Net or issubclass(origin, dict) or JsonTypes._writes_its_fields(origin):
+            return frozenset(("object",))
+        return _JSON_KINDS
+
+    @staticmethod
+    def _writes_its_fields(kind: type) -> bool:
+        """Whether ``kind`` is a model that JSON writes as its fields: no ``RootModel``, and none
+        with a serializer of its own."""
+        return issubclass(kind, BaseModel) and not issubclass(kind, RootModel) and (
+            not kind.__pydantic_decorators__.model_serializers
+        )
+
+    @staticmethod
+    def _told_apart(one: Any, other: Any) -> bool:
+        """Whether no JSON of a value of one of two types of a union reads as a value of the other: it
+        writes them as different things, or as lists of different things, or as models of which one
+        needs a field the other lacks, or whose field of one name holds different things: of two
+        models that both read it, pydantic takes the one with more of its fields given."""
+        kinds, others = JsonTypes.written_as(one), JsonTypes.written_as(other)
+        if not kinds & others:
+            return True
+        elements = JsonTypes.element(one), JsonTypes.element(other)
+        if None not in elements:
+            return JsonTypes._hold_nothing_alike(*elements)
+        if not all(isinstance(each, type) and get_origin(each) is None and JsonTypes._writes_its_fields(each) for each in (one, other)):
+            return False
+        fields, against = JsonTypes._fields(one), JsonTypes._fields(other)
+        if fields is None or against is None:
+            return False
+        return any(
+            JsonTypes._hold_nothing_alike(fields[name].annotation, against[name].annotation) if name in fields and name in against
+            else (fields.get(name) or against[name]).is_required()
+            for name in {**fields, **against}
+        )
+
+    @staticmethod
+    def _fields(model: type[BaseModel]) -> Optional[dict[str, FieldInfo]]:
+        """The fields of ``model`` by the name JSON gives each, or ``None`` where what it writes is
+        not each of them as its type says: one is written by another name than it is read by, left
+        out or by a serializer of its own, or others are written beside them."""
+        if model.model_config.get("extra") == "allow" or model.model_computed_fields or model.__pydantic_decorators__.field_serializers:
+            return None
+        found = {}
+        for name, field_of in model.model_fields.items():
+            written, read = field_of.serialization_alias or name, field_of.validation_alias or name
+            if written != read or field_of.exclude:
+                return None
+            found[written] = field_of
+        return found
+
+    @staticmethod
+    def _hold_nothing_alike(one: Any, other: Any) -> bool:
+        """Whether JSON tells the values of two types, of fields or of elements, apart: it writes them as different
+        things, or they are literals with no value in common."""
+        if get_origin(one) is Literal and get_origin(other) is Literal:
+            return not set(get_args(one)) & set(get_args(other))
+        return not JsonTypes.written_as(one) & JsonTypes.written_as(other)
+
+
 class JsonForm:
     """Functions that decide and use the JSON form of a place's tokens and of a net's
     parameters."""
@@ -291,90 +416,96 @@ class JsonForm:
 
     @staticmethod
     def place_type(place_type: Any) -> bool:
-        """True for a pydantic model (whose JSON schema builds, so it has a JSON
-        form; ``Net`` and models holding one included) or a JSON
+        """Whether the tokens of a place of ``place_type`` have a JSON form (``JsonTypes``): a pydantic
+        model (whose JSON schema builds, so it has one; ``Net`` and models holding one included), a JSON
         scalar type (``bool``, ``int``, ``float``, ``str``) or a subclass of one,
-        whose JSON form is its scalar's (``scalar``). Whether a nested
+        whose JSON form is its scalar's (``scalar``), a list of such a type, and an optional or a
+        union of such types that JSON tells apart. Whether a nested
         token's inner nets have a JSON form is known only per net (it depends on
         their places), so a nested place of a model type counts as serializable
         and a token whose inner net will not save shows as text."""
-        if not isinstance(place_type, type):
-            return False
-        if JsonForm.scalar(place_type) is not None:
-            return True
-        if issubclass(place_type, BaseModel):
-            return _model_has_json_schema(place_type)
-        return False
+        return JsonTypes.lacking(place_type) is None
 
     @staticmethod
-    def encode(token: Any, *, saving: bool = False, finite: bool = False) -> Any:
+    def encode(token: Any, place_type: Any = None, *, saving: bool = False, finite: bool = False) -> Any:
         """The token as plain JSON (for a serializable place). Raises if it has
         none. A pydantic model dumps by alias, so a field spelt differently in
         Python (``class_`` for ``class``) carries its JSON name, the one
-        ``decode`` accepts. A real that is no number, a NaN or an infinity, the token
-        itself or within a model, is written as its text (``RealTexts``), and with ``finite``, for
-        a parameter, refused; so is one in a model that would read the text as something
-        else, a field of ``float | str`` say. ``saving``, for a save, a token that carries a
+        ``decode`` accepts, and a list as each of its elements. A real that is no number, a NaN or
+        an infinity, the token
+        itself or within a model or a list, is written as its text (``RealTexts``), and with ``finite``, for
+        a parameter, refused; so is one where the text would be read as something
+        else, in a field of ``float | str`` say, or at such a ``place_type``, the token's own type unless
+        given. ``saving``, for a save, a token that carries a
         net no template built has none either, since no restore could build that net
         (``Net._as_saved_form``)."""
+        if type(token) in (bool, int, str):
+            return token
+        dumped = JsonForm._dumped(token, saving)
+        if not RealTexts.needed(dumped):
+            return dumped
+        return JsonForm._with_texts(type(token) if place_type is None else place_type, dumped, finite)
+
+    @staticmethod
+    def _dumped(token: Any, saving: bool = False) -> Any:
+        """``token`` as ``encode`` writes it, but for a real that is no number, which stays as it is."""
         if isinstance(token, BaseModel):
-            dumped = token.model_dump(mode="json", by_alias=True, context=IN_A_SAVE if saving else None)
-            return JsonForm._with_texts(token, dumped, finite) if RealTexts.needed(dumped) else dumped
+            return token.model_dump(mode="json", by_alias=True, context=IN_A_SAVE if saving else None)
         token_type = type(token)
-        if token_type in (bool, int, str):
+        if token_type in (bool, int, str, float):
             return token
-        if isinstance(token, float) and not math.isfinite(token):
-            if finite:
-                raise ValueError(f"Out of range float values are not JSON compliant: {float(token)!r}")
-            return RealTexts.of(token)
-        if token_type is float:
-            return token
+        if isinstance(token, float):
+            return float(token)
+        if token_type is list:
+            return [JsonForm._dumped(each, saving) for each in token]
         return json.loads(json.dumps(token, allow_nan=False))
 
     @staticmethod
-    def _with_texts(token: BaseModel, dumped: Any, finite: bool) -> Any:
-        """``dumped``, what the model ``token`` is written as, with the text of each real in it that
+    def _with_texts(place_type: Any, dumped: Any, finite: bool) -> Any:
+        """``dumped``, what a token of ``place_type`` is written as, with the text of each real in it that
         is no number, each of which reads back as that number: ``ValueError`` naming the first
         that does not, or, with ``finite``, the first."""
         found = list(RealTexts.among(dumped))
         if finite:
             path, number = found[0]
-            raise ValueError(f"Out of range float values are not JSON compliant: {number!r} at {RealTexts.words(path)!r}")
+            raise ValueError(
+                f"Out of range float values are not JSON compliant: {number!r}{f' at {RealTexts.words(path)!r}' if path else ''}"
+            )
         written = dumped
         for path, number in found:
             written = RealTexts.put(written, path, RealTexts.of(number))
-        back = JsonForm._read_back(type(token), written)
+        back = JsonForm._read_back(place_type, written)
         for path, number in found:
             if isinstance(RealTexts.at(back, path), str):
                 raise ValueError(
-                    f"its {number!r} at {RealTexts.words(path)!r} would be written {RealTexts.of(number)!r}, which is read "
-                    f"back as a text there"
+                    f"its {number!r}{f' at {RealTexts.words(path)!r}' if path else ''} would be written "
+                    f"{RealTexts.of(number)!r}, which is read back as a text there"
                 )
         return written
 
     @staticmethod
-    def _read_back(model: type[BaseModel], written: Any) -> Any:
-        """What ``written`` gives, read as a ``model`` and dumped again. A net in it is read as an
-        empty one, since nothing in it is asked; where the model's own validators fail at that, as
-        itself."""
+    def _read_back(place_type: Any, written: Any) -> Any:
+        """What ``written`` gives, read as a token of ``place_type`` and dumped again. A net in it is
+        read as an empty one, since nothing in it is asked; where a model's own validators fail at
+        that, as itself."""
         try:
-            back = JsonForm._read_model(model, written, READ_BACK)
+            back = JsonForm.decode(place_type, written, context=READ_BACK)
         except Exception:
-            back = JsonForm._read_model(model, written)
-        return back.model_dump(mode="json", by_alias=True)
+            back = JsonForm.decode(place_type, written)
+        return JsonForm._dumped(back)
 
     @staticmethod
-    def whole(token: Any, *, saving: bool = False) -> Any:
+    def whole(token: Any, place_type: Any = None, *, saving: bool = False) -> Any:
         """``encode``, for what is written out: ``HalfCharacterError`` where the form holds
         half a character, which no landing judges and UTF-8 cannot write, or where a dict's key
         in a model does, for which pydantic writes other characters, or raises."""
         try:
-            written = JsonForm.encode(token, saving=saving)
+            written = JsonForm.encode(token, place_type, saving=saving)
         except UnicodeEncodeError as error:
             Characters.ensure_whole(token, "it", JsonForm.members)
             raise HalfCharacterError("it holds half a character") from error
         Characters.ensure_whole(written, "it")
-        if isinstance(token, BaseModel) and REPLACED in json.dumps(written, ensure_ascii=False):
+        if isinstance(token, (BaseModel, list)) and REPLACED in json.dumps(written, ensure_ascii=False):
             Characters.ensure_whole(token, "it", JsonForm.members)
         return written
 
@@ -672,7 +803,7 @@ class JsonForm:
         return None if value == back else f"reads back{where} as another value"
 
     @staticmethod
-    def decode(place_type: Any, payload: Any, *, finite: bool = False) -> Any:
+    def decode(place_type: Any, payload: Any, *, finite: bool = False, context: Any = None) -> Any:
         """Build a token of ``place_type`` from plain JSON: ``validate`` for a
         pydantic model (strict all the way down), the constructor for a scalar.
         Raises ``ValueError`` (or pydantic's ``ValidationError``, a subclass)
@@ -694,9 +825,20 @@ class JsonForm:
         token's JSON form can stay ``"red"`` while its type adds behaviour (a
         ``fill``); a constructor that refuses the value raises ``ValueError``
         as a mismatch does. Text that holds half a character, at any depth, is refused:
-        no landing judges it later."""
+        no landing judges it later.
+
+        A list is read element by element, and a token of a union as the type in it that JSON
+        shows, a text as a text where a real may be one too. ``context`` is pydantic's."""
+        members, element = JsonTypes.members(place_type), JsonTypes.element(place_type)
+        if members is not None or element is not None:
+            why = JsonTypes.lacking(place_type)
+            if why is not None:
+                raise ValueError(f"{TypeNames.of(place_type)} has no JSON form{why}")
+            if members is not None:
+                return JsonForm._decode_as_one_of(place_type, members, payload, finite, context)
+            return JsonForm._decode_each(element, payload, finite, context)
         if isinstance(place_type, type) and issubclass(place_type, BaseModel):
-            return JsonForm.validate(place_type, payload) if finite else JsonForm._read_model(place_type, payload)
+            return JsonForm.validate(place_type, payload, context) if finite else JsonForm._read_model(place_type, payload, context)
         scalar = JsonForm.scalar(place_type)
         if scalar is None:
             raise ValueError(f"{getattr(place_type, '__name__', place_type)} has no JSON form")
@@ -724,6 +866,47 @@ class JsonForm:
             return place_type(payload)
         except (TypeError, ValueError) as error:
             raise ValueError(str(error)) from error
+
+    @staticmethod
+    def _decode_each(element: Any, payload: Any, finite: bool, context: Any) -> list:
+        """The list ``payload`` gives, each element of the type ``element`` (``decode``);
+        ``ValueError`` naming the position of the first that is none."""
+        if not isinstance(payload, list):
+            raise ValueError(f"expected a list, got {JsonWords.of(payload)}")
+        read = []
+        for index, each in enumerate(payload):
+            try:
+                read.append(JsonForm.decode(element, each, finite=finite, context=context))
+            except ValueError as error:
+                why = JsonForm.message(error)
+                raise ValueError(f"[{index}]{'' if why.startswith('[') else ': '}{why}") from error
+        return read
+
+    @staticmethod
+    def _decode_as_one_of(place_type: Any, members: tuple[Any, ...], payload: Any, finite: bool, context: Any) -> Any:
+        """The token ``payload`` gives of ``place_type``, a union of ``members`` that JSON tells apart."""
+        shown = (
+            "null" if payload is None else "boolean" if isinstance(payload, bool) else "text" if isinstance(payload, str)
+            else "array" if isinstance(payload, list) else "object" if isinstance(payload, dict) else "number"
+        )
+        some = [member for member in members if member is not type(None)]
+        fits = [member for member in some if shown in JsonTypes.written_as(member)]
+        if payload is None and len(some) < len(members):
+            return None
+        if not fits and isinstance(payload, str) and payload in RealTexts.NUMBERS:
+            fits = [member for member in some if JsonForm.scalar(member) is float]
+        if shown == "object" and len(fits) > 1:
+            read = JsonForm._read_model if not finite else JsonForm.validate
+            return read(TypeAdapter(Union[tuple(fits)]), payload, context)
+        if len(fits or some) == 1:
+            return JsonForm.decode((fits or some)[0], payload, finite=finite, context=context)
+        for as_texts in (True, finite):  # a text is one where a list of texts is among them
+            for member in fits:
+                try:
+                    return JsonForm.decode(member, payload, finite=as_texts, context=context)
+                except ValueError:
+                    continue
+        raise ValueError(f"expected {TypeNames.of(place_type)}, got {JsonWords.of(payload)}")
 
 
 class Templates:
@@ -909,8 +1092,9 @@ class NetJson:
             if isinstance(place, QuantitativePlace):
                 marking[place.name] = WrittenAmounts.written(place.kind, _QuantitativePlaces.saved(place))
                 continue
-            if not JsonForm.place_type(place.type):
-                error = NotSerializableError(place.name, place.type)
+            why = JsonTypes.lacking(place.type)
+            if why is not None:
+                error = NotSerializableError(place.name, place.type, why)
                 refusals.append(_SaveRefusal("place", within, error))
                 continue
             landed = NetJson._landed(place, taken.get(id(place), []))
@@ -935,7 +1119,7 @@ class NetJson:
         character all at once, and one by one (``JsonForm.whole``) where one holds it or
         will not encode, to name each such token in ``refusals``."""
         try:
-            written = [JsonForm.encode(token, saving=True) for _token_id, token in landed]
+            written = [JsonForm.encode(token, place.type, saving=True) for _token_id, token in landed]
             text = json.dumps(written, ensure_ascii=False)
             if not Characters.holds_half_a_character(text) and REPLACED not in text:
                 return written
@@ -944,7 +1128,7 @@ class NetJson:
         written = []
         for token_id, token in landed:
             try:
-                written.append(JsonForm.whole(token, saving=True))
+                written.append(JsonForm.whole(token, place.type, saving=True))
             except Exception as error:
                 refusal = ValueError(
                     f"{'a token' if token_id is None else f'token {token_id}'} of {place.name!r} will not encode as "

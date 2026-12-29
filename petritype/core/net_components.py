@@ -1477,10 +1477,10 @@ class NotSerializableError(PetritypeError, TypeError):
         type: The place's type.
     """
 
-    def __init__(self, place: str, type: Any):
+    def __init__(self, place: str, type: Any, _why: str = ""):
         self.place = place
         self.type = type
-        super().__init__(f"place {place!r} ({type}) has no JSON form, so the marking cannot be saved")
+        super().__init__(f"place {place!r} ({type}) has no JSON form{_why}, so the marking cannot be saved")
 
 
 class NoTemplateNamedError(PetritypeError, LookupError):

@@ -2180,7 +2180,7 @@ class Owner:
             common["held_by"] = held
         value = None
         if record.serializable[place]:
-            written = _as_json(token, wanted, place)
+            written = _as_json(token, wanted, place, record.place_nodes[place].type)
             if written is not _MISSING:  # else a token of a serializable type that will not dump: show its text
                 value = wire.TokenValue(kind="json", value=written, **common)
         if value is None:
@@ -2228,7 +2228,7 @@ class Owner:
                         match["port"] = port
                     match["token"] = view.entry(index).wire()
                     if record.serializable[key]:
-                        written = _as_json(token, match["token"]["id"], key)
+                        written = _as_json(token, match["token"]["id"], key, place.type)
                         if written is not _MISSING:
                             match["json"] = written
                     matches.append(match)
@@ -4597,11 +4597,11 @@ class Owner:
         return _resting(node, token_id) if node is not None else _MISSING
 
 
-def _as_json(token: Any, token_id: str, place: PlaceKey) -> Any:
-    """``token`` of ``place`` as an answer gives its value, ``_MISSING`` where it has no JSON
+def _as_json(token: Any, token_id: str, place: PlaceKey, place_type: Any) -> Any:
+    """``token`` of ``place``, a place of ``place_type``, as an answer gives its value, ``_MISSING`` where it has no JSON
     form; ``internal`` naming it where it holds half a character, which no landing judges."""
     try:
-        return Tokens.json_value(token)
+        return Tokens.json_value(token, place_type)
     except Exception as error:
         if Characters.half_behind(error):
             raise ProtocolError(

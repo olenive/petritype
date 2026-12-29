@@ -295,9 +295,9 @@ class Tokens:
         )
 
     @staticmethod
-    def json_value(token: Any) -> Any:
-        """The token as plain JSON (for a serializable place). Raises if it has none."""
-        return JsonForm.whole(token)
+    def json_value(token: Any, place_type: Any = None) -> Any:
+        """The token as plain JSON (for a serializable place, of ``place_type``). Raises if it has none."""
+        return JsonForm.whole(token, place_type)
 
 
 class Paths:
