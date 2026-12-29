@@ -1229,9 +1229,9 @@ request when it arrives.
   `value`: `null`, a boolean, a number or a string. It is answered as a named
   `fire` is, and told `launched` with no `tokens` and with `launch_value` when
   a value was given. Addressed to a net inside, it launches there (§12.3).
-  Both or neither of `transition` and `firing`, a value of another kind, and
-  a value where there is no transition function to hand it to (§5.1),
-  are `invalid_params`. Refused, the reservation standing, with the first
+  Both or neither of `transition` and `firing`, a `firing` below 1, a value of
+  another kind, and a value where there is no transition function to hand it to
+  (§5.1), are `invalid_params`. Refused, the reservation standing, with the first
   that applies, the same by transition and by firing id: `held_by_firing`
   in a net inside (§12.3); `unknown_transition`; `function_still_running`;
   `net_held`; `not_reserved` when nothing is reserved for the transition, the

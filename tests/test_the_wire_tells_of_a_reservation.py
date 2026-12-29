@@ -241,6 +241,18 @@ async def test_a_launch_is_invalid_params_for_both_or_neither_a_bad_value_or_a_b
     assert len(reserved) == 1, "the reservation stands"
 
 
+@pytest.mark.parametrize("method", ["launch", "cancel"])
+@pytest.mark.parametrize("number", [0, -1, -(10**30)])
+async def test_a_firing_numbered_below_1_is_invalid_params_and_the_reservation_stands(method, number):
+    h = await loaded()
+    await h.send("fire", {"transition": "Approve"})
+    [line] = await h.send(method, {"firing": number})
+    assert line["error"] == {
+        "code": "invalid_params", "message": f"\"firing\" is a firing's id, a whole number of 1 or more, not {number}",
+    }
+    assert len(result(await h.send("get_state"))["transitions"]["Approve"]["reserved"]) == 1
+
+
 async def test_a_launch_is_refused_with_not_reserved_naming_the_net_and_the_reservation_stands():
     h = await loaded()
     [line] = await h.send("launch", {"transition": "Approve"})

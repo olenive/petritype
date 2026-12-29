@@ -350,6 +350,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A refusal in a subnet that a firing at one of its ports holds says when the change can be made: `Make the change once that firing has ended`, or `once those firings have ended` where the message names every one (PROTOCOL.md §12.3).
 - A `distinct` whose key holds half a character is refused `invalid_params`: it was answered `internal`, since its answer could not be written (PROTOCOL.md §3).
 - A page's `limit`, `offset`, `after` or `token_limit`, or `load`'s `threads`, above 2^64 - 1 is refused `invalid_params`, as in the Rust runner (PROTOCOL.md §6). It was taken.
+- A `launch` or a `cancel` of a `firing` below 1 is `invalid_params`, as in the Rust runner: it was `not_reserved` (PROTOCOL.md §6.3).
 
 ## 0.7.0, 2026-12-15
 

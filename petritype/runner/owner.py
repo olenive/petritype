@@ -2713,9 +2713,7 @@ class Owner:
         net a firing holds; ``not_reserved`` when nothing named is reserved; the other
         refusals as ``fire``'s."""
         name = _optional_string(params, "transition")
-        firing = params.get("firing")
-        if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {JsonWords.of(firing)}')
+        firing = _firing_id(params)
         if (name is None) == (firing is None):
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS, 'launch names a "transition" or a "firing": one of the two, not both',
@@ -2744,9 +2742,7 @@ class Owner:
         as for ``launch``; nothing that keeps a transition function from starting refuses
         it."""
         name = _optional_string(params, "transition")
-        firing = params.get("firing")
-        if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {JsonWords.of(firing)}')
+        firing = _firing_id(params)
         if (name is None) == (firing is None):
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS, 'cancel names a "transition" or a "firing": one of the two, not both',
@@ -5124,6 +5120,19 @@ def _count(params: dict, key: str) -> Optional[int]:
         raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be a non-negative integer")
     if value > LARGEST_COUNT:
         raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be a non-negative integer, {LARGEST_COUNT} or less")
+    return value
+
+
+def _firing_id(params: dict) -> Optional[int]:
+    """The ``firing`` a ``launch`` or a ``cancel`` may name: a firing's id, a whole number of
+    1 or more, or ``None`` when left out; anything else is ``invalid_params``."""
+    value = params.get("firing")
+    if value is None:
+        return None
+    whole = isinstance(value, int) and not isinstance(value, bool)
+    if not whole or value < 1:
+        kind = "a whole number of 1 or more" if whole else "a whole number"
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, {kind}, not {JsonWords.of(value)}')
     return value
 
 
