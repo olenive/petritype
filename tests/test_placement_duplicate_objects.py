@@ -194,3 +194,84 @@ def test_concurrent_mode_refuses_one_value_that_fits_two_places_by_type():
         asyncio.run(Runner.run_to_completion(ctx))
     assert "fits more than one of its output arcs" in str(raised.value.__cause__)
     assert net.place_named("In").tokens == [[1, 2]] and net.place_named("OutA").tokens == []
+
+
+# --- one object twice in one list along one arc ----------------------------------------------------------------
+
+
+class Frozen(BaseModel):
+    model_config = {"frozen": True}
+    label: str
+
+
+def _lands(value, placed=None, batch=False, kind=Count):
+    """What ``Write`` lands in ``Notes`` along its one arc, as it gives ``value``."""
+    def write(order):
+        return value
+
+    write.__annotations__ = {"order": list[int] if batch else int}
+    net = NetOperations.build([
+        Place("Orders", int, [1, 2, 3]), Place("Notes", kind), Place("Boards", list[Count]),
+        Transition(
+            "Write", write, placement_function=placed, batch=batch, inline=True,
+            inputs=[Arcs.take("order", "Orders", list_of=1 if batch else None)],
+            outputs=[
+                Arcs.output("notes", "Notes", at_least=0, at_most=9), Arcs.output("boards", "Boards", at_least=0, at_most=9),
+            ],
+        ),
+    ])
+    asyncio.run(fire_and_land(net))
+    return net
+
+
+def _all_apart(tokens):
+    return len({id(token) for token in tokens}) == len(tokens)
+
+
+def test_one_object_given_twice_in_one_list_lands_as_itself_and_then_as_a_copy():
+    """As along two arcs (``rules/in-python.md`` 14): the first is the object, each other a copy of its own."""
+    note = Count(label="note")
+    notes = _lands(Results(notes=[note, note, Count(label="other"), note])).place("Notes").tokens
+    assert notes == [note, note, Count(label="other"), note]
+    assert notes[0] is note and _all_apart(notes)
+
+
+def test_a_copy_of_one_given_twice_shares_nothing_with_the_other():
+    lists = [[Count(label="a")]] * 3
+    boards = _lands(Results(boards=lists)).place("Boards").tokens
+    assert boards == lists and _all_apart(boards) and _all_apart([board[0] for board in boards])
+
+
+def test_one_given_twice_along_a_second_arc_is_copied_each_time():
+    board = [Count(label="a")]
+    net = NetOperations.build([
+        Place("Orders", int, [1]), Place("Wall", list[Count]), Place("Boards", list[Count]),
+        Transition(
+            "Write", lambda order: Results(wall=[board, board], boards=[board, board]), inline=True,
+            inputs=[Arcs.take("order", "Orders")],
+            outputs=[Arcs.output("wall", "Wall", count=2), Arcs.output("boards", "Boards", count=2)],
+        ),
+    ])
+    asyncio.run(fire_and_land(net))
+    boards = [*net.place("Wall").tokens, *net.place("Boards").tokens]
+    assert boards == [board] * 4 and boards[0] is board and _all_apart(boards) and _all_apart([each[0] for each in boards])
+
+
+def test_so_it_is_in_a_batch():
+    note = Count(label="note")
+    notes = _lands(Results(notes=[note, note, note]), batch=True).place("Notes").tokens
+    assert len(notes) == 3 and _all_apart(notes)
+
+
+def test_a_frozen_object_given_twice_in_one_list_lands_as_itself_twice():
+    note = Frozen(label="note")
+    notes = _lands(Results(notes=[note, note]), kind=Frozen).place("Notes").tokens
+    assert notes[0] is note and notes[1] is note
+
+
+def test_a_placement_that_gives_one_object_twice_along_one_arc_copies_it_too():
+    def placed(note):
+        return Placement([("notes", note), ("notes", note), ("notes", note)])
+
+    notes = _lands(Count(label="note"), placed=placed).place("Notes").tokens
+    assert len(notes) == 3 and _all_apart(notes)

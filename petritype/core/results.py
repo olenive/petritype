@@ -33,9 +33,9 @@ class Results:
     out puts nothing: ``Results(dissolved=0.4, receipt=receipt)``.
 
     Tokens land along the transition's output arcs in the order it declares them.
-    One object named for two arcs lands as itself along the first and as a copy
-    along each other, unless it is frozen (``Copies``), when it lands as itself
-    along each; what a ``Shared`` field holds is shared by the copies. A ``PassOn``,
+    One object named for two arcs, or given twice in one list, lands as itself the
+    first time and as a copy each other, unless it is frozen (``Copies``), when it
+    lands as itself each time; what a ``Shared`` field holds is shared by the copies. A ``PassOn``,
     and a token that carries a net, go along one arc only: naming one for two fails
     the firing.
 

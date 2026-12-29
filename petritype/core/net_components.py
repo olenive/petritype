@@ -28878,7 +28878,7 @@ class NetOperations:
         deposits nothing, but where ``None`` is one token: along an arc that must carry a token
         into a place that admits it, ``inputs`` being the transition's input arcs
         (``NetCheck.none_is_a_token_along``). One object that
-        lands along two arcs lands as itself along the first and as a copy along each
+        lands twice, along two arcs or in one list, lands as itself the first time and as a copy each
         other unless it is frozen (``Copies``); a token passed on, or one that carries a
         net, is never copied, so sending it along two arcs is refused.
 
@@ -29000,7 +29000,7 @@ class NetOperations:
         token passed on keeps or ``None`` for a fresh one, the arrival stamp it keeps
         or ``None`` to land as the newest, and the keys one passed back to its place
         keeps (``_KeptKeys.rested``) or ``None`` for those to be worked out. An object
-        given earlier in the landing (``landing.landed``) lands as a copy, unless frozen
+        given earlier in the landing (``landing.landed``), or in ``elements``, lands as a copy of its own, unless frozen
         (``Copies``), and a token passed on, or one that carries a net, is refused a
         second time. A token passed on is claimed (``PassingOn.claim``) and goes only along the arc that
         passes on its input arc, a new token only along one that does not
@@ -29009,8 +29009,13 @@ class NetOperations:
         place_name = arc.place
         originals, memo = list(elements), {}
         elements = list(elements)
+        here: set[int] = set()  # the objects of this list so far, by identity
         for position, element in enumerate(originals):
-            if id(element) not in landing.landed:
+            again = id(element) in here
+            here.add(id(element))
+            if again and (isinstance(element, PassOn) or NestedNets.holds_nets(element)):
+                continue  # refused below, as one claimed or landing already
+            if not again and id(element) not in landing.landed:
                 continue
             PassingOn.ensure_none_in(element, (
                 f"PassOn of {PassingOn.bare(element)!r} along a second arc, to {_place_words(place_name)}: a "
@@ -29018,8 +29023,9 @@ class NetOperations:
             ))
             if NestedNets.holds_nets(element):
                 NetOperations._refuse_a_second_arc(element)
-            elements[position] = Copies.handed(element, landing.judged, memo)
-        landing.landed.update(id(element) for element in originals)
+            # What several elements share their copies share, but one given again is copied afresh.
+            elements[position] = Copies.handed(element, landing.judged, {} if again else memo)
+        landing.landed.update(here)
         deposited: list[Any] = []
         kept: list[Optional[int]] = []
         stamps: list[Optional[int]] = []
