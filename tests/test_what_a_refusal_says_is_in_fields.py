@@ -264,7 +264,9 @@ def test_a_save_of_a_place_whose_tokens_have_no_json_form():
 def test_a_saved_form_that_names_no_template(form):
     error = raised(lambda: NetJson.restore(form))
     assert isinstance(error, NoTemplateNamedError) and isinstance(error, LookupError)
-    assert str(error) == "a saved net names the template that rebuilds it"
+    assert str(error) == (
+        "a saved net names the template that rebuilds it, and this one names none: build the net and load the saved form into it"
+    )
 
 
 def test_a_form_of_a_net_built_otherwise():

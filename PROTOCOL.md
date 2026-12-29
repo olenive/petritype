@@ -2865,7 +2865,9 @@ each inner net, that net's state:
 ```
 
 - `template` names the factory, registered by name with the runtime, that
-  built the inner net and rebuilds it on `inject` or load. `marking` lists
+  built the inner net and rebuilds it on `inject` or load. It is left out of
+  a net that no template built, as `get_token` shows it; `inject` refuses
+  it. `marking` lists
   each place's tokens oldest first, in the JSON form of its place, so a net
   with a place that is not `serializable` has no JSON form, nor has a token
   that holds it. A quantitative place's entry is its number, `"Vat": 1.5`

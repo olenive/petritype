@@ -12,6 +12,9 @@ from petritype import Net, NetOperations, Place, TypeMismatchError, petri_net
 from petritype.core.serialisation import JsonForm, NetJson, Templates
 from tests.test_a_token_s_keys_are_worked_out_as_it_lands import Wire
 
+NAMES_NONE = (
+    "a saved net names the template that rebuilds it, and this one names none: build the net and load the saved form into it"
+)
 NO_SAVED_NETS = [
     "x", 5, 1.5, True, None, [], ["x"], {}, {"places": 5}, {"places": "ab"}, {"places": [5], "transitions": []},
     {"places": [], "transitions": []}, {"places": [], "transitions": 5},
@@ -56,7 +59,7 @@ def test_an_inject_of_what_is_no_saved_net_is_an_invalid_token(place, no_net):
         error = (await wire.answer("inject", {"place": place, "token": given(place, no_net)}))["error"]
         assert error["code"] == "invalid_token"
         assert error["message"].startswith(f"an inject at place '{place}' is refused: ")
-        assert "a saved net names the template that rebuilds it" in error["message"]
+        assert NAMES_NONE in error["message"]
         assert (await wire.answer("get_place_tokens", {"place": place}))["result"]["tokens"] == []
         saved = NetJson.save(Templates.build("Cabin of a bus"))
         assert "result" in await wire.answer("inject", {"place": place, "token": given(place, saved)})
@@ -81,7 +84,7 @@ def test_a_load_whose_parameter_is_no_saved_net_has_invalid_params(no_net):
 @pytest.mark.parametrize("no_net", NO_SAVED_NETS, ids=repr)
 def test_a_load_of_a_marking_that_gives_no_saved_net_is_refused(place, no_net):
     net = garage()
-    with pytest.raises(TypeMismatchError, match="a saved net names the template that rebuilds it"):
+    with pytest.raises(TypeMismatchError, match=NAMES_NONE):
         NetJson.import_marking(net, {place: [given(place, no_net)]})
     assert net.place_named(place).tokens == []
 
@@ -97,9 +100,9 @@ class Tram(Net):
 
 @pytest.mark.parametrize("no_net", ["x", b"x", 5, 1.5, True, None, [], ["x"], object()], ids=lambda given: type(given).__name__)
 def test_python_that_gives_no_net_no_saved_form_and_no_fields_is_a_validation_error(no_net):
-    with pytest.raises(ValidationError, match="a saved net names the template that rebuilds it"):
+    with pytest.raises(ValidationError, match=NAMES_NONE):
         Net.model_validate(no_net)
-    with pytest.raises(ValidationError, match="a saved net names the template that rebuilds it") as refused:
+    with pytest.raises(ValidationError, match=NAMES_NONE) as refused:
         Bus(cabin=no_net)
     assert [error["loc"] for error in refused.value.errors()] == [("cabin",)]
 

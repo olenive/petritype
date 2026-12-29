@@ -1487,7 +1487,10 @@ class NoTemplateNamedError(PetritypeError, LookupError):
     """A saved form that names no template to rebuild its net by (``NetJson.restore``). Told alone."""
 
     def __init__(self) -> None:
-        super().__init__("a saved net names the template that rebuilds it")
+        super().__init__(
+            "a saved net names the template that rebuilds it, and this one names none: build the net and load the saved form "
+            "into it"
+        )
 
 
 class BuiltOtherwiseError(PetritypeError, ValueError):
