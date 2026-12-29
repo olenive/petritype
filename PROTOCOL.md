@@ -550,9 +550,9 @@ once per generation and lays it out.
   its name, `{"function": "doubling", "length": 1.0}` where none is declared
   (§6.3). `batch_at_least?` and `batch_at_most?` are on a batch transition,
   whose one firing does it several times, its `times` (§5.2), and on no other:
-  the fewest times, a whole number, 1 or more, and the most, such a number or
-  `"any"`. A reader refuses one without the other, a bound that is not a whole
-  number of 1 or more, and a least above a numeric most (since 2026-12-14).
+  the fewest times, a whole number from 1 to 2^63 - 1, and the most, such a
+  number or `"any"`. A reader refuses one without the other, any other bound,
+  and a least above a numeric most (since 2026-12-14).
 - `arcs[]`: each arc's `name`, as its transition declares it (an input's is
   what the transition function is handed its tokens as, an output's names
   its result); `place`; `port?`, one of the place's ports when `place` is a

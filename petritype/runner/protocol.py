@@ -463,8 +463,8 @@ class TopologyTransition(Tolerant):
     a deadline, each in a filter's shape (``TimingJson``). ``tries``, how many times
     a firing's function may start, and ``switched_off_when_failed`` are on every
     transition; ``wait_between_tries``, in a timing's shape, on one whose ``tries``
-    is above 1. ``batch_at_least``, a number of 1 or more, and ``batch_at_most``, a
-    number of 1 or more or ``"any"``, are on a batch transition, together, and on no
+    is above 1. ``batch_at_least``, a number from 1 to 2^63 - 1, and ``batch_at_most``, such
+    a number or ``"any"``, are on a batch transition, together, and on no
     other: a topology that gives one without the other, or a least above a numeric
     most, is refused."""
 
@@ -519,6 +519,13 @@ class TopologyTransition(Tolerant):
                 f"transition {self.name!r} carries {'batch_at_least' if most is None else 'batch_at_most'} alone; a "
                 f"batch transition carries both batch_at_least and batch_at_most"
             )
+        largest = int(QuantityKinds.highest("whole"))
+        for name, bound in (("batch_at_least", least), ("batch_at_most", most)):
+            if isinstance(bound, int) and bound > largest:
+                raise ValueError(
+                    f"transition {self.name!r} has {name} {QuantityKinds._shown(bound)}; it is a whole number, "
+                    f"{largest} or less"
+                )
         if isinstance(most, int) and least is not None and least > most:
             raise ValueError(f"transition {self.name!r} has batch_at_least {least} above batch_at_most {most}")
         return self
