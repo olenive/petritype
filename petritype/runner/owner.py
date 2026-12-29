@@ -256,6 +256,9 @@ LONGEST_VIEWER = 100
 HIGHEST_REQUEST_NUMBER = 2**53 - 1
 VIEWERS_KEPT = 1000
 
+# The highest a page's bounds and ``load``'s ``threads`` may be (PROTOCOL.md §6): what 64 bits hold.
+LARGEST_COUNT = 2**64 - 1
+
 # A refused write's reason, by the library's error, as the wire codes it (§3): each kind before the one it is of.
 WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
     (EncapsulatedNetError, ErrorCode.ENCAPSULATED_NET),
@@ -5112,11 +5115,15 @@ def _object(params: dict, key: str) -> dict:
 
 
 def _count(params: dict, key: str) -> Optional[int]:
+    """A whole number a request may leave out, 0 or more and no more than 64 bits hold
+    (``LARGEST_COUNT``), or ``None``; anything else is ``invalid_params``."""
     value = params.get(key)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be a non-negative integer")
+    if value > LARGEST_COUNT:
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be a non-negative integer, {LARGEST_COUNT} or less")
     return value
 
 
@@ -5132,16 +5139,17 @@ def _flag(params: dict, key: str) -> bool:
 
 
 def _threads(params: dict) -> Optional[int]:
-    """``load``'s ``threads``, the thread limit to state: a whole number of 1 or more,
-    or ``None`` when left out, which states none, so that 16 is in force
+    """``load``'s ``threads``, the thread limit to state: a whole number of 1 or more
+    that 64 bits hold, or ``None`` when left out, which states none, so that 16 is in force
     (``ThreadLimits.available``); anything else is ``invalid_params``."""
     value = params.get("threads")
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= LARGEST_COUNT:
+        past = isinstance(value, int) and value > LARGEST_COUNT
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,
-            f'"threads" must be a whole number of 1 or more, how many threads the net\'s transition functions may '
+            f'"threads" must be a whole number of {f"{LARGEST_COUNT} or less" if past else "1 or more"}, how many threads the net\'s transition functions may '
             f"use at once, not {JsonWords.of(value)}",
         )
     return value

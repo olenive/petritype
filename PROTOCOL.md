@@ -1119,7 +1119,9 @@ subnet place `place` (§12.7).
 
 Every result but those of `describe` and `shutdown` also carries `running`
 and `running_stamp` (§4), which the table leaves out. Every driving request
-also takes `viewer` and `request_number` (§6.7).
+also takes `viewer` and `request_number` (§6.7). A `limit`, `offset`, `after`,
+`token_limit` or `threads` above 2^64 - 1 is `invalid_params` (the Python
+runner since 2026-12-29).
 
 ### 6.1 `describe`
 

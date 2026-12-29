@@ -349,6 +349,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A launch, a cancel, a run or a scope refused in a net that several firings hold names each of them, over the wire and in the library, where of those at a port of a subnet it named one: `SubnetHeldError` is the refusal for the first, and its `also` holds one for each other. These and a refused write tell those at a port in the order holders are listed, the first to begin first, and no longer in the order their transitions are declared (PROTOCOL.md §12.3).
 - A refusal in a subnet that a firing at one of its ports holds says when the change can be made: `Make the change once that firing has ended`, or `once those firings have ended` where the message names every one (PROTOCOL.md §12.3).
 - A `distinct` whose key holds half a character is refused `invalid_params`: it was answered `internal`, since its answer could not be written (PROTOCOL.md §3).
+- A page's `limit`, `offset`, `after` or `token_limit`, or `load`'s `threads`, above 2^64 - 1 is refused `invalid_params`, as in the Rust runner (PROTOCOL.md §6). It was taken.
 
 ## 0.7.0, 2026-12-15
 
