@@ -19,7 +19,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, Counts, ExecutionMode, Extend, ExternalState, Failed, Firable, FiringCounts, Guards, KeyFailedError, Landed, Launched,
-    ManualTime, Nested, NestedNets, Net, NetOperations, PassOn, Place, Port, RunContext, Runner, SubnetPlace, SwitchOff,
+    ManualTime, Nested, NestedNets, Net, NetOperations, Place, Port, RunContext, Runner, SubnetPlace, SwitchOff,
     Timings, TooManyFiringsError, Transition, TransitionFailedError, TryLaunched,
 )
 from petritype.core.net_components import Key, KeptAnswers
@@ -668,15 +668,15 @@ async def test_a_passive_net_and_a_net_held_at_a_port_launch_nothing_and_their_n
 
 def garage(function: Callable, stepping: str = "take_turns") -> tuple[Net, Net]:
     """A yard with a car whose net has three jobs for ``Sit``, and ``Drive``, which needs
-    ``Key``'s token beside a car and takes it to the road, where only the program fires;
-    and that car."""
+    ``Key``'s token beside a car and sells the car, which it passes on nowhere; and that
+    car."""
     car = NetOperations.build([Place("In", int, [1, 2, 3]), Place("Out", Any), work("Sit", function, inline=False)])
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Place("Yard", Net, [car], nested=True, stepping=stepping), Place("Road", Net, nested=True, stepping="passive"),
+        Place("Yard", Net, [car], nested=True, stepping=stepping), Place("Sold", int),
         work("Key"),
-        Transition("Drive", lambda key, car: PassOn(car), inline=True, inputs=[Arcs.take("key", "Out"), Arcs.take("car", "Yard")],
-                   outputs=[Arcs.output("car", "Road", passes_on="car")]),
+        Transition("Drive", lambda key, car: 1, inline=True, inputs=[Arcs.take("key", "Out"), Arcs.take("car", "Yard")],
+                   outputs=[Arcs.output("price", "Sold")]),
     ])
     return net, car
 
@@ -696,7 +696,7 @@ async def test_a_step_of_the_net_around_holds_a_net_still_that_a_firing_of_the_r
     gate.set()
     await going
     assert story[3:] == ["landed Sit#1", "launched Drive#2", "landed Drive#2"]
-    assert net.place("Road").tokens == [car] and car.place("In").tokens == [2, 3]
+    assert net.place("Sold").tokens == [1] and car.place("In").tokens == [2, 3]
 
 
 @pytest.mark.asyncio

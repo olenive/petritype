@@ -306,7 +306,7 @@ class _Flight:
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
     or declared (``drop``, ``cancel``): its failure as cancelled then ends no run; how
     a cancel asked of it ends it, whichever call lands it (``cancel``,
-    ``Flights.ask_cancel``); whether that cancel left it, reserved or between tries, in
+    ``Flights.ask_cancel``); whether that cancel left it in
     a net a firing held, to end at the first call that lands once that lets go
     or where the cancel was interrupted (``left``, ``Flights._ended_waiting``); whether the library cancelled its async function's task,
     not yet ended, as the firing's limit had passed or its cancel was asked
@@ -609,7 +609,7 @@ class Flights:
         ``instant``, in milliseconds: it was in flight as the clock came to it."""
         return any(
             flight.returned_at is not None and flight.returned_at > instant
-            for each in Flights.tree(net) for flight in each._live.values() if flight.done is not None
+            for each in KeptAnswers.with_firings(net) for flight in each._live.values() if flight.done is not None
         )
 
     @staticmethod
@@ -791,6 +791,35 @@ class Flights:
         return found
 
     @staticmethod
+    def _letting_go(net: Net) -> list[_Flight]:
+        """Of the firings in flight that hold ``net`` from around it (``holding``), those that
+        can land now: one whose own net another firing holds with a token lands only once
+        that one has let go (``HeldTokens.lands_nothing``)."""
+        return [flight for flight in Flights.holding(net) if flight.started and not HeldTokens.lands_nothing(flight.net)]
+
+    @staticmethod
+    async def until_let_go(net: Net) -> None:
+        """Land, in the tree ``net`` is in, what has returned (``land_tree``) until no
+        firing, nor its abandoned function, holds ``net`` with a token, so that what is in
+        flight there can land (``HeldTokens.lands_nothing``), blocked meanwhile until a
+        firing that holds it comes to something, or passes a limit, or such a function
+        returns."""
+        while True:
+            EncapsulatedNets.ensure_not_told(net, "a wait")
+            await Flights.land_tree(net)
+            if not HeldTokens.lands_nothing(net):
+                return
+            keeping = HeldTokens.keeping(net)
+            returned = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(keeping))] if keeping else []
+            try:
+                await Flights.until_any_returns_or_starts(
+                    Containment.outermost(net), Flights._letting_go(net), returned, let_go=True,
+                )
+            finally:
+                for each in returned:
+                    each.cancel()
+
+    @staticmethod
     def _returned(
         flight: _Flight, outcome: _Done, running: Optional[_Running] = None, reading: Optional[int] = None,
     ) -> None:
@@ -953,7 +982,8 @@ class Flights:
         that a cancel left ends once no firing holds the net (``_ended_waiting``), and each
         is given here, in the order launched, ``handed`` as for ``land_net``. Each of the
         others lands, failed, with what has returned, in the order launched
-        (``_land_returned``). ``turns``, given, has each firing appended whose async
+        (``_land_returned``). In a net a firing, or its abandoned function, holds with a
+        token none fails until that lets go (``HeldTokens.lands_nothing``). ``turns``, given, has each firing appended whose async
         function was stopped, which may give another call its turn."""
         ended: list[Firing] = []
         AbandonedFunctions.notice(net)
@@ -965,6 +995,8 @@ class Flights:
             if flight.done is not None or not flight.started:
                 continue
             kind = Flights._overdue(flight)
+            if kind is not None and HeldTokens.lands_nothing(net):
+                continue
             if kind is not None and flight.cancel is not None:
                 firing = Flights.end_cancelled(flight)  # its cancel was asked first, and ends it
                 Flights.hand_back([firing], handed)
@@ -1065,7 +1097,7 @@ class Flights:
             done = flight.done
             flight.later = None if done is None or done[0] else Flights._function_failed(flight, done[1])
             if flight.later is not None and not cancelled:
-                error = NetOperations._failed_late(error)  # it raised before the call could abandon it
+                error = NetOperations._failed_late(error, firing_ids)  # it raised before the call could abandon it
             flight.done = (False, error, ended, duration_ms)
         if flight.later is not None:
             error.__cause__ = flight.later.error  # as for a function that ended past its limit (``_land``)
@@ -1107,7 +1139,7 @@ class Flights:
         thread limit and launches the tries due (``launch_due``): in the tree ``net`` is
         in, tell every return of an abandoned
         function (``AbandonedFunctions.notice``), then, from the outermost net down, a
-        net before the nets inside it (``tree``), in each net with a firing fail what is
+        net before the nets inside it (``to_land``), in each net with a firing fail what is
         out of time and land what has come to something (``land_net``). So no result that has come back holds a thread when the
         call judges. The events of the nets inside are gathered into the outermost
         net's log (``NestedNets.drain``). The firings of ``net`` that ended, in order;
@@ -1119,7 +1151,7 @@ class Flights:
         AbandonedFunctions.notice(outermost)
         ended: list[Firing] = []
         turns: list[_Flight] = []
-        for each in Flights.tree(outermost):
+        for each in Flights.to_land(outermost):
             landed = await Flights.land_net(each, handed if each is net else None, turns)
             if each is net:
                 ended = landed
@@ -1133,19 +1165,24 @@ class Flights:
         """Whether the transition function of ``flight``, which a caller waited for
         (``function_ended``), has come to something that no call has landed since: any
         call that lands may land it meanwhile, anywhere in its tree (``land_tree``), or
-        record its try's failure."""
-        return flight.started and flight.done is not None and flight.net._live.get(flight.handle.id) is flight
+        record its try's failure. Not while a firing, or its abandoned function, holds its
+        net with a token (``HeldTokens.lands_nothing``)."""
+        return flight.started and flight.done is not None and flight.net._live.get(flight.handle.id) is flight \
+            and (flight.net._inside is None or not HeldTokens.lands_nothing(flight.net))
 
     @staticmethod
     def _land_returned(net: Net) -> list[Firing]:
         """Land every firing of ``net`` whose transition function has come to
         something, in the order launched (``land``), and hand back the handles of
-        those that ended."""
+        those that ended. None in a net a firing, or its abandoned function, holds with a
+        token (``HeldTokens.lands_nothing``)."""
         ended: list[Firing] = []
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
             if not flight.started or flight.done is None:
                 continue
+            if net._inside is not None and HeldTokens.lands_nothing(net):
+                break
             handle = Flights.land(flight)
             if handle.ended:
                 ended.append(handle)
@@ -1390,6 +1427,7 @@ class Flights:
             firing_ids.next_try_at = None
             firing_ids.try_failed_at = None
             firing_ids.wait_failure = None
+            firing_ids.held_by = None
             firing_ids.ended = False
             firing_ids.running = None
             flight.arguments = arguments
@@ -2174,8 +2212,9 @@ class Flights:
         (``_told_failed``). A try due that a function
         abandoned in the tree holds up ends the wait with ``FunctionStillRunningError``,
         or, where each such function's transition is switched off when it fails, is
-        waited for until they have returned (``Retries.ensure_run_may_launch``). ``into``
-        is as for ``launch_due``."""
+        waited for until they have returned (``Retries.ensure_run_may_launch``). While a
+        firing, or its abandoned function, holds the net with a token, one in flight lands
+        only once that has let go (``until_let_go``). ``into`` is as for ``launch_due``."""
         while True:
             EncapsulatedNets.ensure_not_told(net, "a wait")
             await Flights.land_tree(net)
@@ -2189,6 +2228,9 @@ class Flights:
             if not pending:
                 return
             flying = [flight for flight in pending if not flight.reserved]
+            if flying and net._inside is not None and HeldTokens.lands_nothing(net):
+                await Flights.until_let_go(net)
+                continue
             held = [
                 flight for flight in pending
                 if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
@@ -2238,11 +2280,19 @@ class Flights:
         """Wait, without landing, until the transition function of ``flight`` has come to
         something, failing it at its real-time limit or its net-time deadline, or there
         ending it as its cancel does where one was asked (``end_cancelled``); at once for
-        a reserved firing, on which no wait waits. A cancellation of the wait drops the
-        firing as cancelled (``drop``) and goes on."""
+        a reserved firing, on which no wait waits. One that has come to something, or passed
+        a limit, while a firing, or its abandoned function, holds its net with a token is
+        landed with what that waits for once it has let go (``until_let_go``). A
+        cancellation of the wait drops the firing as cancelled (``drop``), or leaves it to end
+        so where its net is held (``leave_cancelled``), and goes on."""
+        net = flight.net
         try:
-            while flight.done is None and not flight.reserved:
+            while not flight.reserved:
                 Flights._check_loop(flight)
+                if flight.done is not None or Flights._overdue(flight) is not None:
+                    if flight.handle.outcome is None and HeldTokens.lands_nothing(net):
+                        await Flights.until_let_go(net)
+                        continue
                 if flight.done is not None:
                     break
                 kind = Flights._overdue(flight)
@@ -2258,9 +2308,24 @@ class Flights:
                 # Its function, if it has not returned, is let go of (``AbandonedFunctions``): a task that has
                 # ended has returned.
                 Flights._check_task(flight)
-                AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
-                Flights.drop(flight)
+                if HeldTokens.lands_nothing(net):
+                    Flights.ask_cancel(flight, keeps_first=True)
+                    Flights.leave_cancelled(flight)
+                else:
+                    AbandonedFunctions._let_go(net, flight.transition.name, flight.firing_ids)
+                    Flights.drop(flight)
             raise
+
+    @staticmethod
+    def leave_cancelled(flight: _Flight) -> None:
+        """Leave ``flight``, whose cancel was asked (``ask_cancel``), in a net where nothing
+        fails now (``HeldTokens.lands_nothing``): it ends as that cancel ends it at the
+        first call that lands once the net is let go (``_Flight.left``, ``_ended_waiting``).
+        The task of an async function is cancelled now."""
+        if flight.task is not None and not flight.task.done() and not flight.stopped:
+            flight.stopped = True
+            flight.task.cancel()
+        flight.left = True
 
     # --- the whole tree: a wake at a transition function's return, and cancelling what is in flight ---
 
@@ -2291,6 +2356,16 @@ class Flights:
         return KeptAnswers.with_flights(net, abandoned)
 
     @staticmethod
+    def to_land(net: Net) -> Iterable[Net]:
+        """The nets of ``tree``, as a call that lands goes over them: each given before the
+        nets inside it are looked for (``KeptAnswers.depth_first_afresh``), so that a net
+        whose token a landing let go of, moved or put back, is landed in by the same call."""
+        index = net._index
+        if index is None or not index.holds_nets:
+            return KeptAnswers.with_flights(net)  # at no further call
+        return KeptAnswers.depth_first_afresh(net, Flights._entered)
+
+    @staticmethod
     def _to_land(flight: _Flight) -> bool:
         """Whether a call that lands has something to do for ``flight``: its transition
         function has come to something, an async one's task ended included, its
@@ -2311,7 +2386,8 @@ class Flights:
         """Whether a transition function of a firing in flight in ``net``'s tree has come to
         something no call has landed, an async one's task ended included, or a function
         abandoned there has returned and is not yet told. A limit that has passed is no
-        return. Changes nothing, and walks no tree in which no function runs."""
+        return, and neither is one in a net where nothing lands (``HeldTokens.lands_nothing``).
+        Changes nothing, and walks no tree in which no function runs."""
         kept = KeptAnswers.tree(net)
         if not (kept.in_flight or kept.abandoned):
             return False
@@ -2319,7 +2395,7 @@ class Flights:
             if any(
                 flight.started and (flight.done is not None or Flights._task_over(flight))
                 for flight in each._live.values()
-            ) or any(
+            ) and not HeldTokens.lands_nothing(each) or any(
                 not record.told and AbandonedFunctions._has_returned(record)
                 for record in AbandonedFunctions._holding(each)
             ):
@@ -2339,7 +2415,10 @@ class Flights:
         return wakes it (``_Running``), the earliest real-time limit on its source
         (``ClockStates.until_elapsed``), and the earliest net-time deadline and the
         recheck when the net's clock reads its instant (``ClockStates.until_reading``):
-        a clock that stands still comes to it only when moved. Without ``recheck`` it
+        a clock that stands still comes to it only when moved. A function in a net where
+        nothing lands (``HeldTokens.lands_nothing``) wakes it no more than its limits do;
+        where that is ``net`` itself, the firings that hold it do, or their abandoned
+        functions. Without ``recheck`` it
         waits for a firing or an abandoned function alone."""
         loop = asyncio.get_running_loop()
         waiter = _Waiter(loop)
@@ -2359,20 +2438,29 @@ class Flights:
                     clock = net._clock
                     if until is not None and ClockStates.reading(clock) >= until:
                         return  # a recheck is due: a call asks again
-                    for each in Flights.tree(net, abandoned=True):
-                        for flight in list(each._live.values()):
-                            if not flight.started:
-                                continue
-                            if Flights._to_land(flight):
-                                return
-                            running = flight.firing_ids.running
-                            if running is not None:
-                                if running.wake_on(loop, returned):
-                                    registered.append(running)
-                                elif flight.done is not None:
-                                    return  # it returned as it was looked at
-                            Flights._fold(deadlines, flight.firing_ids)
-                            Flights._fold_due(dues, flight.firing_ids)
+                    looked_in = Flights.tree(net, abandoned=True)
+                    flights = [
+                        flight for each in looked_in if each._live and not HeldTokens.lands_nothing(each)
+                        for flight in list(each._live.values())
+                    ]
+                    if HeldTokens.lands_nothing(net):
+                        # What lands there waits for the firings that hold the net, or their abandoned functions.
+                        flights += Flights._letting_go(net)
+                        looked_in += [record.net for record in HeldTokens.keeping(net)]
+                    for flight in flights:
+                        if not flight.started:
+                            continue
+                        if Flights._to_land(flight):
+                            return
+                        running = flight.firing_ids.running
+                        if running is not None:
+                            if running.wake_on(loop, returned):
+                                registered.append(running)
+                            elif flight.done is not None:
+                                return  # it returned as it was looked at
+                        Flights._fold(deadlines, flight.firing_ids)
+                        Flights._fold_due(dues, flight.firing_ids)
+                    for each in looked_in:
                         for record in AbandonedFunctions._holding(each):
                             if record.told:
                                 continue
@@ -2423,8 +2511,7 @@ class Flights:
         raised as it stopped, logged at warning level, with its traceback
         (``_log_stopped``). A task that ended before the cancel reached it, cancelled by the
         program or by its function, is told after the cancel in its own words, as any
-        failure of its is. Those it ended go in ``handed`` (``hand_back``). One reserved or
-        between tries in a net held by its token (``HeldTokens.held_still``), by an
+        failure of its is. Those it ended go in ``handed`` (``hand_back``). One in a net held by its token (``HeldTokens.held_still``), by an
         abandoned function or by a firing another call launched as these stopped, is left
         (``_Flight.left``), its cancel asked, for the first call that lands once that lets
         go (``rules/nets-inside-nets.md`` 20).
@@ -2437,8 +2524,8 @@ class Flights:
         for flight in pending:
             if flight.handle.outcome is not None:
                 continue
-            if held and flight.reserved:
-                flight.left = True
+            if held:
+                Flights.leave_cancelled(flight)
                 continue
             # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
             # words, told after the cancel.

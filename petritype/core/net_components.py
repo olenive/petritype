@@ -218,10 +218,10 @@ _TAKER_WHY = (
 # by when to fire it again.
 _HANDED_WHY = "its filter is handed every token the other arcs leave, none in use, so it waits while one is"
 
-# Why no arc takes or reads a token whose net, at any depth, has a firing in flight.
+# Why an arc takes or reads no token whose net, at any depth, has a firing in flight.
 _BUSY_WHY = (
-    "every arc passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in "
-    "a net no firing of the net around it has. Fire it again once that firing has landed."
+    "a token whose net, at any depth, has a firing in flight is taken only by an arc that only passes its tokens on, "
+    "of a transition that has one try and does not wait for its launch. Fire it again once that firing has landed."
 )
 
 # What ends the hold of a firing between tries, which no request launches.
@@ -1222,7 +1222,8 @@ class TokensBeingReadError(PetritypeError, ValueError):
 class CarrierBusyError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is enabled and firable but waits for a
     free token: each binding it has takes or reads a token that
-    carries a net with a firing in flight, at any depth, or takes one that carries a
+    carries a net with a firing in flight, at any depth, along an arc that does not move
+    it (``PassingOn.moves``), or takes one that carries a
     net with a firing reserved or between tries, at any depth, by an arc that does not
     pass on every token it takes (``HeldTokens``); for an arc that takes all whose filter is handed the
     tokens, any token the other arcs leave counts, and so does one at its places
@@ -2426,11 +2427,14 @@ class TimedOutError(PetritypeError, TimeoutError):
         begun: False when an async transition function had not begun as its firing
             ended, so it never runs (``_Running.begin``); True otherwise, as for one
             on a thread or inline.
+
+    Its message says what became of the function, and, where another firing held its net as
+    the limit passed, when that was, that it failed late and which firing that was.
     """
 
     def __init__(
         self, transition_name: str, firing: Optional[int], limit: float, abandoned: bool, cancelled: bool = False,
-        begun: bool = True, *, _raised: bool = False,
+        begun: bool = True, *, _raised: bool = False, _held_by: str = "",
     ):
         self.transition_name = transition_name
         self.firing = firing
@@ -2440,7 +2444,18 @@ class TimedOutError(PetritypeError, TimeoutError):
         super().__init__(
             f"firing {firing} of transition {transition_name!r} ran out of its real_time_limit of {limit:g} s: "
             f"{TimedOutError.still(abandoned, cancelled, begun, _raised)}"
+            + TimedOutError.late_words(_held_by, _raised, f"its limit passed {limit:g} s after its launch, and ")
         )
+
+    @staticmethod
+    def late_words(held_by: str, raised: bool, when: str = "") -> str:
+        """Why a firing failed after its limit or its deadline passed, ``held_by`` the
+        firing that held its net then, in words that follow ``still``, which said already
+        that it failed late where its function ``raised``; ``when`` says when the limit
+        passed. Nothing where none held it."""
+        if not held_by:
+            return ""
+        return f", since {held_by} held its net" if raised else f"; {when}it failed late, since {held_by} held its net"
 
     @staticmethod
     def still(
@@ -2479,7 +2494,7 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
         begun: As for ``TimedOutError``; False too where the deadline was the launch.
 
     Its message says what became of the function, that it never started where
-    the deadline was the launch, and, of a firing between tries whose net another firing
+    the deadline was the launch, and, of a firing whose net another firing
     held as the deadline passed, that it failed late and which firing that was.
     """
 
@@ -2499,7 +2514,7 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
         super().__init__(
             f"firing {firing} of transition {transition_name!r} had not landed by its net-time deadline, "
             f"{ClockStates.words(deadline_at)}: {still}"
-            f"{f'; it failed late, since {_held_by} held its net' if _held_by else ''}"
+            f"{TimedOutError.late_words(_held_by, _raised)}"
         )
 
 
@@ -7421,8 +7436,8 @@ class FiringTokenIds:
     net's clock, its last try was found failed, ``next_try_ms`` and ``next_try_at``
     the instant its next try is due, and ``wait_failure`` what its wait raised when
     a changed parameter had it worked out again; ``next_try_ms`` is ``None``
-    otherwise. ``held_by`` is the firing that held its net as it was between tries with its
-    deadline passed, and has let go of it, or whose abandoned function has
+    otherwise. ``held_by`` is the firing that held its net as its real-time limit
+    or its deadline passed, and has let go of it, or whose abandoned function has
     (``NetTimeDeadlines.let_go``): its id, its transition, its net and, for such a
     function, why it was abandoned. ``times`` is how many times a batch firing does its transition, fixed
     at its first moment (``Batches``), ``None`` for a firing of any other
@@ -7636,22 +7651,37 @@ class NetTimeDeadlines:
     @staticmethod
     def let_go(net: "Net", transition: str, firing_ids: FiringTokenIds) -> None:
         """The firing ``firing_ids`` of ``transition`` in ``net`` ends, or its abandoned
-        function has returned: it lets go of the nets its tokens carry. A firing between
-        tries there, at any depth, whose deadline has passed fails at the first call that
-        lands once none holds its net, and keeps who held it, the last to let go, for its
-        error to say (``held_words``)."""
+        function has returned: it lets go of the nets its tokens carry. A firing there, at any
+        depth, between tries with its deadline passed or in flight past its deadline or its
+        real-time limit, its function returned late or running still, fails at the first
+        call that lands once none holds its net, and keeps who held it, the last to let go,
+        for its error to say (``held_words``)."""
         running = firing_ids.running
         record = None if running is None else running.abandoned
         how = None if record is None else NetTimeDeadlines.how(firing_ids)
         for carried, _arc in firing_ids.lent:
             for each in KeptAnswers.with_flights(carried):
-                for flight in Retries.between(each):
-                    if NetTimeDeadlines.passed(flight.firing_ids):
+                for flight in each._live.values():
+                    if NetTimeDeadlines._out_of_time(flight):
                         flight.firing_ids.held_by = (firing_ids.firing, transition, net, how)
 
     @staticmethod
+    def _out_of_time(flight: Any) -> bool:
+        """Whether ``flight``, between tries or in flight, is past its deadline, or, in
+        flight, its real-time limit: for one whose function has returned, whether it was
+        as it returned."""
+        firing_ids = flight.firing_ids
+        if firing_ids.next_try_ms is not None:
+            return NetTimeDeadlines.passed(firing_ids)
+        if flight.reserved:
+            return False
+        if flight.done is None:
+            return AbandonedFunctions.ran_out(firing_ids) is not None
+        return NetOperations._ended_late(firing_ids, flight.done[2]) or NetTimeDeadlines.late(firing_ids, flight.returned_at)
+
+    @staticmethod
     def held_words(firing_ids: FiringTokenIds, name: Callable[["Net"], str]) -> str:
-        """Who held the net of the firing ``firing_ids`` as its deadline passed
+        """Who held the net of the firing ``firing_ids`` as its limit or its deadline passed
         (``let_go``), in words, the holder's net named by ``name``; nothing where none did."""
         if firing_ids.held_by is None:
             return ""
@@ -8513,7 +8543,8 @@ class ThreadLimits:
     @staticmethod
     def in_flight_of(net: "Net") -> dict[int, int]:
         """The net's count: the calls of transition functions on threads in ``net``
-        and in every net inside it, at any depth, how many at each ``per_thread``
+        and in every net inside it, at any depth, one whose token a firing took among
+        them, how many at each ``per_thread``
         value, whoever launched them. A call counts from the launch of its try until
         the net records how that try ended (``Flights.let_go``, ``Flights._try_failed``):
         its firing landed or failed, or its try failed. One whose function has returned
@@ -8524,7 +8555,7 @@ class ThreadLimits:
         net (``AbandonedFunctions._carry_over``)."""
         EncapsulatedNets.ensure_may_read(net, "reading the functions it has running on threads")
         total: dict[int, int] = {}
-        for current in KeptAnswers.with_flights(net, abandoned=True):
+        for current in KeptAnswers.with_firings(net, abandoned=True):
             for flight in current._live.values():
                 if flight.counted:
                     per_thread = flight.transition.per_thread
@@ -9545,7 +9576,8 @@ class HeldTokens:
         with a filter over all, the others the binding's arcs of a number leave in its
         place, which its filter would be handed (``looked_at``). A token is in use to an
         arc that takes while a firing reads it or an abandoned function keeps it
-        (``reader``); to any arc while its net, at any depth, has a firing in flight; and
+        (``reader``); to any arc but one that moves it (``PassingOn.moves``) while its net,
+        at any depth, has a firing in flight; and
         to an arc that takes, does not pass on every token it takes and does not cancel
         what is reserved, while its net has one reserved (``_Node.passes_over``). Where
         none of those is in use, the first amount being read that it would take
@@ -9565,7 +9597,7 @@ class HeldTokens:
             return next(iter(used.values()))
         if amount is not None:
             return amount
-        for item, reserved in HeldTokens._arcs_of(transition, binding):
+        for item, reserved in HeldTokens._arcs_of(net, transition, binding):
             found = HeldTokens._first_in_use(
                 net, item, reserved, "a token", range(len(item.place._tokens)), use="at_place",
             )
@@ -9575,18 +9607,21 @@ class HeldTokens:
 
     @staticmethod
     def _arcs_of(
-        transition: "Transition", binding: "Stage1Binding",
-    ) -> Iterator[tuple[Union["BoundIncoming", "BoundRead"], bool]]:
+        net: "Net", transition: "Transition", binding: "Stage1Binding",
+    ) -> Iterator[tuple[Union["BoundIncoming", "BoundRead"], Optional[bool]]]:
         """The arcs of ``binding`` that hand tokens, in declaration order, each with whether
-        a firing reserved in a token's net holds it back (``in_use``)."""
+        a firing reserved in a token's net holds it back (``in_use``), ``None`` where one in
+        flight does not either (``PassingOn.moves``)."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
+        moves: frozenset[str] = frozenset()
         position = {arc.name: index for index, arc in enumerate(transition._token_inputs)}
         for item in sorted((*binding.incoming, *binding.reads), key=lambda each: position[each.arc.name]):
-            reserved = item.place.nested and item.arc.does == "take" and not item.arc.cancels_reserved
+            reserved: Optional[bool] = item.place.nested and item.arc.does == "take" and not item.arc.cancels_reserved
             if reserved:
                 if whole is None:
                     whole = PassingOn.whole(transition)
-                reserved = item.arc.name not in whole
+                    moves = PassingOn.moves(transition, Retries.tries_of(net, transition) == 1, whole)
+                reserved = None if item.arc.name in moves else item.arc.name not in whole
             yield item, reserved
 
     @staticmethod
@@ -9595,7 +9630,7 @@ class HeldTokens:
         each with the first of its tokens that is: those it chose, then those its filter
         over all would be handed."""
         used: dict[str, _InUse] = {}
-        for item, reserved in HeldTokens._arcs_of(transition, binding):
+        for item, reserved in HeldTokens._arcs_of(net, transition, binding):
             chosen = set(item.indices)
             takes = item.arc.does == "take"
             found = HeldTokens._first_in_use(
@@ -9641,12 +9676,12 @@ class HeldTokens:
 
     @staticmethod
     def _first_in_use(
-        net: "Net", item: Union["BoundIncoming", "BoundRead"], reserved: bool, what: str, among: Iterable[int],
+        net: "Net", item: Union["BoundIncoming", "BoundRead"], reserved: Optional[bool], what: str, among: Iterable[int],
         use: Literal["take", "read", "handed", "at_place"],
     ) -> Optional[_InUse]:
         """The first of the tokens ``among`` of ``item``'s place, by index, in use to
         its arc (``in_use``), ``reserved`` saying whether a firing reserved in its net
-        counts, named as ``what``, which the transition would ``use`` so; where its
+        counts, ``None`` where none there does, named as ``what``, which the transition would ``use`` so; where its
         filter over all would be handed them (``"handed"``), why it holds the launch
         back is why such an arc waits."""
         place, ids = item.place, item.place._token_ids
@@ -9672,7 +9707,9 @@ class HeldTokens:
                     way=HeldTokens.way_to(net, item.arc.place, side), who_of=reader,
                     cancel_asked=HeldTokens.holder(side, holder, firing_ids).cancel_asked,
                 )
-            found = Containment.busy_firing(place.tokens[index], reserved) if place.nested else None
+            found = (
+                Containment.busy_firing(place.tokens[index], reserved) if place.nested and reserved is not None else None
+            )
             if found is None:
                 continue
             carried, inner, firing, is_reserved = found
@@ -9745,6 +9782,25 @@ class HeldTokens:
         Why says when the change can be made."""
         holds = HeldTokens.holding_still(net)
         return HeldTokens.still_words(holds) if holds else None
+
+    @staticmethod
+    def lands_nothing(net: "Net") -> bool:
+        """Whether nothing lands or fails in ``net`` now: a firing has the token that
+        carries it, or a net it is inside, or its abandoned function keeps it
+        (``net_holds``). A function that ran there as the token was taken runs on, and
+        what it came to, or the limit it passed, is found by the first call that lands once
+        the token is let go (``rules/nets-inside-nets.md`` 20)."""
+        return net._inside is not None and bool(HeldTokens.net_holds(net))
+
+    @staticmethod
+    def keeping(net: "Net") -> list[AbandonedFunction]:
+        """The abandoned functions that keep a token carrying ``net``, or a net it is
+        inside (``net_holds``, ``keeps``)."""
+        return [
+            firing_ids.running.abandoned for firing_ids, *_rest in HeldTokens.net_holds(net)
+            if HeldTokens.keeps(firing_ids) and firing_ids.running is not None
+            and firing_ids.running.abandoned is not None
+        ]
 
     @staticmethod
     def holding_still(net: "Net") -> list[_Holds]:
@@ -12493,7 +12549,8 @@ class EnablingDegrees:
     a launch does, until no binding is left or as many are found as auto-concurrency
     still allows. Only tokens free at that instant count (``HeldTokens``): a
     transition whose arcs are satisfied only by tokens in use, read by a firing in
-    flight or carrying a net that has, at any depth, a firing in flight, is enabled
+    flight or carrying a net that has, at any depth, a firing in flight, to an arc that
+    does not move such a token (``PassingOn.moves``), is enabled
     with degree 0 and **waiting for a free token**, as is one whose take of an amount
     fits but for what other firings read there (``_AmountArcs``): the one case where an
     enabled transition has degree 0. A place's limits count as tokens do (``PlaceLimits``):
@@ -12933,7 +12990,7 @@ class Firable:
     hold lasts while the transition, its tokens come free, waits for a thread in a
     concurrent run. This holds for every input arc that needs its token free: a
     take, a take of all, a read and a survey, which holds the nets of every token it would
-    read. Each choice of the net around them works it out again."""
+    read, but not one that moves its tokens with the work inside (``PassingOn.moves``). Each choice of the net around them works it out again."""
 
     @staticmethod
     def number(value: Any) -> Optional[float]:
@@ -13249,12 +13306,12 @@ class Firable:
         (``Waits.would_launch``)."""
         holding: dict[str, frozenset[int]] = {}
         for transition, binding in offer.waiting:
-            carried, busy = Firable._carried(binding)
+            carried, busy = Firable._carried(net, transition, binding)
             if busy or (transition.name in net._holding and Firable._read(net, binding)):
                 holding[transition.name] = frozenset(carried)
         for transition in offer.waiting_for_thread:
             if transition.name in net._holding:
-                carried, _busy = Firable._carried(offer.waiting_for_thread_bindings[transition.name])
+                carried, _busy = Firable._carried(net, transition, offer.waiting_for_thread_bindings[transition.name])
                 holding[transition.name] = frozenset(carried)
         if record and holding != net._holding:
             net._holding = holding
@@ -13262,20 +13319,21 @@ class Firable:
         return holding
 
     @staticmethod
-    def _carried(binding: "Stage1Binding") -> tuple[set[int], bool]:
+    def _carried(net: Net, transition: Transition, binding: "Stage1Binding") -> tuple[set[int], bool]:
         """The ``net_id`` of every net carried by the tokens of ``binding`` on its arcs
         on places of nets, and by every token a filter over all of an arc that takes all would be
-        handed (``HeldTokens.looked_at``), and whether one of those nets, at any depth,
-        has a firing in flight."""
+        handed (``HeldTokens.looked_at``), and whether the transition waits for a firing in
+        flight in one of those nets, at any depth: in the net of a token on an arc that does
+        not move it (``PassingOn.moves``)."""
         carried: set[int] = set()
         busy = False
-        for item in (*binding.incoming, *binding.reads):
+        for item, reserved in HeldTokens._arcs_of(net, transition, binding):
             if not item.place.nested:
                 continue
             for index in HeldTokens.looked_at(item, binding):
                 token = item.place.tokens[index]
                 carried.update(inner.net_id for inner in Containment.carried(token))
-                busy = busy or Containment.firing_in_flight(token) is not None
+                busy = busy or reserved is not None and Containment.firing_in_flight(token) is not None
         return carried, busy
 
     @staticmethod
@@ -14633,19 +14691,23 @@ class KeptAnswers:
         return [carrier.inner for carrier in busy]
 
     @staticmethod
-    def with_firings(net: Net) -> list[Net]:
+    def with_firings(net: Net, abandoned: bool = False) -> list[Net]:
         """``net`` and every net inside it, at any depth, at rest or its token taken by
         a firing (``inside``), that a walk looking for firings enters
-        (``has_firings``), in the order the tree is walked. A net no place of which
+        (``has_firings``), or, with ``abandoned``, for abandoned functions not yet told
+        returned, in the order the tree is walked. A net no place of which
         holds nets is not walked."""
+        def enters(inner: Net) -> bool:
+            return KeptAnswers.has_firings(inner) or abandoned and KeptAnswers.tree(inner).abandoned
+
         index = net._index
         if index is not None and not index.holds_nets:
             return [net]
         found = KeptAnswers.depth_first(
-            net, lambda current: KeptAnswers._inside_of(current, Within.busy(current)), KeptAnswers.has_firings,
+            net, lambda current: KeptAnswers._inside_of(current, Within.busy(current)), enters,
         )
         if net._check:
-            walked = KeptAnswers.depth_first(net, KeptAnswers._inside, KeptAnswers.has_firings)
+            walked = KeptAnswers.depth_first(net, KeptAnswers._inside, enters)
             KeptAnswers.agrees(
                 net, "the nets inside it with firings", [each.net_id for each in found], [each.net_id for each in walked],
             )
@@ -23590,7 +23652,8 @@ class _Node:
     ``read`` is the ids of its place's tokens that firings in flight read, which it
     passes over (``HeldTokens``); ``None`` when none is read or the arc does not take.
     ``busy`` says it passes over a token whose net, at any depth, has a firing in flight,
-    as every arc does in a search for a launch, and ``reserved`` one with a firing
+    as an arc does in a search for a launch unless it ``moves`` such a token
+    (``PassingOn.moves``), and ``reserved`` one with a firing
     reserved too, as an arc that takes does unless every token it takes is passed on
     (``whole``, ``PassingOn.whole``) or it cancels what is reserved (``CancelsReserved``). ``gone`` is the indices of its place's tokens set aside
     for firings counted before this one (``EnablingDegrees``), which every arc passes
@@ -23629,6 +23692,7 @@ class _Node:
         only: Optional[AbstractSet[int]] = None,
         whole: bool = False,
         answers: Optional[dict] = None,
+        moves: bool = False,
     ) -> None:
         self.arc = arc
         self.place = place
@@ -23643,7 +23707,7 @@ class _Node:
         self.checks: list[tuple[Guard, tuple[int, ...]]] = []
         self.lookup: Optional[_ByKey] = None
         self.read: Optional[AbstractSet[int]] = (held.get(id(place)) or None) if held and arc.does == "take" else None
-        self.busy = held is not None and place.nested
+        self.busy = held is not None and place.nested and not moves
         self.reserved = self.busy and arc.does == "take" and not whole and not arc.cancels_reserved
         self.gone: Optional[_Aside] = (aside.get(id(place)) or None) if aside else None
         self.bound = bound
@@ -23699,7 +23763,7 @@ class _Node:
     def in_use(self, index: int) -> bool:
         """Whether the token at ``index`` is in use in a search for a launch: one a
         firing in flight reads, for an arc that takes, one whose net, at any depth,
-        has a firing in flight, for every arc, and one whose net has a firing
+        has a firing in flight, for every arc but one that moves it, and one whose net has a firing
         reserved, for an arc that takes, does not pass on every token it takes and
         does not cancel what is reserved."""
         return _read_at(self.place, index, self.read) or (
@@ -24037,7 +24101,8 @@ class Bindings:
 
     Given ``held``, the tokens firings in flight read (``HeldTokens``), the search is
     for a firing that can launch now: an arc that takes passes over those tokens,
-    since readers share and takers are alone, every arc passes over a token
+    since readers share and takers are alone, every arc but one that moves it
+    (``PassingOn.moves``) passes over a token
     whose net, at any depth, has a firing in flight, and an arc that takes one whose
     net has a firing reserved, unless it passes on every token it takes
     (``_Node.in_use``). Without it, it says
@@ -24062,6 +24127,7 @@ class Bindings:
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
         counting: Optional[AbstractSet[str]] = None,
         moving: Optional[_Moving] = None,
+        one_try: bool = True,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The indices each input arc of ``transition`` that is no inhibitor arc is
         given, by its name, or ``None`` when there is no binding. ``held`` is the
@@ -24074,6 +24140,7 @@ class Bindings:
         alone (``_search_deciding``). ``counting`` names the arcs, none of those, for which
         ``held`` counts as not given. ``moving`` is what a binding function needs of the
         transition's amounts, and is left with those of the binding found (``_Moving``).
+        ``one_try`` says whether its firings have one try (``PassingOn.moves``).
 
         With ``limits`` the binding fits the places' limits (``PlaceLimits``): an arc
         that takes all takes no more than its ``bounds`` allow, the oldest first,
@@ -24115,6 +24182,7 @@ class Bindings:
         return Bindings._search(
             transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
             limits=limits, reserved=reserved, free=free, carried=carried, counting=counting, moving=moving,
+            one_try=one_try,
         )
 
     @staticmethod
@@ -24137,6 +24205,7 @@ class Bindings:
         carried: Optional[_CarriedRoom] = None,
         counting: Optional[AbstractSet[str]] = None,
         moving: Optional[_Moving] = None,
+        one_try: bool = True,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``search`` with ``fits``, the places' limits as a question of the whole
         choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom``, ``only`` the
@@ -24152,13 +24221,14 @@ class Bindings:
         if transition.binding_function is not None:
             return Bindings._search_deciding(
                 transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-                limits, reserved, free, carried, counting, moving,
+                limits, reserved, free, carried, counting, moving, one_try,
             )
         guard = transition.guard
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit" and arc.amount is None]
         if guard is None and carried is None and len({arc.place for arc in arcs}) == len(arcs):
             alone = Bindings._each_first(
                 transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers, counting,
+                one_try,
             )
             return Bindings._fitting(alone, fits, left)
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
@@ -24166,6 +24236,7 @@ class Bindings:
             arc.does == "take" and not arc.cancels_reserved and place_names_to_nodes[arc.place].nested for arc in arcs
         ):
             whole = PassingOn.whole(transition)
+        moves = PassingOn.moves(transition, one_try, whole) if whole else whole
         nodes = [
             _Node(
                 arc, place_names_to_nodes[arc.place], params, transition.name,
@@ -24175,6 +24246,7 @@ class Bindings:
                 only.get(arc.name) if only else None,
                 arc.name in whole,
                 answers,
+                arc.name in moves,
             )
             for arc in arcs
         ]
@@ -24306,6 +24378,7 @@ class Bindings:
         carried: Optional[_CarriedRoom] = None,
         counting: Optional[AbstractSet[str]] = None,
         moving: Optional[_Moving] = None,
+        one_try: bool = True,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` for a transition with a binding function
         (``Transition.binding_function``). The engine picks the tokens of its arcs of a
@@ -24335,6 +24408,7 @@ class Bindings:
             arc.does == "take" and not arc.cancels_reserved and place_names_to_nodes[arc.place].nested for arc in arcs
         ):
             whole = PassingOn.whole(transition)
+        moves = PassingOn.moves(transition, one_try, whole) if whole else whole
 
         def node_of(arc: InputArc, using: Optional[Mapping[int, AbstractSet[int]]], bound: bool = True) -> _Node:
             if counting and arc.name in counting and arc.name not in decides:
@@ -24343,7 +24417,7 @@ class Bindings:
                 arc, place_names_to_nodes[arc.place], params, transition.name, using, aside,
                 bounds[arc.name].most if bound and bounds and arc.name in bounds else None,
                 rooms.get(arc.name) if rooms else None, only.get(arc.name) if only else None, arc.name in whole,
-                answers,
+                answers, arc.name in moves,
             )
 
         group = [node_of(arc, held) for arc in arcs if Arcs.weight(arc) != "all" and arc.name not in decides]
@@ -24923,6 +24997,7 @@ class Bindings:
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
         answers: Optional[dict] = None,
         counting: Optional[AbstractSet[str]] = None,
+        one_try: bool = True,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The binding of arcs on places of their own with no guard: each arc's
         first candidate, which is what the search would choose, found without its
@@ -24955,6 +25030,7 @@ class Bindings:
                 node = _Node(
                     arc, place, params, transition.name, held, aside, None if bound is None else bound.most, room, one,
                     whole is not None and arc.name in whole, answers,
+                    bool(whole) and arc.name in PassingOn.moves(transition, one_try, whole),
                 )
                 first = next(node.candidates(frozenset(), None), None)
                 if first is None:
@@ -25325,6 +25401,25 @@ class PassingOn:
             if not more:
                 return frozenset(whole)
             whole |= more
+
+    @staticmethod
+    def moves(transition: Transition, one_try: bool, whole: Optional[frozenset[str]] = None) -> frozenset[str]:
+        """The input arcs of ``transition`` that only pass their tokens on, by name, and so
+        take a token while a firing is in flight in a net it carries (``rules/enabling.md`` 8):
+        every token such an arc takes is passed on (``whole``, worked out unless given), it
+        declares no reach and it cancels nothing reserved. None where the transition waits
+        for its launch, or its firings have more tries than ``one_try``: the firing that
+        moves such a token is then always under way, so what waits for it to end waits no
+        longer than it runs."""
+        if transition.waits_for_launch or not one_try:
+            return frozenset()
+        whole = PassingOn.whole(transition) if whole is None else whole
+        if not whole:
+            return whole
+        return frozenset(
+            arc.name for arc in transition.inputs
+            if arc.name in whole and not arc.reaches and not arc.cancels_reserved
+        )
 
     @staticmethod
     def comparable(kind: type, judged: dict[type, bool]) -> bool:
@@ -27091,12 +27186,15 @@ class NetOperations:
             if NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):
                 return None
 
+        # As ``Retries.tries_of`` says, at no further call in each search.
+        tries = transition.tries if transition.tries is not None or net is None else net.tries
+        one_try = tries is None or tries == 1 or transition.function is None
         if limits is None:
             # Without the limits a token whose nets lack the tokens to remove is still passed over.
             removing = plan.reaching if plan is not None else ()
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, removing=removing, only=only, answers=answers,
-                free=free, counting=counting, moving=moving,
+                free=free, counting=counting, moving=moving, one_try=one_try,
             )
             left_behind: tuple[LeftBehind, ...] = ()
         else:
@@ -27105,7 +27203,7 @@ class NetOperations:
             # ``bounds`` gains the bound a carried place set on the binding found (``_CarriedRoom``).
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, only=only,
-                answers=answers, free=free, counting=counting, moving=moving,
+                answers=answers, free=free, counting=counting, moving=moving, one_try=one_try,
             )
             left_behind = tuple(
                 LeftBehind(arc.name, left[arc.name], bounds[arc.name].place, bounds[arc.name].limit)
@@ -27626,14 +27724,20 @@ class NetOperations:
     ) -> TimedOutError:
         """The firing ran out of its limit: it is marked timed out and ended, its
         function abandoned if it has not returned, and the error it fails with, saying it
-        failed late where its function ``raised`` (``TimedOutError.still``)."""
+        failed late where its function ``raised`` (``TimedOutError.still``), and who held its
+        net as the limit passed (``NetTimeDeadlines.held_words``)."""
         firing_ids.timed_out = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
         limit = firing_ids.limit if firing_ids.limit is not None else DEFAULT_REAL_TIME_LIMIT
-        return TimedOutError(
-            transition.name, firing_ids.firing, limit, record is not None, cancelled, NetOperations._begun(firing_ids),
-            _raised=raised,
-        )
+
+        def error(name: Callable[[Net], str]) -> TimedOutError:
+            return TimedOutError(
+                transition.name, firing_ids.firing, limit, record is not None, cancelled, NetOperations._begun(firing_ids),
+                _raised=raised, _held_by=NetTimeDeadlines.held_words(firing_ids, name),
+            )
+
+        found = error(_Refusals.library_name)
+        return found if firing_ids.held_by is None else _Refusals.naming(found, lambda name: str(error(name)))
 
     @staticmethod
     def _deadline_passed(
@@ -27661,17 +27765,26 @@ class NetOperations:
         return found if firing_ids.held_by is None else _Refusals.naming(found, lambda name: str(error(name)))
 
     @staticmethod
-    def _failed_late(error: Union[TimedOutError, DeadlinePassedError]) -> Union[TimedOutError, DeadlinePassedError]:
-        """``error``, the limit a call found a firing past while its function ran, worded
-        anew for a function that then raised, or its placement function, before the
-        call could abandon it: the same limit, saying it failed late."""
-        if isinstance(error, TimedOutError):
-            return TimedOutError(
-                error.transition_name, error.firing, error.limit, error.abandoned, begun=error.begun, _raised=True,
+    def _failed_late(
+        error: Union[TimedOutError, DeadlinePassedError], firing_ids: FiringTokenIds,
+    ) -> Union[TimedOutError, DeadlinePassedError]:
+        """``error``, the limit a call found the firing ``firing_ids`` past while its
+        function ran, worded anew for a function that then raised, or its placement function,
+        before the call could abandon it: the same limit, saying it failed late."""
+        def late(name: Callable[[Net], str]) -> Union[TimedOutError, DeadlinePassedError]:
+            held_by = NetTimeDeadlines.held_words(firing_ids, name)
+            if isinstance(error, TimedOutError):
+                return TimedOutError(
+                    error.transition_name, error.firing, error.limit, error.abandoned, begun=error.begun, _raised=True,
+                    _held_by=held_by,
+                )
+            return DeadlinePassedError(
+                error.transition_name, error.firing, error.deadline_at, error.abandoned, begun=error.begun, _raised=True,
+                _held_by=held_by,
             )
-        return DeadlinePassedError(
-            error.transition_name, error.firing, error.deadline_at, error.abandoned, begun=error.begun, _raised=True,
-        )
+
+        found = late(_Refusals.library_name)
+        return found if firing_ids.held_by is None else _Refusals.naming(found, lambda name: str(late(name)))
 
     @staticmethod
     def _begun(firing_ids: FiringTokenIds) -> bool:

@@ -42,7 +42,7 @@ from petritype import (
 from petritype.core.net_components import Bindings, NestedNets
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
-from tests.protocol_nets.harbour import harbour
+from tests.protocol_nets.harbour import ship
 from tests.test_runner_owner import Harness, methods, result
 
 construct = NetOperations.build
@@ -427,9 +427,9 @@ class TestWaitingForAFreeToken:
         assert isinstance(found, FreeTokenWaiting) and found.words == (
             f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
             f"'#{clerk.net_id}', a net inside net '#{post.net_id}', which a token it would take at place 'Posts' "
-            f"carries, until it lands, and every arc passes over a token whose net, at any depth, has a firing in "
-            f"flight, so that the firing lands in a net no firing of the net around it has. Fire it again once that "
-            f"firing has landed"
+            f"carries, until it lands, and a token whose net, at any depth, has a firing in flight is taken only by "
+            f"an arc that only passes its tokens on, of a transition that has one try and does not wait for its "
+            f"launch. Fire it again once that firing has landed"
         )
         down = PathStep("Desk") if inside == "subnet place" else PathStep(
             "Clerks", post.place_named("Clerks").token_ids[0], "",
@@ -482,6 +482,16 @@ class TestOneSetOfSwitches:
 
 
 # --- on the wire -------------------------------------------------------------------------------------
+
+
+@petri_net(name="dry dock")
+def dry_dock() -> Net:
+    """``harbour``'s ship, which ``Sell`` takes and passes on nowhere."""
+    return NetOperations.build([
+        Place("Quay", Net, [ship()], nested=True), Place("Sold", int),
+        Transition("Sell", lambda ship: 1, inputs=[Arcs.take("ship", "Quay", cancels_reserved=True)],
+                   outputs=[Arcs.output("price", "Sold")]),
+    ])
 
 
 def told(degree: int, waiting: bool = False, *, firable: bool, outranked_by: Optional[dict] = None) -> dict:
@@ -574,13 +584,13 @@ class TestOnTheWire:
 
     @pytest.mark.asyncio
     async def test_the_outer_net_is_told_while_a_net_inside_a_carried_net_fires(self):
-        """In ``harbour``, ``Settle`` fires in the subnet place ``Hold`` of the ship that
-        ``Sail`` would take: the harbour's ``enabled`` tells ``Sail`` waiting for a free
+        """In ``dry_dock``, ``Settle`` fires in the subnet place ``Hold`` of the ship that
+        ``Sell``, which puts it back in no place, would take: the dock's ``enabled`` tells ``Sell`` waiting for a free
         token at the launch and free again at the landing, as at ``Stow``, one level up.
         ``Settle`` waits for its launch: the deep step reserves it, which leaves the ship at
-        rest and the harbour's ``enabled`` as it was, and a ``launch`` by nested id launches it."""
-        harness = Harness(harbour)
-        await harness.loaded("harbour")
+        rest and the dock's ``enabled`` as it was, and a ``launch`` by nested id launches it."""
+        harness = Harness(dry_dock)
+        await harness.loaded("dry dock")
 
         def told_outside(lines) -> list[dict]:
             return [line["params"]["transitions"] for line in lines if line.get("method") == "enabled"]
@@ -590,7 +600,7 @@ class TestOnTheWire:
                     if line.get("method") == "nested" and line["params"]["event"]["method"] == method]
 
         assert told_outside(await harness.send("fire", {"wait": True})) == [
-            {"Sail": told(0, True, firable=True)}, {"Sail": told(1, firable=True)},
+            {"Sell": told(0, True, firable=True)}, {"Sell": told(1, firable=True)},
         ], "Stow"
         lines = await harness.send("fire")
         [reserved] = inside(lines, "reserved")
@@ -598,8 +608,8 @@ class TestOnTheWire:
         assert told_outside(lines) == [], "a reservation leaves the ship at rest"
         lines = await harness.send("launch", {"transition": "Settle", "nested_id": reserved["nested_id"]}, land=False)
         assert [line["event"]["params"]["transition"] for line in inside(lines, "launched")] == ["Settle"]
-        assert told_outside(lines) == [{"Sail": told(0, True, firable=True)}]
-        assert told_outside(await harness.land()) == [{"Sail": told(1, firable=True)}]
+        assert told_outside(lines) == [{"Sell": told(0, True, firable=True)}]
+        assert told_outside(await harness.land()) == [{"Sell": told(1, firable=True)}]
 
 
 # --- drawn ---------------------------------------------------------------------------------------------

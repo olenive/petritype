@@ -472,8 +472,8 @@ def c_net() -> Net:
 def b_net() -> Net:
     return NetOperations.build([
         Place("Cs", Net, [c_net()], nested=True),
-        Place("Used", Net, nested=True),
-        Transition("Use", use, inputs=[Arcs.take("c", "Cs")], outputs=[Arcs.output("c", "Used", passes_on="c")]),
+        Place("Used", int),
+        Transition("Use", lambda c: 1, inputs=[Arcs.take("c", "Cs")], outputs=[Arcs.output("n", "Used")]),
     ], exposed=True)
 
 

@@ -429,16 +429,17 @@ class Waits:
         """The thread limit in force in the tree ``net`` is in, as a round more on ``net``
         would judge by it, with nothing in flight in ``net`` or inside it and no abandoned
         function running: the threads in use are those of the firings elsewhere in the
-        tree, but for one whose function has returned, which the round lands first.
+        tree, but for one whose function has returned, which the round lands first unless
+        its net is held (``HeldTokens.lands_nothing``).
         ``None`` where none is."""
         if Containment.around(net) is None:
             return None
         found = ThreadLimits.of_net(net)
         held: dict[int, int] = {}
-        for each in KeptAnswers.with_flights(Containment.outermost(net)):
+        for each in KeptAnswers.with_firings(Containment.outermost(net)):
             for flight in each._live.values():
                 if flight.counted:
-                    if flight.done is not None:
+                    if flight.done is not None and not HeldTokens.lands_nothing(each):
                         found.refused = False
                     else:
                         held[flight.transition.per_thread] = held.get(flight.transition.per_thread, 0) + 1
@@ -499,11 +500,11 @@ class Waits:
     @staticmethod
     def thread_holder(net: Net) -> Optional[tuple[Net, "_Flight"]]:
         """The first firing of the tree ``net`` is in that has a thread, its function
-        running still, and its net, in the order the tree is walked, each net's in the
+        running still or its net held so that it cannot land, and its net, in the order the tree is walked, each net's in the
         order launched."""
-        for each in KeptAnswers.with_flights(Containment.outermost(net)):
+        for each in KeptAnswers.with_firings(Containment.outermost(net)):
             for flight in each._live.values():
-                if flight.counted and flight.done is None:
+                if flight.counted and (flight.done is None or HeldTokens.lands_nothing(each)):
                     return each, flight
         return None
 
@@ -596,15 +597,23 @@ class Waits:
     def due_and_held(net: Net) -> Optional[_Next]:
         """The first thing due at or before the clock's reading that waits until a firing
         lets go of its net (``held_kinds``), ``net`` or a net inside it, whatever is in
-        flight; ``None`` where nothing does."""
-        found = KeptAnswers.due(net, in_flight=False, rechecks=False, kinds=Waits.held_kinds)
+        flight, the deadline of a firing in flight there among them, but not of one whose
+        function returned in time; ``None`` where nothing does."""
+        def in_time(due: _Next) -> bool:
+            flight = due.net._live.get(due.firing) if due.kind == "deadline" and due.firing is not None else None
+            return flight is not None and flight.done is not None and not NetTimeDeadlines._out_of_time(flight)
+
+        found = min(
+            (each for each in KeptAnswers.every_due(net, rechecks=False, kinds=Waits.held_kinds) if not in_time(each)),
+            key=lambda each: each.at, default=None,
+        )
         return found if found is not None and found.at <= ClockStates.reading(net._clock) else None
 
     @staticmethod
     def held_kinds(net: Net) -> frozenset[str]:
         """What, once due in ``net``, waits until the firing that holds the net lets go, as
         ``_Next.kind`` names it: a timed transition, a try, and the deadline of a firing
-        between tries, where a firing or its abandoned function has the token that
+        between tries or in flight, where a firing or its abandoned function has the token that
         carries the net, or a net it is inside; the first two alone where one has an arc
         on a port of a subnet it is or is inside, where a deadline fails its firing at
         the next call; nothing in a net none holds."""

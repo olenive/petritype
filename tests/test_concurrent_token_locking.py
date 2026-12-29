@@ -1456,9 +1456,9 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
     found = NetOperations.waiting(outer)
     assert isinstance(found, FreeTokenWaiting) and found.words == (
         f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
-        f"'#{busy.net_id}', which a token it would take at place 'Posts' carries, until it lands, and every arc "
-        f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net no "
-        f"firing of the net around it has. Fire it again once that firing has landed"
+        f"'#{busy.net_id}', which a token it would take at place 'Posts' carries, until it lands, and a token "
+        f"whose net, at any depth, has a firing in flight is taken only by an arc that only passes its tokens on, of a "
+        f"transition that has one try and does not wait for its launch. Fire it again once that firing has landed"
     )
     release.set()
     summary = await asyncio.wait_for(run, timeout=5.0)
@@ -1645,8 +1645,9 @@ async def test_a_take_of_two_is_refused_for_the_first_of_its_tokens_in_use_a_bus
     assert str(refused.value) == (
         f"firing 'Pair' by name is refused: transition 'Pair' waits for a free token: a firing of transition 'File' "
         f"is in flight in net '#{busy.net_id}', which a token it would take at place 'Posts' carries, until it "
-        f"lands, and every arc passes over a token whose net, at any depth, has a firing in flight, so that the "
-        f"firing lands in a net no firing of the net around it has. Fire it again once that firing has landed."
+        f"lands, and a token whose net, at any depth, has a firing in flight is taken only by an arc that only passes "
+        f"its tokens on, of a transition that has one try and does not wait for its launch. Fire it again once that "
+        f"firing has landed."
     )
     release.set()
     await NetOperations.wait(busy, [filing])
@@ -1719,17 +1720,17 @@ async def test_a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_c
     )
     assert (refused.value.transition, refused.value.holder) == ("Count", "File")
     assert str(refused.value) == (
-        f"firing 'Count' by name is refused: transition 'Count' waits for a free token: {who}, and every arc "
-        f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net "
-        f"no firing of the net around it has. Fire it again once that firing has landed."
+        f"firing 'Count' by name is refused: transition 'Count' waits for a free token: {who}, and a token "
+        f"whose net, at any depth, has a firing in flight is taken only by an arc that only passes its tokens on, of a "
+        f"transition that has one try and does not wait for its launch. Fire it again once that firing has landed."
     )
     assert NetOperations.waiting(outer) is None, "Look can launch"
     NetOperations.switch_off(outer, "Look")
     found = NetOperations.waiting(outer)
     assert isinstance(found, FreeTokenWaiting) and found.words == (
-        f"transition 'Count' waits for a free token: {who}, and every arc passes over a token whose net, at any "
-        f"depth, has a firing in flight, so that the firing lands in a net no firing of the net around it has. Fire "
-        f"it again once that firing has landed"
+        f"transition 'Count' waits for a free token: {who}, and a token whose net, at any depth, has a "
+        f"firing in flight is taken only by an arc that only passes its tokens on, of a transition that has one try and "
+        f"does not wait for its launch. Fire it again once that firing has landed"
     )
     release.set()
     await NetOperations.wait(busy, [filing])

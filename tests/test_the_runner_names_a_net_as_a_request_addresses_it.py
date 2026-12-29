@@ -31,8 +31,8 @@ from tests.test_the_wire_tells_the_clock import STILL, loaded
 from tests.test_the_wire_tells_what_a_net_waits_for import TAKER_WHY, Gate, desk_across, factory
 
 BUSY_WHY = (
-    "every arc passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a "
-    "net no firing of the net around it has. Fire it again once that firing has landed"
+    "a token whose net, at any depth, has a firing in flight is taken only by an arc that only passes its tokens on, "
+    "of a transition that has one try and does not wait for its launch. Fire it again once that firing has landed"
 )
 RESERVED_WHY = (
     "an arc that takes passes over a token whose net, at any depth, has a firing reserved, unless every token the "

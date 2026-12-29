@@ -154,7 +154,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - **A firing in flight in the net around holds no outer-first net back.** The nets of an outer-first place fire once the net around them and its take-turns nets have nothing they can launch, a firing of the net around in flight or not: a fire that names no transition, a run and a started net fire them then, where they waited for that firing to end (`rules/nets-inside-nets.md` 23, PROTOCOL.md §12.3).
 
 - **A concurrent run launches in every net it fires in, in every round.** Each net inside launches a maximal step in its turn, as the run's own net does, until nothing more launches, so that firings in different nets, and several in one net inside, are in flight together and count against the thread limit. A round launched one firing inside at most and waited for its transition function: meanwhile nothing landed or launched, no input was taken, and no real-time limit, due instant or due try was noticed. What a program can see change (`rules/firing.md` 4, `rules/nets-inside-nets.md` 23):
-  - Of the nets inside, inner first, take turns and outer first now order launches alone. The net around launches in the round after one that launched in its inner-first nets, though a function there still runs; it waited for that function's first try. Where the net around must wait for a firing inside to end, let it need what that firing puts at a port, or the token that carries its net.
+  - Of the nets inside, inner first, take turns and outer first now order launches alone. The net around launches in the round after one that launched in its inner-first nets, though a function there still runs; it waited for that function's first try. Where the net around must wait for a firing inside to end, let it need what that firing puts at a port, or consume the token that carries its net.
   - Other firings may happen: two transitions of a net inside that compete for its tokens both fire in a round, and a limit on launches is spent across the nets in the order they are visited.
   - An inline transition function's result, or its failure, is found once every net of the round has launched, so a net may have launched beside one that failed.
   - The firings of a round land net by net, a net before the nets inside it; the one firing inside landed last.
@@ -162,6 +162,12 @@ No status raises for a designer's function that fails. A guard or a filter that 
   - A run's fuse that blows in a net's own step leaves the turn after that net, where the step had launched something.
 
 - **A set or a load that gives a parameter a value a filter cannot compare its key with is refused** as the build refuses it, naming the arc, `ValueError` and `invalid_params` on the wire: a whole number too large for a key with a fraction, `None` where the parameter may be it, and a value of another type that the parameter's declared kind lets in. The first raised `OverflowError` at the next choice (`rules/arcs.md` 14).
+
+- **A token is moved while a function runs in a net it carries.** An arc that only passes its tokens on, all of them, with no `reaches` and no `cancels_reserved`, takes a token whose net has a firing in flight, at any depth, where its transition has one try and does not wait for its launch (`rules/enabling.md` 8). Every other arc waits as before: one that consumes the token, declares a reach, cancels what is reserved or reads. The function inside runs on, and its thread stays counted. Nothing lands or fails in the net until the moving firing has ended, and an abandoned function that keeps the token has returned; then the work lands where the token is, its launch told at the old place and its landing at the new (`rules/nets-inside-nets.md` 20, PROTOCOL.md §12.3). `CarrierBusyError` and `FreeTokenWaiting` say which arcs take such a token.
+
+| Was | Now |
+|---|---|
+| a transition that passes a token on waits until the work in its net has landed | it moves the token at once, the work half done; to wait, consume the token, or let the transition need what the work puts at a port |
 
 ### Other changes
 
@@ -226,6 +232,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A run asleep in a net inside another looks again as a firing around takes hold of its net**, by the token that carries it, taken or read, or at a port, of that net or of one it is inside, reserved or launched, in both modes; so it wakes for that firing's next try and its deadline between tries. It learnt of such a firing only once something else woke it, and slept past the try. Where several transitions hold a net at its ports it wakes for the tries of each, not of the first alone, and a run whose net is put into another as it sleeps goes by its new clock at once (`rules/time.md` 21).
 - **`enabled` is told once for a started net's turn, and once for a request's own call**, after the last change, as the Python runner did: PROTOCOL.md §7.2 now says so, and tests hold it.
+
+- **A firing that fails for a limit or a deadline that passed while another firing had its net says so**: `TimedOutError` and `DeadlinePassedError` end `it failed late, since firing 3 of transition 'Assign' of net '#7' held its net`, the first saying too when the limit passed. `ClockWaiting` tells such a deadline of a firing in flight while the net is held (`rules/nets-inside-nets.md` 20, `rules/time.md` 20).
 
 ### Fixes
 

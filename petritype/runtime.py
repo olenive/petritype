@@ -16,7 +16,8 @@ Layers built so far:
   stop, a real-time limit or a deadline, never on a fixed time. In sequential mode a round
   is one firing, launched and landed. The firings in flight are the nets'
   (``petritype.core.firings``): a run lands every firing in flight in its net and every net
-  inside it, at any depth, whoever launched it, the nets of passive places included, and,
+  inside it, at any depth, whoever launched it, the nets of passive places included, one in
+  a net a firing has with its token once that firing has ended, and,
   once every net of it has landed, launches the tries due there too, the earliest due
   first; and a ``Fire`` given as input launches in the input step and lands with the
   round's firings.
@@ -1405,6 +1406,24 @@ def _started_in_tree(net: Net) -> list[_Flight]:
     return [flight for each in Flights.tree(net) for flight in _started(each)]
 
 
+def _can_land(net: Net) -> list[_Flight]:
+    """Of the firings of ``_started_in_tree``, those that land once their functions return:
+    not one in a net a firing, or its abandoned function, holds with a token
+    (``HeldTokens.lands_nothing``)."""
+    return [
+        flight for each in Flights.tree(net) if each._live and not HeldTokens.lands_nothing(each) for flight in _started(each)
+    ]
+
+
+def _keeping(net: Net) -> list[AbandonedFunction]:
+    """The abandoned functions that keep a token whose net, ``net`` or one inside it, has a
+    firing in flight, which lands once they have returned (``HeldTokens.keeping``)."""
+    if not KeptAnswers.tree(Containment.outermost(net)).abandoned:
+        return []
+    found = {id(record): record for each in Flights.tree(net) if _started(each) for record in HeldTokens.keeping(each)}
+    return list(found.values())
+
+
 async def _land_returned(
     ctx: RunContext, raised: Optional[Callable[[str, Exception], None]] = None, *, first: bool = False, begins: bool = False,
 ) -> int:
@@ -1414,7 +1433,10 @@ async def _land_returned(
     inside it, each net's in the order launched (``_started_in_tree``). Each is tallied
     (``_land``). After each landing a failure told
     in the run's tree ends the run (``_ends_on_a_failure``), whoever launched and
-    landed the firing, and what is left lands as the run ends. While the run goes,
+    landed the firing, and what is left lands as the run ends. Nothing lands in a net a
+    firing, or its abandoned function, holds with a token (``HeldTokens.lands_nothing``);
+    where that is the run's own net and something is in flight there, the nets around it
+    are landed in too, so that it is let go of. While the run goes,
     the tries due in the tree its net is in launch once all that has landed
     (``_launch_due``), first that of each inline firing whose try failed here and
     whose next is due at once, none past the run's instant. As the run ends, ``raised`` is given: a failure ends nothing
@@ -1442,11 +1464,16 @@ async def _land_walked(
     count = 0
     landed: list[_Flight] = []
     turns: list[_Flight] = []
-    for each in Flights.tree(Containment.outermost(ctx.net) if first else ctx.net):
+    # What is in flight in a net a firing holds with a token lands once that firing has: the run lands it too.
+    around = first or ctx.net._inside is not None and KeptAnswers.tree(ctx.net).in_flight \
+        and HeldTokens.lands_nothing(ctx.net)
+    for each in Flights.to_land(Containment.outermost(ctx.net) if around else ctx.net):
         await Flights.notice(each, turns=turns)
         for flight in _started(each):
             if flight.done is None:
                 continue
+            if each._inside is not None and HeldTokens.lands_nothing(each):
+                break
             count += 1
             landed.append(flight)
             _land_one(ctx, flight, raised)
@@ -1642,6 +1669,24 @@ def _lands_first(ending_with: Optional[BaseException]) -> bool:
     return ending_with is None or isinstance(ending_with, Exception)
 
 
+async def _until_one_can_land(net: Net) -> bool:
+    """Block a run that ends until a firing in flight in ``net`` or a net inside it can
+    land or is out of time, or, for those in ``net`` while a firing holds it with a token, that
+    firing. ``False``, at once, where there is none to wait for: one in a net an
+    abandoned function keeps (``HeldTokens.keeps``) is left in flight, for the first call
+    that lands once that has returned, since a run that ends waits for no abandoned
+    function's return."""
+    flying = _can_land(net)
+    watched = net
+    if KeptAnswers.tree(net).in_flight and HeldTokens.lands_nothing(net):
+        flying += Flights._letting_go(net)
+        watched = Containment.outermost(net)
+    if not flying:
+        return False
+    await Flights.until_any_returns_or_starts(watched, flying, let_go=watched is not net)
+    return True
+
+
 async def _land_in_flight(ctx: RunContext, ending_with: Optional[BaseException]) -> None:
     """Let every firing in flight in the net and every net inside it finish, whoever
     launched it, each by its own real-time limit or deadline at the latest, and land
@@ -1661,10 +1706,8 @@ async def _land_in_flight(ctx: RunContext, ending_with: Optional[BaseException])
 
     while True:
         await _land_returned(ctx, observer_raised)
-        flying = _started_in_tree(net)
-        if not flying:
+        if not await _until_one_can_land(net):
             break
-        await Flights.until_any_returns_or_starts(net, flying)
     told = [(at >= before, handle.transition, _error_of(handle)) for at, handle in enumerate(failures)]
     if ending_with is not None:
         for as_it_ended, name, error in told:
@@ -1733,9 +1776,9 @@ def _land_what_has_returned(ctx: RunContext, ending_with: BaseException) -> None
     def observer_raised(name: str, error: Exception) -> None:
         raised.append((name, error))
 
-    for each in Flights.tree(ctx.net):
+    for each in Flights.to_land(ctx.net):
         for flight in _started(each):
-            if flight.done is not None:
+            if flight.done is not None and not HeldTokens.lands_nothing(each):
                 _land_one(ctx, flight, observer_raised)
     for handle in failures[before:]:
         ending_with.add_note(
@@ -1748,7 +1791,8 @@ def _land_what_has_returned(ctx: RunContext, ending_with: BaseException) -> None
 
 async def _cancel_and_cleanup(ctx: RunContext, ending_with: Optional[BaseException] = None) -> None:
     """Cancel every firing in flight in the net and every net inside it, whoever
-    launched it, in the order a round lands them (``_started_in_tree``). A firing whose
+    launched it, in the order a round lands them, those of a net whose token a firing took
+    among them (``KeptAnswers.with_firings``). A firing whose
     function runs on past its real-time limit or its deadline, which no call has
     noticed, fails by that limit first, as a call that looks fails it
     (``Flights._end_overdue``). Of the others, an async transition function's task is
@@ -1758,19 +1802,26 @@ async def _cancel_and_cleanup(ctx: RunContext, ending_with: Optional[BaseExcepti
     what it took put back, whichever call lands it (``Flights.ask_cancel``, ``drop``),
     its function abandoned if it has not returned (``AbandonedFunctions``), the firings
     ended one change for the timed transitions (``TimedTransitions.event``), each
-    inside gathered into the outer net's log. The abandoned functions are named in a
+    inside gathered into the outer net's log. One in a net a firing, or its abandoned
+    function, holds with a token (``HeldTokens.lands_nothing``) is left to end as its cancel
+    ends it once the net is let go (``Flights.leave_cancelled``), or, where the run landed
+    what was in flight first, is left in flight. The abandoned functions are named in a
     note on ``ending_with``, the error or cancellation the run ends with. An observer
     that raises when told of a failure does not keep the others from ending."""
     net = ctx.net
     abandoned: list[str] = []
     observers_raised: list[Exception] = []
-    flights = _started_in_tree(net)
+    if _lands_first(ending_with):
+        flights = _can_land(net)
+    else:
+        # Those of a net whose token a firing took too: their cancel is asked, and ends them where that puts it back.
+        flights = [flight for each in KeptAnswers.with_firings(net) for flight in _started(each)]
     for flight in flights:
         # A limit that passed while its function ran on, unnoticed, ended the firing before the cancel was asked:
         # it fails by that limit, as a call that looks fails it (``Flights.notice``).
         task = flight.task
         kind = Flights._overdue(flight) if flight.done is None and (task is None or not task.done()) else None
-        if kind is None or flight.cancel is not None:
+        if kind is None or flight.cancel is not None or HeldTokens.lands_nothing(flight.net):
             continue
         await Flights._end_overdue(flight, kind)
         if task is None and not (flight.firing_ids.timed_out or flight.firing_ids.deadline_passed):
@@ -1789,6 +1840,9 @@ async def _cancel_and_cleanup(ctx: RunContext, ending_with: Optional[BaseExcepti
     with TimedTransitions.event():  # the firings it cancels, one change
         for flight in flights:
             if flight.handle.outcome is not None:
+                continue
+            if HeldTokens.lands_nothing(flight.net):
+                Flights.leave_cancelled(flight)
                 continue
             if flight.done is None:
                 AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
@@ -2256,16 +2310,15 @@ async def _land_all(ctx: RunContext) -> None:
     (``_land_one``). No try launches."""
     net = ctx.net
     while True:
-        for each in Flights.tree(net):
+        around = KeptAnswers.tree(net).in_flight and HeldTokens.lands_nothing(net)
+        for each in Flights.to_land(Containment.outermost(net) if around else net):
             await Flights.notice(each)
             for flight in _started(each):
-                if flight.done is not None:
+                if flight.done is not None and not HeldTokens.lands_nothing(each):
                     _land_one(ctx, flight, None)
         _ends_on_a_failure(ctx)
-        flying = _started_in_tree(net)
-        if not flying:
+        if not await _until_one_can_land(net):
             return
-        await Flights.until_any_returns_or_starts(net, flying)
 
 
 def _checked_pace(pace: Any) -> Optional[float]:
@@ -2380,7 +2433,10 @@ async def _wait_for_a_change(
         return
     if any(record.returned.is_set() for record in returns):
         return  # one returned already: the next round tells it
-    flying = _started_in_tree(ctx.net)
+    flying = _can_land(ctx.net)
+    returns = [*returns, *(each for each in _keeping(ctx.net) if all(each is not other for other in returns))]
+    if any(record.returned.is_set() for record in returns):
+        return
     watched = ctx.net
     # The deadlines and the next tries of the firings between tries that hold the net; one passed, or due, as the
     # round looked, its own net held too, ends or launches once that is let go.
@@ -2393,13 +2449,13 @@ async def _wait_for_a_change(
                 for at in (NetTimeDeadlines.due_at(flight), Retries.due_at(flight.net, flight))
                 if at is not None and at > ctx._looked_at
             ]
-            flying += holding
+            flying += [flight for flight in holding if not HeldTokens.lands_nothing(flight.net)]
             watched = Containment.outermost(watched)
             if any(
                 flight.reserved and (due := Retries.due_at(flight.net, flight)) is not None and due <= ctx._looked_at
                 and Flights._waits_for_thread(flight.net, flight) for flight in holding
             ):
-                flying = _started_in_tree(watched)  # what may give a thread back, anywhere in the tree
+                flying = _can_land(watched)  # what may give a thread back, anywhere in the tree
         elif net_held:
             return  # let go of since the round looked
     if any(flight.done is not None for flight in flying):
@@ -2521,7 +2577,10 @@ class Runner:
         it launches nothing new: one in flight as it starts, and one the program
         launches while it goes. It waits for such a firing as for one of its own,
         waking as its transition function returns and at its real-time limit or
-        deadline, when it fails it. A try is its firing carrying on, so the run
+        deadline, when it fails it. One in a net a firing has taken with its token, or
+        whose abandoned function keeps it, lands once that lets go, which the run waits
+        for (``rules/nets-inside-nets.md`` 20), but a run that ends waits for no
+        abandoned function: it leaves such a firing in flight. A try is its firing carrying on, so the run
         launches the tries due there too, as in its own net, the earliest due first
         across the nets, and sleeps to their due instants. It launches those due in the
         nets around its net too, as a call does, but sleeps to the due instant of one
@@ -3034,7 +3093,8 @@ class Runner:
         finally:
             # Orphan no firing in flight: on an error, a failed firing's included,
             # and on a stop, the firings in flight land first; on a cancellation they
-            # are cancelled.
+            # are cancelled. One in a net an abandoned function keeps is left to the
+            # first call that lands once that has returned.
             try:
                 await _end_run(ctx, sys.exception())
             finally:

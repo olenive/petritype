@@ -153,7 +153,7 @@ without parsing `message`:
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net, the instant it is due and the clock's reading (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
-| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away or bring in a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
+| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, unless the arc moves it (§5.2), or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries; `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away or bring in a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
 | `thread_unavailable` | the system refused a thread, no call counting (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
@@ -395,7 +395,7 @@ any other, since neither launches until that firing lets go (since
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order whose cancel was not asked (§5.2), to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
 | `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
-| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try or deadline of a firing between tries, but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try, or deadline of a firing between tries or in flight (in flight since 2026-12-29, unless its function returned in time), but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
 | `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too |
@@ -859,7 +859,10 @@ once per generation and lays it out.
   abandoned function runs (§6.3), and, unless every token it takes is passed
   on or it carries `cancels_reserved` (§5.1), one whose net, at any depth, has
   a firing reserved; for every arc, one
-  whose net, at any depth, has a firing in flight; or taking a fixed amount
+  whose net, at any depth, has a firing in flight, unless every token the arc
+  takes is passed on, it declares no `reaches` and no `cancels_reserved`, and
+  its transition has one try and does not wait for its launch: such an arc
+  moves the token with the work inside (since 2026-12-29, §12.3); or taking a fixed amount
   that fits but for what other firings read of it. The only enabled transition
   with degree 0. Nothing launches it until a token is free.
 - `firable`: enabled, due if it is timed (the clock reads its `due` or
@@ -2533,7 +2536,8 @@ giving neither names the outer net.
   2026-11-22). A path names a net *as the marking stands*: an
   outer token that a firing moves, passed on or made anew, stands in
   another place or under another id (§2), so the paths to its inner nets
-  change, while their nested ids do not; and a path through a token a
+  change, while their nested ids do not, and a firing in flight in one is
+  told `launched` at one path and lands at another (§12.3); and a path through a token a
   firing took names no net while the token is in no place, though one
   through a token it reads does. The path of
   a subnet of the loaded net, whose steps are all subnet steps, stays the
@@ -2739,6 +2743,12 @@ the list counted from 0.
     where the token is once that line is applied; for a token taken, where it
     was taken from. Nothing is told of a net gone with its token. The
     firing's own lines keep `room_reserved`.
+  - A function that ran there as a firing took the token (§5.2) runs on
+    (since 2026-12-29), its thread still in `threads`' `in_use`. What it came
+    to is told once that firing has ended, after that firing's own line and at
+    the path where the token then is: a `landed`, a `try_failed` or a `failed`,
+    whose `error`, for a limit or a deadline passed meanwhile, says when that
+    was and which firing held the net.
   - A command that would change or drive it, by either address, is
     answered `held_by_firing`, and nothing changes: an `inject`, a `launch`
     or a `cancel`, since every other such method acts on the outer net alone
