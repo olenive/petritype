@@ -211,7 +211,7 @@ from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.quantities import WrittenAmounts
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
-from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, Waits
+from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, WaitingToken, Waits
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
@@ -466,6 +466,7 @@ class _NetRecord:
     last_waiting: set[str] = field(default_factory=set)
     # Why a place's limit held each transition back when ``enabled`` last told it, by name.
     last_held_back: dict[str, wire.HeldBack] = field(default_factory=dict)
+    last_inside: dict[str, wire.WorkInside] = field(default_factory=dict)
     # The last path this inner net was found at, for a line about it once it is in no token any more.
     last_path: tuple[wire.PathStep, ...] = ()
     last_progress_at: Optional[datetime] = None
@@ -1509,6 +1510,7 @@ class Owner:
         outer.last_enabled = self._enablings(outer)
         outer.last_waiting = self._waiting_for_thread(outer, outer.last_enabled)
         outer.last_held_back = self._held_back(outer, outer.last_enabled)
+        outer.last_inside = self._work_inside(outer, outer.last_enabled)
         # What is in use as the net is built: a function abandoned in the net it replaced counts until its return is told.
         built = self._threads_told()
         self._loaded.last_in_use, self._loaded.last_refused = built.in_use, built.refused is True
@@ -1597,6 +1599,7 @@ class Owner:
             record.last_enabled = self._enablings(record)
             record.last_waiting = self._waiting_for_thread(record, record.last_enabled)
             record.last_held_back = self._held_back(record, record.last_enabled)
+            record.last_inside = self._work_inside(record, record.last_enabled)
         if path:
             record.last_path = path
         return record
@@ -2043,25 +2046,7 @@ class Owner:
         and a token's id as a string."""
         if found is None:
             return None
-        prefix = self._path_of(record)
-
-        def where(steps: Optional[tuple]) -> tuple[Optional[list[wire.PathStep]], Optional[str]]:
-            if steps is None:  # the net around the net asked, across one of its ports
-                around = Containment.around(record.net)
-                if around is None or around is self._loaded.outer.net or not prefix:
-                    return None, None
-                return list(prefix[:-1]), str(around.net_id)
-            path = (*prefix, *Paths.of_steps(steps))
-            if not path:
-                return None, None
-            net = Containment.at(record.net, steps)
-            return list(path), None if net is None else str(net.net_id)
-
-        def token(place: Any, token_id: int) -> wire.WaitingToken:
-            if isinstance(place, Port):
-                return wire.WaitingToken(place=place.place, port=place.port, id=str(token_id))
-            return wire.WaitingToken(place=place, id=str(token_id))
-
+        where = self._leads_to(record)
         path, nested_id = where(found.path)
         said = wire.Waiting(kind=found.kind, words=found.words, path=path, nested_id=nested_id)
         if found.kind == "launch":
@@ -2083,9 +2068,45 @@ class Owner:
                 if found.amount is not None:
                     said.amount = wire.WaitingAmount(**_where(found.amount.place), amount=found.amount.amount)
             if found.token is not None:  # else an amount is waited for, or the net asked itself is held
-                said.token = token(found.token.place, found.token.id)
+                said.token = _waiting_token(found.token)
             said.holder = self._waiting_holder(found.holder, where, around)
         return said
+
+    def _leads_to(
+        self, record: _NetRecord,
+    ) -> Callable[[Optional[tuple]], tuple[Optional[list[wire.PathStep]], Optional[str]]]:
+        """Where a way down from the net of ``record`` leads, as the wire says it: the path
+        from the loaded net and the nested id of the net there (``_waiting``)."""
+        prefix = self._path_of(record)
+
+        def where(steps: Optional[tuple]) -> tuple[Optional[list[wire.PathStep]], Optional[str]]:
+            if steps is None:  # the net around the net asked, across one of its ports
+                around = Containment.around(record.net)
+                if around is None or around is self._loaded.outer.net or not prefix:
+                    return None, None
+                return list(prefix[:-1]), str(around.net_id)
+            path = (*prefix, *Paths.of_steps(steps))
+            if not path:
+                return None, None
+            net = Containment.at(record.net, steps)
+            return list(path), None if net is None else str(net.net_id)
+
+        return where
+
+    def _work_inside(self, record: _NetRecord, statuses: dict[str, TransitionStatus]) -> dict[str, wire.WorkInside]:
+        """The work inside a token that each transition of ``record`` with no binding waits
+        for, by name (``TransitionStatus.waiting_for_work_inside``), its token and its firing
+        as a waiting answer names them (``_waiting``)."""
+        found = {name: status.waiting_for_work_inside for name, status in statuses.items()}
+        if not any(found.values()):
+            return {}
+        where = self._leads_to(record)
+        return {
+            name: wire.WorkInside(
+                arc=work.arc, token=_waiting_token(work.token), holder=self._waiting_holder(work.holder, where),
+            )
+            for name, work in found.items() if work is not None
+        }
 
     def _waiting_holder(
         self, holder: WaitingHolder, where: Callable[[Optional[tuple]], tuple[Optional[list[wire.PathStep]], Optional[str]]],
@@ -2392,6 +2413,7 @@ class Owner:
                 next_try_at=_iso(firing.next_try_at),
             ))
         held_back = self._held_back(record, statuses)
+        inside = self._work_inside(record, statuses)
         return {
             transition.name: wire.TransitionState(
                 switched_on=transition.name not in net.switched_off,
@@ -2407,6 +2429,7 @@ class Owner:
                 priority=status.priority,
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(transition.name),
+                waiting_for_work_inside=inside.get(transition.name),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4276,7 +4299,8 @@ class Owner:
     def _report_enabled(self, record: _NetRecord, out: Outgoing) -> None:
         """``enabled`` for ``record`` when a transition's entry, its enabling degree,
         its waiting for a free token, whether it is firable, whether it waits for a
-        thread, what outranks it, why a place's limit holds it back, whether its guard
+        thread, what outranks it, why a place's limit holds it back, what work inside a
+        token it waits for, whether its guard
         or a filter failed, whether its binding function failed, whether its priority
         function failed, since when it has been enabled, when it is due or whether its
         timing failed, changed since
@@ -4287,6 +4311,7 @@ class Owner:
         now = self._enablings(record)
         waiting = self._waiting_for_thread(record, now)
         held_back = self._held_back(record, now)
+        inside = self._work_inside(record, now)
         changed = {
             name: wire.EnablingEntry(
                 enabling_degree=status.enabling.enabling_degree,
@@ -4295,6 +4320,7 @@ class Owner:
                 waiting_for_thread=name in waiting,
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(name),
+                waiting_for_work_inside=inside.get(name),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4303,13 +4329,14 @@ class Owner:
                 timing_failed=True if status.timing_failed else None,
             )
             for name, status in now.items()
-            if (_told(status, name in waiting), held_back.get(name))
+            if (_told(status, name in waiting), held_back.get(name), inside.get(name))
             != (
                 _told(record.last_enabled.get(name, TransitionStatus()), name in record.last_waiting),
-                record.last_held_back.get(name),
+                record.last_held_back.get(name), record.last_inside.get(name),
             )
         }
         record.last_enabled, record.last_waiting, record.last_held_back = now, waiting, held_back
+        record.last_inside = inside
         threads: Optional[wire.ThreadLimit] = None
         if record.is_outer:
             loaded = self._loaded
@@ -4691,6 +4718,13 @@ def _outranked_by(status: TransitionStatus) -> Optional[wire.OutrankedBy]:
     if found is None:
         return None
     return wire.OutrankedBy(transition=found.transition, priority=found.priority, firing=found.firing)
+
+
+def _waiting_token(token: WaitingToken) -> wire.WaitingToken:
+    """A token a waiting answer or a status names, as the wire carries it (§5)."""
+    if isinstance(token.place, Port):
+        return wire.WaitingToken(place=token.place.place, port=token.place.port, id=str(token.id))
+    return wire.WaitingToken(place=token.place, id=str(token.id))
 
 
 def _told(status: TransitionStatus, waiting_for_thread: bool) -> tuple:

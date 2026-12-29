@@ -943,6 +943,18 @@ once per generation and lays it out.
   every further reason the same take does not fit, in the same form, absent
   where there is none. Its `limit` may also be `"read"`, what other firings
   read there, and in `also` `"own_read"`, what the transition itself reads.
+- `waiting_for_work_inside?` (since 2026-12-29): present exactly when it has
+  no binding, and an arc of it that needs a token has the filter
+  `nothing_in_flight_inside` (§13.2), which has accepted none and refused one
+  for the work inside it alone: `{arc, token, holder}`, the first such arc;
+  `token`, `{place, port?, id}`, the first token so refused; and `holder`, the
+  firing in flight in a net that token carries, `{firing, transition, path,
+  nested_id, state, cancel_asked?}`, as a `waiting` of kind `free_token` names
+  one (§5), `state` `"in_flight"`. `{"arc": "player", "token": {"place":
+  "Waiting", "id": "1"}, "holder": {"firing": 1, "transition": "Load", "path":
+  [{"place": "Waiting", "token": "1", "net": ""}], "nested_id": "2", "state":
+  "in_flight"}}`. Where another part of the filter is a designer's and the
+  search for a binding did not come to the arc, it is absent.
   A shortage is told as the `"minimum"`, one of 0 included:
 
   ```json HeldBack
@@ -1249,7 +1261,8 @@ request when it arrives.
   `unknown_transition`; `function_still_running`; `net_held`;
   `not_enabled`, whose `message` says why where one reason is plain
   (switched off, its auto-concurrency reached, a place's limit as
-  `held_back` tells it, no binding); `not_due`, a timed
+  `held_back` tells it, the work inside a token it waits for as
+  `waiting_for_work_inside` tells it, no binding); `not_due`, a timed
   transition enabled and not yet due, the `message` naming it, its net, the
   instant it is due and the clock's reading; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
@@ -1880,7 +1893,7 @@ port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, waiting_for_work_inside?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched that a turn more, or a landing, could let launch (§6.3) |
@@ -3372,6 +3385,7 @@ The standard filters, which every runner has:
 | `one_of` | `key`, `values` (one or more) | whose `key` equals one of `values` |
 | `all_of` | `filters` (one or more) | that every one of `filters` accepts |
 | `absent`, `present` | `key` | that has no value, or has one, for `key` |
+| `nothing_in_flight_inside` (since 2026-12-29) | none | none of whose nets has a firing in flight, at any depth; one reserved or between tries is not counted |
 
 - Values compare by JSON type and value, `1` neither `"1"` nor `true`, a
   whole number standing for a number with a fraction; strings compare by
@@ -3379,6 +3393,11 @@ The standard filters, which every runner has:
   compared with, is equal to nothing and has no order: `not_equal` accepts
   the token, `equal`, `one_of` and the four order comparisons reject it.
   `absent` and `present` may name a key that always has a value.
+- `nothing_in_flight_inside` is an arc's alone, at a place that holds nets,
+  joined with others by `all_of` or not: its transition waits for the work
+  inside a token to end, which `waiting_for_work_inside` tells (§5.2). In a
+  query (§13.3) and a connection's filter (§13.4) it is `invalid_params`. A
+  drawing writes `nothing in flight inside` at the arc.
 - Any other `function` is a designer's filter, which the net's author
   supplies and the wire knows by its name alone. It is handed one token and
   answers yes or no; with `"over": "all"` it is a filter over all, handed the
@@ -3394,7 +3413,8 @@ The standard filters, which every runner has:
   that asks for an order of a key that is true or false;
   that compares a key with a fixed value of another kind; or that names a
   parameter the net does not have, or one whose value as the net is built is
-  of another kind.
+  of another kind; and `nothing_in_flight_inside` at a place that holds no
+  nets.
 
 ### 13.3 Queries
 

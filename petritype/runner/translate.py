@@ -31,7 +31,7 @@ from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
-from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
+from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
 from petritype.core.quantities import Quantity, QuantityKind, WrittenAmounts
 from petritype.core.timings import Timing
@@ -503,17 +503,22 @@ class WireFilters:
         ``invalid_params`` for a filter with no ``function``, a function that is
         no standard filter's, and members that do not fit their function (a
         standard one missing its key, both ``value`` and ``parameter``, and so
-        on)."""
+        on), and for ``nothing_in_flight_inside``, which only an arc has."""
         try:
             chosen = FilterJson.read(raw, by_name=False)
         except LookupError as error:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,
                 f"{error}; a query and a connection's filter take the standard filters only: "
-                f"{', '.join(sorted(STANDARD))}",
+                f"{', '.join(sorted(STANDARD - {NOTHING_IN_FLIGHT_INSIDE}))}",
             ) from None
         except ValueError as error:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from None
+        if chosen.asks_inside:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                f"{NOTHING_IN_FLIGHT_INSIDE!r} is an arc's filter; a query and a connection's filter do not take it",
+            )
         return chosen
 
     @staticmethod

@@ -8,7 +8,9 @@ A filter is a function, and every filter is a ``Filter``, a frozen value whose
   ``Parameter``: ``equal``, ``not_equal``, ``less_than``, ``at_most``,
   ``greater_than`` and ``at_least``; ``one_of`` a list of fixed values; ``all_of``
   joins several filters, all of which must accept; ``absent`` and ``present`` ask
-  whether the token has the key at all.
+  whether the token has the key at all. One asks of no key: ``nothing_in_flight_inside``
+  accepts a token none of whose nets has a firing in flight, for an arc that waits for
+  the work inside to end.
 - A designer's filter is a named function handed one token and nothing else,
   answering yes or no (``Filters.function``).
 - A filter over all the tokens (``Filters.over_all``), allowed only on an arc
@@ -48,8 +50,10 @@ COMPARISONS = frozenset({"equal", "not_equal", "less_than", "at_most", "greater_
 EQUALITIES = frozenset({"equal", "not_equal", "one_of"})
 # Those that ask for an order, refused on a key that is true or false.
 ORDERS = frozenset({"less_than", "at_most", "greater_than", "at_least"})
+# The one that asks of the nets a token carries, and of no key: only an arc's, at a place that holds nets.
+NOTHING_IN_FLIGHT_INSIDE = "nothing_in_flight_inside"
 # Every standard filter.
-STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present"}
+STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present", NOTHING_IN_FLIGHT_INSIDE}
 # The standard guards.
 GUARDS = frozenset({"same_key", "all_of"})
 # The standard timings (``petritype.core.timings``).
@@ -67,6 +71,7 @@ _TAKES: dict[str, frozenset[str]] = {
     "all_of": frozenset({"filters"}),
     "absent": frozenset({"key"}),
     "present": frozenset({"key"}),
+    NOTHING_IN_FLIGHT_INSIDE: frozenset(),
 }
 
 
@@ -166,6 +171,9 @@ class Filter(BaseModel):
 
     # The keys the filter's standard parts name, worked out once.
     _keys: frozenset[str] = PrivateAttr(default=frozenset())
+    # Whether a part asks for nothing in flight inside, and the other parts, worked out once.
+    _asks_inside: bool = PrivateAttr(default=False)
+    _others: tuple["Filter", ...] = PrivateAttr(default=())
 
     @model_validator(mode="after")
     def _fits(self) -> Filter:
@@ -179,6 +187,13 @@ class Filter(BaseModel):
         for each in self.filters or ():
             named |= each._keys
         self._keys = frozenset(named)
+        if self.function == NOTHING_IN_FLIGHT_INSIDE:
+            self._asks_inside = True
+        elif any(each._asks_inside for each in self.filters or ()):
+            self._asks_inside = True
+            self._others = tuple(
+                part for each in self.filters or () for part in (each._others if each._asks_inside else (each,))
+            )
 
     def members(self) -> dict[str, Any]:
         """The members the filter has beside its function, by name, in the wire's order."""
@@ -189,6 +204,12 @@ class Filter(BaseModel):
         """The keys the filter's standard parts compare or ask for, ``all_of``'s
         parts included."""
         return self._keys
+
+    @property
+    def asks_inside(self) -> bool:
+        """Whether the filter, or one it joins, accepts only a token none of whose nets has
+        a firing in flight (``Filters.nothing_in_flight_inside``)."""
+        return self._asks_inside
 
     @property
     def is_standard(self) -> bool:
@@ -358,6 +379,19 @@ class Filters:
     def present(key: str) -> Filter:
         """The token has a value for ``key``."""
         return _made("present", key=key)
+
+    @staticmethod
+    def nothing_in_flight_inside() -> Filter:
+        """No net the token carries has a firing in flight, at any depth: for an arc whose
+        transition waits for the work inside to end, as one that only passes its tokens on
+        otherwise does not (``rules/enabling.md`` 8). A firing reserved or between tries is
+        not counted. A token refused is passed over, and one accepted behind it is taken.
+        While it has accepted none and its transition has no binding,
+        ``TransitionStatus.waiting_for_work_inside`` names the firing in flight in the first
+        token refused. It holds no net still, so a net in which a function always runs can
+        keep the transition waiting. On an arc at a place that holds nets alone: refused
+        when the net is built at any other, and in a query."""
+        return _made(NOTHING_IN_FLIGHT_INSIDE)
 
     @staticmethod
     def function(call: Callable[[Any], bool], *, name: Optional[str] = None) -> Filter:

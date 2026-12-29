@@ -43,7 +43,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.events import PlaceKey, Port
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
+from petritype.core.filters import COMPARISONS, EQUALITIES, NOTHING_IN_FLIGHT_INSIDE, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
     MapPlaceNames, Questions, _QuantitativePlaces, _place_words,
@@ -453,13 +453,15 @@ class Filtering:
     @staticmethod
     def accepts(
         filter: Filter, token: Any, keys: Mapping[str, KeyValue], params: Mapping[str, Any],
-        ask: Optional[Callable[[Filter, Any], Any]] = None,
+        ask: Optional[Callable[[Filter, Any], Any]] = None, inside: Optional[Callable[[], None]] = None,
     ) -> bool:
         """Whether ``filter`` accepts ``token``, whose keys are ``keys`` (those it
         has no value for left out), with ``params`` the net's parameters. A
         designer's filter is asked by ``ask``, which may have its answer already
         (``_Asks.once``), where given, and its answer taken as true or false, as a guard's is; what
-        it raises fails whatever asked. A filter over all is not asked of one token: ``ValueError``."""
+        it raises fails whatever asked. A part that asks for nothing in flight inside is asked
+        last, and ``inside``, given, is called where that alone refuses the token. A filter
+        over all is not asked of one token: ``ValueError``."""
         function = filter.function
         if function in COMPARISONS:
             if filter.parameter is not None:
@@ -470,6 +472,14 @@ class Filtering:
         if function == "one_of":
             value = keys.get(_key(filter), _MISSING)
             return value is not _MISSING and any(_compares("equal", value, each) for each in filter.values or ())
+        if filter.asks_inside:
+            if not all(Filtering.accepts(each, token, keys, params, ask) for each in filter._others):
+                return False
+            if Containment.firing_in_flight(token) is None:
+                return True
+            if inside is not None:
+                inside()
+            return False
         if function == "all_of":
             return all(Filtering.accepts(each, token, keys, params, ask) for each in filter.filters or ())
         if function == "absent":
@@ -494,9 +504,10 @@ class Filtering:
     def keeps(
         filter: Filter, place: Place, token: Any, params: Mapping[str, Any],
         kept: Optional[Mapping[str, KeyValue]] = None, ask: Optional[Callable[[Filter, Any], Any]] = None,
+        inside: Optional[Callable[[], None]] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, passes ``filter``
-        (``accepts``, which asks by ``ask``), with ``params`` the net's parameters, its keys ``kept`` when
+        (``accepts``, which asks by ``ask`` and calls ``inside``), with ``params`` the net's parameters, its keys ``kept`` when
         given (``Keys.of``); never when the place does not declare a key the filter
         names (``declared_by``)."""
         if not Filtering.declared_by(filter, place):
@@ -507,7 +518,7 @@ class Filtering:
             keys = Keys._as_kept(place, token, kept)
         else:
             keys = Keys._now(place, token)
-        return Filtering.accepts(filter, token, keys, params, ask)
+        return Filtering.accepts(filter, token, keys, params, ask, inside)
 
     @staticmethod
     def choose(
@@ -545,18 +556,25 @@ class Filtering:
         return sorted(chosen)
 
     @staticmethod
-    def unfit(filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any], place: str) -> Optional[str]:
+    def unfit(
+        filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any], place: str, nested: bool = False,
+    ) -> Optional[str]:
         """Why ``filter``'s standard parts cannot be asked of ``place``, named so
         for the message, whose keys have ``kinds``, with ``params`` the net's
         parameters, or ``None``: a key
         the place does not declare; ``equal``, ``not_equal`` or ``one_of`` on a
         number with a fraction, compared by order only; an order comparison on
         true or false, which has none; a fixed value, or a parameter's value as it
-        stands, not of its key's kind; a parameter the net does not have. A
+        stands, not of its key's kind; a parameter the net does not have; and nothing in
+        flight inside at a place that holds no nets, as it does where ``nested``. A
         designer's filter needs no key."""
         for part in Filtering.parts(filter):
             function = part.function
             if function not in STANDARD or function == "all_of":
+                continue
+            if function == NOTHING_IN_FLIGHT_INSIDE:
+                if not nested:
+                    return f"filter {function!r} asks of the nets a token carries, and {place} holds no nets"
                 continue
             key = _key(part)
             if key not in kinds:
@@ -656,6 +674,11 @@ class Query:
             raise ValueError(
                 f"the filter over all {filter.function!r} chooses tokens for an arc that takes or reads all; it "
                 f"has no meaning in a query"
+            )
+        if filter.asks_inside:
+            raise ValueError(
+                f"the filter {NOTHING_IN_FLIGHT_INSIDE!r} is for an arc, whose transition waits for work inside a token "
+                f"to end; it has no meaning in a query"
             )
         if not Filtering.declared_by(filter, place):
             return False

@@ -141,6 +141,7 @@ from petritype import (
     WaitingHolder,
     WaitingToken,
     petri_net,
+    WorkInside,
 )
 from petritype.core.events import Added, Event, Landed, Launched, PathStep, Reserved
 from petritype.core.filters import Filter, Filters, Parameter
@@ -231,9 +232,11 @@ async def run_the_quickstart() -> None:
     holders: tuple[Holder, ...] = NetOperations.token_held_by(net, "Input", 1)
     held: tuple[Holder, ...] = NetOperations.net_held_by(net)
     double: TransitionStatus = TransitionStatuses.of(net, "Double")
+    inside: WorkInside | None = double.waiting_for_work_inside
+    waited_for: tuple[int | None, str] | None = None if inside is None else (inside.holder.firing, inside.holder.transition)
     outranker: Optional[Outranker] = double.outranked_by
     failing: bool = double.priority_failed or double.enabling_failed
-    print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing)
+    print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing, waited_for)
     if outranker is not None:
         print(outranker.transition, outranker.priority, outranker.firing)
     summary: InFlightSummary = NetOperations.in_flight_summary(net)
@@ -473,6 +476,7 @@ def every_filter() -> list[Filter]:
         Filters.equal("courier", "Ada"),
         Filters.not_equal("courier", Parameter("favourite")),
         Filters.less_than("table", 3),
+        Filters.nothing_in_flight_inside(),
         Filters.at_most("table", Parameter("tables")),
         Filters.greater_than("price", 2.5),
         Filters.at_least("price", 2),

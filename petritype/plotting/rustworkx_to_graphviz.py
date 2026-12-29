@@ -18,7 +18,7 @@ from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
     PlaceLimits, QuantitativePlace, Reach, Retries, Transition, Place, NestedNets, SubnetPlace, _QuantitativePlaces,
 )
-from petritype.core.filters import Filter, Guard, Parameter
+from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, Filter, Guard, Parameter
 from petritype.core.timings import Timing
 from petritype.core.priorities import Priority
 from petritype.core.quantities import QuantityKinds, QuantityLevels, QuantityPlaces
@@ -32,6 +32,9 @@ from petritype.plotting.rustworkx_graph import (
 )
 from petritype.helpers.structures import SafeMerge
 
+
+# What ``Filters.nothing_in_flight_inside`` is called at its arc (``ArcMarks``).
+NOTHING_INSIDE = "nothing in flight inside"
 
 type NamesToTypeRelationships = set[tuple[tuple[str, str], TypeRelationship]]
 type TypeNamesToNodeIndices = dict[TypeName, int]
@@ -547,7 +550,7 @@ class NodeLabel:
         parameter, ``weight > $limit``, a value as JSON writes it, so the string
         ``class = "Bird"`` and the value ``flying = true`` cannot be mistaken;
         ``zone in {7, 9}``; ``courier absent`` and ``courier present``; a
-        designer's filter by its name, ``even_zone``,
+        ``nothing in flight inside``; a designer's filter by its name, ``even_zone``,
         and one over all as ``two_heaviest over all``; and ``all_of`` as its
         filters joined by ``and``, an inner one in brackets."""
 
@@ -565,6 +568,8 @@ class NodeLabel:
             )
         if function == "one_of":
             return f"{filter.key} in {{{', '.join(spelt(value) for value in filter.values or ())}}}"
+        if function == NOTHING_IN_FLIGHT_INSIDE:
+            return NOTHING_INSIDE
         if function in ("absent", "present"):
             return f"{filter.key} {function}"
         if filter.key is not None:
@@ -596,7 +601,7 @@ class NodeLabel:
 
 class ArcMarks:
     """How an input arc that takes, reads or inhibits is drawn, as the viewer draws
-    it: no words on the arc but ``cancels reserved`` and, where it shares its place
+    it: no words on the arc but those below and, where it shares its place
     (below), its name, which the viewer does not write, and one number at most,
     each part of it saying one thing.
 
@@ -624,7 +629,8 @@ class ArcMarks:
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``; and an arc whose tokens its transition's
       binding function chooses writes ``chosen``, on a line of its own above the
-      number and below ``cancels reserved``.
+      number and below ``cancels reserved``. An arc whose filter, or one it joins, is
+      ``Filters.nothing_in_flight_inside`` writes ``nothing in flight inside`` below those.
 
     What the filter is, and that the binding function chooses the arc's tokens,
     each a line, is the arc's ``tooltip``. An arc that takes or reads and
@@ -686,7 +692,10 @@ class ArcMarks:
             attrs["taillabel"] = str(arc.list_of)
         elif arc.does == "inhibit" and arc.count != 1:
             attrs["taillabel"] = str(arc.count)
-        above = [words for words, marked in (("cancels reserved", arc.cancels_reserved), ("chosen", chosen)) if marked]
+        above = [words for words, marked in (
+            ("cancels reserved", arc.cancels_reserved), ("chosen", chosen),
+            (NOTHING_INSIDE, arc.filter is not None and arc.filter.asks_inside),
+        ) if marked]
         if above:
             number = attrs.get("taillabel")
             words = "\n".join([*above, *([] if number is None else [number.strip('"')])])

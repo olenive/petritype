@@ -1138,6 +1138,17 @@ class HeldBack(Wire):
     also: Optional[list["HeldBack"]] = None
 
 
+class WorkInside(Wire):
+    """What a transition with no binding waits for along an arc whose filter accepts only a
+    token with nothing in flight inside, and has accepted none (§5.2): the arc; the first
+    token the filter refused for the work inside it alone; and the firing in flight there,
+    as a ``waiting`` names a holder, its ``state`` ``"in_flight"``."""
+
+    arc: str
+    token: "WaitingToken"
+    holder: "WaitingHolder"
+
+
 class FiringReserved(Wire):
     """``due_at``, for a firing of a timed transition, the due instant it was chosen
     for, and ``times``, for a batch firing, how many times it does its transition
@@ -1198,7 +1209,8 @@ class FiringBetweenTries(Wire):
 
 class TransitionState(Wire):
     """A transition's state (§5.2): ``enabling_degree``, ``waiting_for_free_token``,
-    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``, ``enabling_failed``,
+    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``,
+    ``waiting_for_work_inside``, ``enabling_failed``,
     ``binding_failed`` and ``priority_failed`` as in ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
     ``in_flight``, its firings in flight, oldest first; ``between_tries``, its firings
     between tries, in the order first launched; ``priority``
@@ -1218,6 +1230,7 @@ class TransitionState(Wire):
     priority: Optional[float] = None
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
+    waiting_for_work_inside: Optional[WorkInside] = None
     enabling_failed: Optional[bool] = None
     binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
@@ -1955,7 +1968,8 @@ class EnablingEntry(Wire):
     could start now, whether it is enabled with only tokens in use to fire with,
     whether it is firable, whether it waits for a thread, what outranks it when it
     is enabled and outranked, why a place's limit holds it back when that alone keeps
-    it from being enabled (``HeldBack``), and ``enabling_failed``, its guard or a filter
+    it from being enabled (``HeldBack``), the work inside a token it waits for
+    (``WorkInside``), and ``enabling_failed``, its guard or a filter
     raised, ``binding_failed``, its binding function failed, and ``priority_failed``,
     each present only as true; for a
     timed transition enabled, ``enabled_since`` and ``due``, and ``timing_failed``,
@@ -1967,6 +1981,7 @@ class EnablingEntry(Wire):
     waiting_for_thread: bool
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
+    waiting_for_work_inside: Optional[WorkInside] = None
     enabling_failed: Optional[bool] = None
     binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None

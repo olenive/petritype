@@ -15,9 +15,10 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ClockWaiting, Counts, ExecutionMode, Failed, Firing, FiringCounts, FreeTokenWaiting,
-    HeldByFiringError, Landed, Launched, ManualTime, Nested, NestedNets, Net, NetOperations, PassOn, Place, Port, RunContext, Runner,
+    HeldByFiringError, Landed, Launched, ManualTime, Nested, NestedNets, Net, NetOperations, PassOn, Place, Port, Results, RunContext, Runner,
     SubnetPlace, ThreadLimits, Timings, Transition, TransitionStatuses, TryFailed, TryLaunched,
 )
+from petritype.core.firings import Flights
 from petritype.core.net_components import (
     CarrierBusyError, DeadlinePassedError, Firable, NetHeldError, TimedOutError, TransitionFailedError,
     WaitingForThreadError,
@@ -306,6 +307,22 @@ async def test_every_other_arc_and_transition_waits_and_names_the_firing_in_flig
 
 
 @pytest.mark.asyncio
+async def test_an_arc_that_cancels_what_is_reserved_waits_beside_one_that_moves_its_token():
+    load = Work()
+    work, idle = player(load), player(load)
+    net = hall(idle, Place("Bench", Net, [work], nested=True, stepping="passive"), Transition(
+        "Assign", lambda x, y: Results(q=PassOn(x), r=PassOn(y)), inline=True,
+        inputs=[Arcs.take("x", "Waiting"), Arcs.take("y", "Bench", cancels_reserved=True)],
+        outputs=[PASSED, Arcs.output("r", "Bench", passes_on="y")]))
+    loading = await NetOperations.fire(work, "Load")
+    with pytest.raises(CarrierBusyError):
+        await NetOperations.fire(net, "Assign")
+    load.go.release()
+    await NetOperations.wait(work, [loading])
+    assert (await NetOperations.fire(net, "Assign")).outcome.landed
+
+
+@pytest.mark.asyncio
 async def test_the_net_s_tries_count_where_the_transition_declares_none():
     load = Work()
     work = player(load)
@@ -540,6 +557,7 @@ async def test_work_waits_for_an_abandoned_moving_function_that_keeps_the_token(
     await returned(loading)
     await NetOperations.catch_up(net)
     assert loading.outcome is None and tokens(work, "Data") == []
+    assert not Flights.any_returned(net), "nothing a call could land"
     [record] = AbandonedFunctions.of(net)
     move.go.release()
     await AbandonedFunctions.returned(record)
@@ -549,7 +567,8 @@ async def test_work_waits_for_an_abandoned_moving_function_that_keeps_the_token(
 
 @pytest.mark.asyncio
 @MODES
-async def test_a_run_waits_for_an_abandoned_moving_function_with_work_in_flight_inside(mode):
+@pytest.mark.parametrize("limit", [None, 0], ids=["free to launch", "at its limit on launches"])
+async def test_a_run_waits_for_an_abandoned_moving_function_with_work_in_flight_inside(limit, mode):
     """``Assign``'s failure switches it off, so the run goes on: it waits for its function to
     return, and lands the work."""
     load, move, source = Work(), Work(pass_on), ManualTime(NINE)
@@ -559,7 +578,7 @@ async def test_a_run_waits_for_an_abandoned_moving_function_with_work_in_flight_
     await load.has_begun()
     assigning = await moving(net, move)
     story: list[str] = []
-    running = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode, inbox=Rounds(story))))
+    running = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode, inbox=Rounds(story)), stop_after_n_firings=limit))
     source.move_on(10 * SECOND)
     while assigning.outcome is None:
         await asyncio.sleep(0)

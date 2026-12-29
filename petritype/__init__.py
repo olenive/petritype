@@ -117,6 +117,7 @@ from petritype.core.net_components import (
     UnknownTransitionError,
     WaitingForThreadError,
     WithinToleranceError,
+    WorkInside,
 )
 from petritype.core.binding_functions import AmountArc, BindingFunction, BindingFunctions, Candidates, Level
 from petritype.core.filters import Filter, Filters, Guard, Guards, Parameter
@@ -335,6 +336,7 @@ __all__ = [
     "WithinToleranceError",
     "WaitingHolder",
     "WaitingToken",
+    "WorkInside",
     "apply_control",
     "petri_net",
 ]

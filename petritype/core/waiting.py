@@ -16,22 +16,12 @@ from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
-    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _AmountArcs, _InUse, _Next, _Refusals, _WAITING_SAID,
+    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, WaitingHolder, WaitingToken,
+    _AmountArcs, _InUse, _Next, _Refusals, _WAITING_SAID,
 )
 
 if TYPE_CHECKING:
     from petritype.core.firings import _Flight
-
-
-class WaitingToken(BaseModel):
-    """A token a waiting answer names: ``place``, as the net at the answer's ``path``
-    names it, a ``Port`` pair for a port of one of its subnet places, whose tokens
-    carry the subnet's ids; and ``id``, its id there. A frozen value."""
-
-    model_config = ConfigDict(frozen=True)
-
-    place: Union[str, Port]
-    id: int
 
 
 class WaitingAmount(BaseModel):
@@ -43,32 +33,6 @@ class WaitingAmount(BaseModel):
 
     place: Union[str, Port]
     amount: Union[StrictInt, StrictFloat]
-
-
-class WaitingHolder(BaseModel):
-    """The firing that holds a token a waiting answer names: ``firing``, its id,
-    ``None`` where none is listed; ``transition``; ``path``, the way from the net asked
-    down to the net the firing is in, ``None`` for the net around the net asked,
-    across one of its ports, which no way down reaches; and ``state``, what holds the
-    token: ``"reads"``, the firing reads it, until it lands; ``"keeps"``, the firing's
-    function, abandoned, was handed it, until it returns; ``"in_flight"``,
-    ``"reserved"`` and ``"between_tries"``, the firing is in flight, reserved or between
-    tries in a net the token carries, at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
-    in a net around the net asked, or in one beside it, its ``path`` ``None``. Of a net in
-    which something is due (``ClockWaiting``), the firing that holds it: ``"reads"`` and
-    ``"keeps"`` its token, or ``"in_flight"``, ``"reserved"`` or ``"between_tries"``,
-    having taken the token or having an arc on a port of its subnet; its ``path`` ``None``
-    where its net is around the net asked. ``cancel_asked``, whether the firing's cancel
-    was asked, so that it ends as cancelled; false for ``"keeps"``, a firing that has ended.
-    A frozen value."""
-
-    model_config = ConfigDict(frozen=True)
-
-    firing: Optional[int]
-    transition: str
-    path: Optional[tuple[PathStep, ...]]
-    state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"]
-    cancel_asked: bool = False
 
 
 class ClockWaiting(BaseModel):

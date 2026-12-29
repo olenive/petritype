@@ -407,6 +407,9 @@ turn. Other choices are `"outer_first"`, `"take_turns"` and `"passive"`,
 which leaves the inner nets for your program to run. A net rests in one
 place at a time. To put a copy in another, use
 `NestedNets.duplicate(token)`.
+A transition that only passes a token on moves it while a function runs
+in the net it carries. To wait for that work, put
+`filter=Filters.nothing_in_flight_inside()` on its arc.
 See [nets inside nets](https://github.com/olenive/petritype/blob/main/rules/nets-inside-nets.md).
 
 To group nodes in a drawing without changing execution, set

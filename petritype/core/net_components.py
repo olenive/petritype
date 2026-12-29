@@ -12494,6 +12494,59 @@ class Outranker(BaseModel):
     firing: Optional[int] = None
 
 
+class WaitingToken(BaseModel):
+    """A token that a waiting answer (``NetOperations.waiting``) or a status
+    (``WorkInside``) names: ``place``, as the net at the answer's ``path``
+    names it, a ``Port`` pair for a port of one of its subnet places, whose tokens
+    carry the subnet's ids; and ``id``, its id there. A frozen value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    place: Union[str, Port]
+    id: int
+
+
+class WaitingHolder(BaseModel):
+    """The firing that holds a token a waiting answer names: ``firing``, its id,
+    ``None`` where none is listed; ``transition``; ``path``, the way from the net asked
+    down to the net the firing is in, ``None`` for the net around the net asked,
+    across one of its ports, which no way down reaches; and ``state``, what holds the
+    token: ``"reads"``, the firing reads it, until it lands; ``"keeps"``, the firing's
+    function, abandoned, was handed it, until it returns; ``"in_flight"``,
+    ``"reserved"`` and ``"between_tries"``, the firing is in flight, reserved or between
+    tries in a net the token carries, at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
+    in a net around the net asked, or in one beside it, its ``path`` ``None``. Of a net in
+    which something is due (``ClockWaiting``), the firing that holds it: ``"reads"`` and
+    ``"keeps"`` its token, or ``"in_flight"``, ``"reserved"`` or ``"between_tries"``,
+    having taken the token or having an arc on a port of its subnet; its ``path`` ``None``
+    where its net is around the net asked. ``cancel_asked``, whether the firing's cancel
+    was asked, so that it ends as cancelled; false for ``"keeps"``, a firing that has ended.
+    A frozen value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    firing: Optional[int]
+    transition: str
+    path: Optional[tuple[PathStep, ...]]
+    state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"]
+    cancel_asked: bool = False
+
+
+class WorkInside(BaseModel):
+    """What a transition with no binding waits for along an arc whose filter accepts only a
+    token with nothing in flight inside (``Filters.nothing_in_flight_inside``), and has
+    accepted none: ``arc``, by name; ``token``, the first token the filter refused for the
+    work inside it alone; and ``holder``, the firing in flight in a net that token carries,
+    at any depth, its ``state`` ``"in_flight"`` and its ``path`` the way down from the
+    transition's net. A frozen value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    arc: str
+    token: WaitingToken
+    holder: WaitingHolder
+
+
 class TransitionStatus(BaseModel):
     """Where a transition stands now in its net with respect to firing
     (``TransitionStatuses``): its ``enabling`` (``EnablingDegrees``); its
@@ -12510,7 +12563,9 @@ class TransitionStatus(BaseModel):
     no finite number; ``binding_failed``, whether its binding function raised, or
     answered what is no lawful answer, as its enabling was worked out, which shows it
     as ``enabling_failed`` does; ``held_back``, why a place's limit alone holds it back where it
-    is not enabled (``HeldBack``), ``None`` otherwise; and, for a timed transition
+    is not enabled (``HeldBack``), ``None`` otherwise; ``waiting_for_work_inside``, the
+    firing in flight inside a token that a transition with no binding waits for
+    (``WorkInside``), ``None`` otherwise; and, for a timed transition
     that is enabled (``TimedTransitions``), ``enabled_since``, its start, the
     reading of the net's clock when it was noted enabled, or last chosen to fire
     while it stayed enabled, and ``due``, the instant it is due, its timing's answer
@@ -12532,9 +12587,72 @@ class TransitionStatus(BaseModel):
     priority_failed: bool = False
     binding_failed: bool = False
     held_back: Optional[HeldBack] = None
+    waiting_for_work_inside: Optional[WorkInside] = None
     enabled_since: Optional[datetime.datetime] = None
     due: Optional[datetime.datetime] = None
     timing_failed: bool = False
+
+
+class WorkInsideTokens:
+    """Functions over what a transition waits for along an arc whose filter accepts only a
+    token with nothing in flight inside (``Filters.nothing_in_flight_inside``)."""
+
+    @staticmethod
+    def waited_for(net: Net, transition: Transition, answer: "_Answer") -> Optional[WorkInside]:
+        """What ``transition`` of ``net``, whose ``answer`` has no binding, waits for along
+        the first of its arcs, in declaration order, that needs a token and has such a filter,
+        where that has accepted none and refused one for the work inside it alone; ``None``
+        for a transition switched off or with no room for another firing, which was asked
+        nothing. Read from the notes of the answer (``_Accepted.busy``): no designer's
+        function is asked again, and where the search never came to an arc one of whose
+        filter's parts is a designer's, nothing is told of it."""
+        if answer.binding is not None or not any(arc.filter is not None and arc.filter.asks_inside for arc in transition._token_inputs):
+            return None
+        if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
+            return None
+        places = NetOperations.maps(net)[0]
+        for arc in transition._token_inputs:
+            filter = arc.filter
+            if filter is None or not filter.asks_inside or arc.does == "inhibit":
+                continue
+            weight = Arcs.weight(arc)
+            if weight == "all" and _ArcLimits.least(arc, net.params) == 0:
+                continue  # it hands over none, and keeps its transition waiting for nothing
+            place = places[arc.place]
+            index = _Asks.accepted(answer.notes, arc, place, net.params).waits_inside(net.params)
+            found = None if index is None else Containment.busy_firing(place._tokens[index], False)
+            if index is None or found is None:
+                continue
+            carried, inner, name, _reserved = found
+            token_id = place._token_ids[index]
+            busy = Containment.busy_id(inner, name, False)
+            below = Containment.way(carried, inner)
+            into = Containment.way_into(arc.place, token_id, Containment.name_in(place._tokens[index], carried))
+            return WorkInside(
+                arc=arc.name, token=WaitingToken(place=arc.place, id=token_id),
+                holder=WaitingHolder(
+                    firing=busy, transition=name, path=None if below is None else (*into, *below), state="in_flight",
+                    cancel_asked=busy is not None and inner._live[busy].cancel_asked,
+                ),
+            )
+        return None
+
+    @staticmethod
+    def words(net: Net, transition: Transition, work: WorkInside, name: Callable[[Net], str]) -> str:
+        """What ``transition`` of ``net`` waits for, ``work``, in the words a refusal to fire
+        it gives, each net named by ``name``."""
+        place = NetOperations.maps(net)[0][work.token.place]
+        token = place._tokens[place._token_ids.index(work.token.id)]
+        found = Containment.busy_firing(token, False)
+        what = "work inside a token to end"
+        if found is None:
+            return f"it waits for {what}"
+        carried, inner, firing, _reserved = found
+        within = "" if inner is carried else f", a net inside {name(carried)}"
+        return (
+            f"it waits for {what}: a firing of transition {firing!r} is in flight in {name(inner)}{within}, which "
+            f"token {work.token.id} at {_place_words(work.token.place)} carries, until it lands"
+        )
 
 
 class EnablingDegrees:
@@ -13451,6 +13569,7 @@ class TransitionStatuses:
         return TransitionStatus(
             enabling=enabling, priority=priority, firable=firable, outranked_by=outranker,
             priority_failed=answer.binding is not None and answer.failure is not None, held_back=held_back,
+            waiting_for_work_inside=WorkInsideTokens.waited_for(net, transition, answer),
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
@@ -13501,6 +13620,7 @@ class TransitionStatuses:
         ] = {}
         counted: dict[str, Optional[float]] = {}
         held_back: dict[str, Optional[HeldBack]] = {}
+        inside: dict[str, WorkInside] = {}
         for transition in net.transitions:
             name = transition.name
             worked = TransitionStatuses._enabling(net, transition, maps)
@@ -13509,6 +13629,8 @@ class TransitionStatuses:
                 counted[name] = None
                 continue
             enabling, answer, held_back[name], stopped = worked
+            if answer.binding is None and (work := WorkInsideTokens.waited_for(net, transition, answer)) is not None:
+                inside[name] = work
             # What was last noted (``TimedTransitions.settled``): what holds now but in
             # the middle of a change.
             state = timed.get(name) if transition.timing is not None else None
@@ -13521,7 +13643,7 @@ class TransitionStatuses:
         level = Firable._level(net, counted.values())
         return {
             name: each if isinstance(each, TransitionStatus) else TransitionStatuses._status(
-                net, name, each, counted, level, held_back[name],
+                net, name, each, counted, level, held_back[name], inside.get(name),
             )
             for name, each in found.items()
         }
@@ -13530,6 +13652,7 @@ class TransitionStatuses:
     def _status(
         net: Net, name: str, found: tuple[Enabling, Optional[float], bool, Optional["_Due"], Optional[Exception]],
         counted: dict[str, Optional[float]], level: Optional[float], held_back: Optional[HeldBack],
+        inside: Optional[WorkInside],
     ) -> TransitionStatus:
         """The status of the transition ``name`` of ``net`` in ``of_net``'s listing, its
         enabling worked out (``found``), with what each transition counts and the
@@ -13539,7 +13662,7 @@ class TransitionStatuses:
             enabling=enabling, priority=priority,
             firable=enabling.enabled and counted[name] is not None and counted[name] == level,
             outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
-            priority_failed=failed, held_back=held_back,
+            priority_failed=failed, held_back=held_back, waiting_for_work_inside=inside,
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
@@ -20517,7 +20640,7 @@ class NetCheck:
         ``one_of`` on a number with a fraction, which is compared by order only;
         an order comparison on true or false; a fixed value, or a parameter's
         value as the net is built with it, not of its key's kind; a parameter the
-        net does not have. A designer's filter needs no key, and its name names
+        net does not have; nothing in flight inside at a place that holds no nets. A designer's filter needs no key, and its name names
         one function in the net, among its filters, guards, priorities, selector,
         timings, net-time deadlines, waits between tries, placement functions and
         binding functions: two functions by one name, which the wire and a definition
@@ -20576,7 +20699,7 @@ class NetCheck:
                         kind = "filter over all" if part.over == "all" else "filter"
                         NetCheck._ensure_one_function(designers, part, kind, said, f"{said} has a filter named")
                 if place is not None:
-                    why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place))
+                    why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place), place.nested)
                     if why is not None:
                         raise ValueError(f"{said}: {why}")
 
@@ -23272,9 +23395,11 @@ class _Accepted:
     finding it costs, and each token is asked of the filter once, in a search and in
     every stage that shares it through the notes (``_Asks.accepted``), a designer's as
     ``_Asks.once`` asks it of ``asked``. ``apart`` is what the filter answered of tokens
-    asked of out of that order, for an arc paired by a key (``_OfKey``)."""
+    asked of out of that order, for an arc paired by a key (``_OfKey``). ``busy`` is the
+    first token refused only for a firing in flight in a net it carries, by a filter that
+    asks for none (``Filters.nothing_in_flight_inside``), asked last of its parts."""
 
-    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members", "apart")
+    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members", "apart", "busy")
 
     def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None) -> None:
         self.place = place
@@ -23285,6 +23410,7 @@ class _Accepted:
         self.scanned = 0
         self.members: Optional[set[int]] = None
         self.apart: dict[int, bool] = {}
+        self.busy: Optional[int] = None
 
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
@@ -23306,11 +23432,31 @@ class _Accepted:
                 accepts = Filtering.keeps(
                     filter, place, token, self.params, Keys.kept_at(place, index, token),
                     None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
+                    self.refused_inside(index) if filter.asks_inside else None,
                 )
             if accepts:
                 found.append(index)
             self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
+
+    def refused_inside(self, index: int) -> Callable[[], None]:
+        """What is called as the filter refuses the token at ``index`` for a firing in flight
+        inside it alone: it is kept as ``busy`` where it is the first."""
+        def refused() -> None:
+            self.busy = index if self.busy is None else min(self.busy, index)
+
+        return refused
+
+    def waits_inside(self, params: Mapping[str, Any]) -> Optional[int]:
+        """The token whose work inside its arc waits for: ``busy``, where the filter has
+        accepted no token. Where the search never came to the arc, a filter that asks no
+        designer's function is asked now."""
+        assert self.filter is not None
+        if not self.complete() and not self.apart:
+            if not self.filter.is_standard:
+                return None
+            self.at(0)
+        return None if self.found or any(self.apart.values()) else self.busy
 
     def answered(self, index: int) -> Optional[bool]:
         """Whether the filter accepts the token at ``index``, as far as it has been asked:
@@ -23386,10 +23532,13 @@ class _OfKey:
             if accepts is None:
                 token = tokens[index]
                 ask = _Asks.once(accepted.asked, place, (index,)) if designers else None
+                inside = accepted.refused_inside(index) if filter.asks_inside else None
                 if self.names_keys:
-                    accepts = Filtering.keeps(filter, place, token, accepted.params, Keys.kept_at(place, index, token), ask)
+                    accepts = Filtering.keeps(
+                        filter, place, token, accepted.params, Keys.kept_at(place, index, token), ask, inside,
+                    )
                 else:
-                    accepts = Filtering.accepts(filter, token, {}, accepted.params, ask)
+                    accepts = Filtering.accepts(filter, token, {}, accepted.params, ask, inside)
                 apart[index] = accepts
             if accepts:
                 found.append(index)

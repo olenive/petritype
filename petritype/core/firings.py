@@ -108,6 +108,7 @@ from petritype.core.net_components import (
     TransitionFailedError,
     UnknownTransitionError,
     WaitingForThreadError,
+    WorkInsideTokens,
     _AmountArcs,
     _FailedTry,
     _FunctionFailed,
@@ -2854,11 +2855,20 @@ class Launching:
     def _not_enabled(net: Net, transition: Transition, act: str, maps: tuple[dict, dict, dict]) -> NotEnabledError:
         """The refusal of ``act``, a firing of ``transition``, which has no binding:
         why a place's limit holds it back (``PlaceLimits.why_held_back``), a place of a
-        net a token carries named as a caller names that net (``_Refusals.naming``), or
-        else ``no binding``."""
+        net a token carries named as a caller names that net (``_Refusals.naming``), else the
+        work inside a token it waits for (``WorkInsideTokens``), or else ``no binding``."""
         why = KeptAnswers.why(net, transition, maps)
         if why is None:
-            return NotEnabledError(transition.name, act, "no binding")
+            work = WorkInsideTokens.waited_for(net, transition, KeptAnswers.answer(net, transition, maps))
+            if work is None:
+                return NotEnabledError(transition.name, act, "no binding")
+
+            def said(name: Callable[[Net], str]) -> str:
+                return WorkInsideTokens.words(net, transition, work, name)
+
+            refused = NotEnabledError(transition.name, act, said(_Refusals.library_name))
+            _Refusals.naming(refused, lambda name: _Refusals.not_enabled_words(act, transition.name, said(name)))
+            return refused
         refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why))
         if why.net is not None:
             _Refusals.naming(
