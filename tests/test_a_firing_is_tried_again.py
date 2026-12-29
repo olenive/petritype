@@ -1193,7 +1193,7 @@ def test_the_transitions_box_draws_its_tries_and_its_switch_as_its_net_resolves_
 
 
 def test_a_due_try_does_not_launch_inside_a_port_held_subnet():
-    from petritype import Port, SubnetPlace
+    from petritype import Port, SubnetHeldError, SubnetPlace
 
     script = Script("fail", "charge")
     inner = NetOperations.build(
@@ -1240,8 +1240,10 @@ def test_a_due_try_does_not_launch_inside_a_port_held_subnet():
         assert inner_firing.between_tries and len(script.handed) == 1
         assert NetOperations.now(outer) == NINE + SECOND
 
-        # Direct catch_up on the held subnet also does not launch the retry.
-        assert await NetOperations.catch_up(inner) == []
+        # A catch-up of the net around does not launch it either, and one of the held subnet is refused.
+        assert await NetOperations.catch_up(outer) == []
+        with pytest.raises(SubnetHeldError):
+            await NetOperations.catch_up(inner)
         assert inner_firing.between_tries and len(script.handed) == 1
 
         # The launch looked for tries due before its own firing let go of the port; the next call finds it.

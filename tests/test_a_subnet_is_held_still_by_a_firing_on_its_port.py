@@ -3,10 +3,10 @@ a firing of the net around it, reserved or in flight, has an arc other than an
 inhibitor arc on one of its ports, the subnet fires nothing and nothing from outside
 changes it, through any handle, ``net.subnet(...)`` included, and so is every net
 inside it, at any depth. A fire, a step, a run, a launch, a cancel, a write (at its
-port through the net around too), a setting, a clock act, a control's press and a
-load are refused with ``SubnetHeldError``, nothing changed, until that firing ends;
-then each goes ahead. Not refused: reading it; landing a firing it had in flight when
-the hold began (a wait or a catch-up on its own handle, a deep cancel from the net
+port through the net around too), a setting, a clock act, a control's press, a load
+and a catch-up are refused with ``SubnetHeldError``, nothing changed, until that firing
+ends; then each goes ahead. Not refused: reading it; landing a firing it had in flight when
+the hold began (a wait on its own handle, a catch-up or a deep cancel from the net
 around); the holding firing's own arcs and transition function at the port.
 """
 
@@ -163,6 +163,7 @@ ACTS: dict[str, Callable[[Net], Any]] = {
     "a launch": lambda work: NetOperations.launch(work, "Wait", wait=True),
     "a cancel": lambda work: NetOperations.cancel(work, "Wait"),
     "a cancel of every firing": NetOperations.cancel_in_flight,
+    "a catch-up": NetOperations.catch_up,
     "a put": lambda work: NestedNets.put(work, "In", [9]),
     "a take": lambda work: NestedNets.take(work, "In"),
     "a removal": lambda work: NestedNets.remove(work, "In", first_id(work)),
@@ -296,8 +297,8 @@ def gated(gate: threading.Event) -> Callable[[int], int]:
 @pytest.mark.parametrize("hold", HOLDS)
 @pytest.mark.parametrize("lands", ["a wait", "a catch-up", "the deep cancel"])
 async def test_a_firing_the_subnet_had_in_flight_when_the_hold_began_still_lands(lands, hold):
-    """Its own firing is no act from outside: a wait or a catch-up on the subnet's own
-    handle lands it, while a step there is refused, and so does the net around's
+    """Its own firing is no act from outside: a wait on the subnet's own handle lands it,
+    while a step and a catch-up there are refused, and so do the net around's catch-up and its
     ``cancel_in_flight``, which lands what has returned before it cancels the rest."""
     held = Hold(0, hold)
     inner = threading.Event()
@@ -321,7 +322,9 @@ async def test_a_firing_the_subnet_had_in_flight_when_the_hold_began_still_lands
     elif lands == "a catch-up":
         while walking.outcome is None:
             await NetOperations.until_returned(level)
-            await NetOperations.catch_up(level)
+            with pytest.raises(SubnetHeldError):
+                await NetOperations.catch_up(level)
+            await NetOperations.catch_up(world)
     else:
         await NetOperations.until_returned(level)
         await NetOperations.cancel_in_flight(world)

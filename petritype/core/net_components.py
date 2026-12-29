@@ -19144,8 +19144,8 @@ class EncapsulatedNets:
         net fires on its own turn, so a failed firing leaves nothing behind in it. A
         transition function still steps a net it built, and is refused any other net of
         its tree first (``ensure_may_change``). Anyone else's is refused while that
-        firing holds the net (``ensure_not_held_still``); a call ``landing`` only, a
-        wait or a catch-up, not while a subnet is held still at a port."""
+        firing holds the net (``ensure_not_held_still``); a wait, ``landing`` only, not
+        while a subnet is held still at a port."""
         EncapsulatedNets.ensure_may_change(net, act)
         hold = EncapsulatedNets.holding(net)
         if hold is not None and hold.does in ("take", "read"):
@@ -28551,7 +28551,10 @@ class NetOperations:
         launch the tries due there, the earliest due first, within the thread limit in
         force in the tree (``ThreadLimits``), and hand back the firings of ``net`` it
         ended, in that order; the others are told to their nets' observers and logs. For
-        a program that draws frames and must not stop to wait."""
+        a program that draws frames and must not stop to wait. Refused with
+        ``HeldByFiringError`` where a fire of ``net`` would be, while a firing holds it by the
+        token that carries it or, a subnet, at a port: a catch-up on the net around lands
+        what has returned there."""
         from petritype.core.firings import Flights, Launching
         with Flights.handing_back() as handed, _KeptKeys.change():
             return await Launching.catch_up(net, handed=handed)

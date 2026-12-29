@@ -160,10 +160,9 @@ async def test_a_net_held_by_its_token_and_at_a_port_names_the_firings_of_both()
         ALSO + held(1, "Peek") + ALSO + held(2, "Pour") + ". Make the change once each firing that holds it has ended."
     )
     assert said.count("Make the change") == 1, "said once, for the firings of both"
-    # A firing at a port keeps no call from landing what has returned, so a catch-up is not refused for one.
-    with pytest.raises(HeldByFiringError) as refused:
+    with pytest.raises(HeldByFiringError) as caught_up:
         await NetOperations.catch_up(subnet)
-    assert "'Look'" in str(refused.value) and "'Peek'" not in str(refused.value)
+    assert str(caught_up.value) == said.replace("firing 'Leak' by name", "a catch-up", 1)
 
 
 def test_nothing_is_held_once_they_end():

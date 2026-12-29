@@ -173,6 +173,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A run that fires one firing at a time launches every try that has come due before it chooses a new firing**, one that came due while an inline try ran included, and so does the runner's started net (`rules/firing.md` 27). It chose a new firing first, and launched the try a round later. A fire, a step and a launch still look once.
 
+- **A catch-up of a subnet that a firing holds at a port is refused**, with `SubnetHeldError`, as a fire and a cancel there are, and as one of a net whose token a firing has already was (`rules/nets-inside-nets.md` 5, 20). It landed what had returned, the firing in the net around among it. A catch-up on the net around lands it all.
+
 ### Other changes
 
 - **Quantitative places, begun.** `QuantitativePlace(name, kind, amount)` declares a place that holds one number, `"whole"` or `"real"`, in place of tokens, with a `capacity`, a `minimum`, a `port` and a `group`. `NestedNets.level(net, place)` reads its level, and the Graphviz drawing shows it as a level that fills. An act on tokens there raises `QuantitativePlaceError`. See [quantitative places](https://github.com/olenive/petritype/blob/main/rules/quantitative-places.md).

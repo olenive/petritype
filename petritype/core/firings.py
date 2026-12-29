@@ -3560,12 +3560,13 @@ class Launching:
         """``NetOperations.catch_up``: with nothing reserved or in flight anywhere in the
         tree, only the returns of abandoned functions are told. ``goes_on``, given, is
         asked before each try due launches (``Flights.launch_due_in``); ``handed`` is as for
-        ``Flights.land_net``."""
+        ``Flights.land_net``. Refused as a fire is while a firing has or reads the token that
+        carries the net, or holds it at a port (``EncapsulatedNets.ensure_not_driven``)."""
         EncapsulatedNets.ensure_not_told(net, "a catch-up")
         if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
-        EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
+        EncapsulatedNets.ensure_not_driven(net, "a catch-up")
         ended = await Flights.land_tree(net, handed)
         launched: list[_Flight] = []
         try:
