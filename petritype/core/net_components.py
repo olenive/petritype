@@ -6515,8 +6515,11 @@ class Net(BaseModel):
         """A saved form (``{template, marking, ...}``) validates to the net it
         describes, rebuilt from its template, and so does whatever JSON gives, a net's
         one JSON form, refused where it is none, as is what is no net and no dict;
-        anything else validates as the net's own fields."""
-        from petritype.core.serialisation import NetJson  # the module imports this one
+        anything else validates as the net's own fields. A form read only to ask what became of the
+        rest of its token (``READ_BACK``) gives a net with no nodes."""
+        from petritype.core.serialisation import READ_BACK, NetJson  # the module imports this one
+        if info.context == READ_BACK and info.mode == "json":
+            return cls(places=(), transitions=())
         if info.mode == "json" or NetJson.looks_saved(value) or not isinstance(value, (dict, cls)):
             try:
                 return NetJson.restore(value)

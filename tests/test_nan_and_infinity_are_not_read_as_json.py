@@ -1,6 +1,6 @@
 """``NaN``, ``Infinity`` and ``-Infinity`` are no JSON, though Python's ``json`` reads them: a request
 line that holds one is refused as any line that is not JSON (PROTOCOL.md §3), and a token given as
-JSON is never one of them, since such a token has no JSON form (§6.5). The net is as it was."""
+JSON is one of them by its text alone, ``"NaN"`` (§2), never by such a number. The net is as it was."""
 
 import asyncio
 import json

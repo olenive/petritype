@@ -293,7 +293,7 @@ def test_a_subclass_of_a_scalar_has_its_scalars_json_form():
 
 
 def test_json_form_encode_of_scalars_and_their_subclasses():
-    """Each JSON scalar encodes as itself, a non-finite float is refused, and a
+    """Each JSON scalar encodes as itself, a float that is no number as its text, and a
     subclass of ``int`` encodes as a plain ``int`` (a subclass of ``str``: see
     ``test_a_subclass_of_a_scalar_has_its_scalars_json_form``)."""
     class Score(int):
@@ -305,9 +305,7 @@ def test_json_form_encode_of_scalars_and_their_subclasses():
     assert type(JsonForm.encode("abc")) is str and JsonForm.encode("abc") == "abc"
     assert type(JsonForm.encode(3.25)) is float and JsonForm.encode(3.25) == 3.25
 
-    for bad in (float("nan"), float("inf"), float("-inf")):
-        with pytest.raises(ValueError):
-            JsonForm.encode(bad)
+    assert [JsonForm.encode(each) for each in (float("nan"), float("inf"), float("-inf"))] == ["NaN", "Infinity", "-Infinity"]
 
     encoded_score = JsonForm.encode(Score(7))
     assert type(encoded_score) is int and encoded_score == 7
@@ -324,16 +322,15 @@ class Batch(BaseModel):
     limits: dict[str, float] = {}
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
-def test_a_model_that_holds_a_float_json_cannot_write_has_no_json_form(bad):
-    """Written out, the field would be spelt ``null``, which says something else and
-    does not load back; a bare float that is one is refused the same way."""
-    with pytest.raises(ValueError, match="value"):
-        JsonForm.encode(Reading(sensor="b", value=bad))
-    with pytest.raises(ValueError, match=r"readings\[1\]\.value"):
-        JsonForm.encode(Batch(readings=[Reading(sensor="a", value=1.0), Reading(sensor="b", value=bad)]))
-    with pytest.raises(ValueError, match="limits.high"):
-        JsonForm.encode(Batch(readings=[], limits={"low": 0.0, "high": bad}))
+@pytest.mark.parametrize("number, text", [(float("nan"), "NaN"), (float("inf"), "Infinity"), (float("-inf"), "-Infinity")])
+def test_a_model_that_holds_a_float_json_has_no_number_for_writes_its_text(number, text):
+    assert JsonForm.encode(Reading(sensor="b", value=number)) == {"sensor": "b", "value": text, "note": None}
+    assert JsonForm.encode(Batch(
+        readings=[Reading(sensor="a", value=1.0), Reading(sensor="b", value=number)], limits={"low": 0.0, "high": number},
+    )) == {
+        "readings": [{"sensor": "a", "value": 1.0, "note": None}, {"sensor": "b", "value": text, "note": None}],
+        "limits": {"low": 0.0, "high": text},
+    }
 
 
 def test_a_model_with_an_empty_optional_field_keeps_its_json_form():

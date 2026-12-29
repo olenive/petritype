@@ -75,6 +75,11 @@ are out of scope.
   real is read as the float nearest to its text, however it is spelt: `2`,
   `2.0` and `2e0` are one number, and so are `1e-7` and `1e-07`. Nothing may
   depend on the spelling, and two texts are compared as numbers.
+- **A real that is not a number.** A token that is a real, or a real within
+  a token, may be a NaN or an infinity, for which JSON has no number. Its
+  JSON value is then the text `"NaN"`, `"Infinity"` or `"-Infinity"`, read as
+  that number where a real is asked for and as a text where a text is.
+  Amounts, limits, keys, parameters and times are always finite.
 - **Unknown fields are ignored and unknown notifications are skipped.** That
   is what lets a version grow without a bump (§10). A saved net (§12.5) is
   the exception: an unknown key is refused, and so is one left out.
@@ -1647,10 +1652,10 @@ otherwise. `text` is the runtime's full rendering of the token (Python:
 `repr`; Rust: `Debug`), never truncated: `label` (§5.3) is the short form,
 this is the long one. A host that wants JSON for a place that has none gets
 `kind: "text"`, not an error; `not_serializable` is for `inject`. A token
-that holds a NaN or an infinity has no JSON form either, in a serializable
-place too: `get_token` answers `kind: "text"` for it, a `query` match leaves
-out `json`, and a save refuses it (the Python runner since 2026-11-27, the
-Rust runner since 2026-11-28, which sent `null` for the number until then).
+that will not encode, in a serializable place too, has no JSON form either:
+`get_token` answers `kind: "text"` for it, a `query` match leaves out `json`,
+and a save refuses it. So does one with a NaN or an infinity (§2) where its
+text would be read back as a text, in a field of a real or a text.
 
 While firings are in flight, `get_token` is answered at once from the
 marking as it stands (§6.3): a token a firing took is in no place, and is

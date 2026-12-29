@@ -76,9 +76,10 @@ import re
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Union, get_args, get_origin
+from types import MappingProxyType
+from typing import Any, Callable, ClassVar, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, PydanticUserError, RootModel, TypeAdapter
+from pydantic import BaseModel, PydanticUserError, RootModel, TypeAdapter, ValidationError
 
 from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
@@ -128,6 +129,8 @@ REPLACED = "\ufffd"
 # What ``Net`` reads, as it is written within a token, as pydantic's context: the token is saved, so
 # the net must be one a restore can build.
 IN_A_SAVE = {"petritype_save": True}
+# The same as a token is read only to ask what became of the reals in it: a net is then an empty one.
+READ_BACK = {"petritype_read_back": True}
 
 SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "stepping", "counts")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
@@ -146,23 +149,66 @@ def _model_has_json_schema(cls: type[BaseModel]) -> bool:
     return True
 
 
-def _unwritable_float(dumped: Any, path: str = "") -> Optional[tuple[str, float]]:
-    """Where a model's dump holds a float JSON cannot write, a NaN or an infinity,
-    and the float; ``None`` when it holds none. Through dicts and lists, the path
-    spelt by key and by position."""
-    if isinstance(dumped, float):
-        return None if math.isfinite(dumped) else (path, dumped)
-    if isinstance(dumped, dict):
-        for key, item in dumped.items():
-            found = _unwritable_float(item, f"{path}.{key}" if path else str(key))
-            if found is not None:
-                return found
-    elif isinstance(dumped, list):
-        for index, item in enumerate(dumped):
-            found = _unwritable_float(item, f"{path}[{index}]")
-            if found is not None:
-                return found
-    return None
+class RealTexts:
+    """The texts by which JSON holds a real of a token that is no number: JSON has no number for a
+    NaN or an infinity."""
+
+    NUMBERS: ClassVar[Mapping[str, float]] = MappingProxyType({"NaN": math.nan, "Infinity": math.inf, "-Infinity": -math.inf})
+
+    @staticmethod
+    def of(number: float) -> str:
+        """The text of ``number``, a NaN or an infinity."""
+        return "NaN" if math.isnan(number) else "Infinity" if number > 0 else "-Infinity"
+
+    @staticmethod
+    def needed(dumped: Any) -> bool:
+        """Whether ``dumped`` holds a real that is no number (``among``)."""
+        if isinstance(dumped, float):
+            return not math.isfinite(dumped)
+        if isinstance(dumped, dict):
+            return any([RealTexts.needed(item) for item in dumped.values()])
+        return isinstance(dumped, list) and any([RealTexts.needed(item) for item in dumped])
+
+    @staticmethod
+    def among(dumped: Any, path: tuple = ()) -> Iterator[tuple[tuple, float]]:
+        """Where ``dumped``, dicts and lists as a model is dumped, holds a real that is no number,
+        each path by key and by position, and that number."""
+        if isinstance(dumped, float):
+            if not math.isfinite(dumped):
+                yield path, dumped
+        elif isinstance(dumped, dict):
+            for key, item in dumped.items():
+                yield from RealTexts.among(item, (*path, key))
+        elif isinstance(dumped, list):
+            for index, item in enumerate(dumped):
+                yield from RealTexts.among(item, (*path, index))
+
+    @staticmethod
+    def at(held: Any, path: Sequence[Any]) -> Any:
+        """What ``held``, dicts and lists, has at ``path``, ``None`` where it has nothing there."""
+        for step in path:
+            try:
+                held = held[step]
+            except (KeyError, IndexError, TypeError):
+                return None
+        return held
+
+    @staticmethod
+    def put(held: Any, path: Sequence[Any], value: Any) -> Any:
+        """``held``, dicts and lists, with ``value`` at ``path``, all else as it is: a copy where
+        it changes."""
+        if not path:
+            return value
+        first, *rest = path
+        changed = dict(held) if isinstance(held, dict) else list(held)
+        changed[first] = RealTexts.put(held[first], rest, value)
+        return changed
+
+    @staticmethod
+    def words(path: Sequence[Any]) -> str:
+        """``path`` spelt by key and by position: ``probes[0].reading``."""
+        said = "".join(f"[{step}]" if isinstance(step, int) else f".{step}" for step in path)
+        return said.removeprefix(".")
 
 
 # A whole number that may be past the largest a ``float`` holds, which has 309 digits: ``json`` writes no
@@ -261,30 +307,61 @@ class JsonForm:
         return False
 
     @staticmethod
-    def encode(token: Any, *, saving: bool = False) -> Any:
+    def encode(token: Any, *, saving: bool = False, finite: bool = False) -> Any:
         """The token as plain JSON (for a serializable place). Raises if it has
         none. A pydantic model dumps by alias, so a field spelt differently in
         Python (``class_`` for ``class``) carries its JSON name, the one
-        ``decode`` accepts. A model that holds a NaN or an infinity has no JSON
-        form, as a bare float that is one has none: the dump keeps the float, and
-        whatever wrote it out next would spell it ``null`` or ``NaN``, which says
-        something else or is not JSON. ``saving``, for a save, a token that carries a
+        ``decode`` accepts. A real that is no number, a NaN or an infinity, the token
+        itself or within a model, is written as its text (``RealTexts``), and with ``finite``, for
+        a parameter, refused; so is one in a model that would read the text as something
+        else, a field of ``float | str`` say. ``saving``, for a save, a token that carries a
         net no template built has none either, since no restore could build that net
         (``Net._as_saved_form``)."""
         if isinstance(token, BaseModel):
             dumped = token.model_dump(mode="json", by_alias=True, context=IN_A_SAVE if saving else None)
-            found = _unwritable_float(dumped)
-            if found is not None:
-                raise ValueError(f"Out of range float values are not JSON compliant: {found[1]!r} at {found[0]!r}")
-            return dumped
+            return JsonForm._with_texts(token, dumped, finite) if RealTexts.needed(dumped) else dumped
         token_type = type(token)
         if token_type in (bool, int, str):
             return token
+        if isinstance(token, float) and not math.isfinite(token):
+            if finite:
+                raise ValueError(f"Out of range float values are not JSON compliant: {float(token)!r}")
+            return RealTexts.of(token)
         if token_type is float:
-            if not math.isfinite(token):
-                raise ValueError(f"Out of range float values are not JSON compliant: {token!r}")
             return token
         return json.loads(json.dumps(token, allow_nan=False))
+
+    @staticmethod
+    def _with_texts(token: BaseModel, dumped: Any, finite: bool) -> Any:
+        """``dumped``, what the model ``token`` is written as, with the text of each real in it that
+        is no number, each of which reads back as that number: ``ValueError`` naming the first
+        that does not, or, with ``finite``, the first."""
+        found = list(RealTexts.among(dumped))
+        if finite:
+            path, number = found[0]
+            raise ValueError(f"Out of range float values are not JSON compliant: {number!r} at {RealTexts.words(path)!r}")
+        written = dumped
+        for path, number in found:
+            written = RealTexts.put(written, path, RealTexts.of(number))
+        back = JsonForm._read_back(type(token), written)
+        for path, number in found:
+            if isinstance(RealTexts.at(back, path), str):
+                raise ValueError(
+                    f"its {number!r} at {RealTexts.words(path)!r} would be written {RealTexts.of(number)!r}, which is read "
+                    f"back as a text there"
+                )
+        return written
+
+    @staticmethod
+    def _read_back(model: type[BaseModel], written: Any) -> Any:
+        """What ``written`` gives, read as a ``model`` and dumped again. A net in it is read as an
+        empty one, since nothing in it is asked; where the model's own validators fail at that, as
+        itself."""
+        try:
+            back = JsonForm._read_model(model, written, READ_BACK)
+        except Exception:
+            back = JsonForm._read_model(model, written)
+        return back.model_dump(mode="json", by_alias=True)
 
     @staticmethod
     def whole(token: Any, *, saving: bool = False) -> Any:
@@ -312,7 +389,7 @@ class JsonForm:
         return [*getattr(item, "__dict__", {}).items(), *(getattr(item, "__pydantic_extra__", None) or {}).items()]
 
     @staticmethod
-    def validate(target: Any, value: Any) -> Any:
+    def validate(target: Any, value: Any, context: Any = None) -> Any:
         """Validate wire input as the JSON it arrived as, in pydantic's strict
         mode. ``target`` is a model class or a ``TypeAdapter``. Raises
         ``ValueError`` (pydantic's ``ValidationError`` is one) on a mismatch.
@@ -327,23 +404,64 @@ class JsonForm:
         with ``json.dumps`` (never ``NaN``), so a value that is not plain JSON
         raises ``ValueError`` too, as does one that holds half a character, and one that
         gives a whole number too large for a ``float`` where ``target`` has one, at any
-        depth, which pydantic makes an infinity (``_ensure_finite``)."""
+        depth, which pydantic makes an infinity (``_ensure_finite``). ``context`` is pydantic's."""
         try:
             text = json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as error:
             raise ValueError(f"not plain JSON: {error}") from error
         if "\\ud" in text:  # half of a character, or both, as ``json`` writes them in ASCII
             Characters.ensure_whole(value, "it")
-        decoded = JsonForm._validated(target, text)
+        return JsonForm._validated_as_finite(target, text, context)
+
+    @staticmethod
+    def _validated_as_finite(target: Any, text: str, context: Any = None) -> Any:
+        """``_validated``, but refused where a whole number too large for a ``float`` was made one."""
+        decoded = JsonForm._validated(target, text, context)
         if _TOO_LONG_FOR_A_FLOAT.search(text):
             JsonForm._ensure_finite(target, text, decoded)
         return decoded
 
     @staticmethod
-    def _validated(target: Any, text: str) -> Any:
+    def _validated(target: Any, text: str, context: Any = None) -> Any:
         if isinstance(target, TypeAdapter):
-            return target.validate_json(text, strict=True)
-        return target.model_validate_json(text, strict=True)
+            return target.validate_json(text, strict=True, context=context)
+        return target.model_validate_json(text, strict=True, context=context)
+
+    @staticmethod
+    def _read_model(model: Any, payload: Any, context: Any = None) -> Any:
+        """``validate`` for a token, in which the text of a real that is no number stands for it
+        wherever a real is asked for and nothing takes the text (``RealTexts``): each such text pydantic
+        refuses is given again as the number, until none is left."""
+        try:
+            return JsonForm.validate(model, payload, context)
+        except ValidationError as error:
+            refused = error
+        while True:
+            given = payload
+            for each in refused.errors(include_url=False):
+                if each["type"] == "float_type" and isinstance(each["input"], str) and each["input"] in RealTexts.NUMBERS:
+                    path = JsonForm._path_of(payload, each["loc"])
+                    if path is not None:
+                        payload = RealTexts.put(payload, path, RealTexts.NUMBERS[each["input"]])
+            if payload is given:
+                raise refused
+            try:
+                return JsonForm._validated_as_finite(model, json.dumps(payload), context)
+            except ValidationError as error:
+                refused = error
+
+    @staticmethod
+    def _path_of(payload: Any, loc: Sequence[Any]) -> Optional[tuple]:
+        """The path in ``payload`` to the text that pydantic names by ``loc``, which has a step for
+        each member of a union it tried too; ``None`` where it leads to none."""
+        path: tuple = ()
+        for step in loc:
+            if isinstance(payload, dict) and str(step) in payload:
+                step = str(step)
+            elif not (isinstance(payload, list) and isinstance(step, int) and step < len(payload)):
+                continue
+            path, payload = (*path, step), payload[step]
+        return path if isinstance(payload, str) else None
 
     @staticmethod
     def _ensure_finite(target: Any, text: str, decoded: Any) -> None:
@@ -429,7 +547,7 @@ class JsonForm:
             if kind is datetime.datetime:
                 return WrittenTimes.instant(value), None
             if JsonForm.scalar(kind) is not None or issubclass(kind, BaseModel):
-                return JsonForm.decode(kind, value), None
+                return JsonForm.decode(kind, value, finite=True), None
             return JsonForm.validate(TypeAdapter(kind), value), None
         except PydanticUserError as refusal:  # a TypeError or a RuntimeError, by pydantic's version
             return value, refusal
@@ -442,7 +560,7 @@ class JsonForm:
         (``encode``), a length as its seconds and an instant as its text (``WrittenTimes``),
         anything else as ``json`` writes it. Raises where it has no such form."""
         if isinstance(value, BaseModel):
-            return JsonForm.encode(value)
+            return JsonForm.encode(value, finite=True)
         return json.loads(json.dumps(WrittenTimes.written(value), allow_nan=False))
 
     @staticmethod
@@ -554,7 +672,7 @@ class JsonForm:
         return None if value == back else f"reads back{where} as another value"
 
     @staticmethod
-    def decode(place_type: Any, payload: Any) -> Any:
+    def decode(place_type: Any, payload: Any, *, finite: bool = False) -> Any:
         """Build a token of ``place_type`` from plain JSON: ``validate`` for a
         pydantic model (strict all the way down), the constructor for a scalar.
         Raises ``ValueError`` (or pydantic's ``ValidationError``, a subclass)
@@ -565,8 +683,10 @@ class JsonForm:
         ``str`` place only a string (never ``9``), a ``bool`` place only
         ``true``/``false`` (``bool("false")`` is ``True``), and a ``float``
         place a number, an integer included, as strict JSON mode does for a
-        model's float field. JSON's ``true`` is never ``1``. A NaN or an infinity, which
-        Python's ``json`` reads from ``NaN`` or ``1e999``, has no JSON form (``encode``), so it is refused, and
+        model's float field. JSON's ``true`` is never ``1``. A ``float``, the token or one
+        within a model, is read from the text of a NaN or an infinity too (``RealTexts``), but not with
+        ``finite``, for a parameter. One given as a number, which
+        Python's ``json`` reads from ``NaN`` or ``1e999``, is refused, and
         so is a whole number too large for a ``float`` place.
 
         A subclass of a scalar (``class Colour(str)``) takes its scalar's JSON
@@ -576,7 +696,7 @@ class JsonForm:
         as a mismatch does. Text that holds half a character, at any depth, is refused:
         no landing judges it later."""
         if isinstance(place_type, type) and issubclass(place_type, BaseModel):
-            return JsonForm.validate(place_type, payload)
+            return JsonForm.validate(place_type, payload) if finite else JsonForm._read_model(place_type, payload)
         scalar = JsonForm.scalar(place_type)
         if scalar is None:
             raise ValueError(f"{getattr(place_type, '__name__', place_type)} has no JSON form")
@@ -592,9 +712,11 @@ class JsonForm:
             raise ValueError(f"expected {place_type.__name__}, got a boolean")
         if scalar is int and not isinstance(payload, int):
             raise ValueError(f"expected an integer, got {JsonWords.of(payload)}")
-        if scalar is float and not isinstance(payload, (int, float)):
+        if scalar is float and not finite and isinstance(payload, str) and payload in RealTexts.NUMBERS:
+            payload = RealTexts.NUMBERS[payload]
+        elif scalar is float and not isinstance(payload, (int, float)):
             raise ValueError(f"expected a number, got {JsonWords.of(payload)}")
-        if scalar is float and not FiniteNumbers.fits(payload):
+        elif scalar is float and not FiniteNumbers.fits(payload):
             raise ValueError(f"expected a finite number, got {JsonWords.of(payload)}")
         if scalar is str and not isinstance(payload, str):
             raise ValueError(f"expected a string, got {payload!r}")

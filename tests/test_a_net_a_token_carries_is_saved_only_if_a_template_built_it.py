@@ -108,7 +108,7 @@ def test_a_refused_save_tells_every_reason(templates):
         ], nested=True),
         SubnetPlace("Yard", Templates.build("Unbuilt Depot")),
     ])
-    subnetless = NetOperations.build([SubnetPlace("Shed", cabin()), Place("Speed", float, [float("nan")])])
+    subnetless = NetOperations.build([SubnetPlace("Shed", cabin()), Place("Notes", str, ["\ud800"])])
     with pytest.raises(ValueError) as refused:
         NetJson.save(net)
     assert str(refused.value) == (
@@ -118,8 +118,8 @@ def test_a_refused_save_tells_every_reason(templates):
     with pytest.raises(TypeError) as refused_too:
         NetJson.save(subnetless)
     assert str(refused_too.value) == (
-        "subnet place 'Shed' holds a net built without a template, so the net cannot be saved; also, token 1 of 'Speed' "
-        "will not encode as JSON: Out of range float values are not JSON compliant: nan"
+        "subnet place 'Shed' holds a net built without a template, so the net cannot be saved; also, token 1 of 'Notes' "
+        "will not encode as JSON: it holds half a character"
     )
 
 

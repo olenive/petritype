@@ -154,7 +154,7 @@ class Labels:
                 # The dump can only have misstated a float where it wrote a null, and half a
                 # character in the key of a dict where it wrote what it puts there.
                 if (
-                    "null" not in text or _serialisation._unwritable_float(token.model_dump(mode="json")) is None
+                    "null" not in text or not _serialisation.RealTexts.needed(token.model_dump(mode="json"))
                 ) and (
                     _serialisation.REPLACED not in text or Characters.half_at(token, JsonForm.members) is None
                 ):
