@@ -351,14 +351,36 @@ def test_a_pair_at_fault_fails_the_firing_with_its_tokens_put_back(fault: str):
     assert [type(event).__name__ for event in net.drain_events() if isinstance(event, (Failed, Landed))] == ["Failed"]
 
 
-def test_of_two_pairs_at_fault_the_first_in_the_list_is_named_and_the_numbers_are_judged_after_every_pair():
-    net = counter(placement=faulty(lambda soups, salad: ("salad_out", 7), lambda soups, salad: ("bin", salad)))
-    assert "pair 0 of its placement gives along output arc 'salad_out'" in str(fire(net, "Alternate").error.__cause__)
-    net = counter(placement=faulty(lambda soups, salad: ("bin", salad), lambda soups, salad: ("salad_out", 7)))
-    assert "pair 0 of its placement names 'bin'" in str(fire(net, "Alternate").error.__cause__)
-    net = counter(placement=faulty(SALAD, lambda soups, salad: ("salad_out", 7)))
-    cause = str(fire(net, "Alternate").error.__cause__)
-    assert "pair 1 of its placement gives along output arc 'salad_out'" in cause, "a pair before any arc's numbers"
+def told(*pairs_of: Callable[[list, Any], tuple[str, Any]]) -> list[str]:
+    """Each reason the firing fails for, in words."""
+    return str(fire(counter(placement=faulty(*pairs_of)), "Alternate").error.__cause__).split("; also, ")
+
+
+BIN = lambda soups, salad: ("bin", salad)  # noqa: E731
+SEVEN = lambda soups, salad: ("salad_out", 7)  # noqa: E731
+EIGHT = lambda soups, salad: ("soup_out", 8)  # noqa: E731
+NO_BIN = "pair {} of its placement names 'bin', which is not an output arc of the transition; its output arcs are 'soup_out', 'salad_out'"
+NO_FIT = "pair {} of its placement gives along output arc {!r} to place 'Counter' a token of type int"
+TOO_FEW = "output arc 'soup_out' to 'Counter' declares as many as soups, 2 here for each firing, and this firing produced 1 along it"
+
+
+@pytest.mark.parametrize("pairs, said", [
+    ((BIN, SOUP_1, SALAD, SOUP_2, lambda soups, salad: ("floor", 1)),
+     [NO_BIN.format(0), "pair 4 of its placement names 'floor', which is not an output arc"]),
+    ((SEVEN, EIGHT, BIN), [NO_BIN.format(2), NO_FIT.format(1, "soup_out"), NO_FIT.format(0, "salad_out")]),
+    ((SEVEN, SOUP_1, BIN), [NO_BIN.format(2), TOO_FEW, NO_FIT.format(0, "salad_out")]),
+    ((SOUP_1, SOUP_2, SALAD, SEVEN, EIGHT), [NO_FIT.format(4, "soup_out"), NO_FIT.format(3, "salad_out")]),
+    ((SOUP_1, SOUP_2, SEVEN, lambda soups, salad: ("salad_out", 9)), [NO_FIT.format(2, "salad_out")]),
+], ids=["each name", "names, then arcs as declared", "a number", "a pair before its arc's number", "the first of one arc"])
+def test_every_name_that_is_no_output_arc_is_told_and_then_the_first_fault_of_each_arc_in_the_order_declared(pairs, said):
+    """As for a result by name (``rules/arcs.md`` 23), whatever the order of the pairs."""
+    reasons = told(*pairs)
+    assert len(reasons) == len(said) and all(each in reason for each, reason in zip(said, reasons)), reasons
+
+
+def test_the_error_of_a_placement_wrong_twice_is_of_the_kind_of_the_first():
+    assert isinstance(fire(counter(placement=faulty(SEVEN, BIN)), "Alternate").error.__cause__, ValueError)
+    assert isinstance(fire(counter(placement=faulty(SEVEN, EIGHT)), "Alternate").error.__cause__, TypeError)
 
 
 @pytest.mark.parametrize("pairs, said", [

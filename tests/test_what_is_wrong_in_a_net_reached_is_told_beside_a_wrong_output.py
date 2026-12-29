@@ -118,5 +118,6 @@ async def test_after_a_placement_that_is_wrong():
 
     begins(
         await failed(board, NOTES, placement_function=Placements.function(places)),
-        "transition 'Board': pair 1 of its placement names 'lost'", NOTE,
+        "transition 'Board': pair 1 of its placement names 'lost'",
+        "transition 'Board': output arc 'ticket' to 'Tickets' declares 1 for each firing", NOTE,
     )

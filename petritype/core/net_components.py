@@ -28847,7 +28847,7 @@ class NetOperations:
         its transition's output arcs, but those of a fixed or a named amount, all or nothing: every output is
         checked before any token lands, its arc's name, its type, the nets a nested
         place's token must carry and its keys, so one that does not fit raises with
-        no place changed, telling of a result by name every fault, the first of each arc in the order declared, those
+        no place changed, telling every name that is no output arc and then the first fault of each arc in the order declared, those
         ``left`` to give an amount among them, whose faults, in words, are ``unfit_amounts``
         (``_AmountArcs.given``); with ``judge_only`` nothing lands, the checks alone made. A
         name that is not one of ``outputs`` raises ``ValueError``, telling ``all_outputs``, every output arc
@@ -28918,10 +28918,8 @@ class NetOperations:
         landing_state = _Landing(net, firing_ids, transition, place_names_to_nodes, handed, taken, judged, claimed,
                                  carriers, landed)
         if isinstance(results, Placement):
-            try:
-                deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state, all_outputs)
-            except (TypeError, ValueError) as error:  # a placement tells its first
-                unfit.append(Fault(error))
+            deposits, wrong = NetOperations._placed_deposits(results, outputs, inputs, landing_state, all_outputs)
+            unfit.extend(wrong)
         by_arc = results.by_arc if isinstance(results, Results) else {}
         follows_an_amount = False  # whether the fault told last is an amount's, which has named the transition
         for arc in outputs if isinstance(results, Results) else ():
@@ -29070,54 +29068,78 @@ class NetOperations:
     def _placed_deposits(
         placement: Placement, outputs: Sequence[OutputArc], inputs: Sequence[InputArc], landing: "_Landing",
         all_outputs: Sequence[OutputArc],
-    ) -> list[tuple[str, PlaceNodeName, Place, list[Any], list[Optional[int]], list[Optional[int]], list["_Kept"]]]:
+    ) -> tuple[
+        list[tuple[str, PlaceNodeName, Place, list[Any], list[Optional[int]], list[Optional[int]], list["_Kept"]]], list[Fault],
+    ]:
         """The deposits of ``placement``, one for each of its pairs in its order, each
-        one token along its arc (``_add_tokens_to_places``). Each pair is judged in
-        turn, and the first at fault raises: ``ValueError`` for an arc that is not one
-        of ``outputs``, telling ``all_outputs``, every output arc of the transition, and for one of an amount; ``TypeError`` for a ``Results`` or a ``Placement`` as a token,
-        a ``PassOn`` inside a token, and a token that does not fit the arc's place;
-        then as ``_worked_out`` judges it. Once every pair is judged, each output
-        arc, in the order declared, carries a number of tokens it allows
+        one token along its arc (``_add_tokens_to_places``), and what is wrong with it
+        (``rules/arcs.md`` 23): each pair that names what is no output arc of the transition,
+        ``all_outputs``, in the order of the pairs, and then the first fault of each output arc, in
+        the order declared. An arc's are, of each of its pairs in turn, that it is of an amount, a
+        ``Results`` or a ``Placement`` as a token, a ``PassOn`` inside a token, a token that does
+        not fit the arc's place, and what ``_worked_out`` finds; and where none of its pairs is
+        wrong, a number of tokens it does not allow
         (``NetCheck.ensure_output_count``), times the ``times`` of a batch firing."""
         arcs_by_name = {arc.name: arc for arc in outputs}
         firing_ids = landing.firing_ids
         times = firing_ids.times if firing_ids is not None else None
         counts = {arc.name: 0 for arc in outputs}
-        deposits = []
+        deposits: list[Any] = []
+        unknown: list[Fault] = []
+        wrong: dict[ArgumentName, Fault] = {}  # the first fault of each output arc
         for position, (name, token) in enumerate(placement.pairs):
             arc = arcs_by_name.get(name)
             said = f"transition {landing.transition!r}: pair {position} of its placement"
             if arc is None:
                 of_an_amount = next((each for each in all_outputs if each.name == name), None)
-                raise ValueError(
-                    f"{said} names {name!r}, which is not an output arc of the transition; its output arcs are "
-                    f"{', '.join(repr(each.name) for each in all_outputs) or 'none'}" if of_an_amount is None else
-                    f"{said} names {_AmountArcs.puts_words(of_an_amount)}: a placement gives no result along it"
-                )
-            place = landing.place_names_to_nodes[arc.place]
-            bare = PassingOn.bare(token)
-            NetCheck.ensure_not_a_result_form(bare, arc.place)
-            if isinstance(token, (list, tuple)):
-                PassingOn.ensure_none_in(token, (
-                    f"a PassOn inside the {type(token).__name__} that {said} gives along output arc {name!r}: a "
-                    f"pair's token is one token, and a token is passed on alone, PassOn(token)"
-                ))
-            if not CompareTypes.between_value_and_type(bare, place.type):
-                raise TypeError(
-                    f"{said} gives along output arc {name!r} to {_place_words(arc.place)} a token of type "
-                    f"{type(bare).__name__}, which does not fit the place's type, {_spelt(place.type)}"
-                )
-            if place.nested:
-                NestedNets.ensure_nested_token(bare, place)
-            deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, [token], landing)
+                if of_an_amount is None:
+                    unknown.append(Fault(ValueError(
+                        f"{said} names {name!r}, which is not an output arc of the transition; its output arcs are "
+                        f"{', '.join(repr(each.name) for each in all_outputs) or 'none'}"
+                    )))
+                else:
+                    wrong.setdefault(name, Fault(ValueError(
+                        f"{said} names {_AmountArcs.puts_words(of_an_amount)}: a placement gives no result along it"
+                    )))
+                continue
             counts[name] += 1
-            deposits.append((
-                name, arc.place, place, deposited, kept, stamps,
-                NetOperations._landing_keys(arc, place, deposited, rested, landing),
-            ))
+            if name in wrong:
+                continue
+            try:
+                deposits.append(NetOperations._placed(arc, token, said, landing))
+            except (TypeError, ValueError) as error:
+                wrong[name] = Fault(error)
         for arc in outputs:
-            NetCheck.ensure_output_count(arc, counts[arc.name], landing.taken, landing.transition, times=times or 1)
-        return deposits
+            if arc.name not in wrong:
+                found = Faults.met(functools.partial(
+                    NetCheck.ensure_output_count, arc, counts[arc.name], landing.taken, landing.transition, times=times or 1,
+                ))
+                wrong.update((arc.name, fault) for fault in found)
+        return deposits, [*unknown, *(wrong[arc.name] for arc in all_outputs if arc.name in wrong)]
+
+    @staticmethod
+    def _placed(
+        arc: OutputArc, token: Any, said: str, landing: "_Landing",
+    ) -> tuple[str, PlaceNodeName, Place, list[Any], list[Optional[int]], list[Optional[int]], list["_Kept"]]:
+        """The deposit of one pair of a placement, ``token`` along ``arc``, or what is wrong with
+        it raised (``_placed_deposits``); ``said`` names the pair."""
+        place = landing.place_names_to_nodes[arc.place]
+        bare = PassingOn.bare(token)
+        NetCheck.ensure_not_a_result_form(bare, arc.place)
+        if isinstance(token, (list, tuple)):
+            PassingOn.ensure_none_in(token, (
+                f"a PassOn inside the {type(token).__name__} that {said} gives along output arc {arc.name!r}: a "
+                f"pair's token is one token, and a token is passed on alone, PassOn(token)"
+            ))
+        if not CompareTypes.between_value_and_type(bare, place.type):
+            raise TypeError(
+                f"{said} gives along output arc {arc.name!r} to {_place_words(arc.place)} a token of type "
+                f"{type(bare).__name__}, which does not fit the place's type, {_spelt(place.type)}"
+            )
+        if place.nested:
+            NestedNets.ensure_nested_token(bare, place)
+        deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, [token], landing)
+        return arc.name, arc.place, place, deposited, kept, stamps, NetOperations._landing_keys(arc, place, deposited, rested, landing)
 
     @staticmethod
     def _refuse_a_second_arc(token: Any) -> NoReturn:

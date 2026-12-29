@@ -54,7 +54,10 @@ LATER = {
     "placement_raises": "its placement function failed: Broke: no tray for receipt 7",
     "strays": (
         "its result could not be placed: ValueError: transition 'File': pair 1 of its placement names 'stray', "
-        "which is not an output arc of the transition; its output arcs are 'field', 'receipt'"
+        "which is not an output arc of the transition; its output arcs are 'field', 'receipt'; also, transition 'File': "
+        "output arc 'receipt' to 'Receipts' declares no number, so it carries one token for each firing, and this firing "
+        "produced 0 along it: to let it carry another number, declare a count, or a range: at_least=0, at_most=1 for none or one "
+        "(Arcs.output)"
     ),
 }
 ALONE = {"errs": "transition_function", "placement_raises": "placement_function", "strays": "result"}

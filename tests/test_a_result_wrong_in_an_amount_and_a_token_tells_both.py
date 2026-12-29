@@ -101,7 +101,7 @@ async def test_the_arcs_told_for_a_name_that_is_none_are_every_output_arc_one_of
 
 async def test_a_placement_is_told_every_output_arc_too():
     pairs = Placements.function(lambda given: Placement(given), name="placed")
-    said = await refused(beside_a_fixed_amount([("smoke", 1)], placement_function=pairs))
+    said = await refused(beside_a_fixed_amount([("smoke", 1), ("tag", "t")], placement_function=pairs))
     assert said == (
         "transition 'Dissolve': pair 0 of its placement names 'smoke', which is not an output arc of the transition; its "
         "output arcs are 'gas', 'tag'"
@@ -115,3 +115,12 @@ async def test_a_placement_that_names_the_arc_of_a_fixed_amount_is_told_that_it_
         "transition 'Dissolve': pair 1 of its placement names output arc 'gas', which puts the fixed amount 2 at place 'Air': "
         "a placement gives no result along it"
     )
+
+
+async def test_a_placement_tells_a_name_that_is_none_the_arc_of_a_fixed_amount_and_a_token_that_does_not_fit():
+    pairs = Placements.function(lambda given: Placement(given), name="placed")
+    said = await refused(beside_a_fixed_amount([("tag", 5), ("gas", 1), ("smoke", 1)], placement_function=pairs))
+    unknown, gas, tag = said.split("; also, ")
+    assert unknown.startswith("transition 'Dissolve': pair 2 of its placement names 'smoke'")
+    assert gas.startswith("transition 'Dissolve': pair 1 of its placement names output arc 'gas', which puts the fixed amount 2")
+    assert tag.startswith("transition 'Dissolve': pair 0 of its placement gives along output arc 'tag'")
