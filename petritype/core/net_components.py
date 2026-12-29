@@ -11445,6 +11445,15 @@ class _AmountArcs:
         return f"{'input' if isinstance(arc, InputArc) else 'output'} arc {arc.name!r}"
 
     @staticmethod
+    def puts_words(arc: OutputArc) -> str:
+        """``arc``, which declares an amount, and what it puts, for a result that names it."""
+        amount = (
+            f"amount {arc.amount!r}, which the binding function gives," if isinstance(arc.amount, str)
+            else f"fixed amount {arc.amount!r}"
+        )
+        return f"output arc {arc.name!r}, which puts the {amount} at {_place_words(arc.place)}"
+
+    @staticmethod
     def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[tuple[Union[InputArc, OutputArc], str]]:
         """Why each amount ``transition`` names may not be named so, or is given by no binding
         function: its name is that of another argument a function may be handed, or the
@@ -27127,13 +27136,9 @@ class ResultsByArc:
         if isinstance(result, Results):
             along = [arc for arc in transition.outputs if arc.amount is not None and arc.name in result.by_arc]
             if along:
-                amount = (
-                    f"amount {along[0].amount!r}, which the binding function gives," if isinstance(along[0].amount, str)
-                    else f"fixed amount {along[0].amount!r}"
-                )
                 raise ValueError(
-                    f"the result of transition {transition.name!r} names output arc {along[0].name!r}, which puts the "
-                    f"{amount} at {_place_words(along[0].place)}: the transition function gives no result along it"
+                    f"the result of transition {transition.name!r} names {_AmountArcs.puts_words(along[0])}: the transition "
+                    f"function gives no result along it"
                 )
             return result
         # The engine goes through a quantitative place apart: it is not among ``place_names_to_nodes``.
@@ -28666,6 +28671,7 @@ class NetOperations:
         judge_only: bool = False,
         left: Collection[ArgumentName] = (),
         unfit_amounts: Optional[Mapping[ArgumentName, str]] = None,
+        all_outputs: Optional[Sequence[OutputArc]] = None,
     ) -> dict[PlaceNodeName, Place]:
         """Land a firing's result, by output arc name or a placement, along ``outputs``,
         its transition's output arcs, but those of a fixed or a named amount, all or nothing: every output is
@@ -28674,7 +28680,8 @@ class NetOperations:
         no place changed, telling of a result by name every fault, the first of each arc in the order declared, those
         ``left`` to give an amount among them, whose faults, in words, are ``unfit_amounts``
         (``_AmountArcs.given``); with ``judge_only`` nothing lands, the checks alone made. A
-        name that is not one of ``outputs`` raises ``ValueError``,
+        name that is not one of ``outputs`` raises ``ValueError``, telling ``all_outputs``, every output arc
+        of the transition, those of an amount too, ``outputs`` unless given,
         and so do a number of tokens along an arc that it does not allow, a token
         passed on along an arc that does not declare passing on its input arc, and a
         new token along one that does (``NetCheck.ensure_output_count``,
@@ -28714,13 +28721,14 @@ class NetOperations:
         (``CancelsReserved``).
         """
         arcs_by_name = {arc.name: arc for arc in outputs if arc.name not in left}
+        all_outputs = outputs if all_outputs is None else all_outputs
         unknown = [name for name in results.by_arc if name not in arcs_by_name] if isinstance(results, Results) else []
         unfit: list[Fault] = []
         if unknown:
             unfit.append(Fault(ValueError(
                 f"the result names {', '.join(repr(name) for name in unknown)}, which "
                 f"{'is not an output arc' if len(unknown) == 1 else 'are not output arcs'} of its transition; its "
-                f"output arcs are {', '.join(repr(name) for name in arcs_by_name) or 'none'}"
+                f"output arcs are {', '.join(repr(arc.name) for arc in all_outputs) or 'none'}"
             )))
 
         handed = PassingOn.handed(firing_ids)
@@ -28740,7 +28748,7 @@ class NetOperations:
         landing_state = _Landing(net, firing_ids, transition, place_names_to_nodes, handed, taken, judged, claimed,
                                  carriers, landed)
         if isinstance(results, Placement):
-            deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state)
+            deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state, all_outputs)
         by_arc = results.by_arc if isinstance(results, Results) else {}
         follows_an_amount = False  # whether the fault told last is an amount's, which has named the transition
         for arc in outputs if isinstance(results, Results) else ():
@@ -28888,11 +28896,12 @@ class NetOperations:
     @staticmethod
     def _placed_deposits(
         placement: Placement, outputs: Sequence[OutputArc], inputs: Sequence[InputArc], landing: "_Landing",
+        all_outputs: Sequence[OutputArc],
     ) -> list[tuple[str, PlaceNodeName, Place, list[Any], list[Optional[int]], list[Optional[int]], list["_Kept"]]]:
         """The deposits of ``placement``, one for each of its pairs in its order, each
         one token along its arc (``_add_tokens_to_places``). Each pair is judged in
         turn, and the first at fault raises: ``ValueError`` for an arc that is not one
-        of ``outputs``; ``TypeError`` for a ``Results`` or a ``Placement`` as a token,
+        of ``outputs``, telling ``all_outputs``, every output arc of the transition, and for one of an amount; ``TypeError`` for a ``Results`` or a ``Placement`` as a token,
         a ``PassOn`` inside a token, and a token that does not fit the arc's place;
         then as ``_worked_out`` judges it. Once every pair is judged, each output
         arc, in the order declared, carries a number of tokens it allows
@@ -28906,9 +28915,11 @@ class NetOperations:
             arc = arcs_by_name.get(name)
             said = f"transition {landing.transition!r}: pair {position} of its placement"
             if arc is None:
+                of_an_amount = next((each for each in all_outputs if each.name == name), None)
                 raise ValueError(
                     f"{said} names {name!r}, which is not an output arc of the transition; its output arcs are "
-                    f"{', '.join(repr(each) for each in arcs_by_name) or 'none'}"
+                    f"{', '.join(repr(each.name) for each in all_outputs) or 'none'}" if of_an_amount is None else
+                    f"{said} names {_AmountArcs.puts_words(of_an_amount)}: a placement gives no result along it"
                 )
             place = landing.place_names_to_nodes[arc.place]
             bare = PassingOn.bare(token)
@@ -29016,6 +29027,7 @@ class NetOperations:
                 inputs=transition.inputs,
                 left=left,
                 unfit_amounts=unfit_amounts,
+                all_outputs=transition.outputs,
             )
         except Exception as exception:
             NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
@@ -29059,6 +29071,7 @@ class NetOperations:
                 judge_only=True,
                 left=left,
                 unfit_amounts=unfit_amounts,
+                all_outputs=transition.outputs,
             )
         except Exception as error:
             return error

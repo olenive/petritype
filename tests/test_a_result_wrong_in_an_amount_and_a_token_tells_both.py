@@ -6,7 +6,9 @@ from typing import Any, Optional
 
 import pytest
 
-from petritype import Arcs, Failed, Key, Net, NestedNets, NetOperations, Place, QuantitativePlace, Results, Transition
+from petritype import (
+    Arcs, Failed, Key, Net, NestedNets, NetOperations, Place, Placement, Placements, QuantitativePlace, Results, Transition,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +63,7 @@ async def test_a_wrong_amount_and_a_wrong_token_are_told_together_in_the_order_d
 async def test_a_name_that_is_no_output_arc_is_told_first():
     said = await refused(lab(Results(gas=5, tag=7, smoke=1, sludge=2)))
     unknown, gas, tag = said.split("; also, ")
-    assert unknown.startswith(UNKNOWN) and gas == f"transition 'Dissolve': {GAS}" and "Tags" in tag
+    assert unknown == f"{UNKNOWN}; its output arcs are 'gas', 'tag', 'sludge'" and gas == f"transition 'Dissolve': {GAS}" and "Tags" in tag
 
 
 async def test_two_wrong_amounts_alone_name_the_transition_once_as_before():
@@ -80,3 +82,36 @@ async def test_a_sound_result_lands_both_and_asks_its_key_once():
     firing = await NetOperations.fire(net, "Dissolve")
     assert firing is not None and firing.outcome is not None and firing.outcome.landed and asked == ["new"]
     assert (NestedNets.level(net, "Air").amount, net.place("Tags").tokens, NestedNets.level(net, "Drain").amount) == (2, ["new"], 1)
+
+
+def beside_a_fixed_amount(gives: Any, **declared: Any) -> Net:
+    """``Dissolve`` puts one tag, and a fixed amount of gas before it."""
+    return NetOperations.build([
+        Place("Salt", int, [1]), QuantitativePlace("Air", "whole"), Place("Tags", str), QuantitativePlace("Drain", "whole"),
+        Transition("Dissolve", lambda salt: gives, inputs=[Arcs.take("salt", "Salt")], outputs=[
+            Arcs.output("gas", "Air", amount=2), Arcs.output("tag", "Tags"),
+        ], inline=True, **declared),
+    ], record_events=True)
+
+
+async def test_the_arcs_told_for_a_name_that_is_none_are_every_output_arc_one_of_a_fixed_amount_too():
+    said = await refused(beside_a_fixed_amount(Results(tag="t", smoke=1)))
+    assert said == f"{UNKNOWN}; its output arcs are 'gas', 'tag'"
+
+
+async def test_a_placement_is_told_every_output_arc_too():
+    pairs = Placements.function(lambda given: Placement(given), name="placed")
+    said = await refused(beside_a_fixed_amount([("smoke", 1)], placement_function=pairs))
+    assert said == (
+        "transition 'Dissolve': pair 0 of its placement names 'smoke', which is not an output arc of the transition; its "
+        "output arcs are 'gas', 'tag'"
+    )
+
+
+async def test_a_placement_that_names_the_arc_of_a_fixed_amount_is_told_that_it_gives_nothing_along_it():
+    pairs = Placements.function(lambda given: Placement(given), name="placed")
+    said = await refused(beside_a_fixed_amount([("tag", "t"), ("gas", 1)], placement_function=pairs))
+    assert said == (
+        "transition 'Dissolve': pair 1 of its placement names output arc 'gas', which puts the fixed amount 2 at place 'Air': "
+        "a placement gives no result along it"
+    )
