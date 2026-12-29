@@ -210,9 +210,12 @@ def test_a_transition_with_no_function_leaves_nothing_to_one():
 # --- on a batch transition and at a port ---
 
 
+def takes_orders(orders: list[str]): ...
+
+
 def test_on_a_batch_transition_it_is_refused():
     assert refusal(QuantitativePlace("Vat", "whole"), Place("Orders", str), Transition(
-        "Pour", lambda orders: None, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
+        "Pour", takes_orders, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
         outputs=[Arcs.output("mix", "Vat", at_most=1)],
     )) == (
         "output arc 'mix' of transition 'Pour' on place 'Vat': it leaves its amount to the transition function, and a batch "

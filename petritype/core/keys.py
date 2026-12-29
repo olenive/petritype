@@ -559,9 +559,16 @@ class Filtering:
     def unfit(
         filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any], place: str, nested: bool = False,
     ) -> Optional[str]:
+        """The first of ``every_unfit``, or ``None``."""
+        return next(Filtering.every_unfit(filter, kinds, params, place, nested), None)
+
+    @staticmethod
+    def every_unfit(
+        filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any], place: str, nested: bool = False,
+    ) -> Iterator[str]:
         """Why ``filter``'s standard parts cannot be asked of ``place``, named so
         for the message, whose keys have ``kinds``, with ``params`` the net's
-        parameters, or ``None``: a key
+        parameters, each reason of each part: a key
         the place does not declare; ``equal``, ``not_equal`` or ``one_of`` on a
         number with a fraction, compared by order only; an order comparison on
         true or false, which has none; a fixed value, or a parameter's value as it
@@ -574,39 +581,42 @@ class Filtering:
                 continue
             if function == NOTHING_IN_FLIGHT_INSIDE:
                 if not nested:
-                    return f"filter {function!r} asks of the nets a token carries, and {place} holds no nets"
+                    yield f"filter {function!r} asks of the nets a token carries, and {place} holds no nets"
                 continue
             key = _key(part)
             if key not in kinds:
-                return f"filter {function!r} names key {key!r}, which {place} does not declare"
+                yield f"filter {function!r} names key {key!r}, which {place} does not declare"
+                continue
             kind = kinds[key]
             if function in EQUALITIES and kind is float:
-                return (
+                yield (
                     f"filter {function!r} asks whether key {key!r} of {place} is equal, but it is a number with a "
                     f"fraction, which is compared by order only"
                 )
+                continue
             if function in ORDERS and kind is bool:
-                return (
+                yield (
                     f"filter {function!r} asks for an order of key {key!r} of {place}, but it is true or false, "
                     f"which has none"
                 )
+                continue
             fixed = [part.value] if part.value is not None else list(part.values or ())
             for value in fixed:
                 if not _of_kind(value, kind):
-                    return (
+                    yield (
                         f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with {JsonWords.of(value)}, "
                         f"{_kind_said(value, kind)}"
                     )
             if part.parameter is not None:
                 if part.parameter not in params:
-                    return (
+                    yield (
                         f"filter {function!r} on key {key!r} of {place} names parameter {part.parameter!r}, which "
                         f"the net does not have"
                     )
+                    continue
                 why = _unfit_parameter(part, key, kind, params[part.parameter], place)
                 if why is not None:
-                    return why
-        return None
+                    yield why
 
     @staticmethod
     def parameters_serve(filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any]) -> bool:

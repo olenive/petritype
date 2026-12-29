@@ -1,6 +1,6 @@
 """Unit tests pinning which values Place accepts as a place *type*.
 
-``Place.validate_type_field`` decides what may serve as a place's type.
+``Place._type_faults`` decides what may serve as a place's type.
 It must accept anything usable as a type annotation — plain classes,
 parameterised generics and unions in both spellings, and type aliases without
 type parameters — and reject non-type values (strings, ints, instances), a class

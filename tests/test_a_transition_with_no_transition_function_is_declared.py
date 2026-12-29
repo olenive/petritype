@@ -54,16 +54,20 @@ def test_every_reason_is_told_at_once():
     said = refusal(
         **everything, inputs=[Arcs.take("van", "Vans", reaches=["Boot"])], outputs=[Arcs.output("slip", "Slips")],
     )
-    first = [words for declared, words in DECLARED if all(everything[name] == value for name, value in declared.items())]
+    first = {next(iter(declared)): words for declared, words in DECLARED
+             if all(everything[name] == value for name, value in declared.items())}
     assert said.split("; also, ") == [
         "transition 'Pump' has no transition function, and none of its arcs takes or puts an amount: only one that moves an "
         "amount may have none",
-        "output arc 'slip' of transition 'Pump' to place 'Slips' declares no amount, and the transition has no transition "
-        "function to give what goes along it",
+        *(first.pop(name) for name in (
+            "net_time_deadline", "wait_between_tries", "placement_function", "real_time_limit", "tries", "inline", "per_thread", "switched_off_when_failed", "kwargs",
+        )),
         "input arc 'van' of transition 'Pump' on place 'Vans' declares a reach, and the transition has no transition "
         "function to change a net it takes",
-        *first,
+        "output arc 'slip' of transition 'Pump' to place 'Slips' declares no amount, and the transition has no transition "
+        "function to give what goes along it",
     ]
+    assert first == {}
 
 
 def test_what_it_waits_for_when_it_fires_and_which_fires_first_are_its_own_to_declare():

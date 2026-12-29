@@ -15,7 +15,7 @@ from fractions import Fraction
 from typing import TypeAliasType
 from types import UnionType
 import typing
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, cast, get_type_hints, get_origin, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Hashable, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, cast, get_type_hints, get_origin, get_args
 from uuid import UUID
 from pydantic import (
     BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictFloat,
@@ -47,6 +47,7 @@ from petritype.core.events import (
     Launched, LaunchedToken, LaunchValue, LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
+from petritype.core.faults import At, Fault, Faults, FaultsFound
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
@@ -293,6 +294,12 @@ def _ensure_named(name: Any, what: str) -> None:
         raise ValueError(why)
 
 
+def _in_order(model: type[BaseModel], names: Sequence[str] = ()) -> dict[str, At]:
+    """Where a fault of each field of ``model`` comes among those of the model: as ``names``
+    lists them, else as the class declares them."""
+    return {name: (position,) for position, name in enumerate(names or model.model_fields)}
+
+
 def _frozen_words(transition: Any, attribute: str, act: str) -> str:
     """Why ``attribute`` of ``transition`` cannot be ``act`` (``"set on it"``), and
     what to do instead (``Transition``)."""
@@ -449,6 +456,9 @@ class PetritypeError(Exception):
     also: tuple[Exception, ...] = ()
     # Where the message tells every one of ``also``, the sentence it ends with, for them all.
     _names_each: Optional[str] = None
+    # What each reason is a kind of, this error's own first, where what is built is refused
+    # (``Faults``): of one kind the message tells three.
+    _told_as: Optional[tuple[Any, ...]] = None
     # Why a refusal refuses, without what was refused, for it to follow another (``_Refusals.reason``):
     # the words, or, where they name nets, the words as a function of how a net is named.
     _reason: Optional[str] = None
@@ -2141,11 +2151,11 @@ class _Refusals:
         ``name``; three of each kind (``kind``, ``three_of_each_kind``), or every one where
         it names each firing that holds a net (``naming_each``), and then when each has let
         go, in one sentence for all."""
-        each_named = error._names_each
+        each_named, told_as = error._names_each, error._told_as
         if each_named is not None:
             own = own.removesuffix(f" {_ONCE_IT_ENDED}")
         told = _Refusals.three_of_each_kind([
-            (_Refusals.kind(each) if each_named is None else at,
+            (at if each_named is not None else _Refusals.kind(each) if told_as is None else told_as[at],
              lambda each=each: own if each is error else _Refusals.reason(each, name))
             for at, each in enumerate((error, *error.also))
         ])
@@ -2751,11 +2761,18 @@ class Key(PositionalArgsBaseModel):
         # The constructor as it is at runtime (PositionalArgsBaseModel).
         def __init__(self, function: Callable[[Any], Any], kind: KeyKind, *, optional: bool = False) -> None: ...
 
-    @model_validator(mode="after")
-    def _one_of_four(self) -> "Key":
-        if self.kind not in KEY_KINDS:
-            raise TypeError(f"a key's kind is str, int, bool or float, not {_spelt(self.kind)}")
-        return self
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls), Key._faults)
+
+    @staticmethod
+    def _faults(key: "Key") -> Iterator[Fault]:
+        """A kind that is none of the four."""
+        if key.kind not in KEY_KINDS:
+            yield Fault(
+                TypeError(f"a key's kind is str, int, bool or float, not {_spelt(key.kind)}"), _in_order(Key)["kind"],
+            )
 
 
 def _unwrapped(annotation: Any) -> Any:
@@ -2792,25 +2809,30 @@ def _kind_of(annotation: Any) -> tuple[Optional[type], bool]:
     return (annotation, optional) if annotation in KEY_KINDS else (None, False)
 
 
-def _declared_keys(keys: Any, token_type: Any, place: Any) -> dict[str, Key]:
+def _declared_keys(keys: Any, token_type: Any, place: Any) -> tuple[dict[str, Key], list[Fault]]:
     """A place's ``keys`` as given, a sequence of field names or a dict of name to
     function or ``Key``, as the dict of ``Key`` the place keeps, each with its
-    kind. ``ValueError`` for a key whose kind cannot be known, and for a field
-    named twice: a filter asks for a key by name."""
+    kind, and what is wrong with those left out: a key whose kind cannot be known, an unfit
+    name, what is no key, and a field named twice, since a filter asks for a key by name. A key
+    given by a field's name rests on the place's type."""
+    found: list[Fault] = []
     if not isinstance(keys, dict):
-        if isinstance(keys, str) or not all(isinstance(name, str) for name in keys):
-            raise TypeError("keys is a dict of name to function or Key, or a sequence of field names")
+        if isinstance(keys, str) or not isinstance(keys, Iterable) or not all(isinstance(name, str) for name in keys):
+            return {}, [Fault(TypeError("keys is a dict of name to function or Key, or a sequence of field names"), about="keys")]
         names = list(keys)
-        twice = next((name for index, name in enumerate(names) if name in names[:index]), None)
-        if twice is not None:
-            raise ValueError(
-                f"place {place!r} declares the key {twice!r} twice; a filter asks for a key by name, so each key of "
+        found.extend(
+            Fault(ValueError(
+                f"place {place!r} declares the key {name!r} twice; a filter asks for a key by name, so each key of "
                 f"a place has a name of its own"
-            )
+            ), (index,)) for index, name in enumerate(names) if names[:index].count(name) == 1
+        )
         keys = {name: name for name in names}
     declared: dict[str, Key] = {}
-    for name, given in keys.items():
-        _ensure_named(name, f"a key of place {place!r}")
+    for index, (name, given) in enumerate(keys.items()):
+        unfit = Faults.met(_ensure_named, name, f"a key of place {place!r}", at=(index,))
+        if unfit:
+            found.extend(unfit)
+            continue
         if isinstance(given, Key):
             declared[name] = given
             continue
@@ -2836,14 +2858,19 @@ def _declared_keys(keys: Any, token_type: Any, place: Any) -> dict[str, Key]:
             )
             function = given
         else:
-            raise TypeError(f"key {name!r} of place {place!r} is given {type(given).__name__}; a key is a function or a Key")
+            found.append(Fault(
+                TypeError(f"key {name!r} of place {place!r} is given {type(given).__name__}; a key is a function or a Key"),
+                (index,),
+            ))
+            continue
         if kind is None:
-            raise ValueError(
+            found.append(Fault(ValueError(
                 f"the kind of key {name!r} of place {place!r} cannot be known: {why}. "
                 f"Declare it outright, Key(function, kind), with kind str, int, bool or float"
-            )
+            ), (index,), of=frozenset(("type",)) if isinstance(given, str) else frozenset()))
+            continue
         declared[name] = Key(function, kind, optional=optional)
-    return declared
+    return declared, found
 
 
 def _tokens_words(place: Optional[str], act: str) -> str:
@@ -3043,6 +3070,11 @@ class ReadOnlyTokens(Sequence[Any]):
         self._refused("they cannot be reversed")
 
 
+# The order in which the faults of a place are told: its limits, then its keys, and last the
+# tokens it is built with.
+_PLACE_ORDER = ("name", "type", "capacity", "minimum", "keys", "nested", "stepping", "port", "group", "tokens")
+
+
 class Place(PositionalArgsBaseModel):
     """A place: a typed list of tokens, kept in the order they arrived.
 
@@ -3119,7 +3151,7 @@ class Place(PositionalArgsBaseModel):
 
     if TYPE_CHECKING:
         # The constructor as it is at runtime (PositionalArgsBaseModel); ``keys`` also
-        # takes the field names and the bare functions that ``_keys_with_kinds`` turns
+        # takes the field names and the bare functions that ``_every_fault`` turns
         # into the dict of ``Key``.
         def __init__(
             self,
@@ -3136,14 +3168,21 @@ class Place(PositionalArgsBaseModel):
             minimum: StrictInt = 0,
         ) -> None: ...
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _keys_with_kinds(cls, values):
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
         """The keys as given become the dict of ``Key``, each with its kind
-        (``_declared_keys``)."""
+        (``_declared_keys``), and a place is refused with every fault it has at once: its
+        name, its type, its limits, its keys, its other settings, and then its tokens."""
+        found: list[Fault] = []
         if isinstance(values, dict) and values.get("keys") is not None:
-            values = {**values, "keys": _declared_keys(values["keys"], values.get("type"), values.get("name"))}
-        return values
+            declared, unfit = _declared_keys(values["keys"], values.get("type"), values.get("name"))
+            values = {**values, "keys": declared}
+            at = _in_order(cls, _PLACE_ORDER)["keys"]
+            # The other keys are kept: no field is left out for one.
+            found = [dataclasses.replace(fault, at=(*at, *fault.at), about=None) for fault in unfit]
+        return Faults.building(handler, values, lambda: _in_order(cls, _PLACE_ORDER), cls._faults, before=found)
+
     # Stable ids of the tokens, parallel to ``tokens`` (same length, same order). Assigned
     # by the net that holds the place (``TokenIds``); empty until then.
     _token_ids: list[int] = PrivateAttr(default_factory=list)
@@ -3247,107 +3286,122 @@ class Place(PositionalArgsBaseModel):
         changed = type(self)(**fields)
         return deepcopy(changed) if deep else changed
 
-    @model_validator(mode="after")
-    def validate_type_field(self):
-        type_of_value = self.type
+    @staticmethod
+    def _faults(place: "Place") -> list[Fault]:
+        """What a place may not declare, and the tokens it cannot be built with. The key
+        functions are asked last, once for each token the place could hold otherwise."""
+        at = _in_order(Place, _PLACE_ORDER)
+        found = [
+            *Faults.met(_ensure_named, place.name, "a place", at=at["name"]), *Place._type_faults(place, at),
+            *Place._limit_faults(place, at),
+        ]
+        if place.stepping is not None and not place.nested:
+            found.append(Fault(ValueError(_no_stepping_words(place.name)), at["stepping"], of=frozenset(("nested",))))
+        found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
+        if place.nested and place.stepping is None:
+            place.stepping = "inner_first"
+        place.tokens._place = place.name
+        if not any(fault.about == "type" for fault in found):
+            unfit = Place._token_faults(place, at["tokens"])
+            found.extend(fault for _token, fault in unfit)
+            if place.keys:
+                refused = {index for index, _fault in unfit}
+                sound = [token for index, token in enumerate(place.tokens) if index not in refused]
+                failures = _KeptKeys._built(place, sound)[1] if refused else _KeptKeys.built(place)
+                found.extend(Fault(failure, at["tokens"], kind="key") for failure in failures)
+        return found
 
-        if type_of_value is not None:
-            part = CompareTypes.uncheckable_part(type_of_value)
-            if part is not None:
-                kind = CompareTypes.uncheckable_kind(part)
-                spelt = _spelt(type_of_value) if part is type_of_value else (
-                    f"{_spelt(type_of_value)}, which holds {_spelt(part)}"
+    @staticmethod
+    def _type_faults(place: "Place", at: Mapping[str, At]) -> Iterator[Fault]:
+        """A type that a token can be checked against (``CompareTypes``)."""
+        given = place.type
+        if given is None:
+            yield Fault(NotImplementedError(
+                "Unclear at the time of writing what it means for a place to have no type."
+            ), at["type"], "type")
+            return
+        part = CompareTypes.uncheckable_part(given)
+        if part is not None:
+            kind = CompareTypes.uncheckable_kind(part)
+            spelt = _spelt(given) if part is given else f"{_spelt(given)}, which holds {_spelt(part)}"
+            said = f"Place {place.name!r} has type {spelt}, a {kind}"
+            checked = "every token is checked against its place's type, and Python refuses an instance check"
+            if kind == "type alias with type parameters":
+                words = (
+                    f"{said}: every token is checked against its place's type, and the check reads through a "
+                    f"type alias only when it has no type parameters. Write out the type it stands for, its "
+                    f"parameters given"
                 )
-                said = f"Place {self.name!r} has type {spelt}, a {kind}"
-                if kind == "type alias with type parameters":
-                    raise ValueError(
-                        f"{said}: every token is checked against its place's type, and the check reads through a "
-                        f"type alias only when it has no type parameters. Write out the type it stands for, its "
-                        f"parameters given"
-                    )
-                checked = "every token is checked against its place's type, and Python refuses an instance check"
-                if kind == "NewType":
-                    raise ValueError(
-                        f"{said}: {checked} against a NewType. Use its supertype, {_spelt(part.__supertype__)}"
-                    )
-                if kind == "TypedDict":
-                    raise ValueError(f"{said}: {checked} against a TypedDict. Use a pydantic model or a dataclass")
-                raise ValueError(
+            elif kind == "NewType":
+                words = f"{said}: {checked} against a NewType. Use its supertype, {_spelt(part.__supertype__)}"
+            elif kind == "TypedDict":
+                words = f"{said}: {checked} against a TypedDict. Use a pydantic model or a dataclass"
+            else:
+                words = (
                     f"{said} not marked @runtime_checkable: {checked} against such a Protocol. Mark "
                     f"{_spelt(get_origin(part) or part)} @runtime_checkable"
                 )
-            # A valid place type is a plain class, any subscripted generic or union (both the
-            # typing.List[int] and builtin list[int] spellings, and both the Union[int, str] and
-            # int | str spellings, all of which have a non-None origin), or a PEP 695 alias (a
-            # bare alias has no origin, so it needs its own check). get_origin replaces earlier
-            # isinstance checks against typing's private _GenericAlias / _UnionGenericAlias, which
-            # are deprecated and removed in Python 3.17.
-            if not (
-                isinstance(type_of_value, type)
-                or get_origin(type_of_value) is not None
-                or isinstance(type_of_value, TypeAliasType)
-            ):
-                raise ValueError(
-                    f"Expected type to be a class, a subscripted generic/union, or a type alias "
-                    f"but got: {type_of_value} (type: {type(type_of_value)})"
-                )
-        else:
-            raise NotImplementedError(
-                "Unclear at the time of writing what it means for a place to have no type."
-            )
+            yield Fault(ValueError(words), at["type"], "type")
+            return
+        # A valid place type is a plain class, any subscripted generic or union (both the
+        # typing.List[int] and builtin list[int] spellings, and both the Union[int, str] and
+        # int | str spellings, all of which have a non-None origin), or a PEP 695 alias (a
+        # bare alias has no origin, so it needs its own check). get_origin replaces earlier
+        # isinstance checks against typing's private _GenericAlias / _UnionGenericAlias, which
+        # are deprecated and removed in Python 3.17.
+        if not (isinstance(given, type) or get_origin(given) is not None or isinstance(given, TypeAliasType)):
+            yield Fault(ValueError(
+                f"Expected type to be a class, a subscripted generic/union, or a type alias "
+                f"but got: {given} (type: {type(given)})"
+            ), at["type"], "type")
 
-        return self
-
-    @model_validator(mode="after")
-    def check_names(self):
-        """No name of the place is empty: its own, its group's and each key's."""
-        _ensure_named(self.name, "a place")
-        _ensure_named(self.group, f"the group of place {self.name!r}")
-        return self
-
-    @model_validator(mode="after")
-    def check_type_matches_tokens(self):
-        if self.stepping is not None and not self.nested:
-            raise ValueError(_no_stepping_words(self.name))
-        if self.nested and self.stepping is None:
-            self.stepping = "inner_first"
-        self.tokens._place = self.name
-        for token in self.tokens:
-            NetCheck.ensure_not_a_result_form(token, self.name)
-            if not CompareTypes.between_value_and_type(token, self.type):
-                raise TypeError(
-                    f"Expected token to be of type {self.type} in {self.name}, got {type(token)}."
-                    f"\nToken: {token}"
-                )
-            if self.nested:
-                NestedNets.ensure_nested_token(token, self)
-        if self.keys:
-            _KeptKeys.built(self)
-        return self
-
-    @model_validator(mode="after")
-    def check_limits(self):
+    @staticmethod
+    def _limit_faults(place: "Place", at: Mapping[str, At]) -> Iterator[Fault]:
         """Its limits (``PlaceLimits``): a capacity of 1 or more, a minimum of 0 or
         more and no more than the capacity, and no more tokens than the capacity as
         it is built. Fewer than the minimum is allowed: the place then only fills."""
-        said = f"place {self.name!r}"
-        if self.capacity is not None and self.capacity < 1:
-            raise ValueError(
-                f"{said} has capacity {self.capacity}; a capacity is the most tokens a place may hold, 1 or more. "
+        said, capacity, minimum = f"place {place.name!r}", place.capacity, place.minimum
+        if capacity is not None and capacity < 1:
+            yield Fault(ValueError(
+                f"{said} has capacity {capacity}; a capacity is the most tokens a place may hold, 1 or more. "
                 f"Leave it out for a place with no limit"
+            ), at["capacity"], "capacity")
+        if minimum < 0:
+            yield Fault(
+                ValueError(f"{said} has minimum {minimum}; a minimum is a number of tokens, 0 or more"), at["minimum"], "minimum",
             )
-        if self.minimum < 0:
-            raise ValueError(f"{said} has minimum {self.minimum}; a minimum is a number of tokens, 0 or more")
-        if self.capacity is not None and self.minimum > self.capacity:
-            raise ValueError(
-                f"{said} has minimum {self.minimum} above its capacity {self.capacity}; it could never keep that many"
+        if capacity is not None and minimum > capacity:
+            yield Fault(
+                ValueError(f"{said} has minimum {minimum} above its capacity {capacity}; it could never keep that many"),
+                at["minimum"], of=frozenset(("capacity", "minimum")),
             )
-        if self.capacity is not None and len(self.tokens) > self.capacity:
-            raise ValueError(
-                f"{said} is built with {len(self.tokens)} tokens, over its capacity {self.capacity}; give it no more "
-                f"than {self.capacity}"
-            )
-        return self
+        if capacity is not None and len(place.tokens) > capacity:
+            yield Fault(ValueError(
+                f"{said} is built with {len(place.tokens)} tokens, over its capacity {capacity}; give it no more "
+                f"than {capacity}"
+            ), at["tokens"], of=frozenset(("capacity",)))
+
+    @staticmethod
+    def _token_faults(place: "Place", at: At) -> list[tuple[int, Fault]]:
+        """Each token the place cannot hold, by its position, told for the first reason that
+        holds: it says where a result goes, it is not of the place's type, or it carries no
+        nets where the place is nested."""
+        found: list[tuple[int, Fault]] = []
+        for index, token in enumerate(place.tokens):
+            unfit = Faults.met(NetCheck.ensure_not_a_result_form, token, place.name)
+            if unfit:
+                found.append((index, Fault(unfit[0].error, at, kind="result")))
+            elif not CompareTypes.between_value_and_type(token, place.type):
+                found.append((index, Fault(TypeError(
+                    f"Expected token to be of type {place.type} in {place.name}, got {type(token)}."
+                    f"\nToken: {token}"
+                ), at, kind="type")))
+            elif place.nested:
+                found.extend(
+                    (index, Fault(fault.error, at, kind="nested"))
+                    for fault in Faults.met(NestedNets.ensure_nested_token, token, place)
+                )
+        return found
 
     @property
     def key_kinds(self) -> dict[str, builtins.type]:
@@ -3443,14 +3497,15 @@ class QuantitativePlace(BaseModel):
             absolute_tolerance=absolute_tolerance, relative_tolerance=relative_tolerance, port=port, group=group,
         )
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _declares_what_it_may(cls, values: Any) -> Any:
+    def _declares_what_it_may(cls, values: Any, handler: Any) -> Any:
         """Refuses a declaration that contradicts itself, every reason at once
-        (``QuantityPlaces.contradictions``), then an unfit name of its own or its group's,
+        (``QuantityPlaces.contradictions``), then an unfit name of its own or its group's, and
+        any other field that is none,
         and settles its numbers as its kind keeps them, a tolerance not declared as its default."""
         if not isinstance(values, dict):
-            return values
+            return handler(values)
         name, kind = values.get("name"), values.get("kind")
         numbers = {"amount": values.get("amount", 0), "minimum": values.get("minimum", 0)}
         numbers.update({name: values.get(name) for name in ("capacity", "absolute_tolerance", "relative_tolerance")})
@@ -3460,14 +3515,18 @@ class QuantitativePlace(BaseModel):
             if why is not None:
                 found.append(why)
         if found:
-            raise ValueError(f"quantitative place {name!r}: {'; also, '.join(found)}")
+            # What is judged above is told already: a sound number stands in for each, for the rest to be looked at.
+            rest = {**values, "name": "place", "kind": "whole", "group": None, **dict.fromkeys(numbers), "amount": 0, "minimum": 0}
+            Faults.building(handler, rest, lambda: _in_order(cls), before=[
+                Fault(ValueError(f"quantitative place {name!r}: {'; also, '.join(found)}"), (-1,)),
+            ])
         kind = typing.cast(QuantityKind, kind)
         defaults = QuantityPlaces.tolerances(kind)
         settled = {
             each: defaults.get(each) if value is None else QuantityKinds.settled(kind, value)
             for each, value in numbers.items()
         }
-        return {**values, **settled}
+        return Faults.building(handler, {**values, **settled}, lambda: _in_order(cls))
 
     def model_post_init(self, context: Any, /) -> None:
         self._number = self.amount
@@ -3880,80 +3939,91 @@ class Reach(BaseModel):
     removes_at_least: Optional[Union[StrictInt, AsManyAs]] = None
     removes_at_most: Optional[Union[StrictInt, Literal["any"], AsManyAs]] = None
 
-    @model_validator(mode="after")
-    def _sound(self) -> "Reach":
-        """What one entry may declare of what it puts, as an output arc may but
-        that a least needs no most, and of what it removes: refused here, with what
-        to write instead. What needs its transition's input arcs is checked with
-        them (``Transition.check_reach_counts``)."""
-        _ensure_named(self.place, "a place an input arc reaches")
-        said = f"the reach of {self.place!r}"
-        if self.passes_on is not None:
-            _ensure_named(self.passes_on, f"the input arc {said} passes on")
-        if self.count is not None and (self.at_least is not None or self.at_most is not None):
-            raise ValueError(
-                f"{said} declares both a count and a range; a reach declares an exact count or a range, not both: "
-                f"count=n alone, or at_least and at_most"
-            )
-        if isinstance(self.count, int) and self.count < 1:
-            raise ValueError(
-                f"{said} has count {self.count}; an exact count is 1 or more. For a transition function that puts "
-                f"nothing there, declare what it removes and no put, removes=n; for one that may put none, a range, "
-                f"at_least=0 and a most"
-            )
-        if self.at_most == 0:
-            raise ValueError(
-                f"{said} has at_most=0; a most for what the transition function puts is 1 or more. For a function "
-                f"that puts nothing there and only removes, declare what it removes and no put: "
-                f"Arcs.reach({self.place!r}, removes=n), or removes_at_least and removes_at_most"
-            )
-        if isinstance(self.at_most, int) and self.at_most < 1:
-            raise ValueError(f"{said} has at_most={self.at_most}; a most is 1 or more")
-        if self.at_least is not None and self.at_least < 0:
-            raise ValueError(f"{said} has at_least={self.at_least}; a least is a number of tokens, 0 or more")
-        if isinstance(self.at_most, int) and self.at_least is not None and self.at_least > self.at_most:
-            raise ValueError(f"{said} has at_least={self.at_least} above at_most={self.at_most}")
-        Reach._sound_removal(self, said)
-        return self
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
 
     @staticmethod
-    def _sound_removal(entry: "Reach", said: str) -> None:
-        """What an entry may declare of what its transition function removes (``_sound``)."""
+    def _faults(entry: "Reach") -> Iterator[Fault]:
+        """What one entry may not declare of what it puts, as an output arc may not but
+        that a least needs no most, and of what it removes, each with what to write
+        instead, in the order the fields are declared. What needs its transition's input arcs is
+        checked with them (``Transition._reach_faults``)."""
+        at = _in_order(Reach)
+        said = f"the reach of {entry.place!r}"
+        yield from Faults.met(_ensure_named, entry.place, "a place an input arc reaches", at=at["place"])
+        if entry.count is not None and (entry.at_least is not None or entry.at_most is not None):
+            yield Fault(ValueError(
+                f"{said} declares both a count and a range; a reach declares an exact count or a range, not both: "
+                f"count=n alone, or at_least and at_most"
+            ), at["at_most"])
+        if isinstance(entry.count, int) and entry.count < 1:
+            yield Fault(ValueError(
+                f"{said} has count {entry.count}; an exact count is 1 or more. For a transition function that puts "
+                f"nothing there, declare what it removes and no put, removes=n; for one that may put none, a range, "
+                f"at_least=0 and a most"
+            ), at["count"])
+        if entry.at_most == 0:
+            yield Fault(ValueError(
+                f"{said} has at_most=0; a most for what the transition function puts is 1 or more. For a function "
+                f"that puts nothing there and only removes, declare what it removes and no put: "
+                f"Arcs.reach({entry.place!r}, removes=n), or removes_at_least and removes_at_most"
+            ), at["at_most"], "at_most")
+        elif isinstance(entry.at_most, int) and entry.at_most < 1:
+            yield Fault(ValueError(f"{said} has at_most={entry.at_most}; a most is 1 or more"), at["at_most"], "at_most")
+        if entry.at_least is not None and entry.at_least < 0:
+            yield Fault(
+                ValueError(f"{said} has at_least={entry.at_least}; a least is a number of tokens, 0 or more"),
+                at["at_least"], "at_least",
+            )
+        if isinstance(entry.at_most, int) and entry.at_least is not None and entry.at_least > entry.at_most:
+            yield Fault(
+                ValueError(f"{said} has at_least={entry.at_least} above at_most={entry.at_most}"),
+                at["at_most"], of=frozenset(("at_least", "at_most")),
+            )
+        if entry.passes_on is not None:
+            yield from Faults.met(_ensure_named, entry.passes_on, f"the input arc {said} passes on", at=at["passes_on"])
+        yield from Reach._removal_faults(entry, said, at)
+
+    @staticmethod
+    def _removal_faults(entry: "Reach", said: str, at: Mapping[str, At]) -> Iterator[Fault]:
+        """What is wrong with what an entry declares its transition function removes (``_faults``)."""
         for name, value in (
             ("removes", entry.removes), ("removes_at_least", entry.removes_at_least),
             ("removes_at_most", entry.removes_at_most),
         ):
             if isinstance(value, AsManyAs):
-                raise ValueError(
+                yield Fault(ValueError(
                     f"{said} has {name}=Arcs.as_many_as({value.arc!r}); a removal is a number or any, never as many "
                     f"as an arc took: declare a number, or removes_at_most=\"any\""
-                )
+                ), at[name], name)
         if entry.removes is not None and (entry.removes_at_least is not None or entry.removes_at_most is not None):
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} declares both removes and a range of removals; a reach removes an exact number or a range, "
                 f"not both: removes=n alone, or removes_at_least and removes_at_most"
-            )
+            ), at["removes_at_most"])
         if isinstance(entry.removes, int) and entry.removes < 1:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has removes={entry.removes}; an exact removal is 1 or more. For a transition function that "
                 f"removes nothing there, declare no removal; for one that may remove none, removes_at_most=n"
-            )
+            ), at["removes"])
         if isinstance(entry.removes_at_most, int) and entry.removes_at_most < 1:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has removes_at_most={entry.removes_at_most}; a most is 1 or more. For a transition "
                 f"function that removes nothing there, declare no removal"
-            )
+            ), at["removes_at_most"], "removes_at_most")
         if isinstance(entry.removes_at_least, int) and entry.removes_at_least < 0:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has removes_at_least={entry.removes_at_least}; a least is a number of tokens, 0 or more"
-            )
+            ), at["removes_at_least"], "removes_at_least")
         if (
             isinstance(entry.removes_at_most, int) and isinstance(entry.removes_at_least, int)
             and entry.removes_at_least > entry.removes_at_most
         ):
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has removes_at_least={entry.removes_at_least} above removes_at_most={entry.removes_at_most}"
-            )
+            ), at["removes_at_most"], of=frozenset(("removes_at_least", "removes_at_most")))
 
     def states_a_put(self) -> bool:
         """Whether the entry states what its transition function puts: a number, or passing on."""
@@ -4032,7 +4102,7 @@ class InputArc(BaseModel):
       depth, and as its firing lands every such firing in the nets of the tokens it
       took is cancelled, whether the token is consumed or passed on. Refused on any
       other arc, and on an arc whose place holds no nets when the net is built
-      (``NetCheck.ensure_cancels_reserved_is_sound``).
+      (``NetCheck.cancels_reserved_is_sound``).
     - ``amount``: on an arc on a quantitative place, how much each firing takes, or
       reads and holds until it ends, the arc weight there: a number of the place's
       kind, above 0; ``"all"``, on an arc that reads, a survey, which hands what is
@@ -4082,6 +4152,11 @@ class InputArc(BaseModel):
     reaches: tuple[Reach, ...] = ()
     cancels_reserved: StrictBool = False
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
+
     @field_validator("at_least")
     @classmethod
     def _a_whole_least(cls, value: Any, info: ValidationInfo) -> Any:
@@ -4126,115 +4201,124 @@ class InputArc(BaseModel):
         """A ``Filter`` or nothing: a bare function is refused with what to write."""
         if value is not None and not isinstance(value, Filter):
             said = f"the filter of input arc {info.data.get('name')!r} on {_named(info.data.get('place', '?'))}"
-            if callable(value):
-                raise TypeError(
-                    f"{said} is a Filter made by Filters, not a bare function: Filters.function(f) for a function "
-                    f"of one token, or Filters.over_all(f) for one of every token on an arc of list_of=\"all\""
-                )
-            raise TypeError(f"{said} is a Filter made by Filters, not {type(value).__name__}")
+            raise FaultsFound([Fault(TypeError(
+                f"{said} is a Filter made by Filters, not a bare function: Filters.function(f) for a function "
+                f"of one token, or Filters.over_all(f) for one of every token on an arc of list_of=\"all\""
+                if callable(value) else f"{said} is a Filter made by Filters, not {type(value).__name__}"
+            ))])
         return value
 
-    @model_validator(mode="after")
-    def _sound(self) -> "InputArc":
-        """What one arc may declare: refused here, with what to write instead."""
-        _ensure_named(self.name, f"an input arc on {_named(self.place)}")
-        if self.amount is not None:
-            return self  # judged with its place, whose kind and limits it needs
-        said = f"input arc {self.name!r} on {_named(self.place)}"
-        if self.cancels_reserved and self.does != "take":
-            raise ValueError(
-                f"{NetCheck.arc_words(self)} on {_named(self.place)} declares cancels_reserved; only an arc that takes "
+    @staticmethod
+    def _faults(arc: "InputArc") -> Iterator[Fault]:
+        """What one arc may not declare, each with what to write instead, in the order the
+        fields are declared."""
+        at, place = _in_order(InputArc), _named(arc.place)
+        yield from Faults.met(_ensure_named, arc.name, f"an input arc on {place}", at=at["name"])
+        if arc.amount is not None:
+            return  # judged with its place, whose kind and limits it needs
+        said = f"input arc {arc.name!r} on {place}"
+        if arc.cancels_reserved and arc.does != "take":
+            yield Fault(ValueError(
+                f"{NetCheck.arc_words(arc)} on {place} declares cancels_reserved; only an arc that takes "
                 f"consumes the tokens it is handed, so only it cancels the firings reserved in the nets they carry. "
                 f"Take the token, Arcs.take(..., cancels_reserved=True), or leave the declaration out"
-            )
-        if self.does == "inhibit":
-            InputArc._sound_inhibitor(self, said)
-        elif self.count is not None:
-            raise ValueError(
-                f"{said} has count={self.count!r}, which only an inhibitor arc declares. An arc that takes or "
-                f"reads declares list_of=n for a list of n tokens, list_of=\"all\" for every token, or neither for "
-                f"one token"
-            )
-        elif self.list_of != "all":
-            if self.list_of is not None and self.list_of < 1:
-                raise ValueError(
-                    f"{said} has list_of={self.list_of}; a list is of 1 token or more. Declare no list_of for "
-                    f"one token"
-                )
-            if self.at_least != 0:
-                raise ValueError(f"{said} has at_least={_ArcLimits.shown(self.at_least)}, which goes with list_of=\"all\"")
-            if self.at_most is not None:
-                raise ValueError(
-                    f"{said} has at_most={_ArcLimits.shown(self.at_most)}, which goes with list_of=\"all\": an arc that "
-                    f"moves a fixed number of tokens always moves that many"
-                )
+            ), at["cancels_reserved"], of=frozenset(("does",)))
+        if arc.does == "inhibit":
+            yield from InputArc._inhibitor_faults(arc, f"inhibitor {said}", at)
         else:
-            why = _ArcLimits.unsound(self)
-            if why is not None:
-                raise ValueError(f"{'survey arc' if self.does == 'read' else 'input arc'} {self.name!r} on {_named(self.place)} has {why}")
-        names = [reach.place for reach in self.reaches]
-        if len(set(names)) < len(names):
-            twice = next(name for name in names if names.count(name) > 1)
-            raise ValueError(
-                f"{said} reaches {twice!r} twice; a reach names each place once, with all it declares there"
-            )
-        if self.reaches and self.does == "read":
-            raise ValueError(
-                f"{NetCheck.arc_words(self)} on {_named(self.place)} reaches {names}; a transition function that "
+            yield from InputArc._list_faults(arc, said, at)
+        names = [reach.place for reach in arc.reaches]
+        for index, name in enumerate(names):
+            if names[:index].count(name) == 1:
+                yield Fault(ValueError(
+                    f"{said} reaches {name!r} twice; a reach names each place once, with all it declares there"
+                ), at["reaches"])
+        if arc.reaches and arc.does == "read":
+            yield Fault(ValueError(
+                f"{NetCheck.arc_words(arc)} on {place} reaches {names}; a transition function that "
                 f"reads a token only reads the net it carries, so its arc reaches no port. Take the token, Arcs.take "
                 f"with the reach, and pass it on back to its place with PassOn"
-            )
-        if self.filter is not None and self.filter.over is not None and self.list_of != "all":
-            raise ValueError(
-                f"{said} has the filter over all {self.filter.function!r}, which goes only on an arc that takes "
+            ), at["reaches"])
+        if arc.does != "inhibit" and arc.filter is not None and arc.filter.over is not None and arc.list_of != "all":
+            yield Fault(ValueError(
+                f"{said} has the filter over all {arc.filter.function!r}, which goes only on an arc that takes "
                 f"or reads every token, list_of=\"all\": on an arc given a number of tokens it would let a newer "
                 f"token hold back an older one. Give it list_of=\"all\", or a filter of one token, "
                 f"Filters.function"
-            )
-        return self
+            ), at["filter"], of=frozenset(("list_of", "does")))
 
     @staticmethod
-    def _sound_inhibitor(arc: "InputArc", said: str) -> None:
-        """What an inhibitor arc may declare: a count of 1 or more, a filter of one
-        token, and nothing else."""
-        said = "inhibitor " + said
-        if arc.list_of is not None:
-            raise ValueError(
-                f"{said} has list_of={arc.list_of!r}; an inhibitor arc hands the transition function nothing. Its "
-                f"count says how many tokens hold its transition back: declare count=n"
+    def _list_faults(arc: "InputArc", said: str, at: Mapping[str, At]) -> Iterator[Fault]:
+        """What is wrong with the numbers an arc that takes or reads declares (``_faults``)."""
+        if arc.count is not None:
+            yield Fault(ValueError(
+                f"{said} has count={arc.count!r}, which only an inhibitor arc declares. An arc that takes or "
+                f"reads declares list_of=n for a list of n tokens, list_of=\"all\" for every token, or neither for "
+                f"one token"
+            ), at["count"], of=frozenset(("does",)))
+        if arc.list_of == "all":
+            named = f"{'survey arc' if arc.does == 'read' else 'input arc'} {arc.name!r} on {_named(arc.place)}"
+            yield from (
+                Fault(ValueError(f"{named} has {why}"), at[field], about, of)
+                for field, about, of, why in _ArcLimits.unsound(arc)
             )
-        if arc.count == "all":
-            raise ValueError(
-                f"{said} has count=\"all\"; an inhibitor arc holds its transition back once count tokens are in "
-                f"its place: declare a number, count=1 for while there is none"
-            )
-        assert arc.count is not None  # an inhibitor arc that declares none has 1 (_what_is_not_declared)
-        if arc.count < 1:
-            raise ValueError(
-                f"{said} has count {arc.count}; an inhibitor arc enables its transition while fewer than count "
-                f"tokens are in its place, so its count is 1 or more: declare count=1 for while there is none"
-            )
+            return
+        if arc.list_of is not None and arc.list_of < 1:
+            yield Fault(ValueError(
+                f"{said} has list_of={arc.list_of}; a list is of 1 token or more. Declare no list_of for "
+                f"one token"
+            ), at["list_of"])
         if arc.at_least != 0:
-            count = arc.at_least if isinstance(arc.at_least, int) and arc.at_least > 1 else 1
-            raise ValueError(
-                f"{said} has at_least={_ArcLimits.shown(arc.at_least)}; an inhibitor arc has no least. Its count says how "
-                f"many tokens hold its transition back: declare count={count}"
+            yield Fault(
+                ValueError(f"{said} has at_least={_ArcLimits.shown(arc.at_least)}, which goes with list_of=\"all\""),
+                at["at_least"], of=frozenset(("list_of",)),
             )
         if arc.at_most is not None:
-            raise ValueError(
+            yield Fault(ValueError(
+                f"{said} has at_most={_ArcLimits.shown(arc.at_most)}, which goes with list_of=\"all\": an arc that "
+                f"moves a fixed number of tokens always moves that many"
+            ), at["at_most"], of=frozenset(("list_of",)))
+
+    @staticmethod
+    def _inhibitor_faults(arc: "InputArc", said: str, at: Mapping[str, At]) -> Iterator[Fault]:
+        """What an inhibitor arc may not declare: a count below 1 or of all, a filter over
+        all, and anything else of an arc that takes or reads (``_faults``)."""
+        if arc.list_of is not None:
+            yield Fault(ValueError(
+                f"{said} has list_of={arc.list_of!r}; an inhibitor arc hands the transition function nothing. Its "
+                f"count says how many tokens hold its transition back: declare count=n"
+            ), at["list_of"])
+        if arc.count == "all":
+            yield Fault(ValueError(
+                f"{said} has count=\"all\"; an inhibitor arc holds its transition back once count tokens are in "
+                f"its place: declare a number, count=1 for while there is none"
+            ), at["count"])
+        elif arc.count is not None and arc.count < 1:  # one that declares none has 1 (``_what_is_not_declared``)
+            yield Fault(ValueError(
+                f"{said} has count {arc.count}; an inhibitor arc enables its transition while fewer than count "
+                f"tokens are in its place, so its count is 1 or more: declare count=1 for while there is none"
+            ), at["count"])
+        if arc.at_least != 0:
+            count = arc.at_least if isinstance(arc.at_least, int) and arc.at_least > 1 else 1
+            yield Fault(ValueError(
+                f"{said} has at_least={_ArcLimits.shown(arc.at_least)}; an inhibitor arc has no least. Its count says how "
+                f"many tokens hold its transition back: declare count={count}"
+            ), at["at_least"])
+        if arc.at_most is not None:
+            yield Fault(ValueError(
                 f"{said} has at_most={_ArcLimits.shown(arc.at_most)}; an inhibitor arc moves nothing, so it has no most"
-            )
+            ), at["at_most"])
         if arc.reaches:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} reaches {[reach.place for reach in arc.reaches]}; an inhibitor arc hands the transition "
                 f"function nothing, so it reaches no "
                 f"port. Leave reaches out, or reach through an arc that takes"
-            )
+            ), at["reaches"])
         if arc.filter is not None and arc.filter.over is not None:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has the filter over all {arc.filter.function!r}; an inhibitor arc counts the tokens its "
                 f"filter accepts one by one. Give it a filter of one token, Filters.function"
-            )
+            ), at["filter"])
 
 
 class OutputArc(BaseModel):
@@ -4287,30 +4371,35 @@ class OutputArc(BaseModel):
     passes_on: Optional[str] = None
     amount: Any = None
 
-    @model_validator(mode="after")
-    def _sound(self) -> "OutputArc":
-        """What one output arc may declare: refused here, with what to write
-        instead. What needs its transition's input arcs is checked with them
-        (``Transition.check_output_counts``), and the numbers of a range with its
-        place, since they are of tokens or of an amount (``Net.check_ranges_of_tokens``,
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
+
+    @staticmethod
+    def _faults(arc: "OutputArc") -> Iterator[Fault]:
+        """What one output arc may not declare, each with what to write instead, in the order
+        the fields are declared. What needs its transition's input arcs is checked with them
+        (``Transition._output_faults``), and the numbers of a range with its
+        place, since they are of tokens or of an amount (``NetCheck.ranges_of_tokens``,
         ``_AmountArcs``)."""
-        _ensure_named(self.name, f"an output arc to {_named(self.place)}")
-        if self.amount is not None:
-            return self  # judged with its place, whose kind and limits it needs
-        said = f"output arc {self.name!r} to {_named(self.place)}"
-        if self.passes_on is not None:
-            _ensure_named(self.passes_on, f"the input arc {said} passes on")
-        if self.count is not None and (self.at_least is not None or self.at_most is not None):
-            raise ValueError(
+        at = _in_order(OutputArc)
+        yield from Faults.met(_ensure_named, arc.name, f"an output arc to {_named(arc.place)}", at=at["name"])
+        if arc.amount is not None:
+            return  # judged with its place, whose kind and limits it needs
+        said = f"output arc {arc.name!r} to {_named(arc.place)}"
+        if isinstance(arc.count, int) and arc.count < 1:
+            yield Fault(ValueError(
+                f"{said} has count {arc.count}; an exact count is 1 or more. For an arc that may carry none, "
+                f"declare a range: at_least=0 and a most"
+            ), at["count"])
+        if arc.count is not None and (arc.at_least is not None or arc.at_most is not None):
+            yield Fault(ValueError(
                 f"{said} declares both a count and a range; an arc declares an exact count or a range, not both: "
                 f"count=n alone, or at_least and at_most"
-            )
-        if isinstance(self.count, int) and self.count < 1:
-            raise ValueError(
-                f"{said} has count {self.count}; an exact count is 1 or more. For an arc that may carry none, "
-                f"declare a range: at_least=0 and a most"
-            )
-        return self
+            ), at["at_most"])
+        if arc.passes_on is not None:
+            yield from Faults.met(_ensure_named, arc.passes_on, f"the input arc {said} passes on", at=at["passes_on"])
 
 
 class Arcs:
@@ -4644,32 +4733,37 @@ class _ArcLimits:
         return f"Parameter({limit.name!r})" if isinstance(limit, Parameter) else str(limit)
 
     @staticmethod
-    def unsound(arc: InputArc) -> Optional[str]:
+    def unsound(arc: InputArc) -> list[tuple[str, Optional[str], frozenset[str], str]]:
         """Why ``arc``, which takes or reads all, may not declare the limits it does, whatever
-        its net's parameters hold, in words that follow ``has``."""
+        its net's parameters hold: for each reason the limit it is told at, the one it refuses
+        for itself, those it rests on (``Fault``), and its words, which follow ``has``."""
         least, most = arc.at_least, arc.at_most
+        found: list[tuple[str, Optional[str], frozenset[str], str]] = []
+        nothing: frozenset[str] = frozenset()
         if arc.does == "read" and isinstance(least, Parameter):
-            return (
+            found.append(("at_least", "at_least", nothing, (
                 f"at_least={_ArcLimits.shown(least)}; a survey arc's least is a whole number, and only an arc that takes "
                 f"all reads a limit from a net parameter"
-            )
+            )))
+        elif isinstance(least, int) and least < 0:
+            found.append(("at_least", "at_least", nothing, f"at_least={least}; a least is a number of tokens, 0 or more"))
         if arc.does == "read" and most is not None:
-            return (
+            found.append(("at_most", "at_most", nothing, (
                 f"at_most={_ArcLimits.shown(most)}; a survey arc reads every token its filter accepts that is left, so it "
                 f"declares no most"
-            )
+            )))
+        elif isinstance(most, int) and most < 1:
+            found.append(("at_most", "at_most", nothing, f"at_most={most}; a most is a number of tokens, 1 or more"))
         for what, limit in (("at_least", least), ("at_most", most)):
-            if isinstance(limit, Parameter) and not (isinstance(limit.name, str) and limit.name):
-                return (
+            if arc.does != "read" and isinstance(limit, Parameter) and not (isinstance(limit.name, str) and limit.name):
+                found.append((what, what, nothing, (
                     f"{what}={_ArcLimits.shown(limit)}; a net parameter's name is a string of one character or more"
-                )
-        if isinstance(least, int) and least < 0:
-            return f"at_least={least}; a least is a number of tokens, 0 or more"
-        if isinstance(most, int) and most < 1:
-            return f"at_most={most}; a most is a number of tokens, 1 or more"
+                )))
         if isinstance(least, int) and isinstance(most, int) and least > most:
-            return f"at_least={least} above at_most={most}, so nothing could ever move"
-        return None
+            found.append(("at_most", None, frozenset(("at_least", "at_most")), (
+                f"at_least={least} above at_most={most}, so nothing could ever move"
+            )))
+        return found
 
     @staticmethod
     def value(limit: Any, params: Mapping[str, Any]) -> Any:
@@ -4720,7 +4814,9 @@ class _ArcLimits:
         )
 
     @staticmethod
-    def _followed(transition: "Transition", params: Mapping[str, Any]) -> list[tuple[tuple[str, ...], str]]:
+    def _followed(
+        transition: "Transition", params: Mapping[str, Any],
+    ) -> list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]]:
         """Each output arc and reach of ``transition`` that asks for more than the arc of all it
         follows takes, where that reads its most from a parameter (``asks_more_than_it_follows``)."""
         inputs = {arc.name: arc for arc in transition.inputs if isinstance(arc.at_most, Parameter)}
@@ -4728,9 +4824,9 @@ class _ArcLimits:
             return []
         found = []
         said = f"of transition {transition.name!r}"
-        for declared, named in (
-            *((arc, f"output arc {arc.name!r} {said}") for arc in transition.outputs),
-            *((reach, f"the reach of {reach.place!r} on input arc {arc.name!r} {said}")
+        for told_at, declared, named in (
+            *((arc, arc, f"output arc {arc.name!r} {said}") for arc in transition.outputs),
+            *((arc, reach, f"the reach of {reach.place!r} on input arc {arc.name!r} {said}")
               for arc in transition.inputs for reach in arc.reaches),
         ):
             followed = inputs.get(Arcs.counted_by(declared) or declared.passes_on or "")
@@ -4739,7 +4835,7 @@ class _ArcLimits:
                 continue
             why = _ArcLimits.asks_more_than_it_follows(declared, named, followed, most)
             if why is not None:
-                found.append(((followed.at_most.name,), why))
+                found.append((told_at, (followed.at_most.name,), why))
         return found
 
     @staticmethod
@@ -4748,7 +4844,14 @@ class _ArcLimits:
         ``transition`` that read one, each with those it reads: one the net lacks, one that
         holds no such number, a least above a most, or a most below what an output arc or a
         reach that follows the arc asks for."""
-        found: list[tuple[tuple[str, ...], str]] = []
+        return [(read, why) for _arc, read, why in _ArcLimits.contradicted(transition, params)]
+
+    @staticmethod
+    def contradicted(
+        transition: "Transition", params: Mapping[str, Any],
+    ) -> list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]]:
+        """``contradictions``, each with the arc it is told at."""
+        found: list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]] = []
         for arc in transition.inputs:
             named = _ArcLimits.parameters(arc)
             if not named or arc.amount is not None:  # those of an amount are ``_AmountArcs.limits_broken``'s
@@ -4759,16 +4862,16 @@ class _ArcLimits:
                     continue
                 reads = f"{said} reads its {what} from parameter {limit.name!r}, which"
                 if limit.name not in params:
-                    found.append(((limit.name,), f"{reads} is no parameter of the net"))
+                    found.append((arc, (limit.name,), f"{reads} is no parameter of the net"))
                 elif type(params[limit.name]) is not int or params[limit.name] < lowest:
-                    found.append(((limit.name,), (
+                    found.append((arc, (limit.name,), (
                         f"{reads} holds {JsonWords.of(params[limit.name])}; an {what} is a whole number, {lowest} or more"
                     )))
             if len(found) > before:
                 continue
             least, most = _ArcLimits.least(arc, params), _ArcLimits.most(arc, params)
             if most is not None and least > most:
-                found.append((named, (
+                found.append((arc, named, (
                     f"{said} has an at_least of {least} above its at_most of {most}, so nothing could ever move"
                 )))
         return found + _ArcLimits._followed(transition, params)
@@ -5025,6 +5128,16 @@ class ExternalState(BaseModel):
         return said
 
 
+# The settings of a transition in the order its faults are told: that in which the rules first
+# name them (``rules/README.md`` lists the files). Then its input arcs and its output arcs.
+_TRANSITION_ORDER = (
+    "name", "group", "guard", "priority", "timing", "net_time_deadline", "wait_between_tries", "binding_function",
+    "function", "placement_function", "reads_external_state", "batch", "batch_at_least", "batch_at_most",
+    "real_time_limit", "auto_concurrency", "waits_for_launch", "tries", "inline", "per_thread",
+    "switched_off_when_failed", "kwargs", "inputs", "outputs",
+)
+
+
 class Transition(PositionalArgsBaseModel):
     """A transition that executes a function when fired, with its arcs.
 
@@ -5037,7 +5150,7 @@ class Transition(PositionalArgsBaseModel):
             token and leaves no amount to a function; it may take and read tokens too. Its
             firing takes no thread, lands within the call that launches it as an inline
             one's does, and cannot fail, so whatever goes with a function is refused beside
-            it (``check_what_needs_a_function``)
+            it (``_function_faults``)
         binding_function: Given by keyword alone. Optional ``BindingFunction`` made by
             ``BindingFunctions``, never a bare function: what a firing takes, before it
             starts. A standard one, ``as_much_as_fits``, ``declaration_order`` or
@@ -5271,7 +5384,7 @@ class Transition(PositionalArgsBaseModel):
 
         A function whose reading raises is refused where it was before, and in the same
         words, by the checks that read it again: the transition's own
-        (``check_how_it_runs``) and its net's. So nothing raises here, and the names
+        (``_running_faults``) and its net's. So nothing raises here, and the names
         of a function whose signature raised as it was read are read at each firing,
         as before (``NetOperations._handed``)."""
         private = self.__pydantic_private__
@@ -5297,6 +5410,14 @@ class Transition(PositionalArgsBaseModel):
         changed = type(self)(**fields)
         return deepcopy(changed) if deep else changed
 
+    @model_validator(mode="wrap")
+    @classmethod
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
+        """Refuse a transition with every fault it has at once: its settings in the order
+        the rules first name them (``_TRANSITION_ORDER``), then its input arcs and its output
+        arcs, each in the order declared."""
+        return Faults.building(handler, values, lambda: _in_order(cls, _TRANSITION_ORDER), cls._faults)
+
     @field_validator("kwargs", mode="before")
     @classmethod
     def _constants(cls, value: Any, info: ValidationInfo) -> Any:
@@ -5311,82 +5432,112 @@ class Transition(PositionalArgsBaseModel):
                 f"the constants of transition {name!r} are {_short_repr(value)}, of type {type(value).__name__}; "
                 f"they are a dict of names to plain data JSON can hold"
             )
-        return ReadOnlyConstants(value, name)
+        try:
+            return ReadOnlyConstants(value, name)
+        except ValueError:
+            found = [fault for key, each in value.items() for fault in Faults.met(ReadOnlyConstants, {key: each}, name)]
+            if len(found) < 2:
+                raise
+            raise FaultsFound(found) from None
 
-    @model_validator(mode="after")
-    def check_names(self) -> "Transition":
+    @staticmethod
+    def _faults(transition: "Transition") -> list[Fault]:
+        """What a transition may not declare, its arcs together with its settings. What needs its
+        places is checked as its net is built."""
+        at = _in_order(Transition, _TRANSITION_ORDER)
+        found: list[Fault] = []
+        for check in (
+            Transition._name_faults, Transition._output_faults, Transition._reach_faults, Transition._function_faults,
+            Transition._running_faults, Transition._batch_faults,
+        ):
+            Faults.gather(found, check(transition, at), at["function"])
+        # Read once built: a batch transition says so, and its least is 1 unless declared.
+        if transition.batch or transition.batch_at_least is not None or transition.batch_at_most is not None:
+            transition.__dict__["batch"] = True
+            if transition.batch_at_least is None:
+                transition.__dict__["batch_at_least"] = 1
+        return found
+
+    @staticmethod
+    def _name_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """No name of the transition is unfit (``_ensure_named``): its own, its group's
         and each of its keywords'. No name is given to two of its input arcs, or
         to two of its output arcs: a transition function's argument, and
         its result, is one."""
-        _ensure_named(self.name, "a transition")
-        _ensure_named(self.group, f"the group of transition {self.name!r}")
-        for keyword in self.kwargs or ():
-            _ensure_named(keyword, f"a keyword of transition {self.name!r}")
-        for direction, arcs in (("input", self.inputs), ("output", self.outputs)):
-            seen: set[str] = set()
-            for arc in arcs:
-                if arc.name in seen:
-                    raise ValueError(
-                        f"transition {self.name!r} has two {direction} arcs named {arc.name!r}; each of its "
+        named = transition.name
+        yield from Faults.met(_ensure_named, named, "a transition", at=at["name"])
+        yield from Faults.met(_ensure_named, transition.group, f"the group of transition {named!r}", at=at["group"])
+        for keyword in transition.kwargs or ():
+            yield from Faults.met(_ensure_named, keyword, f"a keyword of transition {named!r}", at=at["kwargs"])
+        for direction, arcs in (("input", transition.inputs), ("output", transition.outputs)):
+            seen: Counter[str] = Counter()
+            for position, arc in enumerate(arcs):
+                seen[arc.name] += 1
+                if seen[arc.name] == 2:
+                    yield Fault(ValueError(
+                        f"transition {named!r} has two {direction} arcs named {arc.name!r}; each of its "
                         f"{direction} arcs has a name of its own"
-                    )
-                seen.add(arc.name)
-        if any(arc.name == FIRING_ARGUMENT for arc in self.inputs) or FIRING_ARGUMENT in (self.kwargs or {}):
-            raise ValueError(
-                f"transition {self.name!r} names an input arc or a constant {FIRING_ARGUMENT!r}, which is the "
+                    ), (*at[f"{direction}s"], position), (direction, arc.name))
+        asking = next((position for position, arc in enumerate(transition.inputs) if arc.name == FIRING_ARGUMENT), None)
+        if asking is not None or FIRING_ARGUMENT in (transition.kwargs or {}):
+            yield Fault(ValueError(
+                f"transition {named!r} names an input arc or a constant {FIRING_ARGUMENT!r}, which is the "
                 f"argument by which a transition function asks for its firing; name it otherwise"
-            )
-        return self
+            ), at["kwargs"] if asking is None else (*at["inputs"], asking))
 
-    @model_validator(mode="after")
-    def check_output_counts(self) -> "Transition":
+    @staticmethod
+    def _output_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """An output arc names, by ``as_many_as`` or ``passes_on``, only an input
         arc of the transition that takes. One that passes on the tokens of an arc
         follows no other arc's number with ``as_many_as``, and where that arc
         takes a number it declares no count, least or fixed most above that
         number, since it cannot pass on more than the arc took. No least is above
         the number taken by the arc its most follows."""
-        inputs = {arc.name: arc for arc in self.inputs}
-        for arc in self.outputs:
-            Transition._ensure_numbers_follow(
-                arc, f"output arc {arc.name!r} of transition {self.name!r}", inputs, "an output arc", "arc",
-            )
-        return self
+        inputs = {arc.name: arc for arc in transition.inputs}
+        for position, arc in enumerate(transition.outputs):
+            for name, why in Transition._numbers_that_follow(
+                arc, f"output arc {arc.name!r} of transition {transition.name!r}", inputs, "an output arc", "arc",
+            ):
+                yield Fault(
+                    ValueError(why), (*at["outputs"], position), of=frozenset(("inputs", ("input", name))),
+                )
 
-    @model_validator(mode="after")
-    def check_reach_counts(self) -> "Transition":
+    @staticmethod
+    def _reach_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """A reach entry names, by ``as_many_as`` or ``passes_on``, only an input
         arc of the transition that takes, as an output arc does
-        (``check_output_counts``); and one whose number follows an input arc, or
+        (``_output_faults``); and one whose number follows an input arc, or
         that passes on, whatever number it declares, stands on an arc that takes
         exactly one token: its numbers are for each net taken, as many as an arc
         took could be met for each of several only by chance, and a token passed on
         goes into one."""
-        inputs = {arc.name: arc for arc in self.inputs}
-        for arc in self.inputs:
+        inputs = {arc.name: arc for arc in transition.inputs}
+        for position, arc in enumerate(transition.inputs):
             for reach in arc.reaches:
-                said = f"the reach of {reach.place!r} on input arc {arc.name!r} of transition {self.name!r}"
-                Transition._ensure_numbers_follow(reach, said, inputs, "a reach", "entry")
+                said = f"the reach of {reach.place!r} on input arc {arc.name!r} of transition {transition.name!r}"
+                where, order = (*at["inputs"], position), [each.name for each in transition.inputs]
+                for name, why in Transition._numbers_that_follow(reach, said, inputs, "a reach", "entry"):
+                    last = max(position, order.index(name) if name in order else 0)
+                    yield Fault(ValueError(why), (*at["inputs"], last), of=frozenset((("input", name),)))
                 if (Arcs.counted_by(reach) is not None or reach.passes_on is not None) and Arcs.weight(arc) != 1:
                     declares = (
                         f"passes on {reach.passes_on}" if reach.passes_on is not None
                         else f"declares {Arcs.count_words(reach)}"
                     )
                     takes = f"every token its filter accepts{_ArcLimits.up_to(arc)}" if arc.list_of == "all" else f"{arc.list_of} tokens"
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"{said} {declares}: a reach's number follows an input arc, or passes on, only where its own "
                         f"arc takes exactly one token, and {arc.name!r} takes {takes}"
-                    )
-        return self
+                    ), where)
 
     @staticmethod
-    def _ensure_numbers_follow(
+    def _numbers_that_follow(
         declared: Union[OutputArc, Reach], said: str, inputs: Mapping[str, InputArc], noun: str, kind: str,
-    ) -> None:
-        """What ``declared``, an output arc or a reach entry, named by ``said`` and
-        called ``noun`` and its ``kind`` in the messages, may follow of ``inputs``,
-        its transition's input arcs by name (``check_output_counts``)."""
+    ) -> list[tuple[str, str]]:
+        """Why ``declared``, an output arc or a reach entry, named by ``said`` and
+        called ``noun`` and its ``kind`` in the messages, may not follow what it does of
+        ``inputs``, its transition's input arcs by name (``_output_faults``), each reason with
+        the arc it follows."""
         takers = [name for name, arc in inputs.items() if arc.does == "take" and arc.amount is None]
         named = [
             (value.arc, f"carries as many as input arc {value.arc!r} took")
@@ -5394,130 +5545,137 @@ class Transition(PositionalArgsBaseModel):
         ]
         if declared.passes_on is not None:
             named.append((declared.passes_on, f"passes on the tokens of input arc {declared.passes_on!r}"))
+        found: dict[str, str] = {}
         for name, how in named:
             source = inputs.get(name)
+            if name in found:
+                continue
             if source is None:
-                raise ValueError(
+                found[name] = (
                     f"{said} {how}, which is not an input arc of the transition; name one of its input arcs "
                     f"that take: {', '.join(repr(each) for each in takers) or 'it has none'}"
                 )
-            if source.amount is not None:
+            elif source.amount is not None:
                 what = (
                     f"takes an amount from {_place_words(source.place)}, not tokens" if source.does == "take"
                     else f"is of an amount at {_place_words(source.place)}, not of tokens"
                 )
-                raise ValueError(
-                    f"{said} {how}, but input arc {name!r} {what}: a number of tokens follows no amount"
-                )
-            if source.does != "take":
-                raise ValueError(
+                found[name] = f"{said} {how}, but input arc {name!r} {what}: a number of tokens follows no amount"
+            elif source.does != "take":
+                found[name] = (
                     f"{said} {how}, but {NetCheck.arc_words(source)} does not take: {noun} names only an "
                     f"input arc that takes, since a token read stays in its place. Name an arc that takes"
                 )
+        told = list(found.items())
+        follows = declared.passes_on
         for what, value in (("count", declared.count), ("at_most", declared.at_most)):
-            if declared.passes_on is not None and isinstance(value, AsManyAs) and value.arc != declared.passes_on:
-                raise ValueError(
-                    f"{said} passes on the tokens of input arc {declared.passes_on!r}, but declares "
-                    f"{what}=Arcs.as_many_as({value.arc!r}): a passed-on {kind}'s number can follow only the arc "
-                    f"it passes on. Declare Arcs.as_many_as({declared.passes_on!r}) or a fixed number"
-                )
-        if declared.passes_on is None and isinstance(declared.at_most, AsManyAs) and isinstance(declared.at_least, int):
+            if follows is not None and isinstance(value, AsManyAs) and value.arc != follows:
+                if follows not in found and value.arc not in found:
+                    told.append((follows, (
+                        f"{said} passes on the tokens of input arc {follows!r}, but declares "
+                        f"{what}=Arcs.as_many_as({value.arc!r}): a passed-on {kind}'s number can follow only the arc "
+                        f"it passes on. Declare Arcs.as_many_as({follows!r}) or a fixed number"
+                    )))
+        if told:
+            return told
+        if follows is None and isinstance(declared.at_most, AsManyAs) and isinstance(declared.at_least, int):
             most = Arcs.weight(inputs[declared.at_most.arc])
             if most != "all" and declared.at_least > most:
-                raise ValueError(
+                told.append((declared.at_most.arc, (
                     f"{said} declares {Arcs.count_words(declared)}, a least above its most: no firing can keep to it"
-                )
-        followed = inputs.get(Arcs.counted_by(declared) or declared.passes_on or "")
+                )))
+        followed = inputs.get(Arcs.counted_by(declared) or follows or "")
         if followed is not None and isinstance(followed.at_most, int):
             why = _ArcLimits.asks_more_than_it_follows(declared, said, followed, followed.at_most)
             if why is not None:
-                raise ValueError(why)
-        source = inputs.get(declared.passes_on) if declared.passes_on is not None else None
-        if source is None:
-            return
-        took = Arcs.weight(source)
-        if took == "all":
-            return
+                told.append((followed.name, why))
+        source = inputs.get(follows) if follows is not None else None
+        took = "all" if source is None else Arcs.weight(source)
+        if source is None or took == "all":
+            return told
         for what, value in (("count", declared.count), ("at_least", declared.at_least), ("at_most", declared.at_most)):
             if isinstance(value, int) and value > took:
-                raise ValueError(
+                told.append((source.name, (
                     f"{said} passes on the tokens of input arc {source.name!r}, which takes {took}, "
                     f"but declares {what}={value}: it cannot pass on more than that arc took. Declare "
                     f"{took} or fewer, or leave the number out to pass on all it took"
-                )
+                )))
+        return told
 
-    @model_validator(mode="after")
-    def check_what_needs_a_function(self) -> "Transition":
+    @staticmethod
+    def _function_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """A transition with no transition function moves an amount, and declares nothing
         that needs a function: no output arc but of a declared amount, no reach, and nothing
-        that says how a function runs, what it is handed or what its failure leads to. Every
-        reason is told."""
-        if self.function is not None:
-            return self
-        said = f"transition {self.name!r}"
-        found = []
-        if not self._amount_outputs and not any(arc.does == "take" for arc in self._amount_inputs):
-            found.append(
+        that says how a function runs, what it is handed or what its failure leads to."""
+        if transition.function is not None:
+            return
+        said = f"transition {transition.name!r}"
+        if not transition._amount_outputs and not any(arc.does == "take" for arc in transition._amount_inputs):
+            yield Fault(ValueError(
                 f"{said} has no transition function, and none of its arcs takes or puts an amount: only one that moves an "
                 f"amount may have none"
-            )
-        found.extend(
-            f"output arc {arc.name!r} of {said} to {_place_words(arc.place)} declares no amount, and the transition has no "
-            f"transition function to give what goes along it"
-            for arc in self._token_outputs
-        )
-        found.extend(
-            f"input arc {arc.name!r} of {said} on {_place_words(arc.place)} declares a reach, and the transition has no "
-            f"transition function to change a net it takes"
-            for arc in self.inputs if arc.reaches
-        )
-        constants, placement = tuple(self.kwargs or ()), self.placement_function
+            ), at["function"], of=frozenset(("inputs", "outputs", "function")))
+        for position, arc in enumerate(transition.outputs):
+            if arc.amount is None:
+                yield Fault(ValueError(
+                    f"output arc {arc.name!r} of {said} to {_place_words(arc.place)} declares no amount, and the transition has no "
+                    f"transition function to give what goes along it"
+                ), (*at["outputs"], position), of=frozenset(("function",)))
+        for position, arc in enumerate(transition.inputs):
+            if arc.reaches:
+                yield Fault(ValueError(
+                    f"input arc {arc.name!r} of {said} on {_place_words(arc.place)} declares a reach, and the transition has no "
+                    f"transition function to change a net it takes"
+                ), (*at["inputs"], position), of=frozenset(("function",)))
+        constants, placement = tuple(transition.kwargs or ()), transition.placement_function
         named = f"constant{'' if len(constants) == 1 else 's'} {', '.join(repr(name) for name in constants)}"
-        declared = (
-            (self.real_time_limit is not None, f"real_time_limit={self.real_time_limit}", "to limit"),
-            (self.net_time_deadline is not None, "a net_time_deadline", "to end by it"),
-            (self.tries is not None, f"tries={self.tries}", "to try"),
-            (self.wait_between_tries is not None, "a wait_between_tries", "to try again"),
-            (self.switched_off_when_failed is not None, f"switched_off_when_failed={self.switched_off_when_failed}",
-             "that could fail"),
-            (self.per_thread != 1, f"per_thread={self.per_thread}", "to run on a thread"),
-            (self.inline, "inline=True", "to run"),
-            (placement is not None, "" if placement is None else f"the placement function {placement.function!r}",
-             "whose result it would place"),
-            (bool(constants), f"the {named}", f"to hand {'it' if len(constants) == 1 else 'them'} to"),
-        )
-        found.extend(f"{said} declares {what}, but it has no transition function {why}" for is_, what, why in declared if is_)
-        if found:
-            raise ValueError("; also, ".join(found))
-        return self
+        for setting, is_declared, what, why in (
+            ("real_time_limit", transition.real_time_limit is not None, f"real_time_limit={transition.real_time_limit}", "to limit"),
+            ("net_time_deadline", transition.net_time_deadline is not None, "a net_time_deadline", "to end by it"),
+            ("tries", transition.tries is not None, f"tries={transition.tries}", "to try"),
+            ("wait_between_tries", transition.wait_between_tries is not None, "a wait_between_tries", "to try again"),
+            ("switched_off_when_failed", transition.switched_off_when_failed is not None,
+             f"switched_off_when_failed={transition.switched_off_when_failed}", "that could fail"),
+            ("per_thread", transition.per_thread != 1, f"per_thread={transition.per_thread}", "to run on a thread"),
+            ("inline", transition.inline, "inline=True", "to run"),
+            ("placement_function", placement is not None,
+             "" if placement is None else f"the placement function {placement.function!r}", "whose result it would place"),
+            ("kwargs", bool(constants), f"the {named}", f"to hand {'it' if len(constants) == 1 else 'them'} to"),
+        ):
+            if is_declared:
+                yield Fault(
+                    ValueError(f"{said} declares {what}, but it has no transition function {why}"),
+                    max(at[setting], at["function"]),
+                    of=frozenset(("function",)),
+                )
 
-    @model_validator(mode="after")
-    def check_how_it_runs(self) -> "Transition":
+    @staticmethod
+    def _running_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """An async transition function runs on the event loop and cannot be declared
         inline: only a synchronous one is run on a thread or inline. One that runs on
         no thread declares no ``per_thread`` but 1. An async generator function is no
         transition function (``AsyncFunctions``)."""
-        if AsyncFunctions.is_async_generator(self.function):
-            raise ValueError(
-                f"transition {self.name!r} has the transition function {TypeNames.callable_name(self.function)!r}, "
+        if AsyncFunctions.is_async_generator(transition.function):
+            yield Fault(ValueError(
+                f"transition {transition.name!r} has the transition function {TypeNames.callable_name(transition.function)!r}, "
                 f"an async generator function, which gives a value at each step of its iteration; a transition "
                 f"function gives its one result as it returns. Write it as a coroutine function, async def without "
                 f"yield, that returns it"
-            )
-        if self.inline and AsyncFunctions.is_async(self.function):
-            raise ValueError(
-                f"transition {self.name!r} declares its transition function inline, but the function is async: an "
+            ), at["function"], "function")
+        inline_and_async = transition.inline and AsyncFunctions.is_async(transition.function)
+        if inline_and_async:
+            yield Fault(ValueError(
+                f"transition {transition.name!r} declares its transition function inline, but the function is async: an "
                 f"async transition function runs on the event loop, where its limit can be kept, and cannot be "
                 f"declared inline"
-            )
-        if self.per_thread != 1 and not ThreadLimits.needs_one(self):
-            how = "inline, on the engine's own thread" if self.inline else "async, on the event loop"
-            raise ValueError(
-                f"transition {self.name!r} declares per_thread={self.per_thread}, but its transition function runs "
+            ), at["inline"], "inline", frozenset(("function",)))
+        if transition.function is not None and transition.per_thread != 1 and not ThreadLimits.needs_one(transition):
+            how = "inline, on the engine's own thread" if transition.inline and not inline_and_async else "async, on the event loop"
+            yield Fault(ValueError(
+                f"transition {transition.name!r} declares per_thread={transition.per_thread}, but its transition function runs "
                 f"{how}, using no thread and none of the thread limit; per_thread says how many calls of its "
                 f"transition function count as one thread against the thread limit, so leave it out"
-            )
-        return self
+            ), at["per_thread"], of=frozenset(("function",)))
 
     @field_validator("real_time_limit", mode="before")
     @classmethod
@@ -5569,9 +5727,9 @@ class Transition(PositionalArgsBaseModel):
             return None
         name = info.data.get("name")
         if not isinstance(value, ExternalState):
-            raise TypeError(
+            raise FaultsFound([Fault(TypeError(
                 f"the reads_external_state of transition {name!r} is an ExternalState, not {type(value).__name__}"
-            )
+            ))])
         interval = value.recheck_every
         if interval is not None and (not isinstance(interval, datetime.timedelta) or interval <= datetime.timedelta(0)):
             raise ValueError(
@@ -5590,7 +5748,7 @@ class Transition(PositionalArgsBaseModel):
     @classmethod
     def _a_wait(cls, value: Any, info: ValidationInfo) -> Any:
         """A ``Timing`` a wait may be, or nothing for the net's (``Retries.checked_wait``)."""
-        return None if value is None else Retries.checked_wait(value, f"transition {info.data.get('name')!r}")
+        return None if value is None else Faults.of_a_field(Retries.checked_wait, value, f"transition {info.data.get('name')!r}")
 
     @field_validator("switched_off_when_failed", mode="before")
     @classmethod
@@ -5632,8 +5790,8 @@ class Transition(PositionalArgsBaseModel):
             )
         return value
 
-    @model_validator(mode="after")
-    def check_batch(self) -> "Transition":
+    @staticmethod
+    def _batch_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
         """Batch firing (``Batches``): ``batch=True`` or either bound alone declares
         it, and a batch transition reads ``batch=True`` and its least, 1 unless
         declared. Refused: a least above the most, and a bound beside ``batch=False``.
@@ -5642,79 +5800,76 @@ class Transition(PositionalArgsBaseModel):
         an arc that takes a number of tokens and declares no list, and no arc that takes a
         number of tokens or an amount at all."""
         bounds = [
-            f"{name}={getattr(self, name)}" for name in ("batch_at_least", "batch_at_most")
-            if getattr(self, name) is not None
+            f"{name}={getattr(transition, name)}" for name in ("batch_at_least", "batch_at_most")
+            if getattr(transition, name) is not None
         ]
-        if bounds and "batch" in self.model_fields_set and not self.batch:
-            raise ValueError(
-                f"transition {self.name!r} declares batch=False beside {' and '.join(bounds)}; a bound declares "
+        if bounds and "batch" in transition.model_fields_set and not transition.batch:
+            yield Fault(ValueError(
+                f"transition {transition.name!r} declares batch=False beside {' and '.join(bounds)}; a bound declares "
                 f"batch firing, so leave batch out or declare it True"
-            )
-        least, most = self.batch_at_least, self.batch_at_most
+            ), at["batch"], "batch")
+        least, most = transition.batch_at_least, transition.batch_at_most
         if least is not None and most is not None and least > most:
-            raise ValueError(
-                f"transition {self.name!r} declares batch_at_least={least} above batch_at_most={most}; the fewest "
+            yield Fault(ValueError(
+                f"transition {transition.name!r} declares batch_at_least={least} above batch_at_most={most}; the fewest "
                 f"times one batch firing does its transition is no more than the most"
-            )
-        if not (self.batch or bounds):
-            return self
-        # Read once built: a batch transition says so, and its least is 1 unless declared.
-        self.__dict__["batch"] = True
-        if least is None:
-            self.__dict__["batch_at_least"] = 1
-        said = f"transition {self.name!r} fires in batches"
-        naming = [
-            *(f"input arc {arc.name!r}" for arc in self._amount_inputs if _AmountArcs.names_its_amount(arc)),
-            *(f"output arc {arc.name!r}" for arc in self._amount_outputs if _AmountArcs.names_its_amount(arc)),
-        ]
-        named = (
-            f"{' and '.join(naming)} name{'s its' if len(naming) == 1 else ' their'} amount: a batch firing moves what "
-            f"each arc declares, multiplied by its times, and no binding function gives it an amount. Declare a number, "
-            f"amount=n"
-        ) if naming else ""
-        if self.binding_function is not None:
-            raise ValueError(
-                f"{said} and declares the binding function {self.binding_function._own_name!r}; a batch transition "
+            ), at["batch_at_most"])
+        if not (transition.batch or bounds):
+            return
+        said, batch = f"transition {transition.name!r} fires in batches", frozenset(("batch",))
+        if transition.binding_function is not None:
+            yield Fault(ValueError(
+                f"{said} and declares the binding function {transition.binding_function._own_name!r}; a batch transition "
                 f"declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
-                f"for each time of a batch firing" + (f"; also, {named}" if named else "")
-            )
-        if named:
-            raise ValueError(f"{said}, but {named}")
-        amounts = {arc.name for arc in self._amount_inputs}
-        for part in GuardParts.of(self.guard) if amounts and self.guard is not None else ():
+                f"for each time of a batch firing"
+            ), at["batch"], of=batch)
+        naming = [
+            ((*at[f"{way}s"], position), f"{way} arc {arc.name!r}")
+            for way, arcs in (("input", transition.inputs), ("output", transition.outputs))
+            for position, arc in enumerate(arcs) if arc.amount is not None and _AmountArcs.names_its_amount(arc)
+        ]
+        if naming:
+            yield Fault(ValueError(
+                f"{said}, but {' and '.join(arc for _at, arc in naming)} name{'s its' if len(naming) == 1 else ' their'} "
+                f"amount: a batch firing moves what "
+                f"each arc declares, multiplied by its times, and no binding function gives it an amount. Declare a number, "
+                f"amount=n"
+            ), naming[-1][0], of=batch)
+        amounts = {arc.name for arc in transition._amount_inputs}
+        for part in GuardParts.of(transition.guard) if amounts and transition.guard is not None else ():
             asked = next((name for name in part.asks if name in amounts), None)
             if asked is not None and part.function != "same_key":  # which the net refuses, an amount having no key
-                raise ValueError(
+                yield Fault(ValueError(
                     f"{said}, but its guard {part.function!r} names input arc {asked!r}, of an amount: a guard is asked of "
                     f"each time of a batch firing on its own, and what it would be handed of an amount there is not "
                     f"settled. Declare at_least on an arc that surveys the place, or a minimum on the place"
-                )
-        for arc in self.inputs:
+                ), (*at["inputs"], next(index for index, arc in enumerate(transition.inputs) if arc.name == asked)), of=batch)
+        for position, arc in enumerate(transition.inputs):
             if arc.does != "take" or arc.amount is not None:
                 continue
+            where = (*at["inputs"], position)
             if arc.list_of == "all":
-                raise ValueError(
+                yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} takes all; a batch firing takes a number of tokens each "
                     f"time, so an arc of it that takes declares a number: list_of=n"
-                )
+                ), where, of=batch)
             if arc.reaches:
-                raise ValueError(
+                yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} declares a reach; a batch transition declares no reach "
                     f"into the nets its tokens carry"
-                )
+                ), where, of=batch)
             if arc.list_of is None:
-                raise ValueError(
+                yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} takes one token and declares no list; along an arc that "
                     f"takes, a batch firing hands its transition function a list of its times times the arc's "
                     f"weight, so the arc declares a list: list_of=1 for one token each time"
-                )
-        if not any(arc.does == "take" for arc in self.inputs):
-            raise ValueError(
+                ), where, of=batch)
+        if not any(arc.does == "take" for arc in transition.inputs):
+            yield Fault(ValueError(
                 f"{said}, but none of its input arcs takes a number of tokens; its times are counted in the tokens "
                 f"or the amounts each time takes, so one arc of it at least takes a number, Arcs.take(..., list_of=n), or "
                 f"a fixed amount, Arcs.take(..., amount=n)"
-            )
-        return self
+            ), at["batch"], of=frozenset(("batch", "inputs")))
 
     @field_validator("timing", "net_time_deadline", mode="before")
     @classmethod
@@ -5733,11 +5888,11 @@ class Transition(PositionalArgsBaseModel):
         said = f"the {'timing' if timing else 'net-time deadline'} of transition {info.data.get('name')!r}"
         if callable(value):
             handed = "the instant its transition became enabled" if timing else "the instant of its firing's launch"
-            raise TypeError(
+            raise FaultsFound([Fault(TypeError(
                 f"{said} is a Timing made by Timings, not a bare function: Timings.function(f) for a function handed "
                 f"{handed} and the parameters its other arguments name"
-            )
-        raise TypeError(f"{said} is a Timing made by Timings (after, every, daily_at, function), not {type(value).__name__}")
+            ))])
+        raise FaultsFound([Fault(TypeError(f"{said} is a Timing made by Timings (after, every, daily_at, function), not {type(value).__name__}"))])
 
     @field_validator("placement_function", mode="before")
     @classmethod
@@ -5749,7 +5904,7 @@ class Transition(PositionalArgsBaseModel):
             return value
         said = f"the placement function of transition {info.data.get('name')!r}"
         if not callable(value):
-            raise TypeError(f"{said} is a function, not {type(value).__name__}")
+            raise FaultsFound([Fault(TypeError(f"{said} is a function, not {type(value).__name__}"))])
         own = getattr(value, "__name__", None)
         if not isinstance(own, str) or own == "<lambda>":
             raise ValueError(
@@ -5765,12 +5920,12 @@ class Transition(PositionalArgsBaseModel):
         if value is not None and not isinstance(value, BindingFunction):
             said = f"the binding function of transition {info.data.get('name')!r}"
             if callable(value):
-                raise TypeError(
+                raise FaultsFound([Fault(TypeError(
                     f"{said} is a BindingFunction made by BindingFunctions, not a bare function: "
                     f"BindingFunctions.function(f) for a function that names the arcs and parameters it asks for as "
                     f"its arguments, each with its type hint"
-                )
-            raise TypeError(f"{said} is a BindingFunction made by BindingFunctions, not {type(value).__name__}")
+                ))])
+            raise FaultsFound([Fault(TypeError(f"{said} is a BindingFunction made by BindingFunctions, not {type(value).__name__}"))])
         return value
 
     @field_validator("guard", mode="before")
@@ -5780,12 +5935,12 @@ class Transition(PositionalArgsBaseModel):
         if value is not None and not isinstance(value, Guard):
             said = f"the guard of transition {info.data.get('name')!r}"
             if callable(value):
-                raise TypeError(
+                raise FaultsFound([Fault(TypeError(
                     f"{said} is a Guard made by Guards, not a bare function: Guards.function(f) for a function "
                     f"that names the input arcs and parameters it asks for as its arguments. A guard is handed "
                     f"those, never the net"
-                )
-            raise TypeError(f"{said} is a Guard made by Guards, not {type(value).__name__}")
+                ))])
+            raise FaultsFound([Fault(TypeError(f"{said} is a Guard made by Guards, not {type(value).__name__}"))])
         return value
 
     @field_validator("priority", mode="before")
@@ -5797,11 +5952,11 @@ class Transition(PositionalArgsBaseModel):
             return value
         said = f"the priority of transition {info.data.get('name')!r}"
         if callable(value):
-            raise TypeError(
+            raise FaultsFound([Fault(TypeError(
                 f"{said} is a number or a Priority made by Priorities.function, not a bare function: "
                 f"Priorities.function(f) for a function that names the input arcs and parameters it asks for as its "
                 f"arguments. A priority is handed those, never the net"
-            )
+            ))])
         number = Firable.number(value)
         if number is None:
             raise ValueError(
@@ -5809,6 +5964,14 @@ class Transition(PositionalArgsBaseModel):
                 f"false), or a Priority made by Priorities.function. Left out, it is 0"
             )
         return number
+
+
+# The settings of a net in the order its faults are told: that in which the rules first name
+# them, its parameters first. Then its places and its transitions.
+_NET_ORDER = (
+    "params", "template", "transition_selector", "wait_between_tries", "tie_break", "real_time_limit", "tries",
+    "switched_off_when_failed", "exposed", "record_events", "places", "transitions",
+)
 
 
 class Net(BaseModel):
@@ -6177,7 +6340,14 @@ class Net(BaseModel):
                 raise
             except Exception as error:  # its template's factory failed at what it was handed
                 raise ValueError(f"not a saved net: {type(error).__name__}: {error}") from error
-        return handler(value)
+        if not isinstance(value, dict):
+            return handler(value)
+        found = _NetFaults.of(value)
+        # A net refused is not made: its fields and its parameters are looked at for a net with no nodes.
+        bare = {"places": (), "transitions": ()}
+        return Faults.building(
+            handler, {**value, **bare} if found else value, lambda: {name: _NetFaults.setting(name) for name in _NET_ORDER}, before=found, again=bare,
+        )
 
     @model_serializer(mode="wrap")
     def _as_saved_form(self, handler, info):
@@ -6508,8 +6678,9 @@ class Net(BaseModel):
         TokenIds._seed(self)
         self._counter_at_build = self.next_token_id
         self._param_kinds = {name: (type(value), value is None) for name, value in self.params.items()}
-        for name in self.params:
-            NetParams._ensure_saved(self, name)
+        unsaved = [fault for name in self.params for fault in Faults.met(NetParams._ensure_saved, self, name)]
+        if unsaved:
+            Faults.raise_one(unsaved)
         self._built_with = deepcopy(typing.cast(ReadOnlyParams, self.params))
         TimedTransitions.start_over(self)
         # What its building did is no change: a net is told up to here (``NetEvents``).
@@ -6648,291 +6819,19 @@ class Net(BaseModel):
         """The places and the transitions, kept as tuples: fixed once built."""
         return tuple(value)
 
-    @model_validator(mode="before")
-    @classmethod
-    def _places_of_its_own(cls, values):
-        """A place belongs to one net (``Place._net``): a place, or a subnet place,
-        another net was built with is refused, and so is a subnet that rests in
-        another net already, or that a firing holds. A token is in one place: a token
-        whose net rests in a place or that a firing holds is refused, and so is a net
-        given twice, as the subnet of a subnet place or a token's
-        (``Containment.ensure_one_place``); two subnet places given one net are
-        ``check_subnet_places``'s to refuse. Checked before the net is made, so the
-        other net is left as it was."""
-        if not isinstance(values, dict):
-            return values
-        seen: set[int] = set()  # the nets given so far, as subnets or carried by tokens, by identity
-        subnets: set[int] = set()  # those given as subnets
-        for place in values.get("places", ()):
-            if isinstance(place, (Place, SubnetPlace, QuantitativePlace)) and place._net is not None:
-                kind = (
-                    "subnet place" if isinstance(place, SubnetPlace)
-                    else "quantitative place" if isinstance(place, QuantitativePlace) else "place"
-                )
-                owner, holder = place._net, _NETS_BY_ID.get(place._net)
-
-                def owned(
-                    name: Callable[[Net], str], kind: str = kind, place: Any = place, owner: int = owner,
-                    holder: Optional[Net] = holder,
-                ) -> str:
-                    return _owned_words(kind, place, owner, holder, name)
-
-                raise _Refusals.naming(ValueError(owned(_Refusals.library_name)), owned)
-            if isinstance(place, SubnetPlace):
-                subnet, outer = place.subnet, Containment.around(place.subnet)
-                if outer is not None:
-                    def inside(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet,
-                               outer: Net = outer) -> str:
-                        return (
-                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is inside {name(outer)} "
-                            f"already: a net rests in one place. Give the subnet place a net of its own"
-                        )
-
-                    raise _Refusals.naming(ValueError(inside(_Refusals.library_name)), inside)
-                if id(subnet) in seen and id(subnet) not in subnets:
-                    def twice(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
-                        return (
-                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is given to the net built "
-                            f"twice: a net rests in one place. Give the subnet place a net of its own"
-                        )
-
-                    raise _Refusals.naming(ValueError(twice(_Refusals.library_name)), twice)
-                seen.add(id(subnet))
-                subnets.add(id(subnet))
-                if NetClocks.entering_words(subnet) is not None:
-                    def entering(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
-                        return (
-                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, cannot be built in: "
-                            f"{NetClocks.entering_words(subnet, name)}"
-                        )
-
-                    raise _Refusals.naming(ValueError(entering(_Refusals.library_name)), entering)
-            elif isinstance(place, Place) and place.nested:
-                Containment.ensure_one_place(place.tokens, None, place, seen)
-                for token in place.tokens:
-                    for inner in Containment.carried(token):
-                        if NetClocks.entering_words(inner) is not None:
-                            def carried(name: Callable[[Net], str], inner: Net = inner, place: Place = place) -> str:
-                                return (
-                                    f"{name(inner)}, carried by a token of place {place.name!r}, cannot be built "
-                                    f"in: {NetClocks.entering_words(inner, name)}"
-                                )
-
-                            raise _Refusals.naming(ValueError(carried(_Refusals.library_name)), carried)
-        return values
-
-    @model_validator(mode='before')
-    def check_unique_names(cls, values):
-        place_names = [place.name for place in values.get('places', [])]
-        transition_names = [transition.name for transition in values.get('transitions', [])]
-        for place in values.get('places', []):
-            if isinstance(place, QuantitativePlace) and place_names.count(place.name) > 1:
-                raise ValueError(
-                    f"{place_names.count(place.name)} places of the net are named {place.name!r}, one of them a "
-                    f"quantitative place: a place's name is unique among all the places of its net"
-                )
-        if len(place_names) != len(set(place_names)):
-            raise ValueError("Place names must be unique.")
-        if len(transition_names) != len(set(transition_names)):
-            raise ValueError("Transition names must be unique.")
-        return values
-
-    @model_validator(mode="before")
-    def check_subnet_places(cls, values):
-        """A subnet place holds a net of its own: the same net in two subnet
-        places of one net would be stepped and told twice."""
-        holders: dict[int, str] = {}
-        for place in values.get('places', []):
-            if isinstance(place, SubnetPlace):
-                first = holders.setdefault(id(place.subnet), place.name)
-                if first != place.name:
-                    raise ValueError(
-                        f"subnet places {first!r} and {place.name!r} are given the same net; each holds one of its own"
-                    )
-        return values
-
-    @model_validator(mode="before")
-    @classmethod
-    def _are_places_and_transitions(cls, values):
-        """The places are places, quantitative places and subnet places, and the transitions
-        transitions, each in a sequence: anything else is refused, naming what was given. The
-        last of the checks before the fields are, since pydantic runs the last declared first,
-        so that the others may ask each place and transition its name."""
-        if not isinstance(values, dict):
-            return values
-        for field_name, kinds, words in (
-            ("places", (Place, QuantitativePlace, SubnetPlace), "places, quantitative places and subnet places"),
-            ("transitions", (Transition,), "transitions"),
-        ):
-            if field_name not in values:
-                continue
-            given = values[field_name]
-            if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
-                raise ValueError(f"a net's {field_name} are a sequence of {words}, not {reprlib.repr(given)}")
-            for position, node in enumerate(given):
-                if not isinstance(node, kinds):
-                    raise ValueError(
-                        f"a net's {field_name} are {words}, not {reprlib.repr(node)}, given at position {position}"
-                    )
-        return values
-
-    @model_validator(mode="after")
-    def check_ranges_of_tokens(self) -> "Net":
-        """The range of an output arc at a place of tokens is one an arc can keep to
-        (``NetCheck.ensure_range_of_tokens``), before anything else is asked of it."""
-        for transition in self.transitions:
-            for arc in transition._token_outputs:
-                if not isinstance(self.place_named(arc.place), QuantitativePlace):
-                    NetCheck.ensure_range_of_tokens(arc)
-        return self
-
-    @model_validator(mode="after")
-    def check_quantitative_places(self) -> "Net":
-        """Each arc on a quantitative place moves an amount there, one that a firing could
-        move, and no arc on a place of tokens moves one (``_AmountArcs.contradictions``), before
-        anything else is asked of an arc's place."""
-        found = _AmountArcs.contradictions(self)
-        if found:
-            raise ValueError("; also, ".join(found))
-        return self
-
-    @model_validator(mode="after")
-    def check_output_arcs(self) -> "Net":
-        """Output arcs of one transition share a place only where each carries
-        something else (``NetCheck.ensure_output_arcs_may_share_their_places``),
-        checked before what the outputs' places take (``check_arcs``)."""
-        NetCheck.ensure_output_arcs_may_share_their_places(self)
-        return self
-
-    @model_validator(mode="after")
-    def check_arcs(self) -> "Net":
-        """Each arc's place is a place of the net, or a port of one of its subnet
-        places (``_arc_place``), and each input's argument agrees with its list_of
-        (``NetCheck.ensure_argument_agrees_with_list_of``), but an inhibitor arc's,
-        whose name is no argument (``NetCheck.ensure_inhibitor_is_no_argument``). The
-        transition function has an argument for each input that takes or reads
-        (``NetCheck.ensure_arc_is_an_argument``) and for each constant
-        (``NetCheck.ensure_constants_are_arguments``), and something supplies each of
-        its arguments that has no default (``NetCheck.ensure_arguments_are_supplied``). A
-        limit no firing could ever meet is refused, judged against a place with a
-        capacity: an arc that takes a fixed number, or all with a least, needs no
-        more than the capacity less the minimum (``NetCheck.ensure_take_fits_limits``),
-        and several arcs on one place need what they take and the larger of the
-        minimum and what they read (``NetCheck.ensure_takes_together_fit_limits``); an arc that reads a fixed
-        number, or all with a least, needs no more than the capacity
-        (``NetCheck.ensure_read_fits_limits``); an output arc declares a most, no
-        more than the capacity where it is a fixed number or as many as an arc that
-        takes one, and follows no arc that takes all with a least above the capacity
-        (``NetCheck.ensure_room_can_be_reserved``), and several into one place
-        no more than the capacity in all (``NetCheck.ensure_room_together_can_be_reserved``). An inhibitor arc is
-        not judged, nor a minimum where there is no capacity. Each output's place
-        fits what the transition function returns (``NetCheck.ensure_outputs_fit_results``), and so
-        does what each output arc declares, where the return annotation tells
-        (``NetCheck.ensure_results_fit_output_counts``), and a transition function has a return
-        annotation where a ``None`` it returns would be a token
-        (``NetCheck.ensure_none_token_is_annotated``). An
-        input is not named as a net parameter or a constant of its transition is, nor
-        a constant as a net parameter is: the transition function takes one argument by
-        that name. A placement function asks for what the transition function returned alone
-        (``NetCheck.ensure_placement_asks_for_the_result_alone``), and the transition function's return
-        annotation shows no ``Placement`` (``NetCheck.ensure_transition_function_gives_no_placement``)."""
-        places_by_name = {place.name: place for place in self.places}
-        for transition in self.transitions:
-            if not isinstance(transition, Transition):
-                raise TypeError(f"Expected Transition, got {type(transition)}")
-            NetCheck.ensure_placement_asks_for_the_result_alone(transition)
-            NetCheck.ensure_transition_function_gives_no_placement(transition)
-            for arc in transition.inputs:
-                place = _arc_place(places_by_name, arc.place, "Input", transition.name)
-                if arc.name in self.params:
-                    raise ValueError(
-                        f"input arc {arc.name!r} of transition {transition.name!r} is named as the net parameter "
-                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
-                        f"the parameter otherwise"
-                    )
-                if arc.name in (transition.kwargs or {}):
-                    raise ValueError(
-                        f"input arc {arc.name!r} of transition {transition.name!r} is named as its constant "
-                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
-                        f"the constant otherwise"
-                    )
-                if arc.does == "inhibit":
-                    NetCheck.ensure_inhibitor_is_no_argument(arc, transition)
-                elif arc.amount is None:  # one of an amount is judged already (``check_quantitative_places``)
-                    NetCheck.ensure_arc_is_an_argument(arc, transition)
-                    NetCheck.ensure_argument_agrees_with_list_of(arc, place, transition)
-                    NetCheck.ensure_take_fits_limits(arc, place, transition)
-                    NetCheck.ensure_read_fits_limits(arc, place, transition)
-            for constant in transition.kwargs or {}:
-                if constant in self.params:
-                    raise ValueError(
-                        f"the constant {constant!r} of transition {transition.name!r} is named as the net parameter "
-                        f"{constant!r} is; the transition function takes one argument by that name. Name the "
-                        f"constant or the parameter otherwise"
-                    )
-            NetCheck.ensure_constants_are_arguments(transition)
-            NetCheck.ensure_arguments_are_supplied(transition, self.params)
-            NetCheck.ensure_takes_together_fit_limits(transition, places_by_name)
-            for arc in NetCheck.outputs_of_tokens(transition, places_by_name):
-                place = _arc_place(places_by_name, arc.place, "Output", transition.name)
-                NetCheck.ensure_room_can_be_reserved(arc, place, transition)
-            NetCheck.ensure_room_together_can_be_reserved(transition, places_by_name)
-            NetCheck.ensure_what_is_passed_on_can_be_compared(transition)
-            NetCheck.ensure_outputs_fit_results(transition, places_by_name)
-            NetCheck.ensure_results_fit_output_counts(transition, places_by_name)
-            NetCheck.ensure_none_token_is_annotated(transition, places_by_name)
-        return self
-
-    @model_validator(mode="after")
-    def check_shared_places(self) -> "Net":
-        """Of one transition on one place at most one arc that takes all and one survey arc
-        (``NetCheck.ensure_arcs_may_share_their_places``)."""
-        NetCheck.ensure_arcs_may_share_their_places(self)
-        return self
-
-    @model_validator(mode="after")
-    def check_filters(self) -> "Net":
-        """Each arc's filter can be asked of its place, with the net's parameters
-        (``NetCheck.ensure_filters_are_sound``), each guard of the arcs and
-        parameters it names (``NetCheck.ensure_guards_are_sound``), and each priority
-        function, timing and the selector of what they ask for
-        (``NetCheck.ensure_priorities_are_sound``). The net has each parameter an arc reads
-        a limit from, which holds one (``NetCheck.ensure_arc_limits_are_sound``)."""
-        NetCheck.ensure_arc_limits_are_sound(self)
-        NetCheck.ensure_filters_are_sound(self)
-        NetCheck.ensure_guards_are_sound(self)
-        NetCheck.ensure_priorities_are_sound(self)
-        NetCheck.ensure_binding_functions_are_sound(self)
-        return self
-
     @field_validator("transition_selector", mode="before")
     @classmethod
     def _a_selector(cls, value: Any) -> Any:
         """A ``Selector`` or nothing: a bare function is refused with what to write."""
         if value is not None and not isinstance(value, Selector):
-            if callable(value):
-                raise TypeError(
-                    "the net's selector is a Selector made by Selectors.function, not a bare function: "
-                    "Selectors.function(f) for a function handed the names of the transitions it chooses among, and "
-                    "the parameters its other arguments name. A selector is handed those, never the net"
-                )
-            raise TypeError(f"the net's selector is a Selector made by Selectors.function, not {type(value).__name__}")
+            raise FaultsFound([Fault(TypeError(
+                "the net's selector is a Selector made by Selectors.function, not a bare function: "
+                "Selectors.function(f) for a function handed the names of the transitions it chooses among, and "
+                "the parameters its other arguments name. A selector is handed those, never the net"
+                if callable(value) else
+                f"the net's selector is a Selector made by Selectors.function, not {type(value).__name__}"
+            ))])
         return value
-
-    @model_validator(mode="after")
-    def check_names(self) -> "Net":
-        """No name the net declares is unfit (``_ensure_named``): a parameter's or its
-        template's. Its places, transitions, arcs, groups, keys and keywords refuse one
-        as they are built, and a port is a place of its own net."""
-        for name in self.params:
-            _ensure_named(name, "a parameter of the net")
-        _ensure_named(self.template, "the net's template")
-        if FIRING_ARGUMENT in self.params:
-            raise ValueError(
-                f"the net declares a parameter {FIRING_ARGUMENT!r}, which is the argument by which a transition "
-                f"function asks for its firing; name it otherwise"
-            )
-        return self
 
     @field_validator("real_time_limit", mode="before")
     @classmethod
@@ -6951,7 +6850,7 @@ class Net(BaseModel):
     @classmethod
     def _a_wait(cls, value: Any) -> Any:
         """A ``Timing`` a wait may be, or nothing (``Retries.checked_wait``)."""
-        return None if value is None else Retries.checked_wait(value, "the net")
+        return None if value is None else Faults.of_a_field(Retries.checked_wait, value, "the net")
 
     @field_validator("switched_off_when_failed", mode="before")
     @classmethod
@@ -6962,36 +6861,14 @@ class Net(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def check_waits(self) -> "Net":
-        """A wait between tries is declared only where a try follows it: on a
-        transition whose tries come to more than 1, and on a net one of whose
-        transitions' tries do (``Retries``)."""
-        Retries.ensure_waits_wait(self)
-        return self
-
-    @model_validator(mode="after")
-    def check_reaches(self) -> "Net":
-        """An input arc that declares the ports it reaches stands on a place that
-        holds nets, and names each port by a name that is not empty
-        (``NetCheck.ensure_reaches_are_sound``)."""
-        NetCheck.ensure_reaches_are_sound(self)
-        return self
-
-    @model_validator(mode="after")
-    def check_cancels_reserved(self) -> "Net":
-        """An input arc that cancels what is reserved stands on a place that holds
-        nets (``NetCheck.ensure_cancels_reserved_is_sound``)."""
-        NetCheck.ensure_cancels_reserved_is_sound(self)
-        return self
-
-    @model_validator(mode="after")
     def _claims_its_places(self) -> "Net":
-        """The net, built, claims its places (``_places_of_its_own``): the last of
+        """The net, built, claims its places (``_NetFaults._own_places``): the last of
         its checks, so a net refused claims none. A subnet one of whose ports a
         binding function of the net reads the level of works out again what its
         landings mark (``KeptAnswers._ends``)."""
         for place in self.places:
             place._net = self.net_id
+        self._ensure_caches()  # the lookups by name, before anything runs
         subnets = [place for place in self.places if isinstance(place, SubnetPlace)]
         if subnets and any([transition.binding_function is not None for transition in self.transitions]):
             for place in subnets:
@@ -7047,20 +6924,31 @@ class SubnetPlace(PositionalArgsBaseModel):
             group: Optional[str] = None,
         ) -> None: ...
 
-    @model_validator(mode="before")
+    @model_validator(mode="wrap")
     @classmethod
-    def _no_limits(cls, values: Any) -> Any:
+    def _every_fault(cls, values: Any, handler: Any) -> Any:
         """A subnet place declares no capacity or minimum: it holds its one net for
-        good, and a port of its subnet declares its own limits in the subnet."""
+        good, and a port of its subnet declares its own limits in the subnet. It is no port: a
+        port is an ordinary place or a nested one, so that no arc crosses two
+        borders: a net hands tokens to a subnet of its subnet by a transition of its
+        own, through a port of its own. Every fault is told at once."""
+        found: list[Fault] = []
         if isinstance(values, dict):
-            limits = [name for name in ("capacity", "minimum") if name in values]
+            name, last = values.get("name"), len(cls.model_fields)
+            if "port" in values:
+                found.append(Fault(ValueError(
+                    f"subnet place {name!r} cannot be a port: a port is an ordinary place or a nested "
+                    f"place, so that no arc crosses two borders"
+                ), (last,), "port"))
+            limits = [limit for limit in ("capacity", "minimum") if limit in values]
             if limits:
-                raise ValueError(
-                    f"subnet place {values.get('name')!r} declares {' and '.join(limits)}; a subnet place holds its "
+                found.append(Fault(ValueError(
+                    f"subnet place {name!r} declares {' and '.join(limits)}; a subnet place holds its "
                     f"one net for good, so it has no limits. A port of its subnet declares its own, "
                     f"Place(..., port=True, capacity=n), in the net that owns it"
-                )
-        return values
+                ), (last + 1,), limits[0]))
+            values = {name: value for name, value in values.items() if name not in ("port", "capacity", "minimum")}
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults, before=found)
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Its ``name``, its ``subnet`` and its ``group`` are fixed when it is
@@ -7094,26 +6982,15 @@ class SubnetPlace(PositionalArgsBaseModel):
         super().__setstate__(state)
         self._net = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def _not_a_port(cls, values):
-        """A port is an ordinary place or a nested one, so that no arc crosses two
-        borders: a net hands tokens to a subnet of its subnet by a transition of its
-        own, through a port of its own."""
-        if isinstance(values, dict) and "port" in values:
-            raise ValueError(
-                f"subnet place {values.get('name')!r} cannot be a port: a port is an ordinary place or a nested "
-                f"place, so that no arc crosses two borders"
-            )
-        return values
-
-    @model_validator(mode="after")
-    def check_names(self) -> "SubnetPlace":
+    @staticmethod
+    def _faults(place: "SubnetPlace") -> list[Fault]:
         """No name of the subnet place is unfit (``_ensure_named``): its own and its group's.
         Its ports are places of its subnet, named there."""
-        _ensure_named(self.name, "a subnet place")
-        _ensure_named(self.group, f"the group of subnet place {self.name!r}")
-        return self
+        at = _in_order(SubnetPlace)
+        return [
+            *Faults.met(_ensure_named, place.name, "a subnet place", at=at["name"]),
+            *Faults.met(_ensure_named, place.group, f"the group of subnet place {place.name!r}", at=at["group"]),
+        ]
 
     @property
     def tokens(self) -> tuple:
@@ -7817,7 +7694,7 @@ class Retries:
         return value
 
     @staticmethod
-    def tries_of(net: "Net", transition: "Transition") -> int:
+    def tries_of(net: Union["Net", "_Declared"], transition: "Transition") -> int:
         """How many times a firing of ``transition`` in ``net`` may start its function:
         its own, else the net's; 1 where it has no function, whose firing cannot fail."""
         if transition.function is None:
@@ -7825,7 +7702,7 @@ class Retries:
         return transition.tries if transition.tries is not None else net.tries
 
     @staticmethod
-    def wait_of(net: "Net", transition: "Transition") -> Timing:
+    def wait_of(net: Union["Net", "_Declared"], transition: "Transition") -> Timing:
         """The wait between tries of ``transition`` in ``net``: its own, else the
         net's, else doubling from one second."""
         if transition.wait_between_tries is not None:
@@ -7852,23 +7729,22 @@ class Retries:
         )
 
     @staticmethod
-    def ensure_waits_wait(net: "Net") -> None:
-        """Refuse with ``ValueError`` a wait between tries declared where no try
-        follows it: on a transition whose tries come to 1, and on a net none of whose
-        transitions' tries come to more than 1."""
-        for transition in net.transitions:
+    def waits_wait(net: "_Declared") -> Iterator[Fault]:
+        """A wait between tries declared where no try follows it: on a transition whose tries
+        come to 1, and on a net none of whose transitions' tries come to more than 1."""
+        for position, transition in enumerate(net.transitions):
             if transition.wait_between_tries is not None and Retries.tries_of(net, transition) == 1:
-                raise ValueError(
+                yield Fault(ValueError(
                     f"transition {transition.name!r} declares a wait_between_tries, but its tries come to 1, so no "
                     f"try follows a failure; declare tries above 1, or leave the wait out"
-                )
+                ), _NetFaults.at(position, "wait_between_tries" if transition.tries is None else "tries"), of=frozenset(("tries",)))
         if net.wait_between_tries is not None and all(
             Retries.tries_of(net, transition) == 1 for transition in net.transitions
         ):
-            raise ValueError(
+            yield Fault(ValueError(
                 "the net declares a wait_between_tries, but none of its transitions' tries come to more than 1, so no "
                 "try follows a failure; declare tries above 1, or leave the wait out"
-            )
+            ), _NetFaults.setting("wait_between_tries"), of=frozenset(("tries", "all transitions")))
 
     @staticmethod
     def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int, later: Optional[str] = None) -> bool:
@@ -11224,90 +11100,102 @@ class _AmountArcs:
     # --- what a net may declare ---
 
     @staticmethod
-    def contradictions(net: Net) -> list[str]:
-        """Why each arc of ``net`` that declares an amount, or stands on a quantitative place,
-        is refused as the net is built, every reason, in words, transition by transition, each
-        one's arcs in the order declared and then its arcs together."""
-        found: list[str] = []
-        places = {place.name: place for place in net.places}
-        for transition in net.transitions:
-            at: dict[PlaceKey, dict[str, list[Any]]] = {}
-            unsound: set[PlaceKey] = set()
-            naming = {name: list(arcs) for name, arcs in _AmountArcs.named(transition).items()}
-            gives_tokens = any(
-                each.amount is None and not isinstance(net.place_named(each.place), QuantitativePlace)
-                for each in transition.outputs
-            )
-            for arc in (*transition.inputs, *transition.outputs):
-                way = "input" if isinstance(arc, InputArc) else "output"
+    def faults(net: "_Declared") -> Iterator[Fault]:
+        """Each arc of ``net`` that declares an amount, or stands on a quantitative place, that
+        no firing could move or that says what goes with tokens, every reason, at the arc; and
+        what arcs of one transition declare together, at the later of them."""
+        for position, transition in enumerate(net.transitions):
+            for arc, why, of in _AmountArcs._of_the_transition(net, transition):
+                about = ("range", position, arc.name) if isinstance(arc, OutputArc) else None
+                yield Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), about, _NetFaults.on(arc.place) | of)
+
+    @staticmethod
+    def _of_the_transition(
+        net: "_Declared", transition: Transition,
+    ) -> Iterator[tuple[Union[InputArc, OutputArc], str, frozenset[str]]]:
+        """``faults`` of one transition: the arc each is told at, its words, and what else it rests on."""
+        nothing: frozenset[str] = frozenset()
+        at: dict[PlaceKey, dict[str, list[Any]]] = {}
+        unsound: set[PlaceKey] = set()
+        naming = {name: list(arcs) for name, arcs in _AmountArcs.named(transition).items()}
+        gives_tokens = any(
+            each.amount is None and not isinstance(net.place_named(each.place), QuantitativePlace)
+            for each in transition.outputs
+        )
+        for arc in (*transition.inputs, *transition.outputs):
+            way = "input" if isinstance(arc, InputArc) else "output"
+            place = net.place_named(arc.place)
+            said = f"{way} arc {arc.name!r} of transition {transition.name!r} on {_place_words(arc.place)}"
+            if not isinstance(place, QuantitativePlace):
                 if arc.amount is not None:
-                    _arc_place(places, arc.place, way.capitalize(), transition.name)  # a place there is not
-                place = net.place_named(arc.place)
-                said = f"{way} arc {arc.name!r} of transition {transition.name!r} on {_place_words(arc.place)}"
-                if not isinstance(place, QuantitativePlace):
-                    if arc.amount is not None:
-                        found.append(f"{said}: it declares an amount, and the place holds tokens")
-                    elif isinstance(arc, OutputArc):
-                        found.extend(
-                            f"{said}: the {name} is {limit!r}, a float, and the place holds tokens, whose number is an int"
-                            if isinstance(limit, float) else
-                            f"{said}: the {name} is the net parameter {limit.name!r}, and the place holds tokens: an "
-                            f"output arc of tokens declares a number of its own"
-                            for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most))
-                            if isinstance(limit, (float, Parameter))
-                        )
-                    continue
-                reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition)
-                if reasons:
-                    unsound.add(arc.place)
-                    if arc in naming.get(arc.amount, ()):
-                        naming.pop(arc.amount)
-                elif way == "input":
-                    reasons = _AmountArcs._of_the_argument(arc, place, transition)
-                elif arc.amount is None:
-                    reasons = _AmountArcs._of_the_result(arc, transition, gives_tokens)
-                found.extend(f"{said}: {reason}" for reason in reasons)
-                found.extend(f"{said}: {reason}" for reason in _AmountArcs._of_the_askers(arc, place, transition, net.params))
-                at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
-            for key, by_kind in at.items():
-                for kind, arcs in by_kind.items():
-                    if len(arcs) > 1:
-                        unsound.add(key)
-                        does, of = {
-                            "take": ("take from", ", of the whole amount"),
-                            "put": ("put into", ", of the whole amount"),
-                            "read": ("read a number at", ", of the largest amount"),
-                            "survey": ("survey", ""),
-                            "inhibitor": ("are inhibited by", ", of the smallest amount"),
-                        }[kind]
-                        found.append(
-                            f"transition {transition.name!r} has {len(arcs)} arcs that {does} "
-                            f"{_place_words(key)}, {', '.join(repr(arc.name) for arc in arcs)}: one transition has one "
-                            f"such arc there{of}"
-                        )
-                place = net.place_named(key)
-                if key not in unsound and isinstance(place, QuantitativePlace):
-                    together = _AmountArcs._of_the_arcs_together(
-                        transition, key, place, {kind: arcs[0] for kind, arcs in by_kind.items()},
-                    )
-                    found.extend([] if together is None else [together])
-            found.extend(_AmountArcs._of_the_names(transition, net.params))
-            for name, arcs in naming.items():
-                found.extend(_AmountArcs._of_the_kind(transition, name, arcs, net))
-                found.extend(_AmountArcs._of_the_bound(transition, name, arcs, net))
-                found.extend(why for _read, why in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params))
-            outputs = {arc.name: arc for arc in transition.outputs}
-            for arc in transition.inputs:
-                other = outputs.get(arc.name)
-                if other is None or other.place == arc.place:
-                    continue
-                if any(isinstance(net.place_named(each.place), QuantitativePlace) for each in (arc, other)):
-                    found.append(
-                        f"transition {transition.name!r} names {arc.name!r} an input arc on {_place_words(arc.place)} "
-                        f"and an output arc on {_place_words(other.place)}: where an arc moves an amount, two arcs of "
-                        f"one name share their place"
-                    )
-        return found
+                    if _AmountArcs.names_its_amount(arc):
+                        naming.pop(arc.amount, None)
+                    if isinstance(place, Place):  # one that is not there, or a subnet place, is told as that
+                        yield arc, f"{said}: it declares an amount, and the place holds tokens", nothing
+                elif isinstance(arc, OutputArc):
+                    for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most)):
+                        if isinstance(limit, (float, Parameter)):
+                            yield arc, (
+                                f"{said}: the {name} is {limit!r}, a float, and the place holds tokens, whose number is an int"
+                                if isinstance(limit, float) else
+                                f"{said}: the {name} is the net parameter {limit.name!r}, and the place holds tokens: an "
+                                f"output arc of tokens declares a number of its own"
+                            ), nothing
+                continue
+            reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition)
+            if reasons:
+                unsound.add(arc.place)
+                if arc in naming.get(arc.amount, ()):
+                    naming.pop(arc.amount)
+            elif way == "input":
+                reasons = _AmountArcs._of_the_argument(arc, place, transition)
+            elif arc.amount is None:
+                reasons = _AmountArcs._of_the_result(arc, transition, gives_tokens)
+            for reason in (*reasons, *_AmountArcs._of_the_askers(arc, place, transition, net.params)):
+                yield arc, f"{said}: {reason}", nothing
+            at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
+        for key, by_kind in at.items():
+            for kind, arcs in by_kind.items():
+                if len(arcs) > 1:
+                    unsound.add(key)
+                    does, of = {
+                        "take": ("take from", ", of the whole amount"),
+                        "put": ("put into", ", of the whole amount"),
+                        "read": ("read a number at", ", of the largest amount"),
+                        "survey": ("survey", ""),
+                        "inhibitor": ("are inhibited by", ", of the smallest amount"),
+                    }[kind]
+                    yield arcs[-1], (
+                        f"transition {transition.name!r} has {len(arcs)} arcs that {does} "
+                        f"{_place_words(key)}, {', '.join(repr(arc.name) for arc in arcs)}: one transition has one "
+                        f"such arc there{of}"
+                    ), nothing
+            place = net.place_named(key)
+            if key not in unsound and isinstance(place, QuantitativePlace):
+                together = _AmountArcs._of_the_arcs_together(
+                    transition, key, place, {kind: arcs[0] for kind, arcs in by_kind.items()},
+                )
+                if together is not None:
+                    yield [arcs[0] for arcs in by_kind.values()][-1], together, nothing
+        for arc, why in _AmountArcs._of_the_names(transition, net.params):
+            yield arc, why, nothing
+        for name, arcs in naming.items():
+            for why in (
+                *_AmountArcs._of_the_kind(transition, name, arcs, net), *_AmountArcs._of_the_bound(transition, name, arcs, net),
+                *(why for _read, why in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params)),
+            ):
+                yield arcs[-1], why, nothing
+        outputs = {arc.name: arc for arc in transition.outputs}
+        for arc in transition.inputs:
+            other = outputs.get(arc.name)
+            if other is None or other.place == arc.place:
+                continue
+            if any(isinstance(net.place_named(each.place), QuantitativePlace) for each in (arc, other)):
+                yield other, (
+                    f"transition {transition.name!r} names {arc.name!r} an input arc on {_place_words(arc.place)} "
+                    f"and an output arc on {_place_words(other.place)}: where an arc moves an amount, two arcs of "
+                    f"one name share their place"
+                ), nothing
 
     @staticmethod
     def names_its_amount(arc: Union[InputArc, OutputArc]) -> bool:
@@ -11333,13 +11221,15 @@ class _AmountArcs:
         return f"{'input' if isinstance(arc, InputArc) else 'output'} arc {arc.name!r}"
 
     @staticmethod
-    def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[str]:
+    def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[tuple[Union[InputArc, OutputArc], str]]:
         """Why each amount ``transition`` names may not be named so, or is given by no binding
         function: its name is that of another argument a function may be handed, or the
-        transition has no binding function, or a standard one that gives no such amount."""
+        transition has no binding function, or a standard one that gives no such amount. Each with
+        the last arc that names it, or the input arc called so where that comes after."""
         found = []
         binding_function = transition.binding_function
-        inputs = {arc.name for arc in transition.inputs}
+        inputs = {arc.name: arc for arc in transition.inputs}
+        order = [id(arc) for arc in (*transition.inputs, *transition.outputs)]
         for name, arcs in _AmountArcs.named(transition).items():
             for taken, by in (
                 (name in inputs, f"its input arc {name!r}"), (name in (transition.kwargs or {}), f"its constant {name!r}"),
@@ -11347,29 +11237,30 @@ class _AmountArcs:
                 (name == FIRING_ARGUMENT, "the argument by which a transition function asks for its firing"),
             ):
                 if taken:
-                    found.append(
+                    last = max(arcs[-1], inputs.get(name, arcs[-1]), key=lambda arc: order.index(id(arc)))
+                    found.append((last,
                         f"transition {transition.name!r} names an amount {name!r} as {by} is named: a function is handed one "
                         f"argument by that name. Name one of them otherwise"
-                    )
+                    ))
             said = (
                 f"transition {transition.name!r} names the amount {name!r}, along "
                 f"{' and '.join(_AmountArcs._said(arc) for arc in arcs)}"
             )
             if binding_function is None:
-                found.append(
+                found.append((arcs[-1],
                     f"{said}, and has no binding function to give it: declare one, BindingFunctions.function(f), whose answer "
                     f"gives it by name"
-                )
+                ))
             elif binding_function.call is None and binding_function.arc != name:
                 gives = (
                     f"gives the amount {binding_function.arc!r} alone" if binding_function.arc in _AmountArcs.named(transition)
                     else "gives no such amount: it decides arcs that take all tokens"
                 )
-                found.append(f"{said}, and its binding function {binding_function.function!r} {gives}")
+                found.append((arcs[-1], f"{said}, and its binding function {binding_function.function!r} {gives}"))
         return found
 
     @staticmethod
-    def _of_the_bound(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net) -> list[str]:
+    def _of_the_bound(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"]) -> list[str]:
         """Why "as much as fits" cannot give ``name``, the amount ``arcs`` of ``transition`` move:
         nothing bounds it, no arc taking it or declaring a most and no place it is put into having
         a capacity."""
@@ -11388,7 +11279,7 @@ class _AmountArcs:
         ]
 
     @staticmethod
-    def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net) -> list[str]:
+    def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"]) -> list[str]:
         """Why ``arcs``, each on a quantitative place, may not all name the amount ``name`` of
         ``transition``: their places are of two kinds."""
         kinds = {arc.name: typing.cast(QuantitativePlace, net.place_named(arc.place)).kind for arc in arcs}
@@ -11416,7 +11307,8 @@ class _AmountArcs:
 
     @staticmethod
     def _of_what_is_shared(
-        transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Net, params: Mapping[str, Any],
+        transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"],
+        params: Mapping[str, Any],
     ) -> list[tuple[tuple[str, ...], str]]:
         """Why no amount ``name`` is within the limits of all of ``arcs``, each of which it may be
         within alone, a net parameter as it stands in ``params``: the largest least is above the
@@ -16039,7 +15931,7 @@ class NetClocks:
         """Why ``inner`` cannot enter a net built around it, in words, a net inside it
         named by ``name``, or ``None``: a firing is reserved or in flight in its tree,
         and a net built goes by a clock of its own, which starts every wait in the
-        nets inside it over. For the build's own check (``Net._places_of_its_own``)."""
+        nets inside it over. For the build's own check (``_NetFaults._own_places``)."""
         found = NetClocks._first_firing(inner)
         if found is None:
             return None
@@ -17148,27 +17040,40 @@ class _KeptKeys:
         return entries
 
     @staticmethod
-    def built(place: Place) -> None:
+    def built(place: Place) -> list[PetritypeError]:
         """``place``, which declares keys, is built: each token's keys are worked out
         and checked as it lands (``landed``), and kept. Checked again as a net is
         built with it, the place reads what it keeps: a token whose nets changed
         meanwhile, its counts moved, has its keys worked out and checked again,
         refusing the net as the place's own build refuses a key nobody can read;
-        any other is asked nothing."""
+        any other is asked nothing. Hands back what refuses it, each key that cannot be read
+        an error of its own, each asked once."""
         tokens = list(place.tokens)
         entries = place._keys
         if len(entries) != len(tokens) or any(entry[0] is not token for entry, token in zip(entries, tokens)):
-            landing = _KeptKeys.landed(place, tokens)
-            place._keys = [(token, keys, carried) for token, (keys, carried) in zip(tokens, landing)]
-            return
+            landing, failures = _KeptKeys._built(place, tokens)
+            if not failures:
+                place._keys = [(token, keys, carried) for token, (keys, carried) in zip(tokens, landing)]
+            return failures
         stale = [
             index for index, (_token, keys, carried) in enumerate(entries)
             if keys is None or any(inner._changes != count for inner, count in carried)
         ]
-        if stale:
-            landing = _KeptKeys.landed(place, [tokens[index] for index in stale])
-            for index, (keys, carried) in zip(stale, landing):
-                entries[index] = (tokens[index], keys, carried)
+        if not stale:
+            return []
+        landing, failures = _KeptKeys._built(place, [tokens[index] for index in stale])
+        for index, (keys, carried) in zip(stale, landing if not failures else ()):
+            entries[index] = (tokens[index], keys, carried)
+        return failures
+
+    @staticmethod
+    def _built(place: Place, tokens: Sequence[Any]) -> tuple[list[_Kept], list[PetritypeError]]:
+        """The keys of ``tokens`` as ``landed`` keeps them, and each that cannot be read, every
+        key of every token asked once."""
+        from petritype.core.keys import Keys  # the module imports this one
+        carried = [_KeptKeys.carried(place, token) for token in tokens]
+        keys, failures = Keys.landing(place, tokens)
+        return list(zip(keys, carried)), failures
 
     @staticmethod
     def _unread(entry: _Entry) -> bool:
@@ -20590,10 +20495,423 @@ class NestedNets:
         return deepcopy(token)
 
 
+@dataclass(frozen=True)
+class _Declared:
+    """What a net is declared with, before it is made: what the checks of a net being built ask
+    (``_NetFaults``, ``NetCheck``), by the names a net has for it."""
+
+    places: tuple[Union[Place, SubnetPlace, QuantitativePlace], ...]
+    transitions: tuple[Transition, ...]
+    params: Mapping[str, Any]
+    transition_selector: Optional[Selector]
+    tries: int
+    wait_between_tries: Optional[Timing]
+    by_name: Mapping[str, Union[Place, SubnetPlace, QuantitativePlace]]
+
+    def place_named(self, name: PlaceKey) -> Optional[Union[Place, SubnetPlace, QuantitativePlace]]:
+        """As ``Net.place_named``; of two places of one name, the first."""
+        if isinstance(name, Port):
+            holder = self.by_name.get(name.place)
+            return holder.port_named(name.port) if isinstance(holder, SubnetPlace) else None
+        return self.by_name.get(name)
+
+
+class _NetFaults:
+    """Every fault of a net being built, found before the net is made, so that one refused has
+    changed nothing. They are told in the order of the declaration: the net's settings
+    (``_NET_ORDER``), its places in the order declared, then its transitions, each with its
+    settings (``_TRANSITION_ORDER``), its input arcs and its output arcs. A fault of two parts is told at
+    the later. An arc on a place that is not there, or whose name two places share, is told
+    for that alone."""
+
+    @staticmethod
+    def of(values: Mapping[str, Any], before: Sequence[Fault] = ()) -> list[Fault]:
+        """The faults of a net with the fields ``values``, but for those of its own fields,
+        which pydantic finds; those found ``before`` among them."""
+        found = list(before)
+        places: list[Any] = []
+        transitions: list[Any] = []
+        for at, name, kinds, words, kept in (
+            (1, "places", (Place, QuantitativePlace, SubnetPlace), "places, quantitative places and subnet places", places),
+            (2, "transitions", (Transition,), "transitions", transitions),
+        ):
+            given = values.get(name, ())
+            if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
+                found.append(Fault(
+                    ValueError(f"a net's {name} are a sequence of {words}, not {reprlib.repr(given)}"), (at,), f"all {name}",
+                ))
+                continue
+            for position, node in enumerate(given):
+                if isinstance(node, kinds):
+                    kept.append(node)
+                    continue
+                # Told after the node before it, whatever that one's faults.
+                found.append(Fault(ValueError(
+                    f"a net's {name} are {words}, not {reprlib.repr(node)}, given at position {position}"
+                ), (at, len(kept) - 1, sys.maxsize), f"all {name}"))
+        net = _NetFaults.declared({**values, "places": places, "transitions": transitions})
+        found.extend(_NetFaults._names(net, values.get("template")))
+        found.extend(_NetFaults._own_places(net.places))
+        found.extend(_NetFaults._unique_names(net))
+        found.extend(_NetFaults._keys(net.places))
+        for check in (
+            NetCheck.ranges_of_tokens, _AmountArcs.faults, NetCheck.output_arcs_may_share_their_places, _NetFaults._arcs,
+            NetCheck.arcs_may_share_their_places, NetCheck.arc_limits_are_sound, NetCheck.filters_are_sound,
+            NetCheck.guards_are_sound, NetCheck.priorities_are_sound, NetCheck.binding_functions_are_sound,
+            Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound,
+        ):
+            Faults.gather(found, check(net), (3,))
+        return Faults.told(found)
+
+    @staticmethod
+    def declared(fields: Mapping[str, Any]) -> _Declared:
+        """What ``fields`` declare, a field that is refused as at its default, and no node that is
+        none."""
+        by_name: dict[str, Any] = {}
+        places = tuple(each for each in fields["places"] if isinstance(each, (Place, QuantitativePlace, SubnetPlace)))
+        for place in places:
+            by_name.setdefault(place.name, place)
+        params, selector, tries, wait = (
+            fields.get(name) for name in ("params", "transition_selector", "tries", "wait_between_tries")
+        )
+        return _Declared(
+            places=places, transitions=tuple(each for each in fields["transitions"] if isinstance(each, Transition)),
+            params=params if isinstance(params, Mapping) else {},
+            transition_selector=selector if isinstance(selector, Selector) else None,
+            tries=tries if type(tries) is int and tries > 0 else 1,
+            wait_between_tries=wait if isinstance(wait, Timing) and wait.may_wait else None, by_name=by_name,
+        )
+
+    @staticmethod
+    def built(fields: Mapping[str, Any], own: Sequence[Fault], acyclic: bool) -> Net:
+        """The net with ``fields``, or the error that tells every fault: those its caller found,
+        ``own``, among them, and, where it is declared ``acyclic``, a cycle after all others."""
+        if not own:
+            try:
+                return Net(**fields)
+            except (TypeError, ValueError) as error:
+                cycle = _NetFaults._cycle(fields) if acyclic else []
+                if not cycle:
+                    raise
+                refused, found = error, [Fault(_NetFaults._told_by(error)), *cycle]
+        else:
+            refused, found = None, [*_NetFaults.of(fields, own), *(_NetFaults._cycle(fields) if acyclic else [])]
+            try:
+                Net(**{**fields, "places": (), "transitions": ()})
+            except (TypeError, ValueError) as error:  # what is wrong with the fields of its own
+                found.append(Fault(_NetFaults._told_by(error), (0,)))
+        told = Faults.told(found)
+        if not isinstance(refused, ValidationError) and (refused is not None or any(told[0] is fault for fault in own)):
+            Faults.raise_one(told)
+        raise ValidationError.from_exception_data("Net", [
+            {"type": "value_error", "loc": (), "input": fields, "ctx": {"error": Faults.as_one(told)}},
+        ])
+
+    @staticmethod
+    def _told_by(error: Exception) -> Exception:
+        """What pydantic wrapped in ``error``, where it wrapped one error, else ``error``."""
+        if not isinstance(error, ValidationError):
+            return error
+        return Faults.as_one(Faults.of_fields(error, {})[0])
+
+    @staticmethod
+    def _cycle(fields: Mapping[str, Any]) -> list[Fault]:
+        """The cycle of a net with ``fields`` that is declared to have none, last of its faults."""
+        try:
+            return Faults.met(NetCheck.assert_acyclic, _NetFaults.declared(fields), at=(3,))
+        except KeyError:  # an arc's least is read from a parameter that is not there, which is told
+            return []
+
+    @staticmethod
+    def setting(name: str) -> At:
+        """Where a fault of the net's setting ``name`` is told."""
+        return 0, _NET_ORDER.index(name)
+
+    @staticmethod
+    def at(position: int, setting: str, *arc: int) -> At:
+        """Where a fault of the transition at ``position`` is told: at ``setting``, or at an
+        arc of its ``"inputs"`` or ``"outputs"`` by its own position."""
+        return 2, position, _TRANSITION_ORDER.index(setting), *arc
+
+    @staticmethod
+    def at_arc(position: int, transition: Transition, arc: Union[InputArc, OutputArc]) -> At:
+        """Where a fault of ``arc`` of ``transition``, the one at ``position``, is told."""
+        way, arcs = ("inputs", transition.inputs) if isinstance(arc, InputArc) else ("outputs", transition.outputs)
+        return _NetFaults.at(position, way, next(index for index, each in enumerate(arcs) if each is arc))
+
+    @staticmethod
+    def at_named(position: int, transition: Transition, setting: str, names: Iterable[str]) -> At:
+        """Where a fault of a ``setting`` of ``transition``, the one at ``position``, and of its
+        arcs called one of ``names`` is told: at the last of them, the setting where it has none so called."""
+        called = set(names)
+        return max((
+            _NetFaults.at(position, setting),
+            *(_NetFaults.at(position, "inputs", index) for index, arc in enumerate(transition.inputs) if arc.name in called),
+            *(_NetFaults.at(position, "outputs", index) for index, arc in enumerate(transition.outputs) if arc.name in called),
+        ))
+
+    @staticmethod
+    def on(key: PlaceKey) -> frozenset[Hashable]:
+        """What a fault of an arc on the place ``key`` rests on: that the place is there for an arc
+        to stand on, and that its name, or that of the subnet place of a port, is no other's."""
+        return frozenset((("no place", key), ("place", key.place if isinstance(key, Port) else key)))
+
+    @staticmethod
+    def _names(net: _Declared, template: Any) -> Iterator[Fault]:
+        """No name the net declares is unfit (``_ensure_named``): a parameter's or its
+        template's. Its places, transitions, arcs, groups, keys and keywords refuse one
+        as they are built, and a port is a place of its own net."""
+        at = _NetFaults.setting("params")
+        for name in net.params:
+            yield from Faults.met(_ensure_named, name, "a parameter of the net", at=at)
+        if template is None or isinstance(template, str):
+            yield from Faults.met(_ensure_named, template, "the net's template", at=_NetFaults.setting("template"))
+        if FIRING_ARGUMENT in net.params:
+            yield Fault(ValueError(
+                f"the net declares a parameter {FIRING_ARGUMENT!r}, which is the argument by which a transition "
+                f"function asks for its firing; name it otherwise"
+            ), at)
+
+    @staticmethod
+    def _own_places(places: Sequence[Any]) -> Iterator[Fault]:
+        """A place belongs to one net (``Place._net``): a place, or a subnet place,
+        another net was built with is refused, and so is a subnet that rests in
+        another net already, or that a firing holds. A token is in one place: a token
+        whose net rests in a place or that a firing holds is refused, and so is a net
+        given twice, as the subnet of a subnet place or a token's
+        (``Containment.in_two_places``); two subnet places given one net are
+        ``_unique_names``'s to refuse."""
+        seen: set[int] = set()  # the nets given so far, as subnets or carried by tokens, by identity
+        subnets: set[int] = set()  # those given as subnets
+        for position, place in enumerate(places):
+            at = (1, position)
+            if isinstance(place, (Place, SubnetPlace, QuantitativePlace)) and place._net is not None:
+                kind = (
+                    "subnet place" if isinstance(place, SubnetPlace)
+                    else "quantitative place" if isinstance(place, QuantitativePlace) else "place"
+                )
+                owner, holder = place._net, _NETS_BY_ID.get(place._net)
+
+                def owned(
+                    name: Callable[[Net], str], kind: str = kind, place: Any = place, owner: int = owner,
+                    holder: Optional[Net] = holder,
+                ) -> str:
+                    return _owned_words(kind, place, owner, holder, name)
+
+                yield Fault(_Refusals.naming(ValueError(owned(_Refusals.library_name)), owned), at)
+            if isinstance(place, SubnetPlace):
+                subnet, outer = place.subnet, Containment.around(place.subnet)
+                if outer is not None:
+                    def inside(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet,
+                               outer: Net = outer) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is inside {name(outer)} "
+                            f"already: a net rests in one place. Give the subnet place a net of its own"
+                        )
+
+                    yield Fault(_Refusals.naming(ValueError(inside(_Refusals.library_name)), inside), at)
+                if id(subnet) in seen and id(subnet) not in subnets:
+                    def twice(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is given to the net built "
+                            f"twice: a net rests in one place. Give the subnet place a net of its own"
+                        )
+
+                    yield Fault(_Refusals.naming(ValueError(twice(_Refusals.library_name)), twice), at)
+                seen.add(id(subnet))
+                subnets.add(id(subnet))
+                if NetClocks.entering_words(subnet) is not None:
+                    def entering(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, cannot be built in: "
+                            f"{NetClocks.entering_words(subnet, name)}"
+                        )
+
+                    yield Fault(_Refusals.naming(ValueError(entering(_Refusals.library_name)), entering), at)
+            elif isinstance(place, Place) and place.nested:
+                yield from (Fault(refusal, at) for refusal in Containment.in_two_places(place.tokens, None, place, seen))
+                for token in place.tokens:
+                    for inner in Containment.carried(token):
+                        if NetClocks.entering_words(inner) is not None:
+                            def carried(name: Callable[[Net], str], inner: Net = inner, place: Place = place) -> str:
+                                return (
+                                    f"{name(inner)}, carried by a token of place {place.name!r}, cannot be built "
+                                    f"in: {NetClocks.entering_words(inner, name)}"
+                                )
+
+                            yield Fault(_Refusals.naming(ValueError(carried(_Refusals.library_name)), carried), at)
+
+    @staticmethod
+    def _keys(places: Sequence[Any]) -> Iterator[Fault]:
+        """Each key that can no longer be read, its token's nets changed since its place was
+        built (``_KeptKeys.built``)."""
+        for position, place in enumerate(places):
+            if isinstance(place, Place) and place.keys and place._net is None:
+                yield from (Fault(failure, (1, position), kind="key") for failure in _KeptKeys.built(place))
+
+    @staticmethod
+    def _unique_names(net: _Declared) -> Iterator[Fault]:
+        """No two places share a name, nor two transitions; and a subnet place holds a net of its
+        own: the same net in two subnet places of one net would be stepped and told twice."""
+        seen: Counter[str] = Counter()
+        counts = Counter(place.name for place in net.places)
+        of_amounts = {place.name for place in net.places if isinstance(place, QuantitativePlace)}
+        holders: dict[int, str] = {}
+        for position, place in enumerate(net.places):
+            seen[place.name] += 1
+            if seen[place.name] == 2:
+                yield Fault(ValueError(
+                    f"{counts[place.name]} places of the net are named {place.name!r}, one of them a "
+                    f"quantitative place: a place's name is unique among all the places of its net"
+                    if place.name in of_amounts else "Place names must be unique."
+                ), (1, position), ("place", place.name))
+            if isinstance(place, SubnetPlace):
+                first = holders.setdefault(id(place.subnet), place.name)
+                if first != place.name:
+                    yield Fault(ValueError(
+                        f"subnet places {first!r} and {place.name!r} are given the same net; each holds one of its own"
+                    ), (1, position))
+        names: Counter[str] = Counter()
+        for position, transition in enumerate(net.transitions):
+            names[transition.name] += 1
+            if names[transition.name] == 2:
+                yield Fault(ValueError("Transition names must be unique."), (2, position))
+
+    @staticmethod
+    def _arcs(net: _Declared) -> Iterator[Fault]:
+        """Each arc's place is a place of the net, or a port of one of its subnet
+        places (``_arc_place``), and each input's argument agrees with its list_of
+        (``NetCheck.ensure_argument_agrees_with_list_of``), but an inhibitor arc's,
+        whose name is no argument (``NetCheck.ensure_inhibitor_is_no_argument``). The
+        transition function has an argument for each input that takes or reads
+        (``NetCheck.ensure_arc_is_an_argument``) and for each constant
+        (``NetCheck.ensure_constant_is_an_argument``), and something supplies each of
+        its arguments that has no default (``NetCheck.arguments_not_supplied``). A
+        limit no firing could ever meet is refused, judged against a place with a
+        capacity: an arc that takes a fixed number, or all with a least, needs no
+        more than the capacity less the minimum (``NetCheck.ensure_take_fits_limits``),
+        and several arcs on one place need what they take and the larger of the
+        minimum and what they read (``NetCheck.takes_together_past_limits``); an arc that reads a fixed
+        number, or all with a least, needs no more than the capacity
+        (``NetCheck.ensure_read_fits_limits``); an output arc declares a most, no
+        more than the capacity where it is a fixed number or as many as an arc that
+        takes one, and follows no arc that takes all with a least above the capacity
+        (``NetCheck.ensure_room_can_be_reserved``), and several into one place
+        no more than the capacity in all (``NetCheck.room_together_past_limits``). An inhibitor arc is
+        not judged, nor a minimum where there is no capacity. Each output's place
+        fits what the transition function returns (``NetCheck.results_that_fit_no_output``), and so
+        does what each output arc declares, where the return annotation tells
+        (``NetCheck.results_past_output_counts``), and a transition function has a return
+        annotation where a ``None`` it returns would be a token
+        (``NetCheck.none_token_not_annotated``). An
+        input is not named as a net parameter or a constant of its transition is, nor
+        a constant as a net parameter is: the transition function takes one argument by
+        that name. A placement function asks for what the transition function returned alone
+        (``NetCheck.ensure_placement_asks_for_the_result_alone``), and the transition function's return
+        annotation shows no ``Placement`` (``NetCheck.ensure_transition_function_gives_no_placement``)."""
+        places = net.by_name
+        for position, transition in enumerate(net.transitions):
+            def at(setting: str, *arc: int, position: int = position) -> At:
+                return _NetFaults.at(position, setting, *arc)
+
+            named = transition.name
+            yield from Faults.met(
+                NetCheck.ensure_placement_asks_for_the_result_alone, transition, at=at("placement_function"),
+            )
+            yield from Faults.met(
+                NetCheck.ensure_transition_function_gives_no_placement, transition, at=at("function"),
+                about=("gives", position),
+            )
+            handed: Hashable = ("handed", position)  # whether the function has an argument for all it is handed
+            for index, arc in enumerate(transition.inputs):
+                where, on = at("inputs", index), _NetFaults.on(arc.place)
+                missing = Faults.met(_arc_place, places, arc.place, "Input", named, at=where, about=("no place", arc.place))
+                yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
+                place = net.place_named(arc.place)
+                if arc.name in net.params:
+                    yield Fault(ValueError(
+                        f"input arc {arc.name!r} of transition {named!r} is named as the net parameter "
+                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
+                        f"the parameter otherwise"
+                    ), where)
+                if arc.name in (transition.kwargs or {}):
+                    yield Fault(ValueError(
+                        f"input arc {arc.name!r} of transition {named!r} is named as its constant "
+                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
+                        f"the constant otherwise"
+                    ), where, ("argument", position, arc.name))
+                if arc.does == "inhibit":
+                    yield from Faults.met(NetCheck.ensure_inhibitor_is_no_argument, arc, transition, at=where, about=handed)
+                elif arc.amount is None:  # one of an amount is judged by itself (``_AmountArcs.faults``)
+                    received = Faults.met(NetCheck.ensure_arc_is_an_argument, arc, transition, at=where, about=handed)
+                    yield from received
+                    if missing or isinstance(place, QuantitativePlace):
+                        continue
+                    if not received:
+                        yield from Faults.met(NetCheck.ensure_argument_agrees_with_list_of, arc, place, transition, at=where, of=on)
+                    alone: Hashable = ("fits", position, arc.place)
+                    yield from Faults.met(NetCheck.ensure_take_fits_limits, arc, place, transition, at=where, about=alone, of=on)
+                    yield from Faults.met(NetCheck.ensure_read_fits_limits, arc, place, transition, at=where, about=alone, of=on)
+            for constant in transition.kwargs or {}:
+                if constant in net.params:
+                    yield Fault(ValueError(
+                        f"the constant {constant!r} of transition {named!r} is named as the net parameter "
+                        f"{constant!r} is; the transition function takes one argument by that name. Name the "
+                        f"constant or the parameter otherwise"
+                    ), at("kwargs"))
+                yield from Faults.met(
+                    NetCheck.ensure_constant_is_an_argument, transition, constant, at=at("kwargs"), about=handed,
+                    of=(("argument", position, constant),),
+                )
+            yield from (
+                Fault(error, at("function"), of=frozenset((handed, "params")))
+                for error in NetCheck.arguments_not_supplied(transition, net.params)
+            )
+            yield from (
+                Fault(error, _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place) | {("fits", position, arc.place)})
+                for arc, error in NetCheck.takes_together_past_limits(transition, net)
+            )
+            outputs = NetCheck.outputs_of_tokens(transition, places)
+            lost = False
+            for arc in transition.outputs:
+                where = _NetFaults.at_arc(position, transition, arc)
+                missing = Faults.met(_arc_place, places, arc.place, "Output", named, at=where, about=("no place", arc.place))
+                yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
+                lost = lost or bool(missing)
+                if not missing and arc in outputs:
+                    yield from Faults.met(
+                        NetCheck.ensure_room_can_be_reserved, arc, net.place_named(arc.place), transition, at=where,
+                        about=("room", position, arc.place), of=(*_NetFaults.on(arc.place), ("range", position, arc.name)),
+                    )
+            yield from (
+                Fault(error, _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place) | {
+                    ("room", position, arc.place), *(("range", position, each.name) for each in outputs),
+                })
+                for arc, error in NetCheck.room_together_past_limits(transition, net)
+            )
+            yield from (Fault(error, at("function")) for error in NetCheck.passed_on_not_comparable(transition))
+            if lost:
+                continue  # what the function returns is judged by the places it goes to
+            shapes = frozenset((
+                ("gives", position), ("shared", position), *(("range", position, arc.name) for arc in transition.outputs),
+                *(each for arc in outputs for each in _NetFaults.on(arc.place)),
+            ))
+            unfit = list(NetCheck.results_that_fit_no_output(transition, places))
+            yield from (
+                Fault(error, _NetFaults.at_arc(position, transition, arc), of=shapes)
+                for arc, error in unfit
+            )
+            for arc, error in (
+                *(() if unfit else NetCheck.results_past_output_counts(transition, places)),
+                *NetCheck.none_token_not_annotated(transition, places),
+            ):
+                yield Fault(error, _NetFaults.at_arc(position, transition, arc), of=shapes)
+
+
 class MapPlaceNames:
 
     @staticmethod
-    def to_places(net: Net) -> dict[PlaceKey, Place]:
+    def to_places(net: Union[Net, _Declared]) -> dict[PlaceKey, Place]:
         """Every place this net's transitions can reach, by its ``PlaceKey``, in
         declaration order: a place of its own under its name, and in a subnet
         place's position each of its ports, in the subnet's order, under
@@ -20653,17 +20971,16 @@ class NetCheck:
     """Functions that do not alter the net."""
 
     @staticmethod
-    def ensure_arc_limits_are_sound(net: Net) -> None:
-        """Raise ``ValueError``, telling every reason, where a parameter an input arc reads its
-        ``at_least`` or ``at_most`` from is none of the net's or holds no such limit, or puts
-        a least above a most (``_ArcLimits.contradictions``)."""
-        found = [why for transition in net.transitions for _name, why in _ArcLimits.contradictions(transition, net.params)]
-        if found:
-            raise ValueError("; also, ".join(found))
+    def arc_limits_are_sound(net: _Declared) -> Iterator[Fault]:
+        """Where a parameter an input arc reads its ``at_least`` or ``at_most`` from is none of the
+        net's or holds no such limit, or puts a least above a most (``_ArcLimits.contradictions``)."""
+        for position, transition in enumerate(net.transitions):
+            for arc, _read, why in _ArcLimits.contradicted(transition, net.params):
+                yield Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), of=frozenset(("params",)))
 
     @staticmethod
-    def ensure_filters_are_sound(net: Net) -> None:
-        """Raise ``ValueError`` for an input arc's filter that cannot be asked of
+    def filters_are_sound(net: _Declared) -> Iterator[Fault]:
+        """An input arc's filter that cannot be asked of
         its place (``petritype.core.keys.Filtering.unfit``): a standard filter
         naming a key the place does not declare; ``equal``, ``not_equal`` or
         ``one_of`` on a number with a fraction, which is compared by order only;
@@ -20673,64 +20990,73 @@ class NetCheck:
         one function in the net, among its filters, guards, priorities, selector,
         timings, net-time deadlines, waits between tries, placement functions and
         binding functions: two functions by one name, which the wire and a definition
-        could not tell apart, are refused (``_ensure_one_function``)."""
+        could not tell apart, are refused (``_one_function``)."""
         from petritype.core.keys import Filtering  # the module imports this one
 
         places = MapPlaceNames.to_places(net)
-        designers: dict[str, tuple[Any, str, str]] = {}
-        named = []
+        designers: dict[str, tuple[Any, str, str, At]] = {}
+        named: list[tuple[Any, str, str, At]] = []
+        setting, at = _NetFaults.setting, _NetFaults.at
+        transitions = list(enumerate(net.transitions))
         if net.transition_selector is not None:
-            named.append((net.transition_selector, "selector", "the net's selector"))
+            named.append((net.transition_selector, "selector", "the net's selector", setting("transition_selector")))
         named.extend(
-            (transition.priority, "priority", f"the priority of transition {transition.name!r}")
-            for transition in net.transitions if isinstance(transition.priority, Priority)
+            (transition.priority, "priority", f"the priority of transition {transition.name!r}", at(position, "priority"))
+            for position, transition in transitions if isinstance(transition.priority, Priority)
         )
         named.extend(
-            (transition.timing, "timing", f"the timing of transition {transition.name!r}")
-            for transition in net.transitions if transition.timing is not None and transition.timing.call is not None
+            (transition.timing, "timing", f"the timing of transition {transition.name!r}", at(position, "timing"))
+            for position, transition in transitions if transition.timing is not None and transition.timing.call is not None
         )
         named.extend(
-            (transition.net_time_deadline, "timing", f"the net-time deadline of transition {transition.name!r}")
-            for transition in net.transitions
+            (transition.net_time_deadline, "timing", f"the net-time deadline of transition {transition.name!r}",
+             at(position, "net_time_deadline"))
+            for position, transition in transitions
             if transition.net_time_deadline is not None and transition.net_time_deadline.call is not None
         )
         if net.wait_between_tries is not None and net.wait_between_tries.call is not None:
-            named.append((net.wait_between_tries, "timing", "the net's wait between tries"))
+            named.append((net.wait_between_tries, "timing", "the net's wait between tries", setting("wait_between_tries")))
         named.extend(
-            (transition.wait_between_tries, "timing", f"the wait between tries of transition {transition.name!r}")
-            for transition in net.transitions
+            (transition.wait_between_tries, "timing", f"the wait between tries of transition {transition.name!r}",
+             at(position, "wait_between_tries"))
+            for position, transition in transitions
             if transition.wait_between_tries is not None and transition.wait_between_tries.call is not None
         )
         named.extend(
-            (transition.placement_function, "placement function", f"the placement function of transition {transition.name!r}")
-            for transition in net.transitions if transition.placement_function is not None
+            (transition.placement_function, "placement function",
+             f"the placement function of transition {transition.name!r}", at(position, "placement_function"))
+            for position, transition in transitions if transition.placement_function is not None
         )
         named.extend(
-            (transition.binding_function, "binding function", f"the binding function of transition {transition.name!r}")
-            for transition in net.transitions
+            (transition.binding_function, "binding function", f"the binding function of transition {transition.name!r}",
+             at(position, "binding_function"))
+            for position, transition in transitions
             if transition.binding_function is not None and transition.binding_function.call is not None
         )
-        for function, kind, said in named:
-            NetCheck._ensure_one_function(designers, function, kind, said, f"{said} is named")
-        for transition in net.transitions:
+        for function, kind, said, where in named:
+            yield from NetCheck._one_function(designers, function, kind, said, f"{said} is named", where)
+        for position, transition in transitions:
             if isinstance(transition.guard, Guard):
                 said = f"the guard of transition {transition.name!r}"
                 for part in GuardParts.of(transition.guard):
                     if part.call is not None:
-                        NetCheck._ensure_one_function(designers, part, "guard", said, f"{said} is named")
+                        yield from NetCheck._one_function(
+                            designers, part, "guard", said, f"{said} is named", at(position, "guard"),
+                        )
             for arc in transition._token_inputs:
                 if arc.filter is None:
                     continue
-                place = places.get(arc.place)
+                place, where = places.get(arc.place), _NetFaults.at_arc(position, transition, arc)
                 said = f"input arc {arc.name!r} of transition {transition.name!r}"
                 for part in Filtering.parts(arc.filter):
                     if part.call is not None:
                         kind = "filter over all" if part.over == "all" else "filter"
-                        NetCheck._ensure_one_function(designers, part, kind, said, f"{said} has a filter named")
+                        yield from NetCheck._one_function(designers, part, kind, said, f"{said} has a filter named", where)
                 if place is not None:
-                    why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place), place.nested)
-                    if why is not None:
-                        raise ValueError(f"{said}: {why}")
+                    yield from (
+                        Fault(ValueError(f"{said}: {why}"), where, of=_NetFaults.on(arc.place) | {"params"})
+                        for why in Filtering.every_unfit(arc.filter, place.key_kinds, net.params, _named(arc.place), place.nested)
+                    )
 
     @staticmethod
     def unfit_filter_parameters(
@@ -20738,7 +21064,7 @@ class NetCheck:
     ) -> list[tuple[tuple[str, ...], str]]:
         """Why the standard filters of the input arcs of ``transition``, of ``net``, could not
         be asked once the parameters they compare a key with held ``values``, each with the
-        parameter it reads, in the words a build refuses it (``ensure_filters_are_sound``)."""
+        parameter it reads, in the words a build refuses it (``filters_are_sound``)."""
         from petritype.core.keys import Filtering  # the module imports this one
         places = MapPlaceNames.to_places(net)
         return [
@@ -20749,29 +21075,29 @@ class NetCheck:
         ]
 
     @staticmethod
-    def _ensure_one_function(
-        designers: dict[str, tuple[Any, str, str]], given: Any, kind: str, said: str, named: str,
-    ) -> None:
+    def _one_function(
+        designers: dict[str, tuple[Any, str, str, At]], given: Any, kind: str, said: str, named: str, at: At,
+    ) -> Iterator[Fault]:
         """Note in ``designers``, by name, the designer's function ``given``, of
-        ``kind`` and of what ``said`` names; ``ValueError``, opening with ``named``,
-        where another has its name: another callable, or the same one given as a
+        ``kind`` and of what ``said`` names, told ``at`` its place; a fault, opening with ``named``,
+        at the later of the two, where another has its name: another callable, or the same one given as a
         function of another kind, which is handed something else. A deadline and a
         wait between tries are timings."""
         name = given._own_name if isinstance(given, BindingFunction) else given.function
-        call, first_kind, first = designers.setdefault(name, (given.call, kind, said))
+        call, first_kind, first, before = designers.setdefault(name, (given.call, kind, said, at))
         if call is given.call and first_kind == kind:
             return
         another = "is another function" if call is not given.call else (
             f"it is a {kind} where that is a {first_kind}, and so another function"
         )
-        raise ValueError(
+        yield Fault(ValueError(
             f"{named} {name!r}, as a function of {first} is, but {another}; a name names one function in a "
             f"net, {_ONE_NAME}"
-        )
+        ), max(before, at))
 
     @staticmethod
-    def ensure_guards_are_sound(net: Net) -> None:
-        """Raise ``ValueError`` for a guard its transition cannot ask as declared,
+    def guards_are_sound(net: _Declared) -> Iterator[Fault]:
+        """A guard its transition cannot ask as declared,
         naming the transition and the guard:
 
         - a designer's guard asks for an argument that names neither an input arc
@@ -20788,73 +21114,96 @@ class NetCheck:
           the earlier arc's token, so it has one such arc and pairs none.
 
         Two different functions under one name, among the net's filters and guards,
-        are refused by ``ensure_filters_are_sound``."""
+        are refused by ``filters_are_sound``."""
         places = MapPlaceNames.to_places(net)
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             guard = transition.guard
             if not isinstance(guard, Guard):
                 continue
             by_name = {arc.name: arc for arc in transition.inputs}
-            order = {arc.name: position for position, arc in enumerate(transition.inputs)}
+            order = {arc.name: index for index, arc in enumerate(transition.inputs)}
             said = f"the guard of transition {transition.name!r}"
             looked_up: dict[str, str] = {}
             looks_up: set[str] = set()
             for part in GuardParts.of(guard):
                 if part.function != "same_key":
-                    NetCheck._ensure_asked(part, by_name, net.params, transition, said)
+                    yield from (
+                        Fault(ValueError(why), _NetFaults.at_named(position, transition, "guard", (name,)), of=frozenset(("params",)))
+                        for name, why in NetCheck._asked(part, by_name, net.params, transition, said)
+                    )
                     continue
                 sides = part.arcs or ()
+                at = _NetFaults.at_named(position, transition, "guard", [side.arc for side in sides])
                 kinds = []
                 for side in sides:
-                    arc = by_name.get(side.arc)
-                    pairs = f"{said} pairs arc {side.arc!r} by key {side.key!r}"
-                    if arc is None:
-                        raise ValueError(f"{pairs}, but the transition has no input arc {side.arc!r}")
-                    if arc.does not in ("take", "read"):
-                        raise ValueError(
-                            f"{pairs}, but it is {NetCheck.arc_words(arc)}; same_key pairs arcs that take or read "
-                            f"one token"
-                            + (", and an inhibitor arc hands none" if arc.does == "inhibit" else "")
-                        )
-                    if transition.batch:
-                        NetCheck._ensure_batch_pairs(arc, sides, by_name, pairs)
-                    elif arc.list_of is not None:
-                        raise ValueError(
-                            f"{pairs}, which declares list_of={arc.list_of!r}; same_key pairs one token with one "
-                            f"token, each handed as itself, so neither arc declares list_of. Leave list_of out"
-                        )
-                    place = places.get(arc.place)
-                    if place is None or side.key not in place.key_kinds:
-                        raise ValueError(f"{pairs}, which {_named(arc.place)} does not declare")
-                    if place.key_kinds[side.key] is float:
-                        raise ValueError(
-                            f"{pairs}, a number with a fraction on {_named(arc.place)}, which is compared by order "
-                            f"only; same_key compares for equality"
-                        )
-                    kinds.append(place.key_kinds[side.key])
+                    if side.arc in by_name and isinstance(net.place_named(by_name[side.arc].place), QuantitativePlace):
+                        continue  # an amount has no key, which is told of its arc (``_AmountArcs``)
+                    try:
+                        kinds.append(NetCheck._paired_kind(side, sides, transition, by_name, places, said))
+                    except ValueError as error:
+                        arc = by_name.get(side.arc)
+                        where = _NetFaults.at_named(position, transition, "guard", (side.arc,))
+                        yield Fault(error, where, of=frozenset() if arc is None else _NetFaults.on(arc.place))
+                if len(kinds) < 2:
+                    continue
                 first, second = (by_name[side.arc] for side in sides)
                 if kinds[0] is not kinds[1]:
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"{said} pairs key {sides[0].key!r} of arc {first.name!r}, {_KIND_WORDS[kinds[0]]}, with key "
                         f"{sides[1].key!r} of arc {second.name!r}, {_KIND_WORDS[kinds[1]]}; keys of two kinds are "
                         f"never equal"
-                    )
+                    ), at)
+                    continue
                 early, late = sorted((first, second), key=lambda arc: order[arc.name])
                 source = looked_up.setdefault(late.name, early.name)
                 if source != early.name:
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"{said} pairs arc {late.name!r} on two arcs, {source!r} and {early.name!r}; the arc declared "
                         f"later of a pair is looked up by the token of the one before it, so it is paired on one arc "
                         f"only. Pair the other arc with {source!r} instead"
-                    )
+                    ), at)
+                    continue
                 looks_up.add(early.name)
-            chained = sorted(set(looked_up) & looks_up, key=lambda name: order[name])
-            if chained:
-                raise ValueError(
-                    f"{said} pairs arc {chained[0]!r} on arc {looked_up[chained[0]]!r} and pairs another arc on it, a "
+            for chained in sorted(set(looked_up) & looks_up, key=lambda name: order[name]):
+                yield Fault(ValueError(
+                    f"{said} pairs arc {chained!r} on arc {looked_up[chained]!r} and pairs another arc on it, a "
                     f"chain; the arc declared later of a pair is looked up by the token of the one before it, and "
-                    f"pairs none itself. Pair each arc with {looked_up[chained[0]]!r} instead"
-                )
+                    f"pairs none itself. Pair each arc with {looked_up[chained]!r} instead"
+                ), _NetFaults.at_named(position, transition, "guard", (chained,)))
+
+    @staticmethod
+    def _paired_kind(
+        side: Any, sides: Sequence[Any], transition: Transition, by_name: Mapping[str, InputArc],
+        places: Mapping[PlaceKey, Place], said: str,
+    ) -> type:
+        """The kind of the key by which ``side`` of a ``same_key`` of the guard of ``transition``,
+        named by ``said``, pairs its arc; ``ValueError`` where it cannot be paired so."""
+        arc = by_name.get(side.arc)
+        pairs = f"{said} pairs arc {side.arc!r} by key {side.key!r}"
+        if arc is None:
+            raise ValueError(f"{pairs}, but the transition has no input arc {side.arc!r}")
+        if arc.does not in ("take", "read"):
+            raise ValueError(
+                f"{pairs}, but it is {NetCheck.arc_words(arc)}; same_key pairs arcs that take or read "
+                f"one token"
+                + (", and an inhibitor arc hands none" if arc.does == "inhibit" else "")
+            )
+        if transition.batch:
+            NetCheck._ensure_batch_pairs(arc, sides, by_name, pairs)
+        elif arc.list_of is not None:
+            raise ValueError(
+                f"{pairs}, which declares list_of={arc.list_of!r}; same_key pairs one token with one "
+                f"token, each handed as itself, so neither arc declares list_of. Leave list_of out"
+            )
+        place = places.get(arc.place)
+        if place is None or side.key not in place.key_kinds:
+            raise ValueError(f"{pairs}, which {_named(arc.place)} does not declare")
+        if place.key_kinds[side.key] is float:
+            raise ValueError(
+                f"{pairs}, a number with a fraction on {_named(arc.place)}, which is compared by order "
+                f"only; same_key compares for equality"
+            )
+        return place.key_kinds[side.key]
 
     @staticmethod
     def _ensure_batch_pairs(arc: InputArc, sides: Sequence[Any], by_name: Mapping[str, InputArc], pairs: str) -> None:
@@ -20880,15 +21229,16 @@ class NetCheck:
         )
 
     @staticmethod
-    def _ensure_asked(part: Guard, by_name: dict[str, InputArc], params: Mapping[str, Any], transition: Transition, said: str) -> None:
-        """Raise ``ValueError`` unless every argument of the designer's guard
-        ``part`` names an input arc of ``transition`` that hands a token, or a
-        parameter of the net."""
+    def _asked(
+        part: Guard, by_name: dict[str, InputArc], params: Mapping[str, Any], transition: Transition, said: str,
+    ) -> Iterator[tuple[str, str]]:
+        """Each argument of the designer's guard ``part`` that cannot be handed to it, with why: it
+        names neither an input arc of ``transition`` that hands a token nor a parameter of the net."""
         for name in part.asks:
             arc = by_name.get(name)
             asks = f"{said}, {part.function!r}, asks for {name!r}"
             if arc is not None and arc.does == "inhibit":
-                raise ValueError(
+                yield name, (
                     f"{asks}, an inhibitor arc, which hands nothing; a guard is handed the tokens of the arcs that "
                     f"take or read, and the net's parameters"
                 )
@@ -20897,18 +21247,19 @@ class NetCheck:
                     "; a keyword the transition fixes for its transition function is not handed to a guard"
                     if name in (transition.kwargs or {}) else ""
                 )
-                raise ValueError(
+                yield name, (
                     f"{asks}, which is neither an input arc of the transition nor a parameter of the net{fixed}"
                 )
 
     @staticmethod
-    def ensure_priorities_are_sound(net: Net) -> None:
-        """Raise ``ValueError`` for a priority function that asks for what its
-        transition cannot hand it, as for a guard (``_ensure_asked``): an argument
+    def priorities_are_sound(net: _Declared) -> Iterator[Fault]:
+        """A priority function that asks for what its
+        transition cannot hand it, as for a guard (``_asked``): an argument
         that names neither an input arc of its transition nor a parameter of the net,
-        or names an inhibitor arc; and for a timing, a net-time deadline and a selector
+        or names an inhibitor arc; and a timing, a net-time deadline and a selector
         that ask for a parameter the net does not have."""
-        for transition in net.transitions:
+        params, shared = frozenset(("params",)), False
+        for position, transition in enumerate(net.transitions):
             priority = transition.priority
             if not isinstance(priority, Priority):
                 continue
@@ -20918,44 +21269,46 @@ class NetCheck:
                 arc = by_name.get(name)
                 asks = f"{said}, {priority.function!r}, asks for {name!r}"
                 if arc is not None and arc.does == "inhibit":
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"{asks}, an inhibitor arc, which hands nothing; a priority is handed the tokens of the arcs "
                         f"that take or read, and the net's parameters"
-                    )
+                    ), _NetFaults.at_named(position, transition, "priority", (name,)))
                 if arc is None and name not in net.params and name not in _AmountArcs.named(transition):
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"{asks}, which is neither an input arc of the transition nor a parameter of the net"
-                    )
-        for transition in net.transitions:
-            for timing, what, handed in (
-                (transition.timing, "timing", "the instant its transition became enabled"),
-                (transition.net_time_deadline, "net-time deadline", "the instant of its firing's launch"),
-                (
-                    Retries.wait_of(net, transition) if Retries.tries_of(net, transition) > 1 else None,
-                    "wait between tries", "the instant its try was found failed and the number of that try",
-                ),
+                    ), _NetFaults.at(position, "priority"), of=params)
+        for position, transition in enumerate(net.transitions):
+            waits = Retries.wait_of(net, transition) if Retries.tries_of(net, transition) > 1 else None
+            for timing, what, handed, at in (
+                (transition.timing, "timing", "the instant its transition became enabled", _NetFaults.at(position, "timing")),
+                (transition.net_time_deadline, "net-time deadline", "the instant of its firing's launch",
+                 _NetFaults.at(position, "net_time_deadline")),
+                (waits, "wait between tries", "the instant its try was found failed and the number of that try",
+                 _NetFaults.at(position, "wait_between_tries")),
             ):
-                if timing is None:
+                if timing is None or (timing is net.wait_between_tries and timing is waits and shared):
                     continue
+                if timing is waits and timing is net.wait_between_tries:  # the net's own, told once
+                    shared, at = True, _NetFaults.setting("wait_between_tries")
                 for name in timing.asks:
                     if name not in net.params:
-                        raise ValueError(
+                        yield Fault(ValueError(
                             f"the {what} of transition {transition.name!r}, {timing.function!r}, asks for {name!r}, "
                             f"which is no parameter of the net; a {what} is handed {handed} and the parameters it names"
-                        )
+                        ), at, of=params)
         selector = net.transition_selector
         if selector is not None:
             for name in selector.asks:
                 if name not in net.params:
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"the net's selector {selector.function!r} asks for {name!r}, which is no parameter of the net; "
                         f"a selector is handed the names of the transitions it chooses among, then the parameters "
                         f"its other arguments name"
-                    )
+                    ), _NetFaults.setting("transition_selector"), of=params)
 
     @staticmethod
-    def ensure_binding_functions_are_sound(net: Net) -> None:
-        """Raise ``ValueError`` for a binding function its transition cannot ask as
+    def binding_functions_are_sound(net: _Declared) -> Iterator[Fault]:
+        """A binding function its transition cannot ask as
         declared, naming the transition and the function:
 
         - one whose arguments carry no type hint the library reads, a
@@ -20980,26 +21333,33 @@ class NetCheck:
           answer takes there.
 
         A binding function on a batch transition is refused as the transition is
-        built (``Transition.check_batch``). A standard one is checked by
-        ``_ensure_standard_binding``. Where the default binding is ambiguous, with or
+        built (``Transition._batch_faults``). A standard one is checked by
+        ``_standard_binding_faults``. Where the default binding is ambiguous, with or
         without a binding function, the transition is refused
-        (``_ensure_room_shared_is_settled``)."""
+        (``_room_not_settled``)."""
         places: Optional[dict[PlaceKey, Place]] = None
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             binding_function = transition.binding_function
+            on = frozenset(each for arc in (*transition.inputs, *transition.outputs) for each in _NetFaults.on(arc.place))
             if binding_function is not None:
-                NetCheck._ensure_binding_function(transition, binding_function, net.params, frozenset(
-                    arc.name for arc in (*transition.inputs, *transition.outputs)
-                    if isinstance(net.place_named(arc.place), QuantitativePlace)
-                    and not (isinstance(arc, InputArc) and arc.does == "inhibit")
-                ))
+                yield from (
+                    Fault(error, _NetFaults.at_named(position, transition, "binding_function", names), of=on | {"params"})
+                    for names, error in NetCheck._binding_faults(transition, binding_function, net.params, frozenset(
+                        arc.name for arc in (*transition.inputs, *transition.outputs)
+                        if isinstance(net.place_named(arc.place), QuantitativePlace)
+                        and not (isinstance(arc, InputArc) and arc.does == "inhibit")
+                    ))
+                )
             if sum([arc.does == "take" and arc.list_of == "all" for arc in transition._token_inputs]) > 1:
                 places = places if places is not None else MapPlaceNames.to_places(net)
-                NetCheck._ensure_room_shared_is_settled(transition, places)
+                yield from (
+                    Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), of=on)
+                    for arc, why in NetCheck._room_not_settled(transition, places)
+                )
 
     @staticmethod
-    def _ensure_room_shared_is_settled(transition: Transition, places: Mapping[PlaceKey, Place]) -> None:
-        """Raise ``ValueError`` where two arcs of all of ``transition`` that its
+    def _room_not_settled(transition: Transition, places: Mapping[PlaceKey, Place]) -> Iterator[tuple[OutputArc, str]]:
+        """Why the room of a place is not settled, for each place, with the last arc into it: two arcs of all of ``transition`` that its
         binding function leaves to the default, the first two so in declaration order,
         have their numbers followed by output arcs into one place with a capacity,
         passing their tokens on or putting as many new ones: the default would not
@@ -21023,7 +21383,7 @@ class NetCheck:
                     feeding[id(node)].append(named)
         for output in transition._token_outputs:
             node = places.get(output.place)
-            sharing = feeding.get(id(node), []) if isinstance(node, Place) else []
+            sharing = feeding.pop(id(node), []) if isinstance(node, Place) else []
             if len(sharing) < 2:
                 continue
             first, second = sorted(sharing, key=left.index)[:2]
@@ -21040,47 +21400,58 @@ class NetCheck:
                 f"leave the other the rest"
             )
             assert isinstance(node, Place)
-            raise ValueError(
+            yield [each for each in transition._token_outputs if places.get(each.place) is node][-1], (
                 f"transition {transition.name!r} leaves {' and '.join(each_said)} to the default, and output "
                 f"arcs into {_place_words(output.place)}, which has a capacity of {node.capacity}, follow the numbers "
                 f"of both, so how its room is shared between them is not settled: {settle}"
             )
 
     @staticmethod
-    def _ensure_binding_function(
+    def _binding_faults(
         transition: Transition, binding_function: BindingFunction, params: Mapping[str, Any],
         amounts: frozenset[str] = frozenset(),
-    ) -> None:
-        """``ensure_binding_functions_are_sound`` for the binding function of one
+    ) -> Iterator[tuple[tuple[str, ...], Exception]]:
+        """``binding_functions_are_sound`` for the binding function of one
         transition. What it asks of the arcs named in ``amounts``, on quantitative places, is
-        judged already (``_AmountArcs``)."""
+        judged already (``_AmountArcs``). An argument is told for its first reason, and each is given with
+        the names of the arcs it is of."""
         said = f"the binding function {binding_function._own_name!r} of transition {transition.name!r}"
         if binding_function.call is None:
-            NetCheck._ensure_standard_binding(transition, binding_function, params, said)
+            yield from NetCheck._standard_binding_faults(transition, binding_function, params, said, amounts)
             return
-        decides = BindingFunctions._decides(binding_function, said)
+        try:
+            decides = BindingFunctions._decides(binding_function, said)
+        except (TypeError, ValueError) as error:  # what it asks for cannot be read
+            yield (), error
+            return
         inputs, outputs = {arc.name: arc for arc in transition.inputs}, {arc.name: arc for arc in transition.outputs}
         gives = _AmountArcs.named(transition)
         for name in binding_function.asks:
             if name in amounts and not (name in inputs and inputs[name].does == "inhibit"):
                 continue
             if name in gives and name not in inputs and name not in outputs:
-                raise ValueError(
+                yield (), ValueError(
                     f"{said} asks for {name!r}, an amount it gives: it answers it by that name, and is handed the arcs that "
                     f"move it"
                 )
-            NetCheck._ensure_binding_asks(
-                transition, inputs.get(name), outputs.get(name), name, decides, params, said,
+                continue
+            unfit = Faults.met(
+                NetCheck._ensure_binding_asks, transition, inputs.get(name), outputs.get(name), name, decides, params, said,
             )
-            if name in outputs and name not in inputs:
-                NetCheck._ensure_level_of_the_place_s_kind(outputs[name], binding_function._level_kinds.get(name), said)
+            if not unfit and name in outputs and name not in inputs:
+                unfit = Faults.met(
+                    NetCheck._ensure_level_of_the_place_s_kind, outputs[name], binding_function._level_kinds.get(name), said,
+                )
+            yield from (((name,), fault.error) for fault in unfit)
+            if not unfit and name in inputs and name in decides and inputs[name].list_of == "all":
+                yield from (((name,), ValueError(why)) for why in NetCheck._undecidable(transition, inputs[name], said))
         for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
             if part.function != "same_key":
                 continue
             (first, second) = part.arcs or ()
             for side, other in ((first, second), (second, first)):
                 if side.arc in decides:
-                    raise ValueError(
+                    yield (side.arc, other.arc), ValueError(
                         f"{said} decides input arc {side.arc!r}, which the guard's same_key pairs by its key "
                         f"{side.key!r} with input arc {other.arc!r}; an arc whose tokens the binding function "
                         f"picks is paired by no same_key: pair the tokens in the binding function, or leave the "
@@ -21108,7 +21479,7 @@ class NetCheck:
         ``transition``, named by ``said``, names what the function may be handed:
         ``arc`` and ``output`` are its input arc and output arc of that name, if any,
         and ``decides`` the arguments annotated ``Candidates``
-        (``ensure_binding_functions_are_sound``)."""
+        (``binding_functions_are_sound``)."""
         candidates = name in decides
         asks = f"{said} asks for {name!r}"
         if arc is None and output is None:
@@ -21183,17 +21554,16 @@ class NetCheck:
                 f"each arc of all it names, handed its candidates, since what the arc would take otherwise depends on "
                 f"the function's own answer: annotate it Candidates[T]"
             )
-        NetCheck._ensure_decided(transition, arc, said)
 
     @staticmethod
-    def _ensure_decided(transition: Transition, arc: InputArc, said: str) -> None:
-        """Raise ``ValueError`` for ``arc``, an arc of all of ``transition`` whose tokens
-        its binding function, named by ``said``, decides, where it has a filter over
+    def _undecidable(transition: Transition, arc: InputArc, said: str) -> Iterator[str]:
+        """Why ``arc``, an arc of all of ``transition`` whose tokens
+        its binding function, named by ``said``, decides, cannot be decided so: it has a filter over
         all, which would choose them too, or a reach entry's number follows it, which
         no level the function is handed judges."""
         name = arc.name
         if arc.filter is not None and arc.filter.over is not None:
-            raise ValueError(
+            yield (
                 f"input arc {name!r} of transition {transition.name!r} has the filter over all {arc.filter.function!r}, "
                 f"and {said} decides it; only one of them chooses the arc's tokens: give the arc a filter of one "
                 f"token, or leave the choice to the binding function"
@@ -21201,39 +21571,47 @@ class NetCheck:
         for each in transition._token_inputs:
             for reach in each.reaches:
                 if Arcs.counted_by(reach) == name:
-                    raise ValueError(
+                    yield (
                         f"{said} decides input arc {name!r}, whose number the reach of {reach.place!r} on input arc "
                         f"{each.name!r} follows; a binding function decides no arc of all whose number a reach entry "
                         f"follows, since it is handed no level in a carried net"
                     )
 
     @staticmethod
-    def _ensure_standard_binding(
+    def _standard_binding_faults(
         transition: Transition, binding_function: BindingFunction, params: Mapping[str, Any], said: str,
-    ) -> None:
-        """Raise ``ValueError`` for a standard binding function of ``transition``,
+        amounts: AbstractSet[str],
+    ) -> Iterator[tuple[tuple[str, ...], Exception]]:
+        """A standard binding function of ``transition``,
         named by ``said``, that names what is no input arc of it that takes all, that
-        names none where it has none, or that decides an arc ``_ensure_decided`` refuses."""
+        names none where it has none, or that decides an arc ``_undecidable`` refuses."""
         if binding_function.arc in _AmountArcs.named(transition):
             return  # "as much as fits" of an amount, judged already (``_AmountArcs``)
         named = BindingFunctions._names(binding_function)
         inputs = {arc.name: arc for arc in transition.inputs}
+        unfit: set[str] = set()
         for name in named:
             arc = inputs.get(name)
+            if arc is not None and arc.does == "take" and name in amounts:  # judged already (``_AmountArcs``)
+                unfit.add(name)
+                continue
             if arc is None:
-                raise ValueError(f"{said} names {name!r}, which is no input arc of the transition")
-            if arc.does != "take" or arc.list_of != "all":
-                raise ValueError(
+                unfit.add(name)
+                yield (), ValueError(f"{said} names {name!r}, which is no input arc of the transition")
+            elif arc.does != "take" or arc.list_of != "all":
+                unfit.add(name)
+                yield (name,), ValueError(
                     f"{said} names {NetCheck.arc_words(arc)}, which does not take all; a standard binding function "
                     f"decides only input arcs that take all"
                 )
         chosen = BindingFunctions.arcs_of(transition)
         if not chosen:
-            raise ValueError(
+            yield (), ValueError(
                 f"{said} names no arc, so it decides every input arc of the transition that takes all, and it has none"
             )
         for name in chosen:
-            NetCheck._ensure_decided(transition, inputs[name], said)
+            if name not in unfit:
+                yield from (((name,), ValueError(why)) for why in NetCheck._undecidable(transition, inputs[name], said))
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:
@@ -21242,18 +21620,18 @@ class NetCheck:
         return arc.list_of is not None
 
     @staticmethod
-    def ensure_arcs_may_share_their_places(net: Net) -> None:
-        """Raise ``ValueError`` for two arcs that take all, or two survey arcs, of one
+    def arcs_may_share_their_places(net: _Declared) -> Iterator[Fault]:
+        """Two arcs that take all, or two survey arcs, of one
         transition on one place, naming the transition, the place and the two arcs.
         Any other input arcs share a place, each with tokens of its own: the arcs of
         a number choose first, then the one that takes all takes what they left, then the
         survey arc reads what is left (``Bindings``), so two of one kind would
         each claim the rest. Two that take all, both decided by its binding function, may share a
         place: they are handed the same candidates, and its answer gives each token
-        to one of them (``binding_function_rules`` 8). Reported for the first such arc
-        in declaration order and the next of its kind on its place, two its binding
+        to one of them (``binding_function_rules`` 8). Each such arc is told with the first
+        before it of its kind on its place, two its binding
         function decides passed over."""
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             on_place: dict[tuple[PlaceKey, str], list[InputArc]] = {}
             for arc in transition._token_inputs:
                 if arc.does != "inhibit" and arc.list_of == "all":
@@ -21265,21 +21643,20 @@ class NetCheck:
                     frozenset(BindingFunctions.arcs_of(transition))
                     if does == "take" and transition.binding_function is not None else frozenset()
                 )
-                pairs = [
-                    (first, second) for at, first in enumerate(sharing) for second in sharing[at + 1:]
-                    if not (first.name in chosen and second.name in chosen)
-                ]
-                if not pairs:
-                    continue
-                first, second = pairs[0]
-                up_to = "" if first.at_most is None and second.at_most is None else ", up to its at_most"
-                raise ValueError(
-                    f"transition {transition.name!r} has {NetCheck.arc_words(first)} and "
-                    f"{NetCheck.arc_words(second)} on {_named(place)}; of one transition on one place at most "
-                    f"one arc takes all and one reads all, since each is given all its filter accepts that the "
-                    f"arcs before it left{up_to}. Join the two into one arc whose filter accepts what both would, or split "
-                    f"the work between two transitions"
-                )
+                for index, second in enumerate(sharing):
+                    first = next(
+                        (each for each in sharing[:index] if not (each.name in chosen and second.name in chosen)), None,
+                    )
+                    if first is None:
+                        continue
+                    up_to = "" if first.at_most is None and second.at_most is None else ", up to its at_most"
+                    yield Fault(ValueError(
+                        f"transition {transition.name!r} has {NetCheck.arc_words(first)} and "
+                        f"{NetCheck.arc_words(second)} on {_named(place)}; of one transition on one place at most "
+                        f"one arc takes all and one reads all, since each is given all its filter accepts that the "
+                        f"arcs before it left{up_to}. Join the two into one arc whose filter accepts what both would, or split "
+                        f"the work between two transitions"
+                    ), _NetFaults.at_arc(position, transition, second), of=_NetFaults.on(place))
 
     @staticmethod
     def arc_words(arc: InputArc) -> str:
@@ -21296,34 +21673,32 @@ class NetCheck:
         return f"{kind} {arc.name!r}"
 
     @staticmethod
-    def ensure_output_arcs_may_share_their_places(net: Net) -> None:
-        """Raise ``ValueError`` for two output arcs of one transition into one place,
+    def output_arcs_may_share_their_places(net: _Declared) -> Iterator[Fault]:
+        """Two output arcs of one transition into one place,
         a port pair included, that both carry new tokens, or that both pass on one
         input arc, naming the transition, the place and the two arcs: output arcs
         share a place only where each carries something else, so that each token
         lands along one arc."""
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             seen: dict[tuple[PlaceKey, Optional[str]], OutputArc] = {}
             for arc in transition._token_outputs:
                 first = seen.setdefault((arc.place, arc.passes_on), arc)
                 if first is arc:
                     continue
-                if arc.passes_on is None:
-                    raise ValueError(
-                        f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that carry new "
-                        f"tokens, {first.name!r} and {arc.name!r}; of one transition into one place at most one "
-                        f"output arc carries new tokens. To put several tokens there, declare one arc with a count, "
-                        f"count=2, or a range, at_least=0, at_most=2"
-                    )
-                raise ValueError(
+                yield Fault(ValueError(
+                    f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that carry new "
+                    f"tokens, {first.name!r} and {arc.name!r}; of one transition into one place at most one "
+                    f"output arc carries new tokens. To put several tokens there, declare one arc with a count, "
+                    f"count=2, or a range, at_least=0, at_most=2"
+                    if arc.passes_on is None else
                     f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that pass on input "
                     f"arc {arc.passes_on!r}, {first.name!r} and {arc.name!r}; of one transition into one place at "
                     f"most one output arc passes on each input arc. Declare one arc with passes_on={arc.passes_on!r}"
-                )
+                ), _NetFaults.at_arc(position, transition, arc), ("shared", position))
 
     @staticmethod
-    def ensure_reaches_are_sound(net: Net) -> None:
-        """Raise ``ValueError`` for an input arc whose ``reaches`` is given on a place
+    def reaches_are_sound(net: _Declared) -> Iterator[Fault]:
+        """An input arc whose ``reaches`` is given on a place
         that holds no nets, a place not declared ``nested`` (a port of a subnet place
         by that port's own ``nested``); the message names the arc, its transition and
         its place. Whether a token's net has the places an arc names is not checked,
@@ -21334,40 +21709,44 @@ class NetCheck:
         checked as it
         writes: a place of a net it took that its arc does not name is refused
         (``EncapsulatedNets.unreached``)."""
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             for arc in transition._token_inputs:
                 if not arc.reaches:
                     continue
                 said = f"input arc {arc.name!r} from {_named(arc.place)} to transition {transition.name!r}"
-                place = net.place_named(arc.place)
+                place, where = net.place_named(arc.place), _NetFaults.at_arc(position, transition, arc)
+                on = _NetFaults.on(arc.place)
                 if not (isinstance(place, Place) and place.nested):
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"the {said} reaches {[reach.place for reach in arc.reaches]}, but its place holds no nets: "
                         f"reaches names places of the nets a nested place's tokens carry"
-                    )
-                if arc.does == "take":
+                    ), where, of=on)
+                elif arc.does == "take":
                     for token in place.tokens:
-                        NetCheck.ensure_reaches_may_enter(token, place, [(arc, transition.name)])
+                        yield from (
+                            Fault(refusal, where, of=on)
+                            for refusal in NetCheck.reaches_refused(token, place, [(arc, transition.name)])
+                        )
 
     @staticmethod
-    def ensure_cancels_reserved_is_sound(net: Net) -> None:
-        """Raise ``ValueError`` for an input arc that declares ``cancels_reserved`` on a
+    def cancels_reserved_is_sound(net: _Declared) -> Iterator[Fault]:
+        """An input arc that declares ``cancels_reserved`` on a
         place that holds no nets, a place not declared ``nested`` (a port of a subnet
         place by that port's own ``nested``), where it could never cancel anything;
         the message names the arc, its transition and its place. A place declared
         ``nested`` counts whatever nets its tokens carry, since they arrive as the
         net runs."""
-        for transition in net.transitions:
+        for position, transition in enumerate(net.transitions):
             for arc in transition._token_inputs:
                 if not arc.cancels_reserved:
                     continue
                 place = net.place_named(arc.place)
                 if not (isinstance(place, Place) and place.nested):
-                    raise ValueError(
+                    yield Fault(ValueError(
                         f"the input arc {arc.name!r} from {_named(arc.place)} to transition {transition.name!r} "
                         f"declares cancels_reserved, but its place holds no nets: it cancels the firings reserved in "
                         f"the nets a nested place's tokens carry. Leave the declaration out, or take from a nested place"
-                    )
+                    ), _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place))
 
     @staticmethod
     def ensure_reaches_may_enter(
@@ -21640,18 +22019,17 @@ class NetCheck:
         )
 
     @staticmethod
-    def ensure_constants_are_arguments(transition: Transition) -> None:
-        """Raise ``TypeError`` for a constant of the transition whose name no
-        argument of the transition function receives (``_ensure_received``)."""
-        for name in transition.kwargs or ():
-            NetCheck._ensure_received(
-                transition, name, f"the constant {name!r} of transition {transition.name!r}",
-                "the transition hands its transition function the constant", "constant",
-            )
+    def ensure_constant_is_an_argument(transition: Transition, name: str) -> None:
+        """Raise ``TypeError`` for the constant ``name`` of the transition where no
+        argument of the transition function receives it (``_ensure_received``)."""
+        NetCheck._ensure_received(
+            transition, name, f"the constant {name!r} of transition {transition.name!r}",
+            "the transition hands its transition function the constant", "constant",
+        )
 
     @staticmethod
-    def ensure_arguments_are_supplied(transition: Transition, params: Mapping[str, Any]) -> None:
-        """Raise ``TypeError`` for an argument of the transition function with no
+    def arguments_not_supplied(transition: Transition, params: Mapping[str, Any]) -> Iterator[TypeError]:
+        """The ``TypeError`` for each argument of the transition function with no
         default that nothing supplies, since every firing's call would fail. The function
         is handed, by
         keyword (``NetOperations._handed``), the tokens of each input arc that takes
@@ -21673,12 +22051,12 @@ class NetCheck:
                 continue
             said = f"transition {transition.name!r}: the transition function's argument {parameter.name!r}"
             if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
-                raise TypeError(
+                yield TypeError(
                     f"{said} is positional-only and has no default, so nothing supplies it: a transition function "
                     f"is handed everything by keyword. Make the argument one given by keyword, or give it a default"
                 )
-            if parameter.name not in supplied:
-                raise TypeError(
+            elif parameter.name not in supplied:
+                yield TypeError(
                     f"{said} has no default, and nothing supplies it: a transition function is handed, by keyword, "
                     f"the tokens of each input arc that takes or reads, under the arc's name, the transition's "
                     f"constants, the net's parameters it names and its firing as {FIRING_ARGUMENT!r}. Take or read "
@@ -21733,8 +22111,8 @@ class NetCheck:
         )
 
     @staticmethod
-    def ensure_what_is_passed_on_can_be_compared(transition: Transition) -> None:
-        """``TypeError`` for a transition whose transition function's return
+    def passed_on_not_comparable(transition: Transition) -> Iterator[TypeError]:
+        """A ``TypeError`` for each class passed on by a transition whose transition function's return
         annotation passes on (``PassOn[T]``, alone or inside a list or a union) a
         class that is neither frozen nor comparable (``PassingOn.comparable``), one
         whose tokens carry nets judged as any other. A ``T`` that is a union is judged
@@ -21745,7 +22123,7 @@ class NetCheck:
             arms = get_args(passed) if get_origin(passed) in (Union, UnionType) else (passed,)
             for kind in arms:
                 if kind is not Any and isinstance(kind, type) and not PassingOn.comparable(kind, judged):
-                    raise TypeError(
+                    yield TypeError(
                         f"transition {transition.name!r} passes on a {kind.__qualname__} (its return annotation "
                         f"says PassOn[{kind.__qualname__}]): {PassingOn.why_not(kind)}"
                     )
@@ -21762,28 +22140,39 @@ class NetCheck:
         return tuple(arc for arc in transition._token_outputs if not of_an_amount(arc.place))
 
     @staticmethod
-    def ensure_range_of_tokens(arc: OutputArc) -> None:
-        """Refused: a range of ``arc``, an output arc that carries tokens, with a most below 1, a
+    def ranges_of_tokens(net: _Declared) -> Iterator[Fault]:
+        """A range of an output arc at a place of tokens that no arc can keep to: a most below 1, a
         least below 0 or above a most that is a number, or a least with no most where the arc
         passes on nothing."""
-        said = f"output arc {arc.name!r} to {_named(arc.place)}"
-        if isinstance(arc.at_most, int) and arc.at_most < 1:
-            raise ValueError(f"{said} has at_most={arc.at_most}; a most is 1 or more")
-        # A float is no number of tokens, and is refused as that (``_AmountArcs.contradictions``).
-        if isinstance(arc.at_least, int) and arc.at_least < 0:
-            raise ValueError(f"{said} has at_least={arc.at_least}; a least is a number of tokens, 0 or more")
-        if isinstance(arc.at_most, int) and isinstance(arc.at_least, int) and arc.at_least > arc.at_most:
-            raise ValueError(f"{said} has at_least={arc.at_least} above at_most={arc.at_most}")
-        if arc.at_least is not None and arc.at_most is None and arc.passes_on is None:
-            raise ValueError(
-                f"{said} has at_least={arc.at_least} and no most; declare a most: a number, at_most=12, any, "
-                f"at_most=\"any\", or as many as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
-            )
+        for position, transition in enumerate(net.transitions):
+            for arc in transition._token_outputs:
+                if isinstance(net.place_named(arc.place), QuantitativePlace):
+                    continue
+                said, at = f"output arc {arc.name!r} to {_named(arc.place)}", _NetFaults.at_arc(position, transition, arc)
+                about, on = ("range", position, arc.name), _NetFaults.on(arc.place)
+                least, most = arc.at_least, arc.at_most
+                found = []
+                # A float is no number of tokens, and is refused as that (``_AmountArcs.faults``).
+                if isinstance(least, int) and least < 0:
+                    found.append(f"{said} has at_least={least}; a least is a number of tokens, 0 or more")
+                if isinstance(most, int) and most < 1:
+                    found.append(f"{said} has at_most={most}; a most is 1 or more")
+                if not found and isinstance(most, int) and isinstance(least, int) and least > most:
+                    found.append(f"{said} has at_least={least} above at_most={most}")
+                if least is not None and most is None and arc.passes_on is None:
+                    found.append(
+                        f"{said} has at_least={least} and no most; declare a most: a number, at_most=12, any, "
+                        f"at_most=\"any\", or as many as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
+                    )
+                yield from (Fault(ValueError(why), at, about, on) for why in found)
 
     @staticmethod
-    def ensure_outputs_fit_results(transition: Transition, places_by_name: dict) -> None:
-        """``TypeError`` for what a transition function's return annotation
-        shows it cannot give by type: an output arc whose place nothing it
+    def results_that_fit_no_output(
+        transition: Transition, places_by_name: Mapping[str, Any],
+    ) -> Iterator[tuple[OutputArc, TypeError]]:
+        """A ``TypeError`` for each thing a transition function's return annotation
+        shows it cannot give by type, with the output arc it is told at, the last
+        of those a value fits: an output arc whose place nothing it
         returns could land in, and a value that fits more than one output arc,
         since a result given by type goes along exactly one (``ResultsByArc``).
         Each arm of a union is judged alone; an arm fits a place it lands at
@@ -21807,7 +22196,7 @@ class NetCheck:
         if "return" in hints and NetCheck._return_arms(hints["return"]) == (type(None),):
             for arc, place in places:
                 if NetCheck.least_along(arc, transition._token_inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
-                    raise TypeError(
+                    yield arc, TypeError(
                         f"transition {transition.name!r}: its transition function's return annotation is None, but "
                         f"output arc {arc.name!r} to {_named(arc.place)} must carry a token, {Arcs.count_words(arc)} "
                         f"for each firing, and its place's type, {_spelt(place.type)}, does not admit None, so every "
@@ -21829,8 +22218,8 @@ class NetCheck:
         if by_type and len(by_type) == len(arms):
             for arc, place in places:
                 if not any(NetCheck.lands_by_annotation(arm, place.type, several[arc.name]) for arm in by_type):
-                    NetCheck._ensure_no_one_list_along(arc, place, by_type, hints["return"], transition)
-                    raise TypeError(
+                    listed = Faults.met(NetCheck._ensure_no_one_list_along, arc, place, by_type, hints["return"], transition)
+                    yield arc, cast(TypeError, listed[0].error) if listed else TypeError(
                         f"Type mismatch for return arc from transition '{transition.name}' to "
                         f"{_place_words(arc.place)}: place type '{place.type}' does not match return type "
                         f"'{return_type}'."
@@ -21844,7 +22233,7 @@ class NetCheck:
         ]
         for arm, fits in [*landing, (type(None), none_lands)]:
             if len(fits) > 1:
-                raise TypeError(
+                yield fits[-1], TypeError(
                     f"transition {transition.name!r} returns {TypeNames.of(arm)} by type, which fits "
                     f"{ResultsByArc.fits_words(fits)}. Name the arcs it goes along with Results(arc=value, ...)"
                 )
@@ -21903,8 +22292,8 @@ class NetCheck:
         bare ``list`` names no element type, so it lands only at a place of lists
         that admits it, along an arc of at most one.
         Every build check of where a return annotation's arm lands asks it: at
-        which places it may land and at how many (``ensure_outputs_fit_results``),
-        and along which arc (``ensure_results_fit_output_counts``)."""
+        which places it may land and at how many (``results_that_fit_no_output``),
+        and along which arc (``results_past_output_counts``)."""
         if several and NetCheck.holds_lists(place_type):
             looked = annotation
             while isinstance(looked, TypeAliasType) or get_origin(looked) is Annotated:
@@ -22001,8 +22390,8 @@ class NetCheck:
         )
 
     @staticmethod
-    def ensure_room_together_can_be_reserved(transition: Transition, places_by_name: Mapping[str, Any]) -> None:
-        """``ValueError`` for output arcs of ``transition`` into one place with a
+    def room_together_past_limits(transition: Transition, net: _Declared) -> Iterator[tuple[OutputArc, ValueError]]:
+        """A ``ValueError``, with the last of the arcs, for output arcs of ``transition`` into one place with a
         capacity, a port of a subnet place included, whose mosts no room could hold
         together: a firing reserves room for their sum (``PlaceLimits``), each judged
         as ``ensure_room_can_be_reserved`` judges one arc, one whose number follows an
@@ -22015,8 +22404,8 @@ class NetCheck:
         for arc in transition._token_outputs:
             into.setdefault(arc.place, []).append(arc)
         for key, arcs in into.items():
-            place = _arc_place(places_by_name, key, "Output", transition.name)
-            if len(arcs) < 2 or place.capacity is None:
+            place = net.place_named(key)
+            if len(arcs) < 2 or not isinstance(place, Place) or place.capacity is None:
                 continue
             mosts: list[int] = []
             for arc in arcs:
@@ -22032,7 +22421,7 @@ class NetCheck:
                 continue
             at_least = f" at its least of {least_times} times" if least_times > 1 else ""
             parts = " and ".join(f"{most} along {arc.name!r}" for arc, most in zip(arcs, mosts))
-            raise ValueError(
+            yield arcs[-1], ValueError(
                 f"the output arcs of transition {transition.name!r} to {_named(key)} may carry {sum(mosts)} tokens in "
                 f"all{at_least}, {parts}, but its place has a capacity of {place.capacity}, and a firing reserves "
                 f"room for what its arcs there may carry as it takes its tokens, so transition {transition.name!r} "
@@ -22108,8 +22497,8 @@ class NetCheck:
         NetCheck._ensure_could_be_present(f"{said} reads {tokens}", transition, place, number, 0, "Read fewer")
 
     @staticmethod
-    def ensure_takes_together_fit_limits(transition: Transition, places_by_name: dict) -> None:
-        """``ValueError`` for several arcs of ``transition`` on one place with a
+    def takes_together_past_limits(transition: Transition, net: _Declared) -> Iterator[tuple[InputArc, Exception]]:
+        """A ``ValueError``, with the last of the arcs, for several arcs of ``transition`` on one place with a
         capacity, c, and a minimum, m, a port of a subnet place included: those that
         take fixed numbers, or all with ``at_least``, n in all, and those that read
         fixed numbers, or all with ``at_least``, r in all, where n plus the larger of
@@ -22124,8 +22513,8 @@ class NetCheck:
                 by_place.setdefault(arc.place, []).append(arc)
         least = Batches.least(transition)  # a batch transition is judged at its least (``Batches``)
         for key, arcs in by_place.items():
-            place = _arc_place(places_by_name, key, "Input", transition.name)
-            if len(arcs) < 2 or place.capacity is None:
+            place = net.place_named(key)
+            if len(arcs) < 2 or not isinstance(place, Place) or place.capacity is None:
                 continue
             numbers = [_ArcLimits.fixed_least(arc) if (weight := Arcs.weight(arc)) == "all" else weight for arc in arcs]
             taken = sum(number for arc, number in zip(arcs, numbers) if arc.does == "take")
@@ -22146,8 +22535,11 @@ class NetCheck:
                     f"{transition.name!r}{times}"
                 )
             needs, keeps = (taken * least + read, 0) if read >= place.minimum else (taken * least, place.minimum)
-            NetCheck._ensure_could_be_present(
-                said, transition, place, needs, keeps, "Take or read fewer" if read else "Take fewer", their=True,
+            yield from (
+                (arcs[-1], fault.error) for fault in Faults.met(
+                    NetCheck._ensure_could_be_present, said, transition, place, needs, keeps,
+                    "Take or read fewer" if read else "Take fewer", True,
+                )
             )
 
     @staticmethod
@@ -22181,9 +22573,11 @@ class NetCheck:
         )
 
     @staticmethod
-    def ensure_results_fit_output_counts(transition: Transition, places_by_name: dict) -> None:
-        """``TypeError`` for a transition function's return annotation that says
-        what its output arc does not allow: one token (``T``, ``PassOn[T]``)
+    def results_past_output_counts(
+        transition: Transition, places_by_name: Mapping[str, Any],
+    ) -> Iterator[tuple[OutputArc, TypeError]]:
+        """A ``TypeError``, with the arc, for each thing a transition function's return annotation
+        says that its output arc does not allow, a number first and then passing on: one token (``T``, ``PassOn[T]``)
         along an arc that is not exactly 1 by a fixed number; none or one
         (``Optional[T]``) along one that is neither a range of 0 to 1 nor exactly
         1 into a place that admits ``None`` (``admits_none``), where a ``None``
@@ -22239,31 +22633,31 @@ class NetCheck:
             f"{_named(arc.place)}"
         )
         declares = f"which declares {Arcs.count_words(arc)}"
+        none_is_a_token = bounds == (1, 1) and NetCheck.admits_none(place.type)
         if transition.batch and "one" in how_many:
             each = "PassOn[T]" if arc.passes_on is not None else _spelt(place.type)
-            raise TypeError(
+            yield arc, TypeError(
                 f"{said}: {'none or one token' if none_too else 'one token'}, but the transition fires in batches, "
                 f"and a batch firing gives a list along every output arc, the tokens of all its times. Annotate the "
                 f"return as list[{each}]"
             )
-        if how_many == {"one"} and not none_too and bounds != (1, 1):
-            raise TypeError(
+        elif how_many == {"one"} and not none_too and bounds != (1, 1):
+            yield arc, TypeError(
                 f"{said}: one token, {declares}. Declare no count on the arc for one token, or annotate the "
                 f"return as a list"
             )
-        none_is_a_token = bounds == (1, 1) and NetCheck.admits_none(place.type)
-        if how_many == {"one"} and none_too and bounds != (0, 1) and not none_is_a_token:
+        elif how_many == {"one"} and none_too and bounds != (0, 1) and not none_is_a_token:
             no_token = (
                 f" None along an arc of exactly 1 is a token only where its place admits None, and "
                 f"{_spelt(place.type)} does not." if bounds == (1, 1) else ""
             )
-            raise TypeError(
+            yield arc, TypeError(
                 f"{said}: none or one token, {declares}.{no_token} Declare at_least=0, at_most=1 on the arc"
             )
-        if how_many == {"several"} and not transition.batch and (
+        elif how_many == {"several"} and not transition.batch and (
             (arc.count, arc.at_least, arc.at_most, arc.passes_on) == (None,) * 4
         ):
-            raise TypeError(
+            yield arc, TypeError(
                 f"{said}: a list of tokens, but the arc declares nothing, so it carries exactly one. Declare how "
                 f"many: count=n, a range, at_least=0, at_most=\"any\", or passes_on with the input arc"
             )
@@ -22272,16 +22666,18 @@ class NetCheck:
             which = f"passes_on={takers[0]!r}" if len(takers) == 1 else (
                 f"passes_on with the input arc that took them, one of {', '.join(repr(name) for name in takers)}"
             )
-            raise TypeError(f"{said}: tokens passed on, but the arc does not declare passing on. Declare {which}")
+            yield arc, TypeError(f"{said}: tokens passed on, but the arc does not declare passing on. Declare {which}")
         if passed == {False} and arc.passes_on is not None:
-            raise TypeError(
+            yield arc, TypeError(
                 f"{said}: new tokens, but the arc passes on the tokens of input arc {arc.passes_on!r}. Return "
                 f"PassOn(token) of a token that arc took, or declare no passes_on"
             )
 
     @staticmethod
-    def ensure_none_token_is_annotated(transition: Transition, places_by_name: dict) -> None:
-        """``TypeError`` for a transition whose transition function has no return
+    def none_token_not_annotated(
+        transition: Transition, places_by_name: Mapping[str, Any],
+    ) -> Iterator[tuple[OutputArc, TypeError]]:
+        """A ``TypeError``, with the first such arc, for a transition whose transition function has no return
         annotation and that has an output arc along which a ``None`` is one
         token, an arc that must carry a token into a place that admits ``None``
         (``none_is_a_token_along``): without one, a ``None`` from a forgotten
@@ -22299,7 +22695,7 @@ class NetCheck:
             place = _arc_place(places_by_name, arc.place, "Output", transition.name)
             if not NetCheck.none_is_a_token_along(arc, place.type, transition._token_inputs, batch=transition.batch):
                 continue
-            raise TypeError(
+            yield arc, TypeError(
                 f"transition {transition.name!r}: output arc {arc.name!r} to {_named(arc.place)} must carry a "
                 f"token, {Arcs.count_words(arc)} for each firing, and its place's type, {_spelt(place.type)}, admits "
                 f"None, so a None its transition function returns is that token; the function has no return "
@@ -22307,6 +22703,7 @@ class NetCheck:
                 f"function's return: Optional[T] where None is the token, T where the function never gives None, or "
                 f"Results to give its tokens by arc name"
             )
+            return
 
     @staticmethod
     def _return_arms(annotation: Any) -> tuple[Any, ...]:
@@ -22646,9 +23043,9 @@ class NetCheck:
         Every rule on a ``None`` a transition function gives asks it: of a place's type,
         whether a ``None`` along an arc that must carry a token is one token there
         (``none_is_a_token_along``), and so whether the transition function must have a
-        return annotation (``ensure_none_token_is_annotated``); of its return annotation,
+        return annotation (``none_token_not_annotated``); of its return annotation,
         whether the function may give ``None`` as that token (``ResultsByArc.of``,
-        ``ensure_results_fit_output_counts``)."""
+        ``results_past_output_counts``)."""
         if isinstance(place_type, TypeAliasType):
             return NetCheck.admits_none(place_type.__value__)
         origin, arguments = get_origin(place_type), get_args(place_type)
@@ -22808,7 +23205,7 @@ class NetCheck:
         Deliberately does NOT go through value_disposition_for_place. That rule is
         about deposits: a list arriving at a scalar place is a batch to unpack. But a
         token put is exactly one token, so 'batch' is a category error here. This
-        mirrors Place.check_type_matches_tokens, the place's own construction
+        mirrors Place._token_faults, the place's own construction
         validator, so a put and construction agree.
         """
         refusal = NetCheck.misfit(token, place)
@@ -22854,7 +23251,7 @@ class NetCheck:
         return Keys.ensure_landing(place, tokens)
 
     @staticmethod
-    def assert_acyclic(net: Net) -> None:
+    def assert_acyclic(net: Union[Net, _Declared]) -> None:
         """Raise ValueError if the net's token flow contains a cycle, naming its path
         (``P1 → T1 → P2 → T2 → P1``).
 
@@ -22927,7 +23324,7 @@ class NetCheck:
                     stack.append(iter(adjacency.get(successor, ())))
 
     @staticmethod
-    def token_flow(net: Net) -> dict[tuple, list[tuple]]:
+    def token_flow(net: Union[Net, _Declared]) -> dict[tuple, list[tuple]]:
         """The net's token flow as ``assert_acyclic`` walks it: from each node to the
         nodes a token goes to next, a node being ``("place", key)`` (a port of a
         subnet place by its ``Port`` pair) or ``("transition", name)``, namespaced
@@ -22935,7 +23332,8 @@ class NetCheck:
         a token for sure and the output arcs are its arcs, and, for each subnet
         place, one from each of its ports to each port the subnet's own flow leads
         there (``port_paths``)."""
-        EncapsulatedNets.ensure_may_read(net, "reading its token flow")
+        if isinstance(net, Net):
+            EncapsulatedNets.ensure_may_read(net, "reading its token flow")
         adjacency: dict[tuple, list[tuple]] = {}
         for transition in net.transitions:
             for arc in transition.inputs:
@@ -26505,7 +26903,7 @@ class ResultsByArc:
         while its return annotation does not admit ``None`` (``NetCheck.admits_none``),
         a ``Results`` included: the function meant no ``None`` token, and one that
         reaches no ``return`` returns ``None`` too. A transition function with such an
-        arc has an annotation (``NetCheck.ensure_none_token_is_annotated``)."""
+        arc has an annotation (``NetCheck.none_token_not_annotated``)."""
         hints = _function_type_hints(transition.function)
         if "return" not in hints or NetCheck.admits_none(hints["return"]):
             return
@@ -27214,28 +27612,31 @@ class NetOperations:
         real clock unless given; a net built inside another goes by that net's.
         A parameter that is no data a save can hold is refused with
         ``ParamNotSerializableError``."""
-        places, transitions = [], []
-        for node in nodes:
+        places, transitions, own = [], [], []
+        for position, node in enumerate(nodes):
             if isinstance(node, (Place, SubnetPlace, QuantitativePlace)):
                 places.append(node)
             elif isinstance(node, Transition):
                 transitions.append(node)
             else:
-                raise ValueError(
+                own.append(Fault(ValueError(
                     f"a net is built of places and transitions, not {type(node).__name__}; a transition "
                     f"declares its arcs, Transition(..., inputs=[...], outputs=[...])"
-                )
+                ), (0, len(_NET_ORDER), position), "all places"))
         if clock is not None and not isinstance(clock, Clock):
-            raise TypeError(f"a net's clock is a Clock (Clock.real(), Clock.simulated(...)), not {type(clock).__name__}")
+            own.append(Fault(
+                TypeError(f"a net's clock is a Clock (Clock.real(), Clock.simulated(...)), not {type(clock).__name__}"),
+                (0, len(_NET_ORDER)),
+            ))
+        fields = dict(
+            places=places, transitions=transitions, tie_break=tie_break, transition_selector=transition_selector,
+            record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
+            real_time_limit=real_time_limit, tries=tries, wait_between_tries=wait_between_tries,
+            switched_off_when_failed=switched_off_when_failed,
+        )
         with TimedTransitions.event():  # its timed transitions noted once, on the clock it goes by
             try:
-                net = Net(
-                    places=places, transitions=transitions,
-                    tie_break=tie_break, transition_selector=transition_selector,
-                    record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
-                    real_time_limit=real_time_limit, tries=tries, wait_between_tries=wait_between_tries,
-                    switched_off_when_failed=switched_off_when_failed,
-                )
+                net = _NetFaults.built(fields, own, expect_acyclic)
             except ValidationError as error:
                 for detail in error.errors(include_input=False, include_url=False):
                     refusal = detail.get("ctx", {}).get("error")
@@ -28009,7 +28410,7 @@ class NetOperations:
         its transition's output arcs, all or nothing: every output is
         checked before any token lands, its arc's name, its type, the nets a nested
         place's token must carry and its keys, so one that does not fit raises with
-        no place changed; with ``judge_only`` nothing lands, the checks alone made. A
+        no place changed, telling of a result by name every fault, the first of each arc; with ``judge_only`` nothing lands, the checks alone made. A
         name that is not one of ``outputs`` raises ``ValueError``,
         and so do a number of tokens along an arc that it does not allow, a token
         passed on along an arc that does not declare passing on its input arc, and a
@@ -28051,12 +28452,13 @@ class NetOperations:
         """
         arcs_by_name = {arc.name: arc for arc in outputs}
         unknown = [name for name in results.by_arc if name not in arcs_by_name] if isinstance(results, Results) else []
+        unfit: list[Fault] = []
         if unknown:
-            raise ValueError(
+            unfit.append(Fault(ValueError(
                 f"the result names {', '.join(repr(name) for name in unknown)}, which "
                 f"{'is not an output arc' if len(unknown) == 1 else 'are not output arcs'} of its transition; its "
                 f"output arcs are {', '.join(repr(name) for name in arcs_by_name) or 'none'}"
-            )
+            )))
 
         handed = PassingOn.handed(firing_ids)
         taken = firing_ids.taken if firing_ids is not None else {}
@@ -28080,32 +28482,36 @@ class NetOperations:
         for arc in outputs if isinstance(results, Results) else ():
             token = by_arc.get(arc.name)
             place_name = arc.place
-            if batch and arc.name in by_arc and not isinstance(token, list):
-                NetCheck.ensure_a_list_along_a_batch(token, arc, times or 1, transition)
-            if arc.name not in by_arc or (
-                token is None
-                and not NetCheck.none_is_a_token_along(arc, place_names_to_nodes[place_name].type, inputs, batch=batch)
-            ):
-                NetCheck.ensure_output_count(arc, 0, taken, transition, times=times or 1)
-                continue
             place = place_names_to_nodes[place_name]
-            bare = PassingOn.bare(token)
-            # At a place of lists, an arc of other than at most one token reads a list as a list of tokens.
-            several = not NetCheck.at_most_one_along(arc, inputs, batch=batch)
-            if several and token is not None and NetCheck.holds_lists(place.type):
-                NetCheck.ensure_a_list_of_tokens_along(token, arc, place, taken, transition)
-            NetCheck.ensure_token_type_matches_place_type(bare, place, several)
-            disposition = NetCheck.value_disposition_for_place(bare, place, several)
-            elements = list(token) if disposition == "batch" else [token] if disposition == "token" else []
-            if disposition == "token" and isinstance(token, (list, tuple)):
-                PassingOn.ensure_none_in(token, (
-                    f"a PassOn inside the {type(token).__name__} that lands as one token in "
-                    f"{_place_words(place_name)}: a token is passed on alone, or as an element of a list of tokens"
-                ))
-            deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, elements, landing_state)
-            NetCheck.ensure_output_count(arc, len(deposited), taken, transition, times=times or 1)
-            deposits.append((arc.name, place_name, place, deposited, kept, stamps,
-                             NetOperations._landing_keys(arc, place, deposited, rested, landing_state)))
+            try:
+                if batch and arc.name in by_arc and not isinstance(token, list):
+                    NetCheck.ensure_a_list_along_a_batch(token, arc, times or 1, transition)
+                if arc.name not in by_arc or (
+                    token is None and not NetCheck.none_is_a_token_along(arc, place.type, inputs, batch=batch)
+                ):
+                    NetCheck.ensure_output_count(arc, 0, taken, transition, times=times or 1)
+                    continue
+                bare = PassingOn.bare(token)
+                # At a place of lists, an arc of other than at most one token reads a list as a list of tokens.
+                several = not NetCheck.at_most_one_along(arc, inputs, batch=batch)
+                if several and token is not None and NetCheck.holds_lists(place.type):
+                    NetCheck.ensure_a_list_of_tokens_along(token, arc, place, taken, transition)
+                NetCheck.ensure_token_type_matches_place_type(bare, place, several)
+                disposition = NetCheck.value_disposition_for_place(bare, place, several)
+                elements = list(token) if disposition == "batch" else [token] if disposition == "token" else []
+                if disposition == "token" and isinstance(token, (list, tuple)):
+                    PassingOn.ensure_none_in(token, (
+                        f"a PassOn inside the {type(token).__name__} that lands as one token in "
+                        f"{_place_words(place_name)}: a token is passed on alone, or as an element of a list of tokens"
+                    ))
+                deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, elements, landing_state)
+                NetCheck.ensure_output_count(arc, len(deposited), taken, transition, times=times or 1)
+                deposits.append((arc.name, place_name, place, deposited, kept, stamps,
+                                 NetOperations._landing_keys(arc, place, deposited, rested, landing_state)))
+            except (TypeError, ValueError) as error:  # each arc tells its first
+                unfit.append(Fault(error))
+        if unfit:
+            Faults.raise_one(unfit)
 
         if firing_ids is not None:
             writes = CarriedWrites.planned(firing_ids, handed, claimed)

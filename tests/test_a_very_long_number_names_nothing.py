@@ -8,7 +8,7 @@ import threading
 
 import pytest
 
-from petritype import Arcs, NetOperations, Place, Transition, petri_net
+from petritype import Arcs, Net, NetOperations, Place, Transition, petri_net
 from petritype.runner.process import HEARTBEAT_ENV, CommandLine
 from petritype.runner.translate import NetNames
 from tests.test_runner_owner import Harness, result
@@ -24,7 +24,7 @@ def ferry():
     return NetOperations.build([
         Place("In", int, [1, 2]),
         Transition("Carry", carry, inputs=[Arcs.take("crate", "In")], outputs=[Arcs.output("out", "Out")], inline=True),
-        Place("Out", int),
+        Place("Out", int), Place("Boats", Net, nested=True),
     ])
 
 
@@ -32,14 +32,14 @@ def ferry():
 @pytest.mark.parametrize("method, params, code, words", [
     ("get_token", {"id": NINES}, "unknown_token", f"no live token {NINES!r}"),
     ("get_state", {"nested_id": NINES}, "unknown_net", f"no live inner net {NINES!r}"),
-    ("get_state", {"path": [{"place": "In", "token": NINES, "net": ""}]}, "unknown_net", None),
+    ("get_state", {"path": [{"place": "Boats", "token": NINES, "net": ""}]}, "unknown_net",
+     f"step 0 of the path: no token {NINES!r} in 'Boats'"),
 ])
 async def test_an_id_too_long_for_a_number_names_nothing(method, params, code, words):
     ran = Harness(ferry)
     await ran.send("load", {"net": "ferry"})
     refused = (await ran.send(method, params))[-1]["error"]
-    assert refused["code"] == code
-    assert words is None or refused["message"] == words
+    assert (refused["code"], refused["message"]) == (code, words)
 
 
 @pytest.mark.asyncio

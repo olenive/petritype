@@ -86,7 +86,10 @@ class TestTheDeclaration:
     def test_both_bounds_past_it_are_told_at_once_with_every_other_reason(self):
         with pytest.raises(ValueError) as refused:
             transition(batch_at_least=2**63, batch_at_most=2**63 + 1, tries=0)
-        assert [each["loc"] for each in refused.value.errors()] == [("tries",), ("batch_at_least",), ("batch_at_most",)]
+        [told] = refused.value.errors()
+        assert [fault.split(" of ")[0] for fault in told["msg"].removeprefix("Value error, ").split("; also, ")] == [
+            "the batch_at_least", "the batch_at_most", "the tries",
+        ]
 
     def test_a_net_that_arrives_or_is_loaded_with_such_a_bound_is_refused(self):
         """Its template builds it, with what the form gives, so it is refused as any net built is."""

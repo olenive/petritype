@@ -32,7 +32,7 @@ from petritype.core.net_components import PositionalArgsBaseModel
 # because a validator turns the argument into the field's type: (class, parameter)
 # to the annotation the declaration gives.
 WIDER_THAN_THE_FIELD = {
-    # ``_keys_with_kinds`` turns a sequence of field names, and a function given
+    # ``Place._every_fault`` turns a sequence of field names, and a function given
     # alone, into the dict of ``Key``.
     ("Place", "keys"):
         "Optional[Union[dict[str, Union[Key, Callable[[Any], Any]]], list[str], tuple[str, ...]]]",

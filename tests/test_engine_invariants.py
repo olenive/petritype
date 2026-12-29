@@ -31,7 +31,7 @@ Each test guards against one of these bugs, holding the engine to the intended b
    place (e.g. [1, 2] in an int place) was read as a batch and validated
    element-wise instead of being flagged as a mistyped whole token. A value put
    into a place is one token; the check where it enters must agree with the
-   place's own construction validator (check_type_matches_tokens), which checks
+   place's own construction validator (Place._token_faults), which checks
    each token whole.
 """
 
@@ -355,7 +355,7 @@ class TestResidentTokenIsNeverABatch:
     place by the program is exactly one token, so 'batch' is a category error
     there (``NestedNets.put``, ``ensure_resident_token_type_matches_place_type``).
 
-    The place's own construction validator (check_type_matches_tokens) checks
+    The place's own construction validator (Place._token_faults) checks
     each token whole, and a place's list is read-only afterwards. These tests pin
     that the check where a token enters agrees with the construction validator
     rather than the deposit rule.

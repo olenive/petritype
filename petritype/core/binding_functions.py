@@ -22,7 +22,7 @@ free tokens, oldest first: ``BindingFunctions.as_much_as_fits``,
 ``.declaration_order`` and ``.even_shares``; the first may give a named amount instead.
 
 What a net may declare is checked when it is built
-(``NetCheck.ensure_binding_functions_are_sound``); how the function is asked is
+(``NetCheck.binding_functions_are_sound``); how the function is asked is
 ``petritype.core.net_components.Bindings``.
 """
 

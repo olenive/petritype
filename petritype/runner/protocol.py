@@ -25,6 +25,7 @@ net's subnet places is named by the net around it with ``port`` beside
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Optional, Union
@@ -35,6 +36,7 @@ from pydantic import (
 )
 
 from petritype.core.characters import Characters, JsonWords
+from petritype.core.faults import Fault, Faults
 from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.quantities import QuantityKind, QuantityKinds, QuantityPlaces, WrittenAmounts
 from petritype.core.timings import TAKES
@@ -149,15 +151,20 @@ class Wire(BaseModel):
             missing = [".".join(str(step) for step in each["loc"]) for each in found if each["type"] == "missing"]
             if not missing:
                 raise
-            said = (
-                f"{cls.__name__} lacks {', '.join(repr(name) for name in missing)}, which version {PROTOCOL_VERSION} "
-                f"of the protocol always sends"
-            )
+            said = cls._lacks(missing)
             others = [
                 f"{'.'.join(str(step) for step in each['loc'])}: {each['msg']}" for each in found
                 if each["type"] != "missing"
             ]
             raise ValueError(said + "".join(f"; and {other}" for other in others)) from None
+
+    @classmethod
+    def _lacks(cls, missing: Sequence[str]) -> str:
+        """That a message lacks the fields ``missing``, in words."""
+        return (
+            f"{cls.__name__} lacks {', '.join(repr(name) for name in missing)}, which version {PROTOCOL_VERSION} "
+            f"of the protocol always sends"
+        )
 
     @model_serializer(mode="wrap")
     def _omit_absent(self, handler):
@@ -183,6 +190,20 @@ class Tolerant(Wire):
     Every other model leaves a field it does not know out (``Wire``)."""
 
     model_config = ConfigDict(extra="allow")
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _always_sent(cls, data: Any, handler):
+        """Refuse a part of a topology with every fault it has at once, in the order its fields
+        are declared, first each field it lacks that the protocol always sends (``Faults``)."""
+        return Faults.building(
+            handler, data, lambda: {name: (position,) for position, name in enumerate(cls.model_fields)}, cls._faults,
+            lacks=cls._lacks,
+        )
+
+    def _faults(self) -> Iterator[Fault]:
+        """What the model may not say, its fields together."""
+        yield from ()
 
 
 # --- framing --------------------------------------------------------------------------------
@@ -390,23 +411,21 @@ class TopologyQuantitativePlace(Tolerant):
     relative_tolerance: Optional[_Amount] = None
     group: Optional[str] = None
 
-    @model_validator(mode="after")
-    def _limits_agree(self) -> "TopologyQuantitativePlace":
+    def _faults(self) -> Iterator[Fault]:
         kept = [name for name in _PLACE_OF_TOKENS if name in (self.model_extra or {})]
-        if kept:
-            raise ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}")
+        found = [ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}")] if kept else []
         for name in ("capacity", "minimum", "absolute_tolerance", "relative_tolerance"):
             setattr(self, name, WrittenAmounts.read(self.quantity, getattr(self, name)))
-        found = QuantityPlaces.limits_contradiction(
+        unfit = QuantityPlaces.limits_contradiction(
             self.quantity, 0 if self.minimum is None else self.minimum, self.capacity, self.absolute_tolerance,
             self.relative_tolerance,
         )
-        if found is not None:
-            raise ValueError(f"quantitative place {self.name!r}: {found}")
+        if unfit is not None:
+            found.append(ValueError(f"quantitative place {self.name!r}: {unfit}"))
         missing = [name for name in ("absolute_tolerance", "relative_tolerance") if getattr(self, name) is None]
         if self.quantity == "real" and missing:
-            raise ValueError(f"quantitative place {self.name!r}: a real place carries its {' and its '.join(missing)}")
-        return self
+            found.append(ValueError(f"quantitative place {self.name!r}: a real place carries its {' and its '.join(missing)}"))
+        yield from (Fault(error) for error in found)
 
 
 # What only a place of tokens carries.
@@ -489,18 +508,21 @@ class TopologyTransition(Tolerant):
     batch_at_least: Optional[Annotated[StrictInt, Field(ge=1)]] = None
     batch_at_most: Optional[Union[Annotated[StrictInt, Field(ge=1)], Literal["any"]]] = None
 
-    @model_validator(mode="after")
-    def _runs_what_it_says(self) -> "TopologyTransition":
+    def _faults(self) -> Iterator[Fault]:
+        yield from self._running_faults()
+        yield from self._batch_faults()
+
+    def _running_faults(self) -> Iterator[Fault]:
         """A transition carries a ``real_time_limit``, unless it has no transition function
         (``"runs": "none"``), whose firing takes no time and cannot fail: it has one try, and
         nothing switches it off."""
         if self.runs != "none":
             if self.real_time_limit is None:
-                raise ValueError(
+                yield Fault(ValueError(
                     f"TopologyTransition lacks 'real_time_limit', which version {PROTOCOL_VERSION} of the protocol always sends "
                     f"of a transition with a transition function, and {self.name!r} has one"
-                )
-            return self
+                ), of=frozenset(("real_time_limit",)))
+            return
         told = [
             name for name, given in (
                 ("detail", self.detail is not None), ("real_time_limit", self.real_time_limit is not None),
@@ -508,27 +530,27 @@ class TopologyTransition(Tolerant):
             ) if given
         ]
         if told:
-            raise ValueError(f"transition {self.name!r} has no transition function and carries {', '.join(told)}")
-        return self
+            yield Fault(ValueError(f"transition {self.name!r} has no transition function and carries {', '.join(told)}"))
 
-    @model_validator(mode="after")
-    def _batch_bounds(self) -> "TopologyTransition":
-        least, most = self.batch_at_least, self.batch_at_most
+    def _batch_faults(self) -> Iterator[Fault]:
+        """Both bounds of a batch or neither, neither past what a whole number may be, and the
+        least no more than the most."""
+        least, most, bounds = self.batch_at_least, self.batch_at_most, frozenset(("batch_at_least", "batch_at_most"))
         if (least is None) != (most is None):
-            raise ValueError(
+            yield Fault(ValueError(
                 f"transition {self.name!r} carries {'batch_at_least' if most is None else 'batch_at_most'} alone; a "
                 f"batch transition carries both batch_at_least and batch_at_most"
-            )
+            ), of=bounds)
         largest = int(QuantityKinds.highest("whole"))
-        for name, bound in (("batch_at_least", least), ("batch_at_most", most)):
-            if isinstance(bound, int) and bound > largest:
-                raise ValueError(
-                    f"transition {self.name!r} has {name} {QuantityKinds._shown(bound)}; it is a whole number, "
-                    f"{largest} or less"
-                )
-        if isinstance(most, int) and least is not None and least > most:
-            raise ValueError(f"transition {self.name!r} has batch_at_least {least} above batch_at_most {most}")
-        return self
+        past = [(name, bound) for name, bound in (("batch_at_least", least), ("batch_at_most", most))
+                if isinstance(bound, int) and bound > largest]
+        for name, bound in past:
+            yield Fault(ValueError(
+                f"transition {self.name!r} has {name} {QuantityKinds._shown(bound)}; it is a whole number, "
+                f"{largest} or less"
+            ))
+        if not past and isinstance(most, int) and least is not None and least > most:
+            yield Fault(ValueError(f"transition {self.name!r} has batch_at_least {least} above batch_at_most {most}"))
 
     @field_validator("tries")
     @classmethod
@@ -702,25 +724,30 @@ class ArcNumbers:
     it (§5.1)."""
 
     @staticmethod
-    def check(said: str, count: Any, at_least: Optional[int], at_most: Any, *, required: bool) -> None:
-        """Refuse, with ``ValueError``, what an output arc (``required``) or a reach
+    def faults(said: str, count: Any, at_least: Optional[int], at_most: Any, *, required: bool) -> Iterator[Fault]:
+        """What an output arc (``required``) or a reach
         entry says of what it puts in any but its forms: ``count`` alone, a number of
         1 or more or as many as an input arc took, or ``at_least`` and ``at_most``
         together, the most a number of 1 or more, ``"any"`` or as many as an input arc
         took. ``said`` names it."""
         has_count, has_range = count is not None, at_least is not None or at_most is not None
-        if has_count and has_range:
-            raise ValueError(f"{said} carries both a count and a range; it carries one or the other")
-        if required and not has_count and not has_range:
-            raise ValueError(f"{said} carries neither a count nor a range; it carries one or the other")
-        if has_range and (at_least is None or at_most is None):
-            raise ValueError(f"{said} carries a range without both at_least and at_most")
         if isinstance(count, int) and count < 1:
-            raise ValueError(f"{said} has count {count}; an exact count is 1 or more")
+            yield Fault(ValueError(f"{said} has count {count}; an exact count is 1 or more"))
+        if has_count and has_range:
+            yield Fault(ValueError(f"{said} carries both a count and a range; it carries one or the other"))
+        elif required and not has_count and not has_range:
+            yield Fault(
+                ValueError(f"{said} carries neither a count nor a range; it carries one or the other"),
+                of=frozenset(("count", "at_least", "at_most")),
+            )
+        elif has_range and (at_least is None or at_most is None):
+            yield Fault(
+                ValueError(f"{said} carries a range without both at_least and at_most"), of=frozenset(("at_least", "at_most")),
+            )
         if isinstance(at_most, int) and at_most < 1:
-            raise ValueError(f"{said} has at_most {at_most}; a most is 1 or more")
-        if isinstance(at_most, int) and at_least is not None and at_least > at_most:
-            raise ValueError(f"{said} has at_least {at_least} above at_most {at_most}")
+            yield Fault(ValueError(f"{said} has at_most {at_most}; a most is 1 or more"))
+        elif isinstance(at_most, int) and at_least is not None and at_least > at_most:
+            yield Fault(ValueError(f"{said} has at_least {at_least} above at_most {at_most}"))
 
 
 class ReachEntry(Tolerant):
@@ -744,20 +771,20 @@ class ReachEntry(Tolerant):
     removes_at_least: Optional[_Counted] = None
     removes_at_most: Optional[Union[Annotated[StrictInt, Field(ge=1)], Literal["any"]]] = None
 
-    @model_validator(mode="after")
-    def _a_number(self) -> "ReachEntry":
+    def _faults(self) -> Iterator[Fault]:
         said = f"the reach of {self.place!r}"
-        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=False)
-        has_range = self.removes_at_least is not None or self.removes_at_most is not None
+        yield from ArcNumbers.faults(said, self.count, self.at_least, self.at_most, required=False)
+        least, most = self.removes_at_least, self.removes_at_most
+        has_range = least is not None or most is not None
         if self.removes is not None and has_range:
-            raise ValueError(f"{said} carries both removes and a range of removals; it carries one or the other")
-        if has_range and (self.removes_at_least is None or self.removes_at_most is None):
-            raise ValueError(f"{said} carries a range of removals without both removes_at_least and removes_at_most")
-        if isinstance(self.removes_at_most, int) and (self.removes_at_least or 0) > self.removes_at_most:
-            raise ValueError(
-                f"{said} has removes_at_least {self.removes_at_least} above removes_at_most {self.removes_at_most}"
+            yield Fault(ValueError(f"{said} carries both removes and a range of removals; it carries one or the other"))
+        elif has_range and (least is None or most is None):
+            yield Fault(
+                ValueError(f"{said} carries a range of removals without both removes_at_least and removes_at_most"),
+                of=frozenset(("removes_at_least", "removes_at_most")),
             )
-        return self
+        if isinstance(most, int) and (least or 0) > most:
+            yield Fault(ValueError(f"{said} has removes_at_least {least} above removes_at_most {most}"))
 
 
 class Arc(Tolerant):
@@ -818,8 +845,7 @@ class Arc(Tolerant):
             FilterJson.read(value, by_name=True)
         return value
 
-    @model_validator(mode="after")
-    def _a_count(self) -> "Arc":
+    def _faults(self) -> Iterator[Fault]:
         """An input arc that takes or reads carries ``list_of`` or nothing, never
         ``count``; an inhibitor arc carries a ``count``, a number of tokens, never
         ``"all"`` or ``list_of``, and a ``count`` on an arc whose ``does`` this
@@ -828,46 +854,49 @@ class Arc(Tolerant):
         ``chosen_by`` are on no output arc and no arc that reads or inhibits."""
         said = _arc_words(self)
         if self.amount is not None:
-            _ArcAmount.check(self)
-            return self
+            yield from _ArcAmount.faults(self)
+            return
         if isinstance(self.at_least, (int, float)) and self.at_least < 0:
-            raise ValueError(f"{said} has at_least {self.at_least}; a least is 0 or more")
+            yield Fault(ValueError(f"{said} has at_least {self.at_least}; a least is 0 or more"))
         if self.direction == "in" and (isinstance(self.at_least, float) or isinstance(self.at_most, float)):
-            raise ValueError(f"{said} has a limit that is no whole number; tokens are counted")
+            yield Fault(ValueError(f"{said} has a limit that is no whole number; tokens are counted"))
         other = self.direction == "out" or self.does in ("read", "inhibit")
         has = f"{said} {'' if self.direction == 'out' else f'{self.does}s and '}has"
         if self.cancels_reserved and other:
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{has} cancels_reserved; only an arc that takes cancels what is reserved in the nets of the tokens it "
                 f"takes"
-            )
+            ))
         if self.chosen_by is not None and other:
-            raise ValueError(f"{has} chosen_by; a binding function decides only arcs that take")
+            yield Fault(ValueError(f"{has} chosen_by; a binding function decides only arcs that take"))
         if self.direction == "in":
             if self.does in ("take", "read") and self.count is not None:
-                raise ValueError(
-                    f"{said} {self.does}s and has count {JsonWords.of(self.count)}; an arc that takes or reads carries "
+                yield Fault(ValueError(
+                    f"{said} {self.does}s and has count {JsonWords.of(self.count.wire() if isinstance(self.count, AsManyAs) else self.count)}; "
+                    f"an arc that takes or reads carries "
                     f"list_of where it declares one, and an inhibitor arc alone a count"
-                )
-            if self.does == "inhibit" and self.list_of is not None:
-                raise ValueError(f"{said} inhibits and has list_of {JsonWords.of(self.list_of)}; an inhibitor arc carries a count")
-            if self.count == "all" or isinstance(self.count, AsManyAs):
+                ))
+            elif self.count == "all" or isinstance(self.count, AsManyAs):
                 shown = JsonWords.of(self.count.wire() if isinstance(self.count, AsManyAs) else self.count)
-                if self.does == "inhibit":
-                    raise ValueError(f"{said} inhibits and has count {shown}; an inhibitor arc's count is a number")
-                raise ValueError(f"{said} has count {shown}; an input arc's count is a number")
-            self._limits_fit(said)
-            return self
+                yield Fault(ValueError(
+                    f"{said} inhibits and has count {shown}; an inhibitor arc's count is a number" if self.does == "inhibit"
+                    else f"{said} has count {shown}; an input arc's count is a number"
+                ))
+            if self.does == "inhibit" and self.list_of is not None:
+                yield Fault(ValueError(
+                    f"{said} inhibits and has list_of {JsonWords.of(self.list_of)}; an inhibitor arc carries a count"
+                ))
+            yield from self._limit_faults(said)
+            return
         if self.list_of is not None:
-            raise ValueError(f"{said} has list_of {JsonWords.of(self.list_of)}; an output arc carries a count or a range")
+            yield Fault(ValueError(f"{said} has list_of {JsonWords.of(self.list_of)}; an output arc carries a count or a range"))
         if self.count == "all":
-            raise ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc")
+            yield Fault(ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc"))
         # A real limit, or one that is a net parameter, is of an amount left to the transition
         # function: judged with the arc's place (``Topology``).
-        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=True)
-        return self
+        yield from ArcNumbers.faults(said, self.count, self.at_least, self.at_most, required=self.list_of is None)
 
-    def _limits_fit(self, said: str) -> None:
+    def _limit_faults(self, said: str) -> Iterator[Fault]:
         """An input arc's ``at_least`` and ``at_most``: a most, or a net parameter, on one that
         takes all alone, a most a number of 1 or more, and no least above a most. An arc whose
         ``does`` this version does not know is not judged."""
@@ -877,15 +906,15 @@ class Arc(Tolerant):
         if (self.does != "take" or self.list_of != "all") and (most is not None or isinstance(least, _ParameterNamed)):
             what = "at_least" if most is None else "at_most"
             shown = JsonWords.of(limit.wire() if isinstance(limit := getattr(self, what), Wire) else limit)
-            raise ValueError(
+            yield Fault(ValueError(
                 f"{said} has {what} {shown}; only an arc that takes all carries an at_most, or a limit that is a net "
                 f"parameter"
-            )
-        if isinstance(most, AsManyAs) or most in ("any", 0):
+            ), of=frozenset(("list_of",)))
+        elif isinstance(most, AsManyAs) or most in ("any", 0):
             shown = JsonWords.of(most.wire() if isinstance(most, AsManyAs) else most)
-            raise ValueError(f"{said} has at_most {shown}; an input arc's most is a number of 1 or more, or a net parameter")
-        if isinstance(least, int) and isinstance(most, int) and least > most:
-            raise ValueError(f"{said} has at_least {least} above at_most {most}")
+            yield Fault(ValueError(f"{said} has at_most {shown}; an input arc's most is a number of 1 or more, or a net parameter"))
+        elif isinstance(least, int) and isinstance(most, int) and least > most:
+            yield Fault(ValueError(f"{said} has at_least {least} above at_most {most}"))
 
 
 def _arc_words(arc: Arc) -> str:
@@ -902,71 +931,71 @@ class _ArcAmount:
     )
 
     @staticmethod
-    def check(arc: Arc) -> None:
-        """Refuse, with ``ValueError``, an arc with an ``amount`` that no arc declares: one with
+    def faults(arc: Arc) -> Iterator[Fault]:
+        """What is wrong with an arc with an ``amount`` that no arc declares: one with
         what goes with tokens; an amount that is no number above 0, no name on an arc that takes or
         puts, and no ``"all"`` on one that reads; and a limit beside a fixed amount, a most of a
         survey, one of another shape, or a least above its most."""
         said, amount = _arc_words(arc), arc.amount
         beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
         if beside:
-            raise ValueError(f"{said} carries an amount and {', '.join(beside)}, which goes with tokens")
+            yield Fault(ValueError(f"{said} carries an amount and {', '.join(beside)}, which goes with tokens"))
         shown, moves = JsonWords.of(amount), arc.direction == "out" or arc.does == "take"
         does = "" if arc.direction == "out" else f"{arc.does}s and "
         if isinstance(amount, str):
             surveys = arc.direction == "in" and arc.does == "read" and amount == "all"
             if not surveys and (not moves or amount in ("", "all")):
-                raise ValueError(f"{said} {does}has amount {shown}, which is none it carries")
+                yield Fault(ValueError(f"{said} {does}has amount {shown}, which is none it carries"))
         elif amount is not None and amount <= 0:
-            raise ValueError(f"{said} has amount {shown}; an arc's amount is above 0")
+            yield Fault(ValueError(f"{said} has amount {shown}; an arc's amount is above 0"))
         least, most = arc.at_least, arc.at_most
         given = [name for name, limit in (("at_least", least), ("at_most", most)) if limit is not None]
         if given and not isinstance(amount, str):
-            raise ValueError(f"{said} has a fixed amount and {', '.join(given)}")
+            yield Fault(ValueError(f"{said} has a fixed amount and {', '.join(given)}"))
         if amount == "all" and (most is not None or isinstance(least, _ParameterNamed)):
-            raise ValueError(f"{said} surveys and has {'at_most' if most is not None else 'a net parameter as its at_least'}")
+            yield Fault(ValueError(f"{said} surveys and has {'at_most' if most is not None else 'a net parameter as its at_least'}"))
         if isinstance(most, AsManyAs) or most == "any":
-            raise ValueError(f"{said} has at_most {JsonWords.of(most.wire() if isinstance(most, AsManyAs) else most)}")
+            yield Fault(ValueError(f"{said} has at_most {JsonWords.of(most.wire() if isinstance(most, AsManyAs) else most)}"))
         if amount != "all" and isinstance(least, (int, float)) and least < 0:
-            raise ValueError(f"{said} has at_least {least}; a least is 0 or more")
-        _ArcAmount._limits_agree(said, least, most)
+            yield Fault(ValueError(f"{said} has at_least {least}; a least is 0 or more"))
+        yield from _ArcAmount._limits_agree(said, least, most)
 
     @staticmethod
-    def _limits_agree(said: str, least: Any, most: Any) -> None:
-        """Refuse a most of 0 or less, and a least above its most."""
+    def _limits_agree(said: str, least: Any, most: Any) -> Iterator[Fault]:
+        """A most of 0 or less, or a least above its most."""
         if isinstance(most, (int, float)) and most <= 0:
-            raise ValueError(f"{said} has at_most {most}; a most is above 0")
-        if isinstance(least, (int, float)) and isinstance(most, (int, float)) and least > most:
-            raise ValueError(f"{said} has at_least {least} above at_most {most}")
+            yield Fault(ValueError(f"{said} has at_most {most}; a most is above 0"))
+        elif isinstance(least, (int, float)) and isinstance(most, (int, float)) and least > most:
+            yield Fault(ValueError(f"{said} has at_least {least} above at_most {most}"))
 
     @staticmethod
-    def check_at(arc: Arc, place: Union[TopologyPlace, TopologyQuantitativePlace]) -> None:
-        """Refuse, with ``ValueError``, an arc that does not fit its place, and read each number it
+    def faults_at(arc: Arc, place: Union[TopologyPlace, TopologyQuantitativePlace]) -> Iterator[Fault]:
+        """Why an arc does not fit its place; read each number it
         carries as one of the place's kind."""
         said = _arc_words(arc)
         if isinstance(place, TopologyPlace):
             if arc.amount is not None:
-                raise ValueError(f"{said} carries an amount, and place {place.name!r} holds tokens")
+                yield Fault(ValueError(f"{said} carries an amount, and place {place.name!r} holds tokens"))
             if arc.direction == "out" and (isinstance(arc.at_least, _ParameterNamed) or isinstance(arc.at_most, _ParameterNamed)):
-                raise ValueError(f"{said} reads its range from a net parameter; an output arc's is of numbers")
+                yield Fault(ValueError(f"{said} reads its range from a net parameter; an output arc's is of numbers"))
             if isinstance(arc.at_least, float) or isinstance(arc.at_most, float):
-                raise ValueError(f"{said} has a limit that is no whole number; tokens are counted")
+                yield Fault(ValueError(f"{said} has a limit that is no whole number; tokens are counted"))
             return
         on = f"{said} is on quantitative place {place.name!r} and carries"
         beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
         if beside or isinstance(arc.at_most, AsManyAs):
-            raise ValueError(f"{on} {', '.join(beside) or 'as many as an input arc took'}, which goes with tokens")
+            yield Fault(ValueError(f"{on} {', '.join(beside) or 'as many as an input arc took'}, which goes with tokens"))
         if arc.amount is None and arc.direction == "in":
-            raise ValueError(f"{on} no amount")
+            yield Fault(ValueError(f"{on} no amount"))
         for name in ("amount", "at_least", "at_most"):
             given = getattr(arc, name)
             if isinstance(given, (int, float)):
                 read = WrittenAmounts.read(place.quantity, given)
                 unfit = QuantityKinds.contradiction(place.quantity, read, f"the {name}")
                 if unfit is not None:
-                    raise ValueError(f"{said}: {unfit}")
+                    yield Fault(ValueError(f"{said}: {unfit}"))
                 setattr(arc, name, read)
-        _ArcAmount._limits_agree(said, arc.at_least, arc.at_most)
+        yield from _ArcAmount._limits_agree(said, arc.at_least, arc.at_most)
 
 
 class Control(Tolerant):
@@ -1008,8 +1037,7 @@ class Topology(Tolerant):
     hints: Optional[dict[str, Any]] = None
     controls: Optional[list[Control]] = None
 
-    @model_validator(mode="after")
-    def _arcs_fit_their_places(self) -> "Topology":
+    def _faults(self) -> Iterator[Fault]:
         """An arc on a quantitative place carries an amount, or, an output arc, the range the
         transition function gives one in, in numbers of the place's kind, and nothing that goes
         with tokens; an arc on a place of tokens carries none of that. An arc whose ``does`` this
@@ -1020,11 +1048,11 @@ class Topology(Tolerant):
                 holding.update({(place.name, port.name): port for port in place.ports})
             else:
                 holding[(place.name, None)] = place
-        for arc in self.arcs:
+        at = list(type(self).model_fields).index("arcs")
+        for position, arc in enumerate(self.arcs):
             place = holding.get((arc.place, arc.port))
             if place is not None and (arc.direction == "out" or arc.does in ("take", "read", "inhibit")):
-                _ArcAmount.check_at(arc, place)
-        return self
+                yield from (Fault(fault.error, (at, position)) for fault in _ArcAmount.faults_at(arc, place))
 
 
 class Counts(Wire):

@@ -225,7 +225,6 @@ async def test_a_reader_refuses_one_bound_without_the_other_a_least_above_the_mo
 @pytest.mark.parametrize("bounds, said", [
     ({"batch_at_least": 2, "batch_at_most": 2**63}, "batch_at_most 9223372036854775808"),
     ({"batch_at_least": 2**63, "batch_at_most": "any"}, "batch_at_least 9223372036854775808"),
-    ({"batch_at_least": 2**63, "batch_at_most": 2**63 + 1}, "batch_at_least 9223372036854775808"),
 ])
 async def test_a_reader_refuses_a_bound_past_the_most_times_a_firing_may_be(bounds, said):
     with pytest.raises(ValidationError) as refused:
@@ -233,6 +232,16 @@ async def test_a_reader_refuses_a_bound_past_the_most_times_a_firing_may_be(boun
     [told] = refused.value.errors()
     assert told["msg"] == (
         f"Value error, transition 'Throw' has {said}; it is a whole number, 9223372036854775807 or less"
+    )
+
+
+async def test_a_reader_tells_both_bounds_past_it():
+    with pytest.raises(ValidationError) as refused:
+        wire.TopologyTransition.model_validate(a_transition(batch_at_least=2**63, batch_at_most=2**63 + 1))
+    [told] = refused.value.errors()
+    assert told["msg"] == "Value error, " + "; also, ".join(
+        f"transition 'Throw' has {said}; it is a whole number, 9223372036854775807 or less"
+        for said in ("batch_at_least 9223372036854775808", "batch_at_most 9223372036854775809")
     )
 
 

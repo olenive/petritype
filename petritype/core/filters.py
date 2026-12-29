@@ -24,7 +24,7 @@ accepts it, the four order comparisons reject it, ``absent`` accepts it and
 same way, a whole number standing for a number with a fraction. Strings compare
 by code point.
 
-What a net may declare is checked when it is built (``NetCheck.ensure_filters_are_sound``);
+What a net may declare is checked when it is built (``NetCheck.filters_are_sound``);
 how a filter is asked is ``petritype.core.keys.Filtering``.
 """
 

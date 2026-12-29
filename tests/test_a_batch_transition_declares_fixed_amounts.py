@@ -92,7 +92,7 @@ def test_a_binding_function_is_refused_with_the_amount_it_would_give():
         Arcs.take("syrup", "Vat", amount="x"), binding_function=BindingFunctions.as_much_as_fits("x"),
     )
     assert "a batch transition declares none" in told
-    assert told.endswith("; also, input arc 'syrup' names its amount: a batch firing moves what each arc declares, "
+    assert told.endswith("; also, transition 'Bottle' fires in batches, but input arc 'syrup' names its amount: a batch firing moves what each arc declares, "
                          "multiplied by its times, and no binding function gives it an amount. Declare a number, amount=n")
 
 
