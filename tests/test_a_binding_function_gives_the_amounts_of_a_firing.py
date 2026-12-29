@@ -221,7 +221,7 @@ async def test_an_arc_s_limit_is_told_before_that_of_a_place_of_tokens():
 
     for take, put, arc in ((5, None, "vat"), (None, 5, "tank")):
         assert held_back(build(6, take, put)).arc == arc
-        assert held_back(build(5, take, put)) == HeldBack(limit="room", arc="out", place="Out")
+        assert held_back(build(5, take, put)) == HeldBack(limit="room", arc="out", place="Out", asked=1, had=0)
 
 
 async def test_the_limits_are_read_from_a_parameter_as_it_stands():

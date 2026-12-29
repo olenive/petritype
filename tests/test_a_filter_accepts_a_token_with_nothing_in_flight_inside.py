@@ -59,6 +59,7 @@ async def test_the_transition_waits_for_the_work_inside_and_its_status_names_the
         f"it waits for work inside a token to end: a firing of transition 'Load' is in flight in net 'Player'{inside}, "
         f"which token 1 at place 'Waiting' carries, until it lands"
     ) in str(refused.value)
+    assert refused.value.waiting_for_work_inside == waited and refused.value.held_back is None
     load.go.release()
     await NetOperations.wait(work, [loading])
     status = TransitionStatuses.of(net, "Assign")

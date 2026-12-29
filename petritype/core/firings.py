@@ -2704,10 +2704,11 @@ class Launching:
         Launching.held(net, act)
         maps = NetOperations.maps(net)
         if transition.name in net.switched_off:
-            raise NotEnabledError(transition.name, act, "switched off")
+            raise NotEnabledError(transition.name, act, "switched off", switched_on=False)
         if EnablingDegrees.room(net, transition) <= 0:
             raise NotEnabledError(
                 transition.name, act, f"its auto-concurrency, {transition.auto_concurrency}, is reached",
+                auto_concurrency=transition.auto_concurrency,
             )
         KeptAnswers.begin(net)
         answer = KeptAnswers.answer(net, transition, maps)
@@ -2719,9 +2720,9 @@ class Launching:
             raise answer.failure
         priority = answer.priority
         assert priority is not None
-        outranked = Firable._outranked_words(Firable._outranking(net, transition, priority, maps))
-        if outranked is not None:
-            raise OutrankedError(transition.name, act, outranked)
+        outranker = Firable._outranking(net, transition, priority, maps)
+        if outranker is not None:
+            raise OutrankedError(transition.name, act, Firable._outranked_words(outranker), outranker)
         if not launchable:
             Launching._ensure_free(net, transition, binding, act)
         if not ThreadLimits.fits(thread_limit, transition):
@@ -2809,7 +2810,10 @@ class Launching:
         flight = Launching._reserved(net, named, firing, act)
         chosen = flight.transition
         if chosen.name in net.switched_off:
-            raise NotEnabledError(chosen.name, act, f"switched off; its firing {flight.handle.id} stays reserved")
+            raise NotEnabledError(
+                chosen.name, act, f"switched off; its firing {flight.handle.id} stays reserved", switched_on=False,
+                firing=flight.handle.id,
+            )
         if not ThreadLimits.fits_function(thread_limit, chosen):
             raise WaitingForThreadError(
                 chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
@@ -2934,10 +2938,12 @@ class Launching:
             def said(name: Callable[[Net], str]) -> str:
                 return WorkInsideTokens.words(net, transition, work, name)
 
-            refused = NotEnabledError(transition.name, act, said(_Refusals.library_name))
+            refused = NotEnabledError(
+                transition.name, act, said(_Refusals.library_name), waiting_for_work_inside=work,
+            )
             _Refusals.naming(refused, lambda name: _Refusals.not_enabled_words(act, transition.name, said(name)))
             return refused
-        refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why))
+        refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why), held_back=PlaceLimits._told(why))
         if why.net is not None:
             _Refusals.naming(
                 refusal, lambda name: _Refusals.not_enabled_words(act, transition.name, PlaceLimits._words(why, name)),
@@ -2958,7 +2964,7 @@ class Launching:
         if found.carrier:
             refusal: Exception = CarrierBusyError(
                 transition.name, act, found.holder, found.who, found.why, found.state == "reserved",
-                found.state == "between_tries",
+                found.state == "between_tries", found.busy,
             )
         else:
             refusal = TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)

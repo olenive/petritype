@@ -76,9 +76,10 @@ TOO_LONG = "a request holds a number too long to read, of 5000 digits: a whole n
     (INJECT % ('"7"', NINES), "7"), (INJECT % ('"7"', "-" + NINES), "7"), (INJECT % ('"7"', f"[1, {NINES}, {NINES}]"), "7"),
     (INJECT % (NINES, "1"), ""), (INJECT % ('"\\ud83d"', NINES), ""), (INJECT % ("7", NINES), ""), (NINES, ""),
     ('{"params": {"token": %s}, "method": "inject", "id": "7"}' % NINES, "7"),
+    (INJECT % ('"7"', f"[{'9' * 4300}, {NINES}]"), "7"),
 ], ids=[
     "a token", "below 0", "within a token", "the id", "beside half a character in the id", "beside an id that is a number",
-    "the line", "before the id",
+    "the line", "before the id", "after the longest that is read",
 ])
 def test_a_number_too_long_to_read_is_refused_as_one_under_the_request_s_id(line, id):
     assert Reading.parse(line.encode()) == Malformed(id, TOO_LONG)

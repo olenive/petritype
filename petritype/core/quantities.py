@@ -974,10 +974,10 @@ class ArcAmounts:
     def limits_contradictions(
         place: str, limits: QuantityLimits, at_least: Any, at_most: Any, chosen: Literal["left", "take", "put"] = "left",
         least_from: str = "", most_from: str = "",
-    ) -> tuple[str, ...]:
+    ) -> tuple[tuple[Literal["at_least", "at_most"], str], ...]:
         """Why no arc on the place named ``place``, of ``limits``, whose amount is chosen at each
         firing, may declare that it is from ``at_least``, ``None`` for 0, to ``at_most``, every
-        reason in words. ``chosen`` is what the arc does: it puts an amount ``"left"`` to the
+        reason in words with the limit at fault, the least where the two are crossed. ``chosen`` is what the arc does: it puts an amount ``"left"`` to the
         transition function, or it takes or puts a named one. Each limit is a number of the
         place's kind; the least is 0 or more; the most is above 0, more than the place's absolute
         tolerance and no more than the capacity less the minimum, since the place could never take or give
@@ -1013,11 +1013,16 @@ class ArcAmounts:
                 most = QuantityComparing.nothing_words(place, at_most, limits.absolute_tolerance or 0, the_most)
             elif most is None:
                 most = ArcAmounts._more_than_the_limits_leave(limits, at_most, the_most, never)
-        found = [why for why in (least, most) if why is not None]
+        found: list[tuple[Literal["at_least", "at_most"], str]] = []
+        if least is not None:
+            found.append(("at_least", least))
+        if most is not None:
+            found.append(("at_most", most))
         if not found and at_least is not None and at_most is not None and at_most != "any" and at_least > at_most:
-            found.append(
-                f"{the_least} is {text(kind, at_least)}, above {the_most}{',' if most_from else ''} {text(kind, at_most)}"
-            )
+            found.append((
+                "at_least",
+                f"{the_least} is {text(kind, at_least)}, above {the_most}{',' if most_from else ''} {text(kind, at_most)}",
+            ))
         return tuple(found)
 
     @staticmethod

@@ -84,12 +84,15 @@ from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.net_components import (
+    BuiltOtherwiseError,
     Containment,
     EncapsulatedNets,
     FiringCounts,
     FiringIds,
     IncompleteSaveError,
     MalformedSaveError,
+    NoTemplateNamedError,
+    NotSerializableError,
     Net,
     NestedNets,
     NetCheck,
@@ -726,10 +729,12 @@ class _NotThere:
     """What ``NetJson._ensure_named`` refuses, at every depth: in words, each form saved from
     ``others``, a template that did not build its net or a net built otherwise, and the names
     each form gives that are ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it.
+    ``otherwise`` are those of ``others`` built otherwise.
     ``unfit`` are the words of each place whose entry is no list of tokens, or no number, as
     the place is, a malformed part, told here only beside a number left out."""
 
     others: list[str] = field(default_factory=list)
+    otherwise: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
     unfit: list[str] = field(default_factory=list)
     missing: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = field(default_factory=dict)
@@ -783,7 +788,7 @@ class NetJson:
                 marking[place.name] = WrittenAmounts.written(place.kind, _QuantitativePlaces.saved(place))
                 continue
             if not JsonForm.place_type(place.type):
-                error = TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
+                error = NotSerializableError(place.name, place.type)
                 refusals.append(_SaveRefusal("place", within, error))
                 continue
             landed = NetJson._landed(place, taken.get(id(place), []))
@@ -909,7 +914,8 @@ class NetJson:
         """Refuse a saved form that names what is not there or leaves out what it must give,
         every name at every depth in one refusal: an ``IncompleteSaveError`` where anything is
         left out, else a ``KeyError``, or, where all that is wrong is that a form was saved
-        from another template than built its net, or from a net built otherwise, a ``ValueError``."""
+        from another template than built its net, or from a net built otherwise, a ``ValueError``, a
+        ``BuiltOtherwiseError`` where the first told was built otherwise."""
         found = _NotThere()
         NetJson._not_there(net, saved, (), needed, found)
         told = [*found.others, *found.unknown]
@@ -921,7 +927,7 @@ class NetJson:
         if found.unknown:
             raise KeyError("; ".join(told))
         if found.others:
-            raise ValueError("; ".join(told))
+            raise (BuiltOtherwiseError if found.others[0] in found.otherwise else ValueError)("; ".join(told))
 
     @staticmethod
     def _within(places: tuple[str, ...]) -> str:
@@ -989,10 +995,11 @@ class NetJson:
         otherwise = [name for name in net.params if name in names(said)
                      and NetJson._built_otherwise(net, name, said[name], NetJson._act(within))[0]]
         if otherwise:
-            found.others.append(
+            found.otherwise.append(
                 f"{NetJson._within(within)}the saved net was built with another value of parameter "
                 f"{NetJson._first_three(otherwise)} than this net"
             )
+            found.others.append(found.otherwise[-1])
             found.unknown += unknown
             leaves_out(built_with=unbuilt)
             return
@@ -1395,7 +1402,7 @@ class NetJson:
         template built it with other values than those. ``LookupError`` when the template is
         unknown or the form names none, told alone."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
-            raise LookupError("a saved net names the template that rebuilds it")
+            raise NoTemplateNamedError()
         built_with = NetJson._said_built_with(saved)
         net = Templates.build(saved["template"], built_with if isinstance(built_with, dict) else None)
         NetJson._load(net, saved, restored=True)

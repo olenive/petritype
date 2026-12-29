@@ -154,7 +154,7 @@ async def test_tokens_put_with_none_taken_are_bounded_by_the_room_and_asked_of_n
     net = build(syrup(10**9), Place("Slips", str, ["old"], capacity=8),
                 batch("Bottle", take(1), Arcs.output("slip", "Slips", count=2), function=slips))
     assert await fire(net) == 3 and len(net.place("Slips").tokens) == 7
-    assert degree(net) == (False, 0) and held_back(net) == HeldBack(limit="room", arc="slip", place="Slips")
+    assert degree(net) == (False, 0) and held_back(net) == HeldBack(limit="room", arc="slip", place="Slips", asked=2, had=1)
 
 
 @pytest.mark.parametrize("declared, times", [

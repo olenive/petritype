@@ -167,11 +167,13 @@ def held(shape: dict[str, Any], marking: dict[str, list[int]]) -> Optional[HeldB
         return None
     for arc in (["b", "a"] if shape["b_first"] else ["a", "b"]):
         least, minimum = shape[f"l{arc}"], shape[f"{arc}_minimum"]
-        if least and minimum and len(marking[arc.upper()]) - least < minimum:
-            return HeldBack(limit="minimum", arc=arc, place=arc.upper())
+        present = len(marking[arc.upper()])
+        if least and minimum and present - least < minimum:
+            return HeldBack(limit="minimum", arc=arc, place=arc.upper(), asked=least, had=max(present - minimum, 0))
     needs = shape["la"] + (shape["lb"] if shape["b_into"] == "C" else 0) + (1 if shape["x"] else 0)
-    if needs > shape["capacity"] - len(marking["C"]):
-        return HeldBack(limit="room", arc="for_x" if shape["x"] else "from_a", place="C")
+    room = shape["capacity"] - len(marking["C"])
+    if needs > room:
+        return HeldBack(limit="room", arc="for_x" if shape["x"] else "from_a", place="C", asked=needs, had=room)
     return None
 
 

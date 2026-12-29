@@ -121,6 +121,7 @@ from petritype.core.net_components import (
     _CHANGE,
     AbandonedFunction,
     AbandonedFunctions,
+    BeforeNowError,
     CarriedWrites,
     CarrierBusyError,
     ControlValueError,
@@ -2158,10 +2159,7 @@ def _checked_until(net: Net, until: Any) -> Optional[Fraction]:
     reading = ClockStates.reading(net._clock)
     exact = ClockStates.exact_ms(instant)
     if exact < reading:
-        raise ValueError(
-            f"a run until {ClockStates.words(instant)} is refused: the net's clock reads "
-            f"{ClockStates.words(ClockStates.instant(reading))}, and a clock never goes back"
-        )
+        raise BeforeNowError(f"a run until {ClockStates.words(instant)}", ClockStates.instant(reading), until=instant)
     if ClockStates.after_the_last(instant):
         raise ValueError(
             f"a run until {instant.isoformat()} is refused: it is past {LAST_WORDS}, the last instant a net's "

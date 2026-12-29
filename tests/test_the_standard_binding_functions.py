@@ -110,7 +110,7 @@ class TestAsMuchAsFits:
         net = merging(BindingFunctions.as_much_as_fits("a"), ("c0", "c1"), a_least=Parameter("least"),
                       params={"least": 3})
         told = status(net)
-        assert (told.enabling.enabled, told.held_back) == (False, HeldBack(limit="room", arc="from_a", place="C")), (
+        assert (told.enabling.enabled, told.held_back) == (False, HeldBack(limit="room", arc="from_a", place="C", asked=4, had=3)), (
             "3 and b's least do not fit in the room of 3"
         )
         NetParams.set(net, "least", 2)
@@ -187,7 +187,7 @@ class TestDeclarationOrderAndEvenShares:
     async def test_where_even_the_leasts_do_not_fit_the_room_holds_it_back(self):
         net = merging(BindingFunctions.even_shares(), ("c0", "c1", "c2", "c3"))
         told = status(net)
-        assert (told.enabling.enabled, told.held_back) == (False, HeldBack(limit="room", arc="from_a", place="C"))
+        assert (told.enabling.enabled, told.held_back) == (False, HeldBack(limit="room", arc="from_a", place="C", asked=2, had=1))
         with pytest.raises(NotEnabledError) as refused:
             await NetOperations.fire(net, "Merge")
         assert refused.value.why == "no room in place 'C': it has room for 1 and the firing needs 2"

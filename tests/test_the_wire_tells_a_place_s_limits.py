@@ -567,10 +567,10 @@ class TestHeldBackAsAValue:
         net = build_pantry()
         assert TransitionStatuses.of(net, "Stack").held_back is None, "enabled"
         asyncio.run(NetOperations.fire(net, "Stack"))
-        assert TransitionStatuses.of(net, "Stack").held_back == HeldBack(limit="minimum", arc="items", place="Stock")
+        assert TransitionStatuses.of(net, "Stack").held_back == HeldBack(limit="minimum", arc="items", place="Stock", asked=1, had=0)
         asyncio.run(NetOperations.fire(net, "Pour"))
         asyncio.run(NetOperations.fire(net, "Pour"))
-        assert TransitionStatuses.of(net, "Pour").held_back == HeldBack(limit="room", arc="cup", place="Cup")
+        assert TransitionStatuses.of(net, "Pour").held_back == HeldBack(limit="room", arc="cup", place="Cup", asked=1, had=0)
         assert PlaceLimits.why_held_back(net, net.transition_named("Pour"), NetOperations.maps(net)) == (
             "no room in place 'Cup': it has room for 0 and the firing needs 1"
         ), "the words stay"
@@ -604,7 +604,7 @@ class TestHeldBackAsAValue:
         asyncio.run(NetOperations.fire(net, "Hand Over", wait=True))
         NestedNets.put(net, "Orders", ["b"])
         assert TransitionStatuses.of(net, "Hand Over").held_back == HeldBack(
-            limit="room", arc="unit", place=CarriedPlace((PathStep("Field", unit_id, ""),), "Orders In"),
+            limit="room", arc="unit", place=CarriedPlace((PathStep("Field", unit_id, ""),), "Orders In"), asked=1, had=0,
         )
 
 

@@ -68,7 +68,7 @@ def taking(asked: list[str], arc: str = "one", binding: bool = False) -> Net:
     ], exposed=True)
 
 
-HELD = HeldBack(limit="minimum", arc="x", place="Stock")
+HELD = HeldBack(limit="minimum", arc="x", place="Stock", asked=1, had=0)
 # What each act asks: the search for a binding asks nothing; the search without the
 # limits, which works out what holds it back, asks the inhibitor's filter, the filter
 # and the guard.
@@ -110,7 +110,7 @@ def test_a_list_of_two_is_judged_alike():
     asked: list[str] = []
     net = taking(asked, "two")
     assert asyncio.run(NetOperations.step(net)) == [] and asked == []
-    assert TransitionStatuses.of_net(net)["Take"].held_back == HELD
+    assert TransitionStatuses.of_net(net)["Take"].held_back == HELD.model_copy(update={"asked": 2})
     assert asked == ["gate(9)", "filter(1)", "filter(2)", "guard([1, 2])"]
 
 

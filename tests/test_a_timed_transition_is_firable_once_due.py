@@ -122,12 +122,12 @@ def test_not_due_says_the_clock_s_reading_as_it_refused():
     )
 
 
-def test_not_due_tells_the_net_the_transition_and_the_due_instant_as_due_first_does_and_nothing_else():
+def test_not_due_tells_the_net_the_transition_the_due_instant_and_the_clock_s_reading_and_nothing_else():
     net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
     with pytest.raises(NotDueError) as refused:
         asyncio.run(NetOperations.fire(net, "Ping"))
     told = {name for name in vars(refused.value) if not name.startswith("_")}
-    assert told == {"act", "net", "transition", "due"}, "act, as every refusal of the library has it"
+    assert told == {"act", "net", "transition", "due", "now"}, "act, as every refusal of the library has it"
 
 
 def test_not_due_comes_after_not_enabled_and_before_outranked():

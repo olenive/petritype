@@ -120,6 +120,31 @@ async def test_a_started_net_waits_for_a_try_on_a_thread_before_it_chooses(due_a
     assert ran == ["Charge 1", "Charge 2", "Sweep", "Sweep"]
 
 
+async def test_a_started_net_does_not_wait_for_a_firing_between_two_later_tries():
+    source, ran = ManualTime(NINE), []
+
+    def declined(order: int) -> None:
+        ran.append("Charge")
+        raise Declined("declined")
+
+    @petri_net(name="shop")
+    def built():
+        return NetOperations.build([
+            Place("Order", int, [1]), Place("Crumbs", int, [1]),
+            Transition("Charge", declined, inputs=[Arcs.take("order", "Order")], inline=True, tries=3,
+                       wait_between_tries=Timings.after(TEN)),
+            Transition("Sweep", lambda crumb: ran.append("Sweep"), inputs=[Arcs.take("crumb", "Crumbs")], inline=True),
+        ])
+
+    harness = await loaded(built, net="shop", clock={"kind": "simulated", "start": AT_NINE, "rate": 1}, real_time=source)
+    await harness.send("fire", {"transition": "Charge"}, land=False)
+    source.move_on(TEN)
+    await harness.send("start", land=False)
+    for wake in harness.pending:
+        wake.coroutine.close()
+    assert ran == ["Charge", "Charge", "Sweep"], "its third try is not due"
+
+
 @pytest.mark.parametrize("limit", [None, 1])
 async def test_a_sequential_run_waits_for_a_try_on_a_thread_before_it_chooses(limit):
     source, ran, gate = ManualTime(NINE), [], threading.Event()

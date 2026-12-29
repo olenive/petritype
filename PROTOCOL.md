@@ -169,6 +169,16 @@ without parsing `message`:
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what; the request's change, where it was made, stands and was told |
 
+A code is the name of its reason in every library, each in its language's
+spelling: `place_full` is `PlaceFullError` in Python. A reason that has no code
+of its own, answered `invalid_params` where a request meets it, has one name too:
+
+| reason | meaning |
+|---|---|
+| `before_now` | a clock asked to go to, or a run until, an instant before the clock's reading (§6.3) |
+| `nothing_due` | `advance` to the next time anything is due, with nothing due (§6.3) |
+| `built_otherwise` | a saved net was built with other values of its parameters than the net it would go into; no request loads one |
+
 A write is an `inject`, a `remove_amount`, a `set_amount`, or the command a
 press gives (§6.6) that puts, replaces or removes tokens, writes an amount,
 sets a parameter or moves a switch. One refused

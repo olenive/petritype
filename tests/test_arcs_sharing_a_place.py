@@ -398,7 +398,7 @@ def test_a_reset_arc_held_back_by_the_minimum_is_told_with_what_the_take_beside_
         Place("P", int, [1, 2, 3, 4, 5], minimum=2),
         Transition("T", function, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all", at_least=3)]),
     ])
-    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="minimum", arc="rest", place="P")
+    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="minimum", arc="rest", place="P", asked=4, had=3)
     with pytest.raises(NotEnabledError, match=re.escape(
         "place 'P' keeps 2: 5 are present and the firing would take 4"
     )):
@@ -793,7 +793,7 @@ def test_output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_wh
     net = room_for(2)
     status = TransitionStatuses.of(net, "T")
     assert not status.enabling.enabled
-    assert status.held_back == HeldBack(limit="room", arc="back", place="P")
+    assert status.held_back == HeldBack(limit="room", arc="back", place="P", asked=1, had=0)
     with pytest.raises(NotEnabledError, match=re.escape("no room in place 'P': it has room for 0 and the firing needs 1")):
         asyncio.run(NetOperations.fire(net, "T"))
     assert net.place_named("P").tokens == [1, 2]
@@ -868,7 +868,7 @@ def test_a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_pl
             Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
         ]),
     ])
-    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="room", arc="a", place="Out")
+    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="room", arc="a", place="Out", asked=7, had=5)
     with pytest.raises(NotEnabledError, match=re.escape("no room in place 'Out': it has room for 5 and the firing needs 7")):
         asyncio.run(NetOperations.fire(net, "T"))
 

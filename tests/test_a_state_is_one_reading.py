@@ -149,7 +149,7 @@ async def test_a_state_asks_each_function_once_where_a_place_limit_holds_its_tra
 async def test_why_a_place_limit_holds_a_transition_back_is_one_reading():
     asked: Counter = Counter()
     net = full(asked)
-    assert TransitionStatuses.of(net, "Look").held_back == HeldBack(limit="room", arc="out", place="Out")
+    assert TransitionStatuses.of(net, "Look").held_back == HeldBack(limit="room", arc="out", place="Out", asked=1, had=0)
     assert asked == ONCE
     assert TransitionStatuses.of(net, "Look").held_back is not None and asked == ONCE + ONCE, "a reading of its own"
 
@@ -158,7 +158,7 @@ async def test_the_listing_carries_why_a_place_limit_holds_a_transition_back_in_
     asked: Counter = Counter()
     net = full(asked)
     status = TransitionStatuses.of_net(net)["Look"]
-    assert status.held_back == HeldBack(limit="room", arc="out", place="Out") and not status.enabling.enabled
+    assert status.held_back == HeldBack(limit="room", arc="out", place="Out", asked=1, had=0) and not status.enabling.enabled
     assert asked == ONCE, "the listing and what holds it back are one working out"
     NestedNets.take(net, "Out")
     assert TransitionStatuses.of_net(net)["Look"].held_back is None and TransitionStatuses.of_net(net)["Look"].enabling.enabled
@@ -233,5 +233,5 @@ async def test_the_search_that_counts_tokens_in_use_asks_nothing_the_search_for_
     answers[:] = [False, True]
     assert TransitionStatuses.of(posts(1), "Grab").held_back is None and answers == [True], "its tokens hold it back"
     answers[:] = [True, False]
-    assert TransitionStatuses.of(posts(1), "Grab").held_back == HeldBack(limit="room", arc="n", place="Out")
+    assert TransitionStatuses.of(posts(1), "Grab").held_back == HeldBack(limit="room", arc="n", place="Out", asked=1, had=0)
     assert answers == [False]

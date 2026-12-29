@@ -153,9 +153,12 @@ def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> tuple[Opti
         if most is not None and len(answer) > most:
             why = HeldBack(limit="at_most", arc="a", place="A", asked=len(answer), had=most)
         elif took_a and len(a_place) - took_a < shape["a_minimum"]:
-            why = HeldBack(limit="minimum", arc="a" if answer else "x", place="A")
+            why = HeldBack(
+                limit="minimum", arc="a" if answer else "x", place="A", asked=took_a,
+                had=max(len(a_place) - shape["a_minimum"], 0),
+            )
         elif fixed > room:
-            why = HeldBack(limit="room", arc=first_output, place="C")
+            why = HeldBack(limit="room", arc=first_output, place="C", asked=fixed, had=room)
         if why is not None:
             if not unlimited_seen:
                 held, unlimited_seen = why, True

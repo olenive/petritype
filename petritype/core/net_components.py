@@ -742,6 +742,20 @@ class InFlightError(HeldByFiringError):
     between_tries: bool = False
 
 
+class UnknownPlaceError(PetritypeError, KeyError):
+    """An act that names a place the net does not have (``Net.place`` and every act that
+    finds a place by it: a put, a take, a removal, an amount written). Told alone. Nothing
+    changed; on the wire its code is ``unknown_place``.
+
+    Attributes:
+        place: The place named (a ``Port`` pair for a port).
+    """
+
+    def __init__(self, place: Any):
+        self.place = place
+        super().__init__(f"the net has no place {place!r}")
+
+
 class NoSuchTokenError(PetritypeError, KeyError):
     """A removal or a replacement of a token its place does not hold, one a firing took
     included. Nothing changed.
@@ -849,10 +863,10 @@ class ParamNotSerializableError(PetritypeError, ValueError):
 
 
 class _ParamUnfitForArc(PetritypeError, ValueError):
-    """A value of a net parameter with which an arc that reads its ``at_least`` or
-    ``at_most`` from it would have no such limit, or a least above its most, or whose
+    """A value of a net parameter with which an arc could not be asked: one whose limits it
+    contradicts (``ParamBreaksLimitsError``), or one whose
     standard filter would compare a key with a value of another kind (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed. A program
-    catches it as a ``ValueError`` or a ``PetritypeError``: it has no public name of its own.
+    catches the last as a ``ValueError`` or a ``PetritypeError``: it has no public name of its own.
 
     Attributes:
         parameter: The parameter's name.
@@ -866,6 +880,35 @@ class _ParamUnfitForArc(PetritypeError, ValueError):
         self.act = act
         self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
+
+
+class ParamBreaksLimitsError(_ParamUnfitForArc):
+    """A value of a net parameter that contradicts the limits of an arc that reads its
+    ``at_least`` or its ``at_most`` from it: the limit would be no such number, the least would be
+    above the most, or another arc that follows this one, or moves the same amount, could not
+    be kept to (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed.
+
+    Attributes:
+        parameter: The parameter's name.
+        transition: The transition whose arc it is.
+        arc: The arc that reads the parameter.
+        limit: Which of its limits does, ``"at_least"`` or ``"at_most"``.
+        at_least: The arc's least as the value would leave it.
+        at_most: Its most, likewise; ``None`` where it declares none.
+        why: What is contradicted, in words.
+        act: What was refused, in a few words, or ``None``.
+    """
+
+    def __init__(
+        self, parameter: str, transition: str, arc: str, limit: Literal["at_least", "at_most"], at_least: Any,
+        at_most: Any, why: str, act: Optional[str] = None,
+    ):
+        super().__init__(parameter, transition, why, act)
+        self.arc = arc
+        self.limit = limit
+        self.at_least = at_least
+        self.at_most = at_most
+        self.why = why
 
 
 class ReachWithoutMostError(PetritypeError, ValueError):
@@ -1018,12 +1061,16 @@ class OutrankedError(PetritypeError, ValueError):
         transition: The transition named.
         act: What was refused, in a few words (``"firing 'Turn Green' by name"``).
         why: What outranks it, in words.
+        outranked_by: The same as a value (``Outranker``): the transition, its priority and, where
+            a firing of it in flight does, that firing's id, as ``TransitionStatus.outranked_by``
+            gives it.
     """
 
-    def __init__(self, transition: str, act: str, why: str):
+    def __init__(self, transition: str, act: str, why: str, outranked_by: Optional["Outranker"] = None):
         self.transition = transition
         self.act = act
         self.why = why
+        self.outranked_by = outranked_by
         super().__init__(
             f"{act} is refused: transition {transition!r} is outranked, since {why}; a priority holds the "
             f"transitions of lower priority in its net back"
@@ -1081,12 +1128,31 @@ class NotEnabledError(PetritypeError, ValueError):
         transition: The transition named.
         act: What was refused, in a few words.
         why: Why it is not enabled, in a few words, or ``None``.
+        switched_on: Whether its transition is switched on; ``False`` where that is why.
+        firing: The firing reserved that a launch named, which stays reserved, where its
+            transition is switched off; else ``None``.
+        auto_concurrency: Its auto-concurrency, where that is reached; else ``None``.
+        held_back: The limit that alone holds it back, with its arc, its place, the figures
+            and every further reason, as ``TransitionStatus.held_back`` gives it; else ``None``.
+        waiting_for_work_inside: The work inside a token that it waits for, as
+            ``TransitionStatus.waiting_for_work_inside`` gives it; else ``None``.
+
+    With none of these, it has no binding.
     """
 
-    def __init__(self, transition: str, act: str, why: Optional[str] = None):
+    def __init__(
+        self, transition: str, act: str, why: Optional[str] = None, *, switched_on: bool = True,
+        firing: Optional[int] = None, auto_concurrency: Optional[int] = None, held_back: Optional["HeldBack"] = None,
+        waiting_for_work_inside: Optional["WorkInside"] = None,
+    ):
         self.transition = transition
         self.act = act
         self.why = why
+        self.switched_on = switched_on
+        self.firing = firing
+        self.auto_concurrency = auto_concurrency
+        self.held_back = held_back
+        self.waiting_for_work_inside = waiting_for_work_inside
         super().__init__(_Refusals.not_enabled_words(act, transition, why))
 
 
@@ -1187,23 +1253,21 @@ class NotDueError(PetritypeError, ValueError):
         net: The net, by the template that built it, or ``#`` and its ``net_id``.
         transition: The transition named.
         due: The instant it is due, on the net's clock.
-
-    Its message says the clock's reading it was refused at.
+        now: The clock's reading it was refused at.
     """
 
     _nets: tuple = ()  # the net, kept so that the protocol runner names it as it addresses it
 
     def __init__(
         self, act: str, net: str, transition: str, due: datetime.datetime, *,
-        _now: Optional[datetime.datetime] = None,
+        now: Optional[datetime.datetime] = None,
     ):
         self.act = act
         self.net = net
         self.transition = transition
         self.due = due
-        # The clock's reading the refusal was judged by, for the message, as ``DueFirstError`` keeps what it says.
-        self._now = _now
-        super().__init__(_Refusals.not_due_words(act, _Refusals.library_words(net)[0], transition, due, _now))
+        self.now = now
+        super().__init__(_Refusals.not_due_words(act, _Refusals.library_words(net)[0], transition, due, now))
 
 
 class TokensBeingReadError(PetritypeError, ValueError):
@@ -1247,17 +1311,19 @@ class CarrierBusyError(PetritypeError, ValueError):
             carried net.
         reserved: Whether that firing is reserved and waits for its launch.
         between_tries: Whether it waits between tries.
+        firing: That firing's id, ``None`` where it is not found.
     """
 
     def __init__(
         self, transition: str, act: str, holder: str, who: str, why: str, reserved: bool = False,
-        between_tries: bool = False,
+        between_tries: bool = False, firing: Optional[int] = None,
     ):
         self.transition = transition
         self.act = act
         self.holder = holder
         self.reserved = reserved
         self.between_tries = between_tries
+        self.firing = firing
         super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
@@ -1322,13 +1388,15 @@ class NotReservedError(PetritypeError, LookupError):
         waits: Whether the transition named waits for its launch; ``True`` when a
             firing was named.
         cancel: Whether a cancel was refused, rather than a launch.
+        next_try_at: The instant the next try of the firing named is due, where it is between
+            tries; else ``None``.
     """
 
     _nets: tuple = ()  # the net, kept so that the protocol runner names it as it addresses it
 
     def __init__(
         self, act: str, net: str, transition: Optional[str] = None, firing: Optional[int] = None, waits: bool = True,
-        cancel: bool = False, *, _between: Optional[datetime.datetime] = None,
+        cancel: bool = False, *, next_try_at: Optional[datetime.datetime] = None,
     ):
         self.act = act
         self.net = net
@@ -1336,11 +1404,10 @@ class NotReservedError(PetritypeError, LookupError):
         self.firing = firing
         self.waits = waits
         self.cancel = cancel
-        # The instant the next try of the firing named is due, where it is between tries.
-        self._between = _between
+        self.next_try_at = next_try_at
         super().__init__(
             _Refusals.not_reserved_words(
-                act, _Refusals.library_words(net)[0], transition, firing, waits, cancel, _between,
+                act, _Refusals.library_words(net)[0], transition, firing, waits, cancel, next_try_at,
             ),
         )
 
@@ -1361,6 +1428,73 @@ class ClockNotSimulatedError(PetritypeError, RuntimeError):
             f"{act} is refused: the clock is real, following the time of day of its source; only a simulated "
             f"clock is moved and has a rate"
         )
+
+
+class BeforeNowError(PetritypeError, ValueError):
+    """An instant before the clock's reading, which a clock never goes back to: given to
+    ``NetOperations.advance``, or as a run's ``until``. Nothing changed.
+
+    Attributes:
+        act: What was refused, in a few words.
+        now: The clock's reading.
+        to: The instant an advance was asked to go to; ``None`` for a run.
+        until: The instant a run was asked to go on until; ``None`` for an advance.
+    """
+
+    def __init__(
+        self, act: str, now: datetime.datetime, *, to: Optional[datetime.datetime] = None,
+        until: Optional[datetime.datetime] = None,
+    ):
+        self.act = act
+        self.now = now
+        self.to = to
+        self.until = until
+        clock = "the clock" if until is None else "the net's clock"
+        self._reason = f"{clock} reads {ClockStates.words(now)}, and a clock never goes back"
+        super().__init__(_Refusals.refused_words(act, self._reason))
+
+
+class NothingDueError(PetritypeError, ValueError):
+    """``NetOperations.advance`` asked to move the clock to the next time anything is due,
+    with nothing due in the net or any net inside it. Nothing changed.
+
+    Attributes:
+        act: What was refused, in a few words.
+    """
+
+    def __init__(self, act: str):
+        self.act = act
+        self._reason = "nothing is due"
+        super().__init__(_Refusals.refused_words(act, self._reason))
+
+
+class NotSerializableError(PetritypeError, TypeError):
+    """A save of a net with a place whose tokens have no JSON form (``NetJson.save``,
+    ``NetJson.export_marking``). Its message tells what else refuses the save.
+
+    Attributes:
+        place: The place, by its name in the net or subnet that has it.
+        type: The place's type.
+    """
+
+    def __init__(self, place: str, type: Any):
+        self.place = place
+        self.type = type
+        super().__init__(f"place {place!r} ({type}) has no JSON form, so the marking cannot be saved")
+
+
+class NoTemplateNamedError(PetritypeError, LookupError):
+    """A saved form that names no template to rebuild its net by (``NetJson.restore``). Told alone."""
+
+    def __init__(self) -> None:
+        super().__init__("a saved net names the template that rebuilds it")
+
+
+class BuiltOtherwiseError(PetritypeError, ValueError):
+    """A load of a form saved from a net that was built with other values of its parameters
+    than the net it would go into, or than its template has just built for it
+    (``NetJson.load_into``, ``NetJson.restore``). Told with every subnet built so. Nothing
+    changed."""
 
 
 class ControlValueError(PetritypeError, ValueError):
@@ -1663,7 +1797,7 @@ class _Refusals:
     ) -> "NotReservedError":
         """The ``NotReservedError`` a launch or a cancel meets, keeping the net; ``between``
         the instant the next try of a firing between tries is due."""
-        refusal = NotReservedError(act, EncapsulatedNets.label(net), transition, firing, waits, cancel, _between=between)
+        refusal = NotReservedError(act, EncapsulatedNets.label(net), transition, firing, waits, cancel, next_try_at=between)
         refusal._nets = (net,)
         return refusal
 
@@ -2133,11 +2267,14 @@ class _Refusals:
         """What kind of reason ``refusal`` is among those of one write: those of one kind
         are the same reason several times (``all_words``). A net under way that would
         enter and one that would leave are two, and so are a firing that holds the net and
-        one under way inside it, and the malformed parts of a saved form."""
+        one under way inside it, and the malformed parts of a saved form. What a parameter's value
+        contradicts of an arc is one, its limits or its filter."""
         if isinstance(refusal, InFlightError):
             return type(refusal), refusal.token is None
         if isinstance(refusal, HeldByFiringError):
             return type(refusal), refusal.holder == "in_flight"
+        if isinstance(refusal, _ParamUnfitForArc):
+            return _ParamUnfitForArc, None
         if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "stepping", "counts"):
             return type(refusal), refusal.what
         return type(refusal), None
@@ -2291,12 +2428,12 @@ class _Refusals:
         if isinstance(error, NotDueError) and error._nets:
             return _Refusals.not_due_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.transition, error.due,
-                error._now,
+                error.now,
             )
         if isinstance(error, NotReservedError) and error._nets:
             return _Refusals.not_reserved_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.transition, error.firing,
-                error.waits, error.cancel, error._between,
+                error.waits, error.cancel, error.next_try_at,
             )
         if not _Refusals.keeping(error):
             if act is not None and isinstance(error, PetritypeError) and error._reason is not None:
@@ -3607,13 +3744,14 @@ class UnfitAmountError(PetritypeError, ValueError):
         place: The place, as the write named it (a ``Port`` pair for a port).
         act: What was refused, in a few words.
         amount: What was given.
+        why: Why it is refused, in words.
     """
 
     def __init__(self, place: Any, act: str, amount: Any, why: str):
         self.place = place
         self.act = act
         self.amount = amount
-        self._reason = why
+        self.why = self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
 
 
@@ -3628,6 +3766,7 @@ class WithinToleranceError(PetritypeError, ValueError):
         act: What was refused, in a few words.
         amount: The amount given.
         absolute_tolerance: The place's absolute tolerance.
+        why: Why it is nothing there, in words.
         reason: ``"within_tolerance"``.
     """
 
@@ -3638,7 +3777,7 @@ class WithinToleranceError(PetritypeError, ValueError):
         self.act = act
         self.amount = amount
         self.absolute_tolerance = absolute_tolerance
-        self._reason = why
+        self.why = self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
 
 
@@ -3657,6 +3796,8 @@ class AmountBeingReadError(PetritypeError, ValueError):
         firing: The id of the firing that reads the most, the lowest of several.
         holder: That firing's transition.
         transition: The transition named by a ``fire``; ``None`` for a write.
+        arc: The input arc of that transition whose take waits; ``None`` for a write.
+        why: Why it is refused, in words.
         reason: ``"amount_being_read"``.
     """
 
@@ -3665,6 +3806,7 @@ class AmountBeingReadError(PetritypeError, ValueError):
     def __init__(
         self, place: Any, act: str, amount: Quantity, present: Quantity, reading: Quantity, why: str,
         firing: Optional[int] = None, holder: Optional[str] = None, transition: Optional[str] = None,
+        arc: Optional[str] = None,
     ):
         self.place = place
         self.act = act
@@ -3674,7 +3816,8 @@ class AmountBeingReadError(PetritypeError, ValueError):
         self.firing = firing
         self.holder = holder
         self.transition = transition
-        self._reason = why
+        self.arc = arc
+        self.why = self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
 
 
@@ -4799,6 +4942,19 @@ class _ArcLimits:
         return tuple([limit.name for limit in (arc.at_least, arc.at_most) if isinstance(limit, Parameter)])
 
     @staticmethod
+    def reading(
+        *arcs: Union[InputArc, OutputArc], first: Sequence["_LimitOf"] = (),
+    ) -> tuple["_LimitOf", ...]:
+        """The limits of ``arcs`` that read a net parameter, each arc's least before its most, but
+        those of ``first`` that do before the others."""
+        every = [*first, *((arc, what) for arc in arcs for what in _LIMITS)]
+        reads = [(arc, what) for arc, what in every if isinstance(getattr(arc, what), Parameter)]
+        return tuple([
+            (arc, what) for at, (arc, what) in enumerate(reads)
+            if not any(arc is other and what == that for other, that in reads[:at])
+        ])
+
+    @staticmethod
     def asks_more_than_it_follows(
         declared: Union[OutputArc, Reach], said: str, followed: InputArc, most: int,
     ) -> Optional[str]:
@@ -4816,7 +4972,7 @@ class _ArcLimits:
     @staticmethod
     def _followed(
         transition: "Transition", params: Mapping[str, Any],
-    ) -> list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]]:
+    ) -> list["_Contradicted"]:
         """Each output arc and reach of ``transition`` that asks for more than the arc of all it
         follows takes, where that reads its most from a parameter (``asks_more_than_it_follows``)."""
         inputs = {arc.name: arc for arc in transition.inputs if isinstance(arc.at_most, Parameter)}
@@ -4835,23 +4991,16 @@ class _ArcLimits:
                 continue
             why = _ArcLimits.asks_more_than_it_follows(declared, named, followed, most)
             if why is not None:
-                found.append((told_at, (followed.at_most.name,), why))
+                found.append(_Contradicted(((followed, "at_most"),), why, told_at))
         return found
 
     @staticmethod
-    def contradictions(transition: "Transition", params: Mapping[str, Any]) -> list[tuple[tuple[str, ...], str]]:
+    def contradicted(transition: "Transition", params: Mapping[str, Any]) -> list["_Contradicted"]:
         """Why ``params``, a net's parameters, cannot give the limits of the arcs of
-        ``transition`` that read one, each with those it reads: one the net lacks, one that
+        ``transition`` that read one (``_Contradicted``): one the net lacks, one that
         holds no such number, a least above a most, or a most below what an output arc or a
         reach that follows the arc asks for."""
-        return [(read, why) for _arc, read, why in _ArcLimits.contradicted(transition, params)]
-
-    @staticmethod
-    def contradicted(
-        transition: "Transition", params: Mapping[str, Any],
-    ) -> list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]]:
-        """``contradictions``, each with the arc it is told at."""
-        found: list[tuple[Union[InputArc, OutputArc], tuple[str, ...], str]] = []
+        found: list[_Contradicted] = []
         for arc in transition.inputs:
             named = _ArcLimits.parameters(arc)
             if not named or arc.amount is not None:  # those of an amount are ``_AmountArcs.limits_broken``'s
@@ -4862,19 +5011,47 @@ class _ArcLimits:
                     continue
                 reads = f"{said} reads its {what} from parameter {limit.name!r}, which"
                 if limit.name not in params:
-                    found.append((arc, (limit.name,), f"{reads} is no parameter of the net"))
+                    found.append(_Contradicted(((arc, what),), f"{reads} is no parameter of the net", arc))
                 elif type(params[limit.name]) is not int or params[limit.name] < lowest:
-                    found.append((arc, (limit.name,), (
+                    found.append(_Contradicted(((arc, what),), (
                         f"{reads} holds {JsonWords.of(params[limit.name])}; an {what} is a whole number, {lowest} or more"
-                    )))
+                    ), arc))
             if len(found) > before:
                 continue
             least, most = _ArcLimits.least(arc, params), _ArcLimits.most(arc, params)
             if most is not None and least > most:
-                found.append((arc, named, (
+                found.append(_Contradicted(_ArcLimits.reading(arc), (
                     f"{said} has an at_least of {least} above its at_most of {most}, so nothing could ever move"
-                )))
+                ), arc))
         return found + _ArcLimits._followed(transition, params)
+
+
+# An arc's limits, its least first, and one of them with its arc.
+_LIMITS: tuple[Literal["at_least", "at_most"], ...] = ("at_least", "at_most")
+_LimitOf = tuple[Union[InputArc, OutputArc], Literal["at_least", "at_most"]]
+
+
+@dataclass(frozen=True)
+class _Contradicted:
+    """What a net's parameters contradict of its arcs' limits (``_ArcLimits.contradicted``,
+    ``_AmountArcs.limits_broken``): ``reads``, the limits that read a parameter, the one at fault
+    first; ``why``, in words; and ``told_at``, the arc a build tells it at."""
+
+    reads: tuple[_LimitOf, ...]
+    why: str
+    told_at: Union[InputArc, OutputArc]
+
+    def refusal(
+        self, transition: str, values: Mapping[str, Any], params: Mapping[str, Any], act: Optional[str],
+    ) -> Optional[ParamBreaksLimitsError]:
+        """The refusal of ``act``, which sets ``values``, once the net's parameters held ``params``, of
+        an arc of ``transition``; ``None`` where no limit of ``reads`` reads one that is set."""
+        for arc, limit in self.reads:
+            name = getattr(arc, limit).name
+            if name in values:
+                least, most = (_ArcLimits.value(getattr(arc, each), params) for each in _LIMITS)
+                return ParamBreaksLimitsError(name, transition, arc.name, limit, least, most, self.why, act)
+        return None
 
 
 class ReadOnlyConstants(Mapping[str, Any]):
@@ -6740,8 +6917,8 @@ class Net(BaseModel):
     def place(self, name: PlaceKey) -> Place:
         """The place of this net that holds tokens under ``name``: one of its own by
         name, or a port of one of its subnet places by its ``Port`` pair.
-        ``KeyError`` naming it if there is none, a subnet place named alone
-        included, since it holds no tokens of its own; a quantitative place is refused,
+        ``UnknownPlaceError`` naming it if there is none, and a ``KeyError`` for a subnet place
+        named alone, since it holds no tokens of its own; a quantitative place is refused,
         since it holds none at all (``NestedNets.level``). The way to read what a
         place holds, ``net.place("Output").tokens``: a misspelt name is told at
         once, where ``place_named`` gives ``None``."""
@@ -6754,7 +6931,7 @@ class Net(BaseModel):
                 f"Port({name!r}, port)"
             )
         if node is None:
-            raise KeyError(f"the net has no place {name!r}")
+            raise UnknownPlaceError(name)
         if isinstance(node, QuantitativePlace):
             raise QuantitativePlaceError(name, f"reading the tokens of {_place_words(name)}")
         return node
@@ -9785,12 +9962,12 @@ class HeldBack(BaseModel):
     the output arcs into the place for room, and the input arc whose reach needs room for room in a place
     of a net its token carries. ``place``: the place, named as the transition names
     it (a ``Port`` pair for a port), or a ``CarriedPlace`` in the net of the oldest
-    token that arc would take. Of a limit of a place of tokens it carries no numbers: what the
-    place holds is ``PlaceLimits.holding``'s.
+    token that arc would take.
 
-    At a quantitative place ``asked`` is the arc's amount and ``had`` the figure it was
-    compared with: what is available for a take, and for a put, less the transition's own take
-    there, the room. Of one too small to change the number the place keeps, ``had`` is that
+    ``asked`` is how many tokens the firing would take there, or needs room for beyond those it
+    takes there, and ``had`` the figure it was compared with: what the minimum leaves to take, or
+    the room. At a quantitative place ``asked`` is the arc's amount, a put less the transition's
+    own take there, and ``had`` what is available for a take, or the room. Of one too small to change the number the place keeps, ``had`` is that
     number. An amount that a binding function gives is so told,
     and one above the ``at_most`` of an arc that moves it, an input arc or an output arc, with that
     arc. A take so given waits for no read, so what other firings read there may hold it back alone,
@@ -10659,11 +10836,14 @@ class PlaceLimits:
         if KeptAnswers.counted(net, transition, maps)[0].enabled:
             return None
         why = KeptAnswers.why(net, transition, maps)
-        if why is None or why.amount is None:
-            if why is None:
-                return None
-            numbers = {"asked": why.needs, "had": why.keeps} if why.limit == "at_most" else {}
-            return HeldBack(limit=why.limit, arc=why.arc, place=why.place, **numbers)
+        return None if why is None else PlaceLimits._told(why)
+
+    @staticmethod
+    def _told(why: _Why) -> "HeldBack":
+        """``why`` as a value, what ``_words`` says in words."""
+        if why.amount is None:
+            had = {"minimum": why.has - why.keeps, "room": why.has}.get(why.limit, why.keeps)
+            return HeldBack(limit=why.limit, arc=why.arc, place=why.place, asked=why.needs, had=max(had, 0))
         first, *further = [
             HeldBack(limit=limit, arc=why.arc, place=why.place, asked=judged.asked, had=judged.had)
             for limit, judged in ((why.limit, why.amount.judged), *((each.by, each) for each in why.amount.further))
@@ -11182,7 +11362,7 @@ class _AmountArcs:
         for name, arcs in naming.items():
             for why in (
                 *_AmountArcs._of_the_kind(transition, name, arcs, net), *_AmountArcs._of_the_bound(transition, name, arcs, net),
-                *(why for _read, why in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params)),
+                *(found.why for found in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params)),
             ):
                 yield arcs[-1], why, nothing
         outputs = {arc.name: arc for arc in transition.outputs}
@@ -11309,10 +11489,10 @@ class _AmountArcs:
     def _of_what_is_shared(
         transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"],
         params: Mapping[str, Any],
-    ) -> list[tuple[tuple[str, ...], str]]:
+    ) -> list[_Contradicted]:
         """Why no amount ``name`` is within the limits of all of ``arcs``, each of which it may be
         within alone, a net parameter as it stands in ``params``: the largest least is above the
-        smallest most. With the parameters those two limits read."""
+        smallest most."""
         kinds = [typing.cast(QuantitativePlace, net.place_named(arc.place)).kind for arc in arcs]
         if len(set(kinds)) > 1:
             return []
@@ -11321,12 +11501,12 @@ class _AmountArcs:
         highest, _least, most = min(limits, key=lambda each: (each[2] is None, each[2] or 0))
         if most is None or least <= most:
             return []
-        read = (*_ArcLimits.parameters(lowest), *_ArcLimits.parameters(highest))
+        reads = _ArcLimits.reading(lowest, highest, first=((lowest, "at_least"), (highest, "at_most")))
         text = functools.partial(QuantityKinds.text, kinds[0])
-        return [(read, (
+        return [_Contradicted(reads, (
             f"transition {transition.name!r} moves the amount {name!r} along {_AmountArcs._said(lowest)}, with an at_least of "
             f"{text(least)}, and {_AmountArcs._said(highest)}, with an at_most of {text(most)}, so nothing could ever move"
-        ))]
+        ), arcs[-1])]
 
     @staticmethod
     def _kind(arc: Union[InputArc, OutputArc]) -> Literal["take", "read", "survey", "inhibitor", "put"]:
@@ -11446,13 +11626,13 @@ class _AmountArcs:
                 f"multiplied by its times: declare a number, {example}"
             )
         elif to_the_function:
-            found.extend(why for _read, why in _AmountArcs._of_the_limits(arc, place, params))
+            found.extend(each.why for each in _AmountArcs._of_the_limits(arc, place, params))
         elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
             found.append(f"no arc takes all of an amount: declare a number, {example}")
         elif arc.amount is None:
             found.append(f"it declares no amount, and the place holds a number and no tokens: declare one, {example}")
         elif _AmountArcs.names_its_amount(arc):
-            found.extend(why for _read, why in _AmountArcs._of_the_limits(arc, place, params))
+            found.extend(each.why for each in _AmountArcs._of_the_limits(arc, place, params))
         elif isinstance(arc.amount, str):
             found.append(
                 f"the amount is \"{arc.amount}\", which names none: declare a number, {example}, or a name, "
@@ -11478,20 +11658,23 @@ class _AmountArcs:
     @staticmethod
     def _of_the_limits(
         arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any],
-    ) -> list[tuple[tuple[str, ...], str]]:
+    ) -> list[_Contradicted]:
         """Why the limits that ``arc`` declares, whose amount on ``place``, a quantitative place,
-        is chosen at each firing, are none, a net parameter as it stands in ``params``: each
-        reason with the parameters the limits read."""
-        read = _ArcLimits.parameters(arc)
+        is chosen at each firing, are none, a net parameter as it stands in ``params``."""
+        def fault(limit: Literal["at_least", "at_most"], why: str) -> _Contradicted:
+            return _Contradicted(_ArcLimits.reading(arc, first=((arc, limit),)), why, arc)
+
         lacking = [
-            (read, f"the {name} is read from parameter {limit.name!r}, which is no parameter of the net")
-            for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most))
+            fault(name, f"the {name} is read from parameter {limit.name!r}, which is no parameter of the net")
+            for name, limit in ((name, getattr(arc, name)) for name in _LIMITS)
             if isinstance(limit, Parameter) and limit.name not in params
         ]
         if lacking:
             return lacking
         if isinstance(arc.at_most, AsManyAs):
-            return [(read, f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens")]
+            return [fault(
+                "at_most", f"the at_most is as many as input arc {arc.at_most.arc!r} took: an amount follows no number of tokens",
+            )]
         no_most = arc.amount is None and arc.at_most is None
         found = ArcAmounts.limits_contradictions(
             place.name, place._limits, _ArcLimits.value(arc.at_least, params), _ArcLimits.value(arc.at_most, params),
@@ -11499,27 +11682,27 @@ class _AmountArcs:
             *(limit.name if isinstance(limit, Parameter) else "" for limit in (arc.at_least, arc.at_most)),
         )
         if no_most:
-            found = (*found, (
+            found = (*found, ("at_most", (
                 f"it declares at_least={_ArcLimits.shown(arc.at_least)} and no at_most: declare a most, a number, at_most=2, "
                 f"or at_most=\"any\" where the place has no capacity"
-            ))
-        return [(read, why) for why in found]
+            )))
+        return [fault(limit, why) for limit, why in found]
 
     @staticmethod
     def limits_broken(
         net: Net, transition: Transition, params: Mapping[str, Any],
-    ) -> list[tuple[tuple[str, ...], str]]:
+    ) -> list[_Contradicted]:
         """Why ``params``, a net's parameters, cannot give the limits of the arcs of
-        ``transition`` whose amount is chosen at each firing and that read one, each reason with
-        those read, as ``_ArcLimits.contradictions`` tells of arcs of tokens."""
-        found: list[tuple[tuple[str, ...], str]] = []
+        ``transition`` whose amount is chosen at each firing and that read one, as
+        ``_ArcLimits.contradicted`` tells of arcs of tokens."""
+        found: list[_Contradicted] = []
         naming = _AmountArcs.named(transition)
         for arc in (*transition._amount_inputs, *transition.outputs):
             place = net.place_named(arc.place)
             if _ArcLimits.parameters(arc) and isinstance(place, QuantitativePlace):
                 said = f"{_AmountArcs._said(arc)} of transition {transition.name!r} on {_place_words(arc.place)}"
                 reasons = _AmountArcs._of_the_limits(arc, place, params)
-                found.extend((read, f"{said}: {why}") for read, why in reasons)
+                found.extend(dataclasses.replace(each, why=f"{said}: {each.why}") for each in reasons)
                 if reasons and arc.amount is not None:
                     naming.pop(arc.amount, None)
         for name, arcs in naming.items():
@@ -12131,7 +12314,7 @@ class _AmountArcs:
         return AmountBeingReadError(
             found.place, act, judged.asked, QuantityKinds.within(standing.limits.kind, standing.amount),
             typing.cast(Quantity, standing.reading), f"{_AmountArcs.waiting_words(transition.name, found.who)}. {found.why}",
-            found.firing, found.holder, transition.name,
+            found.firing, found.holder, transition.name, found.amount.arc,
         )
 
     @staticmethod
@@ -13229,15 +13412,12 @@ class Firable:
         """Why the enabled ``transition`` is not firable, in words naming what
         outranks it (``_outranker``), or ``None`` when it is firable or not enabled."""
         EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
-        return Firable._outranked_words(
-            Firable._outranker(net, offer.priorities, offer.level, offer.priorities.get(transition.name)),
-        )
+        found = Firable._outranker(net, offer.priorities, offer.level, offer.priorities.get(transition.name))
+        return None if found is None else Firable._outranked_words(found)
 
     @staticmethod
-    def _outranked_words(found: Optional[Outranker]) -> Optional[str]:
+    def _outranked_words(found: Outranker) -> str:
         """What outranks a transition, ``found``, in the words a refusal gives."""
-        if found is None:
-            return None
         if found.firing is None:
             return f"transition {found.transition!r}, of priority {Firable.words(found.priority)}, is firable"
         return f"a firing of transition {found.transition!r}, of priority {Firable.words(found.priority)}, is in flight"
@@ -15597,7 +15777,7 @@ class TimedTransitions:
         if state.due > reading:
             refusal = NotDueError(
                 act, EncapsulatedNets.label(net), transition.name, ClockStates.instant(state.due),
-                _now=ClockStates.instant(reading),
+                now=ClockStates.instant(reading),
             )
             refusal._nets = (net,)
             raise refusal
@@ -18397,15 +18577,19 @@ class NetParams:
         filter could not be asked, once they held ``values``, set together by ``act``."""
         params, naming = {**net.params, **values}, KeptAnswers.index(net).by_param
         reading = {name for value in values for name in naming.get(value, ())}
-        return [
-            _ParamUnfitForArc(next(name for name in read if name in values), transition.name, why, act)
-            for transition in net.transitions if transition.name in reading
-            for read, why in (
-                *_ArcLimits.contradictions(transition, params), *_AmountArcs.limits_broken(net, transition, params),
-                *NetCheck.unfit_filter_parameters(net, transition, values),
-            )
-            if not values.keys().isdisjoint(read)
-        ]
+        found: list[PetritypeError] = []
+        for transition in net.transitions:
+            if transition.name not in reading:
+                continue
+            for each in (*_ArcLimits.contradicted(transition, params), *_AmountArcs.limits_broken(net, transition, params)):
+                refusal = each.refusal(transition.name, values, params, act)
+                if refusal is not None:
+                    found.append(refusal)
+            found += [
+                _ParamUnfitForArc(name, transition.name, why, act)
+                for name, why in NetCheck.unfit_filter_parameters(net, transition, values)
+            ]
+        return found
 
     @staticmethod
     def taken(
@@ -20973,10 +21157,10 @@ class NetCheck:
     @staticmethod
     def arc_limits_are_sound(net: _Declared) -> Iterator[Fault]:
         """Where a parameter an input arc reads its ``at_least`` or ``at_most`` from is none of the
-        net's or holds no such limit, or puts a least above a most (``_ArcLimits.contradictions``)."""
+        net's or holds no such limit, or puts a least above a most (``_ArcLimits.contradicted``)."""
         for position, transition in enumerate(net.transitions):
-            for arc, _read, why in _ArcLimits.contradicted(transition, net.params):
-                yield Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), of=frozenset(("params",)))
+            for each in _ArcLimits.contradicted(transition, net.params):
+                yield Fault(ValueError(each.why), _NetFaults.at_arc(position, transition, each.told_at), of=frozenset(("params",)))
 
     @staticmethod
     def filters_are_sound(net: _Declared) -> Iterator[Fault]:
@@ -21061,14 +21245,14 @@ class NetCheck:
     @staticmethod
     def unfit_filter_parameters(
         net: Net, transition: Transition, values: Mapping[str, Any],
-    ) -> list[tuple[tuple[str, ...], str]]:
+    ) -> list[tuple[str, str]]:
         """Why the standard filters of the input arcs of ``transition``, of ``net``, could not
         be asked once the parameters they compare a key with held ``values``, each with the
         parameter it reads, in the words a build refuses it (``filters_are_sound``)."""
         from petritype.core.keys import Filtering  # the module imports this one
         places = MapPlaceNames.to_places(net)
         return [
-            ((name,), f"input arc {arc.name!r} of transition {transition.name!r}: {why}")
+            (name, f"input arc {arc.name!r} of transition {transition.name!r}: {why}")
             for arc in transition._token_inputs
             if arc.filter is not None and (place := places.get(arc.place)) is not None
             for name, why in Filtering.unfit_parameters(arc.filter, place.key_kinds, values, _named(arc.place))
@@ -27518,9 +27702,8 @@ class NetOperations:
         if instant is not None:
             target = ClockStates.exact_ms(instant)
             if math.floor(target) < reading:
-                raise ValueError(
-                    f"{act} to {ClockStates.words(instant)} is refused: the clock reads "
-                    f"{ClockStates.words(ClockStates.instant(reading))}, and a clock never goes back"
+                raise BeforeNowError(
+                    f"{act} to {ClockStates.words(instant)}", ClockStates.instant(reading), to=instant,
                 )
             past = ClockStates.after_the_last(instant)
         elif length is not None:
@@ -27539,7 +27722,7 @@ class NetOperations:
                 raise _Refusals.due_first(act, passed, reading)
         if target is None:
             if not due:
-                raise ValueError(f"{act} to the next time anything is due is refused: nothing is due")
+                raise NothingDueError(f"{act} to the next time anything is due")
             target = Fraction(due[0].at)
         NetClocks._settle(net, state)
         return ClockStates.instant(ClockStates.advance(state, target))

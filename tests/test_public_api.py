@@ -58,6 +58,13 @@ from petritype import (
     UnknownTransitionError,
     WaitingForThreadError,
     WithinToleranceError,
+    BeforeNowError,
+    BuiltOtherwiseError,
+    NoTemplateNamedError,
+    NotSerializableError,
+    NothingDueError,
+    ParamBreaksLimitsError,
+    UnknownPlaceError,
 )
 from petritype import decorator, runtime
 from petritype.core import net_components
@@ -120,6 +127,13 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     DeadlinePassedError: TimeoutError,
     TooManyFiringsError: RuntimeError,
     TransitionFailedError: RuntimeError,
+    BeforeNowError: ValueError,
+    BuiltOtherwiseError: ValueError,
+    NoTemplateNamedError: LookupError,
+    NotSerializableError: TypeError,
+    NothingDueError: ValueError,
+    ParamBreaksLimitsError: ValueError,
+    UnknownPlaceError: KeyError,
 }
 
 

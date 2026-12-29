@@ -185,7 +185,7 @@ class TestFire:
     async def test_a_slip_past_what_is_available_is_held_back_by_the_minimum_not_cut(self):
         net = kiln(every_fuel_for, minimum=1)
         assert not status(net, "Fire").enabling.enabled
-        assert status(net, "Fire").held_back == HeldBack(limit="minimum", arc="burn", place="Fuel")
+        assert status(net, "Fire").held_back == HeldBack(limit="minimum", arc="burn", place="Fuel", asked=7, had=6)
         with pytest.raises(NotEnabledError) as refused:
             await NetOperations.fire(net, "Fire")
         assert refused.value.why == "place 'Fuel' keeps 1: 7 are present and the firing would take 7"
@@ -241,7 +241,7 @@ class TestJudged:
 
     async def test_an_answer_past_the_minimum_is_held_back_naming_the_place(self):
         net = taking(lambda xs: {"xs": xs[:3]}, Place("Stock", int, [1, 2, 3, 4], minimum=2))
-        assert status(net, "Take").held_back == HeldBack(limit="minimum", arc="xs", place="Stock")
+        assert status(net, "Take").held_back == HeldBack(limit="minimum", arc="xs", place="Stock", asked=3, had=2)
         with pytest.raises(NotEnabledError) as refused:
             await NetOperations.fire(net, "Take")
         assert refused.value.why == "place 'Stock' keeps 2: 4 are present and the firing would take 3"
@@ -263,7 +263,7 @@ class TestJudged:
                        inputs=[Arcs.take("xs", "Stock", list_of="all")],
                        outputs=[Arcs.output("moved", "Out", passes_on="xs")]),
         ])
-        assert status(net, "Move").held_back == HeldBack(limit="room", arc="moved", place="Out")
+        assert status(net, "Move").held_back == HeldBack(limit="room", arc="moved", place="Out", asked=4, had=2)
         with pytest.raises(NotEnabledError) as refused:
             await NetOperations.fire(net, "Move")
         assert refused.value.why == "no room in place 'Out': it has room for 2 and the firing needs 4"

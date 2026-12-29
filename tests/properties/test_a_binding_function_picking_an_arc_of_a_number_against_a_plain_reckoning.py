@@ -141,9 +141,9 @@ def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> tuple[Opti
         fixed = k + (1 if x_on is not None else 0)
         why: Optional[HeldBack] = None
         if len(a_place) - took_a < shape["a_minimum"]:
-            why = HeldBack(limit="minimum", arc="p", place="A")
+            why = HeldBack(limit="minimum", arc="p", place="A", asked=took_a, had=max(len(a_place) - shape["a_minimum"], 0))
         elif fixed > room:
-            why = HeldBack(limit="room", arc=first_output, place="C")
+            why = HeldBack(limit="room", arc=first_output, place="C", asked=fixed, had=room)
         if why is not None:
             if not unlimited_seen:
                 held, unlimited_seen = why, True

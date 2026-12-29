@@ -165,7 +165,7 @@ def test_the_arc_s_own_limit_is_told_before_a_place_s():
     beside = loading(BindingFunctions.function(every), limits={"at_most": 5}, yard=3, crate_limits={"at_least": 2})
     assert status(beside).held_back.limit == "at_most", "nor before that of an arc left to the default"
     within = loading(BindingFunctions.function(every), limits={"at_most": 8}, van=3, minimum=4)
-    assert status(within).held_back == HeldBack(limit="minimum", arc="cases", place="Shelf")
+    assert status(within).held_back == HeldBack(limit="minimum", arc="cases", place="Shelf", asked=8, had=4)
 
 
 @pytest.mark.asyncio
@@ -271,7 +271,7 @@ async def test_what_one_arc_s_most_leaves_of_a_shared_room_goes_to_the_other(mak
 def test_a_least_no_room_is_left_for_is_told_as_a_place_s_limit():
     limits = {"at_least": Parameter("few")}
     net = loading(BindingFunctions.as_much_as_fits("cases"), limits=limits, params={"few": 4}, van=3)
-    assert status(net).held_back == HeldBack(limit="room", arc="vans", place="Vans")
+    assert status(net).held_back == HeldBack(limit="room", arc="vans", place="Vans", asked=4, had=3)
 
 
 @pytest.mark.parametrize("old", [{"least": 1}, {"most": Parameter("load")}, {"least": 1, "most": 4}])
@@ -322,7 +322,7 @@ def test_cut_to_limits_still_moves_nothing_below_at_least_and_where_the_function
 @pytest.mark.asyncio
 async def test_cut_to_limits_leaves_the_places_limits_to_be_judged():
     net = loading(BindingFunctions.cut_to_limits(every), limits={"at_most": 5}, van=3)
-    assert status(net).held_back == HeldBack(limit="room", arc="vans", place="Vans")
+    assert status(net).held_back == HeldBack(limit="room", arc="vans", place="Vans", asked=5, had=3)
 
 
 @pytest.mark.asyncio

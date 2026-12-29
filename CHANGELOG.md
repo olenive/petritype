@@ -177,7 +177,13 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A catch-up of a subnet that a firing holds at a port is refused**, with `SubnetHeldError`, as a fire and a cancel there are, and as one of a net whose token a firing has already was (`rules/nets-inside-nets.md` 5, 20). Where an abandoned function keeps the net, a catch-up and a cancel of everything are refused too whatever else is under way in the tree; with nothing else under way they answered `[]`. It landed what had returned, the firing in the net around among it. A catch-up on the net around lands it all.
 
+- **`HeldBack` gives the figures of a place of tokens too**: `asked`, how many the firing would take or needs room for, and `had`, what the minimum leaves to take or the room, where both were `None`. What the wire tells is as it was.
+
 ### Other changes
+
+- **What a refusal says is in fields.** `NotEnabledError` has `switched_on`, `firing`, `auto_concurrency`, `held_back` and `waiting_for_work_inside`; `OutrankedError` has `outranked_by`, an `Outranker`; `NotDueError` has `now`; `CarrierBusyError` has `firing`; `NotReservedError` has `next_try_at`; `AmountBeingReadError` has `arc` and `why`; and `UnfitAmountError` and `WithinToleranceError` have `why`. No message changed.
+
+- **More refusals are errors of the library's own**, each a `PetritypeError` and still the plain class it was: `UnknownPlaceError`, a `KeyError`; `BeforeNowError`, `NothingDueError` and `BuiltOtherwiseError`, each a `ValueError`; `NotSerializableError`, a `TypeError`; and `NoTemplateNamedError`, a `LookupError`. `ParamBreaksLimitsError`, a `ValueError`, is the refusal of a parameter's value that contradicts an arc's limits, with `arc`, `limit`, `at_least`, `at_most` and `why`; it had no public name.
 
 - **Quantitative places, begun.** `QuantitativePlace(name, kind, amount)` declares a place that holds one number, `"whole"` or `"real"`, in place of tokens, with a `capacity`, a `minimum`, a `port` and a `group`. `NestedNets.level(net, place)` reads its level, and the Graphviz drawing shows it as a level that fills. An act on tokens there raises `QuantitativePlaceError`. See [quantitative places](https://github.com/olenive/petritype/blob/main/rules/quantitative-places.md).
 

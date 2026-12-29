@@ -119,9 +119,18 @@ async def test_of_a_limit_on_tokens_and_one_on_an_amount_one_is_told_and_a_short
     assert told_of == (None if held_back is None else (held_back.limit, held_back.arc))
 
 
-async def test_a_reason_of_a_place_of_tokens_has_no_figures():
-    held_back = HeldBack(limit="minimum", arc="order", place="Orders")
-    assert (held_back.asked, held_back.had) == (None, None)
+async def test_a_reason_of_a_place_of_tokens_has_its_figures_too():
+    def serve(order: list[str]) -> None:
+        return None
+
+    net = NetOperations.build([
+        Place("Orders", str, ["ale"] * 3, minimum=2),
+        Transition("Serve", serve, inline=True, inputs=[Arcs.take("order", "Orders", list_of=2)]),
+    ])
+    assert await told(net, "Serve") == (
+        HeldBack(limit="minimum", arc="order", place="Orders", asked=2, had=1),
+        "place 'Orders' keeps 2: 3 are present and the firing would take 2",
+    )
 
 
 async def test_a_guard_and_a_binding_function_are_asked_what_would_hold_it_back_without_the_amount():
