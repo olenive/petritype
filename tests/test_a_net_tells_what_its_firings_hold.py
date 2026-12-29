@@ -282,7 +282,6 @@ def test_a_port_token_is_held_by_the_firings_of_both_nets_at_the_port_whichever_
         while NetOperations.firings_in_flight(net) or NetOperations.firings_in_flight(level):
             await asyncio.wait_for(NetOperations.until_returned(net), 5)
             await NetOperations.catch_up(net)
-            await NetOperations.catch_up(level)
         assert NetOperations.token_held_by(level, "Lobby", key_id) == ()
 
     asyncio.run(go())
@@ -438,7 +437,6 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         while NetOperations.firings_in_flight(net) or NetOperations.firings_in_flight(level):
             await asyncio.wait_for(NetOperations.until_returned(net), 5)
             await NetOperations.catch_up(net)
-            await NetOperations.catch_up(level)
         assert NetOperations.net_held_by(cargo) == ()
         NestedNets.put(cargo, "Hold", [8])
 
@@ -487,7 +485,6 @@ def test_holders_launched_at_one_instant_are_listed_the_net_around_first_then_by
         while NetOperations.firings_in_flight(net) or NetOperations.firings_in_flight(level):
             await asyncio.wait_for(NetOperations.until_returned(net), 5)
             await NetOperations.catch_up(net)
-            await NetOperations.catch_up(level)
 
     asyncio.run(go())
 
