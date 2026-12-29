@@ -70,6 +70,10 @@ class Either(BaseModel):
     held: Union[Read, Named]
 
 
+class Holder(BaseModel):
+    held: Loose
+
+
 def read(reading: float) -> float:
     return reading
 
@@ -223,10 +227,13 @@ def test_a_field_of_finite_reals_reads_none():
 def test_a_field_of_reals_or_texts_cannot_tell_the_two_apart_so_the_number_is_not_saved(text, number):
     assert JsonForm.decode(Loose, {"value": text}) == Loose(value=text)
     assert JsonForm.encode(Loose(value=text)) == {"value": text} and JsonForm.encode(Loose(value=1.5)) == {"value": 1.5}
-    for token, at in ((Loose(value=number), "value"), (Either(held=Read(value=number)), "held.value")):
+    for token, at in ((Loose(value=number), "value"), (Holder(held=Loose(value=number)), "held.value")):
         with pytest.raises(ValueError) as refused:
             JsonForm.encode(token)
         assert str(refused.value) == f"its {number} at '{at}' would be written {text!r}, which is read back as a text there"
+    # Of two classes the name tells which, so the text is the number's in one and a text in the other.
+    assert JsonForm.encode(Either(held=Read(value=number))) == {"held": {"Read": {"value": text}}}
+    assert JsonForm.decode(Either, {"held": {"Named": {"value": text}}}) == Either(held=Named(value=text))
 
 
 @every

@@ -1576,7 +1576,8 @@ request when it arrives.
   the JSON shows. A token of one of several classes, a Python union with two
   or more models among its members or a Rust enum, is written under its
   class's name, as an object with that one key, `{"Refund": {"amount": 5}}`,
-  wherever a token's JSON form stands, a saved net included, and read only so
+  wherever a token's JSON form stands, a saved net included, and wherever in
+  the token such a type stands, as a field of a class too, and read only so
   (since 2026-12-29).
   **Decoding is strict in both runtimes**, with JSON's own types as the
   rule: a number spelt as a string, a string given as a number, a float for
@@ -1585,7 +1586,8 @@ request when it arrives.
   JSON has no other way to carry them. Parameter values (`load`,
   `set_param`) follow the same rule, answering `invalid_params`; a parameter
   that holds a length takes seconds as a number, 0 or more, and one that holds
-  an instant an instant as the runner writes one (§6.2), and nothing else; each
+  an instant an instant as the runner writes one (§6.2), and nothing else; one
+  of several classes is given under its class's name, as a token is; each
   runtime decodes them to its own kinds. The shared
   transcripts check it. A port place takes `inject {place, port, token}` on
   the net around its subnet, or `inject {place, token}` addressed to the

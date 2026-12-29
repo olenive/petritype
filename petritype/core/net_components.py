@@ -6412,6 +6412,9 @@ class Net(BaseModel):
     # (``NetParams._kept_kind``): a type, and whether ``None`` serves too; the type
     # ``NoneType`` for a parameter built as ``None`` with no declared kind, which takes any.
     _param_kinds: dict[str, tuple[type, bool]] = PrivateAttr(default_factory=dict)
+    # The type that the factory declares of each parameter that is a union of two or more models, whose
+    # value a save writes under its class's name (``NetParams._declare``).
+    _param_unions: dict[str, Any] = PrivateAttr(default_factory=dict)
     # The value each parameter was built with, which nothing changes; a copy and a pickle
     # keep it. ``built_with`` reads it, and a save writes it where a value has changed.
     _built_with: ReadOnlyParams = PrivateAttr(default_factory=ReadOnlyParams)
@@ -18778,7 +18781,7 @@ class NetParams:
         """Why a save cannot write ``value``, of parameter ``name``, and read it back as one of
         ``kind`` (``JsonForm.param_problem``), the error met its cause; ``None`` where it can."""
         from petritype.core.serialisation import JsonForm  # the module imports this one
-        problem = JsonForm.param_problem(*kind, value)
+        problem = JsonForm.param_problem(*kind, value, net._param_unions.get(name))
         if problem is None:
             return None
         why, cause = problem
@@ -18842,7 +18845,9 @@ class NetParams:
         that does not evaluate, leaves the kind of the value built with. A declared type
         that has no saved form, a client perhaps ``None``, is refused with
         ``ParamNotSerializableError``, whatever the value built with, and so is a value
-        that does not read back as one of the declared kind."""
+        that does not read back as one of the declared kind. A union of two or more models is kept beside the
+        kind (``Net._param_unions``): a save writes its value under its class's name."""
+        from petritype.core.serialisation import JsonTypes  # the module imports this one
         try:
             signature = inspect.signature(factory, eval_str=True)
         except Exception:  # an annotation that does not evaluate, or no signature to read
@@ -18852,6 +18857,15 @@ class NetParams:
                 continue
             if net.params[parameter.name] is None:
                 NetParams._ensure_type_saved(net, parameter.name, parameter.annotation)
+            if JsonTypes.joins_models(parameter.annotation):
+                twice = JsonTypes.two_of_one_name(parameter.annotation)
+                if twice is not None:
+                    raise ParamNotSerializableError(
+                        EncapsulatedNets.label(net), parameter.name,
+                        f"two of its classes are named {twice}, the name by which JSON tells them apart",
+                    )
+                net._param_unions[parameter.name] = parameter.annotation
+                NetParams._ensure_saved(net, parameter.name)
             declared = _declared_kind(parameter.annotation)
             if declared is not None and (
                 _of_param_kind(net.params[parameter.name], *declared)

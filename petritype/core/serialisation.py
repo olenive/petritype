@@ -105,6 +105,7 @@ from petritype.core.net_components import (
     NetEvents,
     NetOperations,
     NetParams,
+    ParamTypeMismatchError,
     Place,
     PetritypeError,
     PlaceLimits,
@@ -128,6 +129,7 @@ from petritype.core.outside_writes import OutsideWrites
 from petritype.core.quantities import QuantityKinds, WrittenAmounts
 from petritype.core.type_comparisons import CompareTypes
 from petritype.core.type_names import TypeNames
+from petritype.core.union_schemas import ClassNames, UnionSchemas
 
 JSON_SCALARS = (bool, int, float, str)
 # What pydantic writes in place of half a character in the key of a dict.
@@ -327,6 +329,17 @@ class JsonTypes:
         return models if len(models) > 1 else ()
 
     @staticmethod
+    def joins_models(kind: Any) -> bool:
+        """Whether ``kind`` is a union of two or more models, or an alias of one (``told_by_name``)."""
+        return bool(JsonTypes.told_by_name(JsonTypes.members(JsonTypes.named(kind)) or ()))
+
+    @staticmethod
+    def two_of_one_name(kind: Any) -> Optional[str]:
+        """The name that two models of ``kind``, a union, have, if two have one."""
+        names = [model.__name__ for model in JsonTypes.told_by_name(JsonTypes.members(JsonTypes.named(kind)) or ())]
+        return next((name for at, name in enumerate(names) if name in names[:at]), None)
+
+    @staticmethod
     def member_of(kind: Any, token: Any) -> tuple[Any, Optional[str]]:
         """The type that ``token``, of the type ``kind``, is written as, and the name it is written
         under, ``None`` for none: of a union the member it is, of a class and its own subclass the nearer,
@@ -397,9 +410,12 @@ class JsonTypes:
             return None
         if not isinstance(kind, type) or get_origin(kind) is not None:
             return ""
-        if JsonForm.scalar(kind) is not None or (issubclass(kind, BaseModel) and _model_has_json_schema(kind)):
+        if JsonForm.scalar(kind) is not None:
             return None
-        return ""
+        if not issubclass(kind, BaseModel) or not _model_has_json_schema(kind):
+            return ""
+        why = None if issubclass(kind, Net) else UnionSchemas.lacking(kind)
+        return None if why is None else f", since {why}"
 
     @staticmethod
     def written_as(kind: Any, by_name: Sequence[Any] = ()) -> frozenset[str]:
@@ -514,7 +530,11 @@ class JsonForm:
         if kind is not None and not isinstance(kind, type):
             kind, name = JsonTypes.member_of(kind, token)
         if isinstance(token, BaseModel):
-            written = token.model_dump(mode="json", by_alias=True, context=IN_A_SAVE if saving else None)
+            context = IN_A_SAVE if saving else None
+            if UnionSchemas.has_unions(type(token)):
+                written = UnionSchemas.serializer(type(token)).to_python(token, mode="json", by_alias=True, context=context)
+            else:
+                written = token.model_dump(mode="json", by_alias=True, context=context)
             return written if name is None else {name: written}
         token_type = type(token)
         if token_type in (bool, int, str, float):
@@ -622,7 +642,10 @@ class JsonForm:
     @staticmethod
     def _validated(target: Any, text: str, context: Any = None) -> Any:
         if isinstance(target, TypeAdapter):
-            return target.validate_json(text, strict=True, context=context)
+            return (UnionSchemas.of_schema(target.core_schema) or target).validate_json(text, strict=True, context=context)
+        by_name = UnionSchemas.validator(target)
+        if by_name is not None:
+            return by_name.validate_json(text, strict=True, context=context)
         return target.model_validate_json(text, strict=True, context=context)
 
     @staticmethod
@@ -723,20 +746,28 @@ class JsonForm:
         return str(error)
 
     @staticmethod
-    def _as_param(kind: type, nothing: bool, value: Any) -> Any:
+    def _as_param(kind: type, nothing: bool, value: Any, declared: Any = None) -> Any:
         """``value``, plain JSON, decoded to a parameter's kind (``NetParams._kept_kind``),
         ``kind`` and whether ``None`` serves: a model or a subclass of a scalar as a token
         of that type decodes (``decode``), a length and an instant as they are written
         (``WrittenTimes``), anything else strictly as pydantic reads JSON,
         so a tuple from an array and an enumeration's member from its value. As given
         where it does not decode, for the kind's check to refuse, and where the kind
-        takes any value."""
-        return JsonForm._read_param(kind, nothing, value)[0]
+        takes any value. ``declared`` is the union of two or more models that its factory declares, if it
+        does (``_of_declared``)."""
+        return JsonForm._read_param(kind, nothing, value, declared)[0]
 
     @staticmethod
-    def _read_param(kind: type, nothing: bool, value: Any) -> tuple[Any, Optional[Exception]]:
+    def _read_param(kind: type, nothing: bool, value: Any, declared: Any = None) -> tuple[Any, Optional[Exception]]:
         """``_as_param``, with pydantic's refusal to read any value of ``kind``, where it
         refuses the type itself."""
+        if declared is not None and isinstance(value, dict):
+            try:
+                found = JsonForm._of_declared(declared, value)
+            except ValueError:
+                return value, None
+            if found is not None:
+                return found, None
         if kind is type(None) or (value is None and nothing):
             return value, None
         try:
@@ -753,26 +784,48 @@ class JsonForm:
             return value, None
 
     @staticmethod
-    def param(value: Any) -> Any:
+    def _of_declared(declared: Any, given: dict) -> Optional[BaseModel]:
+        """The value of a parameter declared as ``declared``, a union of two or more models, that ``given``
+        gives under its class's name; ``None`` for an object that is a value of another of its types. ``ValueError``
+        where it is neither, giving the names, or is not of the class it names."""
+        members = JsonTypes.members(JsonTypes.named(declared)) or ()
+        by_name = JsonTypes.told_by_name(members)
+        for model in by_name:
+            if [*given] == [model.__name__]:
+                return JsonForm.decode(model, given[model.__name__], finite=True)
+        if any("object" in JsonTypes.written_as(member) for member in members if member not in by_name):
+            return None
+        raise ValueError(f"expected {JsonForm._under_a_name(members, by_name)}, got {JsonWords.of(given)}")
+
+    @staticmethod
+    def param(value: Any, declared: Any = None) -> Any:
         """A parameter's value as a save writes it, plain JSON: a model as a token
-        (``encode``), a length as its seconds and an instant as its text (``WrittenTimes``),
+        (``encode``), under its class's name where ``declared``, the type its factory declares, is a union of
+        two or more models, a length as its seconds and an instant as its text (``WrittenTimes``),
         anything else as ``json`` writes it. Raises where it has no such form."""
         if isinstance(value, BaseModel):
-            return JsonForm.encode(value, finite=True)
+            return JsonForm.encode(value, declared, finite=True)
         return json.loads(json.dumps(WrittenTimes.written(value), allow_nan=False))
 
     @staticmethod
     def as_argument(parameter: inspect.Parameter, written: Any) -> tuple[Any, bool]:
         """``written``, a parameter's value as a save holds it, as the argument ``parameter``
         of a net's factory, and whether it is one: of the class it is annotated with, that
-        or ``None``; else of its default's type; else as pydantic reads its annotation, or,
-        where it has neither, as it is written."""
+        or ``None``; of the class it names, of a union of two or more models; else of its default's type; else as
+        pydantic reads its annotation, or, where it has neither, as it is written."""
         annotation, default = parameter.annotation, parameter.default
         told = not (annotation is parameter.empty or annotation is Any or isinstance(annotation, str))
         declared = _declared_kind(annotation) if told else None
         if declared is not None:
             value = JsonForm._as_param(*declared, written)
             return value, _of_param_kind(value, *declared)
+        if isinstance(written, dict) and JsonTypes.joins_models(annotation):
+            try:
+                value = JsonForm._of_declared(annotation, written)
+            except ValueError:
+                return None, False
+            if value is not None:
+                return value, True
         by_default = not (default is parameter.empty or default is None)
         if by_default:
             value = JsonForm._as_param(type(default), False, written)
@@ -807,16 +860,16 @@ class JsonForm:
             return True
 
     @staticmethod
-    def param_problem(kind: type, nothing: bool, value: Any) -> Optional[tuple[str, Optional[Exception]]]:
+    def param_problem(kind: type, nothing: bool, value: Any, declared: Any = None) -> Optional[tuple[str, Optional[Exception]]]:
         """Why ``value`` cannot be a parameter's of ``kind`` (and ``nothing``, whether
-        ``None`` serves): it is written into no save (``param``), holds half a character
+        ``None`` serves), ``declared`` as a union of two or more models or not: it is written into no save (``param``), holds half a character
         (``Characters``), or is not read back as itself (``_as_param``), in words that do
         not tell the value, with the error met, if any. ``None`` where a save keeps it."""
         named = f"a value of type {type(value).__name__}"
         if isinstance(value, Net) or (isinstance(value, BaseModel) and Containment.carried(value)):
             return f"{named} holds a net, which a token or a subnet place carries", None
         try:
-            written = JsonForm.param(value)
+            written = JsonForm.param(value, declared)
         except Exception as error:
             return f"{named} has no saved form: {type(error).__name__}: {error}", error
         half = Characters.half_in_json(written)
@@ -826,7 +879,7 @@ class JsonForm:
             if not FiniteNumbers.fits(value):
                 return "a whole number too large for a number with a fraction has no saved form as one", None
             value = float(value)  # a whole number serves for a number with a fraction, and is read as one
-        back, refusal = JsonForm._read_param(kind, nothing, written)
+        back, refusal = JsonForm._read_param(kind, nothing, written, declared)
         lost = JsonForm._lost(value, back)
         return None if lost is None else (f"{named} is written as JSON and {lost}", refusal)
 
@@ -1007,11 +1060,10 @@ class JsonForm:
     def _under_a_name(members: Sequence[Any], by_name: Sequence[type[BaseModel]]) -> str:
         """What a token of a union of ``members`` is given as, in words: ``an object with one key, "Sale" or
         "Refund"``, each of ``by_name`` by its name in the order declared, then the other members."""
-        *names, last = [JsonWords.of(model.__name__) for model in by_name]
         others = [TypeNames.of(member) for member in members if member not in by_name and member is not type(None)]
         if type(None) in members:
             others.append("null")
-        return ", or ".join([f"an object with one key, {', '.join(names)} or {last}", *others])
+        return ClassNames.expected([model.__name__ for model in by_name], others)
 
 
 class Templates:
@@ -1475,8 +1527,25 @@ class NetJson:
         built = NetJson._text(net, name, net._built_with[name])
         if NetJson._text(net, name, given) == built:
             return False, None
-        value, unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], given), act)
+        value, unfit = NetJson._param(net, name, given, act)
         return (unfit is None and NetJson._text(net, name, value) != built), unfit
+
+    @staticmethod
+    def _param(net: Net, name: str, given: Any, act: str) -> tuple[Any, Optional[PetritypeError]]:
+        """The value that ``given``, plain JSON, gives parameter ``name`` of ``net``, and what refuses it, if
+        anything (``NetParams.taken``): one that names no class of a union of them is told which names it could."""
+        declared = net._param_unions.get(name)
+        if declared is not None and isinstance(given, dict):
+            try:
+                JsonForm._of_declared(declared, given)
+            except ValueError as error:
+                refusal = ParamTypeMismatchError(
+                    name, net._param_kinds[name][0], type(given),
+                    f"parameter {name!r} is a {TypeNames.of(declared)}: {JsonForm.message(error)}", act,
+                )
+                refusal.__cause__ = error
+                return given, refusal
+        return NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], given, declared), act)
 
     @staticmethod
     def _text(net: Net, name: str, value: Any) -> Optional[str]:
@@ -1486,7 +1555,7 @@ class NetJson:
         if type(value) is int and net._param_kinds[name][0] is float:
             value = float(value)
         try:
-            return json.dumps(JsonForm.param(value), sort_keys=True, allow_nan=False)
+            return json.dumps(JsonForm.param(value, net._param_unions.get(name)), sort_keys=True, allow_nan=False)
         except (TypeError, ValueError):
             return None
 
@@ -1681,7 +1750,7 @@ class NetJson:
         """``save`` of ``net``, the subnet of the places ``within``, with why it cannot be
         saved, if it cannot, added to ``refusals``."""
         try:
-            params = {name: JsonForm.param(value) for name, value in net.params.items()}
+            params = {name: JsonForm.param(value, net._param_unions.get(name)) for name, value in net.params.items()}
         except (TypeError, ValueError) as error:
             refusal = ValueError(f"a net parameter will not encode as JSON: {error}")
             refusal.__cause__ = error
@@ -1693,7 +1762,7 @@ class NetJson:
         saved["marking"] = NetJson._marking(net, within, refusals)
         saved["params"] = params
         if net.template is not None:
-            built_with = {name: JsonForm.param(value) for name, value in net._built_with.items()}
+            built_with = {name: JsonForm.param(value, net._param_unions.get(name)) for name, value in net._built_with.items()}
             if any(NetJson._text(net, name, params[name]) != NetJson._text(net, name, built_with[name]) for name in params):
                 saved["built_with"] = built_with
         saved["switched_on"] = {t.name: t.name not in net.switched_off for t in net.transitions}
@@ -1754,7 +1823,7 @@ class NetJson:
             given = {}
         fitting = True
         for name, value in given.items():
-            params[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value), act)
+            params[name], unfit = NetJson._param(net, name, value, act)
             if unfit is not None:
                 fitting = False
                 found.add(found.params, within, unfit)
