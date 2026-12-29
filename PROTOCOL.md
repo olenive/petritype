@@ -1573,7 +1573,11 @@ request when it arrives.
   pydantic in strict JSON mode for models and exact JSON types for scalars,
   a list element by element, a dict by text value by value, a literal of
   texts as one of them, and an optional or a union as the type in it that
-  the JSON shows.
+  the JSON shows. A token of one of several classes, a Python union with two
+  or more models among its members or a Rust enum, is written under its
+  class's name, as an object with that one key, `{"Refund": {"amount": 5}}`,
+  wherever a token's JSON form stands, a saved net included, and read only so
+  (since 2026-12-29).
   **Decoding is strict in both runtimes**, with JSON's own types as the
   rule: a number spelt as a string, a string given as a number, a float for
   an integer, or a boolean for a number is `invalid_token`; an integer for a

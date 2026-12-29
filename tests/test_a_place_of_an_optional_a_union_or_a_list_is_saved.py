@@ -112,6 +112,10 @@ class Named(BaseModel):
     value: str
 
 
+class Either(BaseModel):
+    value: float | str
+
+
 class Rover(BaseModel):
     speed: float
     log: Net
@@ -162,13 +166,19 @@ def the_template() -> Iterator[None]:
     (list[Order], [[Order(id=1)]], [[{"id": 1}]]),
     (Optional[ByAlias], [ByAlias(id=1)], [{"id": 1}]),
     (Union[Order, list[Order], str], [Order(id=1), [Order(id=2)], "x"], [{"id": 1}, [{"id": 2}], "x"]),
-    (Union[Order, Refund], [Order(id=1), Refund(id=1, why="late")], [{"id": 1}, {"id": 1, "why": "late"}]),
-    (Union[Refund, Order], [Order(id=1), Refund(id=1, why="late")], [{"id": 1}, {"id": 1, "why": "late"}]),
+    (Union[Order, Refund], [Order(id=1), Refund(id=1, why="late")], [{"Order": {"id": 1}}, {"Refund": {"id": 1, "why": "late"}}]),
+    (Union[Refund, Order], [Order(id=1), Refund(id=1, why="late")], [{"Order": {"id": 1}}, {"Refund": {"id": 1, "why": "late"}}]),
     (Union[list[int], list[str]], [[1], ["a"], []], [[1], ["a"], []]),
-    (Union[Order, Cat], [Cat(name="Tib")], [{"kind": "cat", "name": "Tib"}]),
-    (Union[Cat, Dog], [Dog(name="Rex"), Cat(name="Tib")], [{"kind": "dog", "name": "Rex"}, {"kind": "cat", "name": "Tib"}]),
-    (Union[Read, Named], [Read(value=1.5), Named(value="1.5")], [{"value": 1.5}, {"value": "1.5"}]),
-    (list[Union[Order, Refund]], [[Refund(id=1, why="late")]], [[{"id": 1, "why": "late"}]]),
+    (Union[Order, Cat], [Cat(name="Tib")], [{"Cat": {"kind": "cat", "name": "Tib"}}]),
+    (Union[Cat, Dog], [Dog(name="Rex"), Cat(name="Tib")], [{"Dog": {"kind": "dog", "name": "Rex"}}, {"Cat": {"kind": "cat", "name": "Tib"}}]),
+    (Union[Read, Named], [Read(value=1.5), Named(value="1.5")], [{"Read": {"value": 1.5}}, {"Named": {"value": "1.5"}}]),
+    (list[Union[Order, Refund]], [[Refund(id=1, why="late")]], [[{"Refund": {"id": 1, "why": "late"}}]]),
+    # Models told apart by their names, though not by what they write.
+    (Union[Order, Twin], [Twin(id=1), Order(id=1)], [{"Twin": {"id": 1}}, {"Order": {"id": 1}}]),
+    (Union[Order, Note], [Note(id=1), Order(id=1)], [{"Note": {"id": 1, "text": ""}}, {"Order": {"id": 1}}]),
+    (Union[Order, Numbers], [Numbers([1]), Order(id=1)], [{"Numbers": [1]}, {"Order": {"id": 1}}]),
+    (Union[Refund, Worked], [Worked(id=1)], [{"Worked": {"id": 1, "why": "worked out"}}]),
+    (Union[Refund, Open], [Open(id=1, why="late")], [{"Open": {"id": 1, "why": "late"}}]),
     (dict[str, int], [{"b": 2, "a": 1}, {}], [{"b": 2, "a": 1}, {}]),
     (dict[str, Order], [{"a": Order(id=1)}], [{"a": {"id": 1}}]),
     (dict[str, Optional[int]], [{"a": None, "b": 1}], [{"a": None, "b": 1}]),
@@ -232,7 +242,7 @@ def test_a_net_in_a_list_is_written_as_its_saved_form():
 
 @pytest.mark.parametrize("kind, number, text", [
     (Union[float, str], math.nan, "NaN"), (list[Union[float, str]], [1.0, math.inf], [1.0, "Infinity"]),
-    (Union[list[float], list[str]], [-math.inf], ["-Infinity"]), (Union[Read, Named], Read(value=math.nan), Named(value="NaN")),
+    (Union[list[float], list[str]], [-math.inf], ["-Infinity"]), (Union[Order, Either], Either(value=math.nan), Either(value="NaN")),
 ])
 def test_where_the_text_may_be_meant_it_is_and_the_number_is_not_saved(kind, number, text):
     assert through_a_save(kind, text)[1] == [text]
@@ -245,7 +255,7 @@ def test_a_save_builds_no_net_to_ask_what_becomes_of_such_a_real_in_one_of_two_m
     Templates.register("A Counted Log", lambda: built.append(True) or NetOperations.build([], exposed=True))
     try:
         rover = Rover(speed=math.nan, log=Templates.build("A Counted Log"))
-        assert JsonForm.encode(rover, Union[Order, Rover], saving=True)["speed"] == "NaN" and built == [True]
+        assert JsonForm.encode(rover, Union[Order, Rover], saving=True)["Rover"]["speed"] == "NaN" and built == [True]
     finally:
         Templates.forget("A Counted Log")
 
@@ -264,9 +274,8 @@ def test_a_list_or_a_dict_with_half_a_character_is_not_saved(kind, token):
 
 DOUBTFUL = [
     Union[int, float], Optional[Union[int, float]], list[Union[int, float]], Union[list[int], list[float]], Union[str, Colour],
-    Union[Order, Twin], Union[Order, Note], Union[Order, Numbers], Union[list[int], Numbers], Union[Order, Net], Optional[Numbers],
-    Union[Refund, Worked], Union[Refund, Open], Union[Refund, Hidden], Union[Named, Spelt], Union[list[int], Written],
-    Union[Order, TwoNames], Union[list[Order], list[Refund]], Union[Order, dict[str, int]], Union[dict[str, int], dict[str, str]],
+    Union[list[int], Numbers], Union[Order, Net], Optional[Numbers],
+    Union[list[int], Written], Union[list[Order], list[Refund]], Union[Order, dict[str, int]], Union[dict[str, int], dict[str, str]],
     Union[Literal["small"], str], Union[Literal["small", "large"], Literal["small"]], Union[Count, float],
 ]
 NO_FORM = [
@@ -288,13 +297,18 @@ def test_a_place_of_any_other_type_has_no_form_and_its_save_says_so(kind, why):
         net.import_marking({"Shelf": [1]})
 
 
+@pytest.mark.parametrize("kind", [Union[Refund, Hidden], Union[Named, Spelt], Union[Order, TwoNames], Union[Order, Written]])
+def test_a_model_that_is_not_read_as_it_is_written_has_a_form_beside_another_as_it_has_alone(kind):
+    assert JsonForm.place_type(kind) and JsonForm.place_type(kind.__args__[1])
+
+
 def test_an_alias_that_names_itself_has_no_form():
     assert not JsonForm.place_type(Tree) and not JsonForm.place_type(Optional[dict[str, Tree]])
 
 
 def test_a_type_json_cannot_tell_apart_says_which_two():
     for kind, one, other in (
-        (Optional[Union[int, float]], "int", "float"), (Union[Order, str, Note], "Order", "Note"),
+        (Optional[Union[int, float]], "int", "float"), (Union[Order, str, Colour], "str", "Colour"), (Union[Order, int, Net], "Order", "Net"),
         (list[Union[str, Colour]], "str", "Colour"),
     ):
         with pytest.raises(NotSerializableError) as refused:
