@@ -1384,8 +1384,9 @@ def _blow_fuse(ctx: RunContext, net: Net, transition: str) -> NoReturn:
     the run's net or one inside it, is about to launch. Its net is named by where it
     is from the run's net, as what a net waits for names it (``Containment.where``)."""
     where = Containment.where(Waits.path(ctx.net, net)) if net is not ctx.net else ""
+    launched = _launched_in_the_run(ctx)
     raise TooManyFiringsError(
-        f"error_after_n_firings={ctx.error_after_n_firings} spent after {_launched_in_the_run(ctx)} firings, "
+        f"error_after_n_firings={ctx.error_after_n_firings} spent after {launched} firing{'' if launched == 1 else 's'}, "
         f"and transition {transition!r}{where} was about to launch"
     )
 

@@ -329,6 +329,17 @@ def test_a_highest_number_that_cannot_be_is_malformed(given: Any, words: str):
     assert fired(NetJson.restore(form), "Sell") == 6
 
 
+def test_one_firing_that_ended_is_told_as_one():
+    net = Templates.build("Numbered Shop")
+    form = saved_form(net, {"Shelf": [1]}, counts={"Sell": {"landed": 1, "failed": 0}}, highest_firing=0)
+    with pytest.raises(MalformedSaveError) as refused:
+        NetJson.load_into(net, form)
+    assert str(refused.value) == (
+        "a load is refused: highest_firing is 0, less than the 1 firing that counts says landed or failed, which had a "
+        "number of its own"
+    )
+
+
 def test_a_highest_number_that_cannot_be_is_told_with_the_other_faults():
     """After the counts, and compared with them only where they can be read; in a subnet, naming it."""
     net = Templates.build("Numbered Street")

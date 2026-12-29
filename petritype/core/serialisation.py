@@ -1925,9 +1925,10 @@ class NetJson:
             ))
             return ended
         if highest < ended:
+            firings, each = ("firing", "which") if ended == 1 else ("firings", "each of which")
             found.add(found.counts, within, MalformedSaveError(
-                "highest_firing", f"highest_firing is {highest}, less than the {ended} firings that counts says landed or "
-                "failed, each of which had a number of its own", act,
+                "highest_firing", f"highest_firing is {highest}, less than the {ended} {firings} that counts says landed or "
+                f"failed, {each} had a number of its own", act,
             ))
         return highest
 

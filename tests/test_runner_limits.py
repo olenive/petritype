@@ -176,6 +176,12 @@ class TestErrorAfterNFirings:
         assert excinfo.value.summary.counts == Counts(reserved=2, launched=2, landed=2)
 
     @pytest.mark.asyncio
+    async def test_a_limit_spent_after_one_firing_says_one(self):
+        ctx = RunContext(net=_chain_net(2, [1]), error_after_n_firings=1)
+        with pytest.raises(TooManyFiringsError, match="error_after_n_firings=1 spent after 1 firing, and transition 'T2'"):
+            await Runner.run(ctx)
+
+    @pytest.mark.asyncio
     async def test_a_run_that_goes_on_until_stopped_counts_its_own_launches(self):
         ctx = RunContext(net=_chain_net(4, [1]), error_after_n_firings=2)
         await Runner.run(ctx, stop_after_n_firings=1)
