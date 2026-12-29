@@ -20908,9 +20908,11 @@ class _Parts:
                     continue  # refused with the part's own fields, or none
                 said = _Parts.named(part) if several else f"the {_Parts.SETTING[name]} of {_Parts.named(part)}"
                 at, about = ((*order[name], index), (name, index)) if several else (order[name], name)
-                found.extend(
-                    Fault(_Parts.said(said, fault.error), (*at, *fault.at), about) for fault in _Parts.faults(inner)
-                )
+                of_arc = list(_in_order(holds, _Parts.ORDER[holds])) if holds in (InputArc, OutputArc) else None
+                for fault in _Parts.faults(inner):
+                    # Among the faults that the arc has beside the other parts, each by what of it is wrong.
+                    of = () if of_arc is None else (OfArc.of_fields([of_arc[fault.at[0]]] if fault.at and fault.at[0] >= 0 else []),)
+                    found.append(Fault(_Parts.said(said, fault.error), (*at, *of, *fault.at), about))
         own, made = Faults.of_a_part(part, order, {fault.about for fault in found if fault.about is not None})
         if made is not None and not found:
             # One made around its creation holds what validation makes of what it was given.
@@ -20952,6 +20954,171 @@ class _Parts:
         return f"{next((words for kind, words in kinds.items() if isinstance(part, kind)), 'place')} {name!r}"
 
 
+class _FaultyPart(NamedTuple):
+    """A part with faults of its own, as the checks against the other parts see it: ``part`` like
+    it, each field found faulty at its default, ``fields``, the names of those, and of a transition
+    ``arcs``, the faulty fields of each input or output arc by its field and its position."""
+
+    part: Any
+    fields: frozenset[str]
+    arcs: Mapping[tuple[str, int], frozenset[str]] = MappingProxyType({})
+
+
+class _FaultyParts:
+    """Functions by which a part with a fault of its own, one made without the check of its creation, is
+    checked against the other parts in all that does not rest on a value found faulty
+    (``rules/nets-and-tokens.md`` 2). A part whose name, or what it is made of, is faulty is left out."""
+
+    # The fields of a transition that what its functions are handed and give back rests on.
+    SHAPING: ClassVar[frozenset[str]] = frozenset((
+        "function", "kwargs", "binding_function", "placement_function", "batch", "batch_at_least", "batch_at_most",
+    ))
+    # Those that how many tokens its arcs move rests on.
+    COUNTING: ClassVar[frozenset[str]] = frozenset(("binding_function", "batch", "batch_at_least", "batch_at_most"))
+    # The settings whose faults rest on what the arcs hand over.
+    HANDED: ClassVar[frozenset[str]] = frozenset((
+        "guard", "priority", "binding_function", "function", "placement_function", "kwargs",
+    ))
+    # The fields of an arc that how many tokens it moves does not rest on.
+    NOT_COUNTED: ClassVar[frozenset[str]] = frozenset(("filter", "cancels_reserved", "reaches"))
+    # What a fault that a transition finds in one of its arcs is of, where it is not of how many tokens it moves.
+    OF_ARC: ClassVar[Mapping[int, str]] = MappingProxyType({
+        OfArc.NAME: "name", OfArc.PLACE: "place", OfArc.CANCELS_RESERVED: "cancels_reserved", OfArc.REACH: "reaches",
+    })
+    NUMBERS: ClassVar[frozenset[str]] = frozenset(("list_of", "count", "amount", "at_least", "at_most", "passes_on"))
+
+    @staticmethod
+    def of(part: Any, own: Sequence[Fault]) -> Optional[_FaultyPart]:
+        """``part``, whose own faults are ``own``, as the other parts are checked against it, or ``None``
+        where it is left out."""
+        fields = _FaultyParts._faulty(part, own)
+        name = part.__dict__.get("name")
+        if fields is None or not isinstance(name, str):
+            return None
+        if isinstance(part, Transition):
+            return _FaultyParts._transition(part, fields, own)
+        made = None if "name" in fields else _FaultyParts._place(part, fields)
+        return None if made is None else _FaultyPart(made, fields)
+
+    @staticmethod
+    def _faulty(part: Any, own: Sequence[Fault]) -> Optional[frozenset[str]]:
+        """The fields of ``part`` that ``own``, its faults, are of, those a fault of two rests on among
+        them; ``None`` where one is of no field."""
+        kind = next(each for each in type(part).__mro__ if each.__module__.startswith("petritype."))
+        names = list(_in_order(kind, _Parts.ORDER.get(kind, ())))
+        if isinstance(part, QuantitativePlace) and not Faults.met(_ensure_named, part.__dict__.get("name"), "a place"):
+            own = [fault for fault in own if fault.at]  # the others are of its numbers together
+            return frozenset(("amount", "capacity", "minimum", "absolute_tolerance", "relative_tolerance")).union(
+                names[fault.at[0]] for fault in own if 0 <= fault.at[0] < len(names)
+            )
+        if any(not fault.at or not 0 <= fault.at[0] < len(names) for fault in own):
+            return None
+        return frozenset(names[fault.at[0]] for fault in own).union(*(fault.of & {*names} for fault in own))
+
+    @staticmethod
+    def _place(place: Any, faulty: frozenset[str]) -> Any:
+        """A place, a quantitative place or a subnet place like ``place`` with the fields ``faulty`` at their
+        defaults and without its tokens, ``None`` where none can be made."""
+        kept = {
+            name: value for name, value in place.__dict__.items()
+            if name in type(place).model_fields and name not in faulty and name != "tokens"
+        }
+        if isinstance(place, Place):
+            kept.setdefault("type", Any)
+            if "nested" in faulty:
+                kept.pop("stepping", None)
+        try:
+            made: Any = next(each for each in (Place, QuantitativePlace, SubnetPlace) if isinstance(place, each))(**kept)
+        except Exception:  # what is left of it is no place
+            return None
+        if isinstance(place, Place) and place.nested and faulty.isdisjoint(("tokens", "type", "nested")):
+            made.__dict__["tokens"] = place.__dict__["tokens"]  # the nets they carry are the net's too
+        return made
+
+    @staticmethod
+    def _transition(transition: Transition, faulty: frozenset[str], found: Sequence[Fault]) -> Optional[_FaultyPart]:
+        """``transition``, whose own faults are ``found``, with the fields ``faulty`` at their defaults, each faulty
+        arc so too."""
+        arcs: dict[tuple[str, int], frozenset[str]] = {}
+        kept: dict[str, Any] = {name: value for name, value in transition.__dict__.items() if name not in faulty or name == "name"}
+        kept.setdefault("function", _FaultyParts._any_function)
+        for way, kind in (("inputs", InputArc), ("outputs", OutputArc)):
+            given = transition.__dict__.get(way, ())
+            if not isinstance(given, (tuple, list)):
+                return None
+            made = []
+            for index, arc in enumerate(given):
+                if not isinstance(arc, kind):
+                    return None
+                own = _Parts.faults(arc)
+                wrong = _FaultyParts._faulty(arc, own)
+                beside = [fault.at[2:3] for fault in found if fault.at[:2] == (_TRANSITION_ORDER.index(way), index)]
+                fields = arc.__dict__
+                if wrong is None or not isinstance(fields.get("name"), str) or not isinstance(fields.get("place"), (str, Port)):
+                    return None
+                if own or beside:
+                    if not own:  # its transition alone finds it faulty
+                        wrong = wrong.union(*(
+                            (_FaultyParts.OF_ARC[of[0]],) if of and of[0] in _FaultyParts.OF_ARC else _FaultyParts.NUMBERS
+                            for of in beside
+                        ))
+                    arcs[way, index] = wrong
+                    arc = kind.model_construct(**{
+                        name: value for name, value in fields.items() if name not in wrong or name in ("name", "place")
+                    })
+                made.append(arc)
+            kept[way] = tuple(made)
+        return _FaultyPart(Transition.model_construct(**kept), faulty - {"inputs", "outputs"}, MappingProxyType(arcs))
+
+    @staticmethod
+    def _any_function() -> None:
+        """What stands for a transition function that is none."""
+
+    @staticmethod
+    def rests_on_one(fault: Fault, net: _Declared, faulty: Mapping[int, _FaultyPart], places: Mapping[str, frozenset[str]]) -> bool:
+        """Whether ``fault``, met by a check of the parts of ``net`` against one another, may rest on a value found
+        faulty: of one of the transitions ``faulty``, by position, or of one of the ``places``, the faulty fields
+        of each by its name. What may rest on one is not told, though another value would not mend it."""
+        at = fault.at
+        if len(at) < 2 or at[0] != 2:
+            return at[:1] == (3,) and bool(faulty or places)  # a check that ended for what it met
+        transition, own = net.transitions[at[1]], faulty.get(at[1])
+        settings: frozenset[str] = frozenset() if own is None else own.fields
+        if len(at) == 2:  # its name is another's
+            return "name" in settings
+        setting, wrong = _TRANSITION_ORDER[at[2]], {} if own is None else own.arcs
+
+        def loose(arc: Any) -> bool:
+            """Whether the type or the keys of the place of ``arc`` are faulty."""
+            return not places.get(arc.place.place if isinstance(arc.place, Port) else arc.place, frozenset()).isdisjoint(
+                ("type", "keys", "nested")
+            )
+
+        def counted(way: str, index: int) -> bool:
+            """Whether what the arc moves rests on a faulty value."""
+            return bool(wrong.get((way, index), frozenset()) - _FaultyParts.NOT_COUNTED)
+
+        arcs = [(way, index, arc) for way in ("inputs", "outputs") for index, arc in enumerate(getattr(transition, way))]
+        handed = bool(settings & _FaultyParts.SHAPING) or any(loose(arc) or counted(way, index) for way, index, arc in arcs)
+        if setting == "wait_between_tries":
+            return "tries" in settings
+        if setting not in ("inputs", "outputs"):
+            return setting in _FaultyParts.HANDED and handed
+        if len(at) < 5:
+            return own is not None or handed
+        index, what = at[3], at[4]
+        arc, mine = getattr(transition, setting)[index], wrong.get((setting, index), frozenset())
+        if what == OfArc.NAME or (isinstance(fault.about, tuple) and fault.about[0] == "no place"):
+            return False
+        if what == OfArc.FUNCTION:
+            return handed
+        if what in (OfArc.WHICH, OfArc.CANCELS_RESERVED, OfArc.REACH):
+            return loose(arc) or not mine.isdisjoint(("does", "amount"))
+        return counted(setting, index) or bool(settings & _FaultyParts.COUNTING) or any(
+            counted(way, position) and (other.place == arc.place or way != setting) for way, position, other in arcs
+        )
+
+
 class _NetFaults:
     """Every fault of a net being built, found before the net is made, so that one refused has
     changed nothing. They are told in the order of the declaration: the net's settings
@@ -20965,6 +21132,8 @@ class _NetFaults:
         """The faults of a net with the fields ``values``, but for those of its own fields,
         which pydantic finds; those found ``before`` among them."""
         found = list(before)
+        faulty: dict[int, _FaultyPart] = {}
+        of_places: dict[str, frozenset[str]] = {}
         places: list[Any] = []
         transitions: list[Any] = []
         for at, name, kinds, words, kept in (
@@ -20991,6 +21160,17 @@ class _NetFaults:
                     found.extend(dataclasses.replace(fault, at=(at, len(kept), *fault.at)) for fault in own)
                     kept.append(node)
                     continue
+                beside = _FaultyParts.of(node, [fault for fault in own if fault.kind is None])
+                if beside is not None:
+                    if at == 2:
+                        faulty[len(kept)] = beside
+                    else:
+                        of_places[beside.part.name] = of_places.get(beside.part.name, frozenset()) | beside.fields
+                    found.extend(
+                        dataclasses.replace(fault, at=(at, len(kept), *fault.at), about=None, of=frozenset()) for fault in own
+                    )
+                    kept.append(beside.part)
+                    continue
                 named = node.__dict__.get("name")
                 about = ("unsound", named) if at == 1 and isinstance(named, str) else None
                 found.extend(dataclasses.replace(fault, at=(*after, *fault.at), about=about, of=frozenset()) for fault in own)
@@ -21005,14 +21185,16 @@ class _NetFaults:
         })
         found.extend(_NetFaults._names(net, values.get("template")))
         found.extend(_NetFaults._own_places(net.places))
-        found.extend(_NetFaults._unique_names(net))
         for check in (
+            _NetFaults._unique_names,
             NetCheck.ranges_of_tokens, _AmountArcs.faults, NetCheck.output_arcs_may_share_their_places, _NetFaults._arcs,
             NetCheck.arcs_may_share_their_places, NetCheck.arc_limits_are_sound, NetCheck.filters_are_sound,
             NetCheck.guards_are_sound, NetCheck.priorities_are_sound, NetCheck.binding_functions_are_sound,
             Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound,
         ):
-            Faults.gather(found, check(net), (3,))
+            met: list[Fault] = []
+            Faults.gather(met, check(net), (3,))
+            found.extend(fault for fault in met if not _FaultyParts.rests_on_one(fault, net, faulty, of_places))
         return Faults.told(found)
 
     @staticmethod

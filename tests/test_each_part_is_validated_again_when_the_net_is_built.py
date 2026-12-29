@@ -2,23 +2,32 @@
 created, and again as the net is built, by the same rules (``rules/nets-and-tokens.md`` 16,
 ``rules/in-python.md`` 31). A part made around the first check, or changed behind it, is refused
 by the build in the words its own creation refuses it with, among the net's other faults, all
-told in the order of ``rules/nets-and-tokens.md`` 2. A control stands outside its net, and is
+told in the order of ``rules/nets-and-tokens.md`` 2. It is checked against the other parts too, in
+everything that does not rest on a value found faulty. A control stands outside its net, and is
 validated again as it is read beside it."""
 
 import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, ControlSpec, NestedNets, Net, NetOperations, Parameter, Place, QuantitativePlace, SubnetPlace, Timing, Timings, Transition,
+    Arcs, ControlSpec, Filters, Guards, NestedNets, Net, NetOperations, Parameter, Place, QuantitativePlace, SubnetPlace, Timing, Timings, Transition,
 )
+from petritype.core.net_components import _NetFaults, _Parts
 from petritype.runner.translate import Controls
+from tests.protocol_nets.depot import depot
+from tests.protocol_nets.harbour import harbour
+from tests.protocol_nets.kiln import kiln
 
 
 def bake(tray: int) -> int:
     return tray
+
+
+def bake_four(tray: list[int]) -> int:
+    return len(tray)
 
 
 def around[T: BaseModel](part: T, **changes: Any) -> T:
@@ -199,17 +208,156 @@ def test_a_place_refused_for_itself_is_told_after_the_faults_of_the_places_befor
     assert twice == "Place names must be unique" and own.startswith("place 'Oven' has capacity 0")
 
 
-def test_a_transition_refused_for_itself_is_told_for_that_alone():
-    """Its arc is on a place that is not there, which is told once its own fault is mended."""
-    [own] = refused(rack(), baking(auto_concurrency=0))
-    assert own.startswith("the auto_concurrency of transition 'Bake' is 0")
-    [other] = refused(rack(), baking())
-    assert other == "Input arc references unknown place: Oven"
+# --- a part with a fault of its own beside the other parts --------------------------------------------
 
 
-def test_an_arc_on_a_place_that_is_refused_is_not_told_for_it():
-    """The place is there, and mending it mends the arc; one that is not there is still told."""
-    assert len(refused(oven(capacity=0), rack(), baking())) == 1
+CAPACITY = "place 'Oven' has capacity 0"
+CONCURRENCY = "the auto_concurrency of transition 'Bake' is 0"
+NO_OVEN = "Input arc references unknown place: Oven"
+TWO_PLACES = "Place names must be unique"
+
+
+def begins(told: list[str], *marks: str) -> bool:
+    """Whether ``told`` are as many as ``marks`` and each begins with its own."""
+    return len(told) == len(marks) and all(each.startswith(mark) for each, mark in zip(told, marks))
+
+
+def test_a_place_with_a_capacity_of_0_and_a_name_another_has_is_told_for_both():
+    assert begins(refused(Place("Oven", int), oven(capacity=0), rack()), TWO_PLACES, CAPACITY)
+    assert begins(refused(oven(capacity=0), Place("Oven", int), rack()), CAPACITY, TWO_PLACES)
+    assert begins(refused(oven(type=None), Place("Oven", int), rack()), "Unclear at the time of writing", TWO_PLACES)
+
+
+def test_a_quantitative_place_and_a_subnet_place_are_checked_beside_the_rest_too():
+    gas = behind(QuantitativePlace("Oven", "real", 1.0, capacity=2.0), minimum=3.0)
+    assert begins(refused(Place("Oven", int), gas, rack()), "2 places of the net are named 'Oven', one of them a quantitative", "")
+    level = NetOperations.build([Place("Lobby", int, port=True)])
+    unsound = around(SubnetPlace("Oven", level), stepping="sometimes")
+    assert begins(refused(SubnetPlace("Level", level), unsound, rack()), "subnet places 'Level' and 'Oven' are given the same net", "")
+
+
+def test_a_transition_with_a_fault_of_its_own_is_told_for_its_arcs_too():
+    assert begins(refused(rack(), baking(auto_concurrency=0)), CONCURRENCY, NO_OVEN)
+    takes = (Arcs.take("tray", "Oven", list_of=4),)
+    told = refused(Place("Oven", int, capacity=3), rack(), baking(auto_concurrency=0, function=bake_four, inputs=takes))
+    assert begins(told, CONCURRENCY, "") and "tray" in told[1] and "3" in told[1]
+
+
+def test_two_transitions_with_no_name_are_not_told_that_they_share_it():
+    [own] = refused(Place("Oven", int), rack(), baking(name=""), baking(name=""))
+    assert own.startswith("a transition is named by the empty string")
+
+
+def test_a_net_a_token_of_a_faulty_place_carries_is_in_one_place_too():
+    tray = NetOperations.build([Place("Buns", int)])
+    shelf, cart = Place("Shelf", Net, nested=True), Place("Cart", Net, nested=True)
+    shelf._tokens.append(tray)
+    cart._tokens.append(tray)
+    assert begins(refused(shelf, behind(cart, capacity=0), rack()), "", "place 'Cart' has capacity 0")
+
+
+def test_an_arc_s_number_is_told_before_its_filter():
+    arc = around(Arcs.take("tray", "Oven", list_of="all", at_most=2, filter=Filters.present("size")), at_most=-1)
+    told = refused(Place("Oven", int), rack(), baking(function=bake_four, inputs=(arc,)))
+    assert len(told) == 2 and "at_most" in told[0] and "names key 'size'" in told[1]
+
+
+def test_a_transition_with_a_fault_of_its_own_and_a_name_another_has_is_told_for_both():
+    told = refused(Place("Oven", int), rack(), baking(), baking(auto_concurrency=0))
+    assert begins(told, "Transition names must be unique", CONCURRENCY)
+
+
+def test_an_arc_with_a_fault_of_its_own_is_told_for_its_place_and_its_name_too():
+    """And in the order of the arc: its name, its place, its number."""
+    arc = around(Arcs.take("cup", "Oven", list_of=2), list_of=0)
+    own = "transition 'Bake': input arc 'cup' on 'Oven' has list_of=0"
+    assert begins(refused(rack(), baking(inputs=(arc,)), params={"cup": 1}), "input arc 'cup' of transition 'Bake' is named as", NO_OVEN, own)
+    out = around(Arcs.output("baked", "Shelf"), count=0)
+    assert begins(refused(Place("Oven", int), rack(), baking(outputs=(out,))), "Output arc references unknown place: Shelf",
+                  "transition 'Bake': output arc 'baked' to 'Shelf' has count 0")
+
+
+def test_an_arc_on_a_place_with_a_fault_of_its_own_is_checked_against_the_rest_of_the_place():
+    shelf = around(Place("Shelf", str), capacity=0)
+    told = refused(Place("Oven", int), shelf, rack(), baking(outputs=(Arcs.output("baked", "Shelf"),)))
+    assert begins(told, "place 'Shelf' has capacity 0", "") and "Shelf" in told[1] and "int" in told[1]
+    filtered = (Arcs.take("tray", "Oven", filter=Filters.present("size")),)
+    told = refused(oven(capacity=0), rack(), baking(inputs=filtered))
+    assert begins(told, CAPACITY, "") and "names key 'size'" in told[1]
+
+
+@pytest.mark.parametrize("place, transition", [
+    ({"capacity": 0}, {}), ({"capacity": 0}, {"inputs": (Arcs.take("tray", "Oven", list_of=4),), "function": bake_four}),
+    ({"type": None}, {}), ({"type": None}, {"guard": Guards.function(lambda tray: True, name="any")}),
+    ({"keys": {"size": 3}}, {"inputs": (Arcs.take("tray", "Oven", filter=Filters.present("size")),)}),
+    ({"keys": {"size": 3}}, {
+        "guard": Guards.same_key(("tray", "size"), ("cup", "size")), "function": lambda tray, cup: 1,
+        "inputs": (Arcs.take("tray", "Oven"), Arcs.take("cup", "Oven")),
+    }),
+    ({"name": ""}, {}), ({"minimum": -1, "capacity": 0}, {}),
+])
+def test_what_rests_on_the_value_of_a_place_found_faulty_is_not_told(place, transition):
+    """Nor that the place is not there: it is, and mending it mends the arc."""
+    own = reasons(lambda: Place(**{"name": "Oven", "type": int, **place}))
+    told = refused(oven(**place), rack(), baking(**transition))
+    assert told == ([*own, NO_OVEN] if place.get("name") == "" else own)  # no place is named so there
+
+
+@pytest.mark.parametrize("changes", [
+    {"function": None}, {"function": None, "guard": Guards.function(lambda other: True, name="other")}, {"kwargs": {"heat": bake}},
+    {"tries": 0, "wait_between_tries": Timings.after(datetime.timedelta(seconds=1))}, {"batch": "yes"},
+    {"inputs": (around(Arcs.take("tray", "Oven"), does="gives"),)}, {"outputs": (around(Arcs.output("baked", "Rack"), count=0),)},
+    {"inputs": (around(Arcs.take("tray", "Oven"), name=""),)}, {"guard": "always"}, {"binding_function": bake},
+])
+def test_what_rests_on_the_value_of_a_transition_found_faulty_is_not_told(changes: dict[str, Any]):
+    """The transition is refused by the net for no more than its own creation tells."""
+    sound = {"name": "Bake", "function": bake, "inputs": [Arcs.take("tray", "Oven")], "outputs": [Arcs.output("baked", "Rack")]}
+    arcs = [each for name in ("inputs", "outputs") for each in changes.get(name, ())]
+    told = refused(Place("Oven", int), rack(), baking(**changes))
+    if arcs:
+        assert len(told) == 1 and told[0].startswith("transition 'Bake': ")
+    else:
+        assert told == reasons(lambda: Transition(**{**sound, **changes}))
+
+
+def with_a_wrong_value(part: BaseModel) -> Iterator[BaseModel]:
+    """``part`` with one field of it, but its name, wrong, for each field and several values."""
+    for field in type(part).model_fields:
+        for value in (None, -1, "", object()):
+            if field not in ("name", "amount"):  # an arc of an amount is another arc, whatever the amount
+                try:
+                    yield around(part, **{field: value})
+                except (TypeError, ValueError):  # not made even around its check
+                    continue
+
+
+@pytest.mark.parametrize("build", [depot, kiln, harbour], ids=lambda build: build.__name__)
+def test_a_wrong_value_in_a_sound_net_is_told_for_itself_alone(build: Callable[[], Net]):
+    """A shared conformance net, each field of each place, transition and arc wrong in turn: nothing that follows
+    from it is told of another part."""
+    net = build()
+    transitions = [
+        *((index, wrong) for index, each in enumerate(net.transitions) for wrong in with_a_wrong_value(each)),
+        *(
+            (index, around(each, **{way: (*arcs[:at], wrong, *arcs[at + 1:])}))
+            for index, each in enumerate(net.transitions) for way in ("inputs", "outputs") for arcs in (getattr(each, way),)
+            for at, arc in enumerate(arcs) for wrong in with_a_wrong_value(arc)
+        ),
+    ]
+    places = [(index, wrong) for index, each in enumerate(net.places) for wrong in with_a_wrong_value(each)]
+    asked, others = 0, {str(fault.error) for fault in _NetFaults.of(dict(net.__dict__))}  # its places are a net's already
+    for name, given in (("places", places), ("transitions", transitions)):
+        for index, wrong in given:
+            parts = list(getattr(net, name))
+            parts[index] = wrong
+            own = {str(fault.error) for fault in _Parts.faults(wrong)}
+            if not own:  # a value it may have, which is another net
+                continue
+            found = _NetFaults.of({**net.__dict__, name: tuple(parts)})
+            assert {str(fault.error) for fault in found} <= own | others, (type(wrong), own)
+            assert own <= {str(fault.error) for fault in found}
+            asked += 1
+    assert asked > 100
 
 
 # --- a control ----------------------------------------------------------------------------------------

@@ -189,6 +189,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Other changes
 
+- **A part with a fault of its own is checked against the other parts too.** A place, an arc or a transition made without its check, by pydantic's `model_construct`, told the build its own faults alone. Now the build tells both: a place with a capacity of 0 and a name that another place has is told for its name and its capacity, in the order of the declaration. What rests on a value found faulty is still left out.
+
 - **A token may be a real that is not a number.** A NaN or an infinity at a place of `float`, or in a field of a model, is written as `"NaN"`, `"Infinity"` or `"-Infinity"` in a save and on the wire, and read back as the number; such a token was refused (PROTOCOL.md §2, §6.5). A NaN equals nothing, itself included, so no comparison finds a token by it: ask with `math.isnan`. In a field of `float | str` the text would be read back as a text, so there the number is still refused. Amounts, limits, keys and parameters are finite as before.
 
 - **A place of an optional, a union, a list, a dict by text, a literal of texts or a named alias is saved**: `Place("Slot", int | None)`, `int | str`, `list[int]`, `dict[str, int]`, `Literal["small", "large"]`, `type Count = int`, of any types that each have a JSON form, a token written as a place of its own type writes it, `None` as `null`, but one of several classes under its class's name (above). Such a place was refused in a save, and the wire called it not `serializable`. A union has a form where JSON tells its types apart: `int | float` has none, and its save says which two types.
