@@ -695,3 +695,24 @@ def test_a_text_control_sends_what_is_typed_when_its_button_is_clicked():
         assert ctx.inbox.get_nowait() == Extend("In", [5])
 
     asyncio.run(run())
+
+
+def test_a_select_that_shows_nothing_chosen_sends_nothing():
+    pytest.importorskip("marimo")
+    from petritype.marimo_controls import build_controls, drain_controls
+
+    pick = ControlSpec("In", "select", "Pick", lambda name: Extend("In", [len(name)]), {"options": ["one", "three"]})
+    controls_map = {"pick": pick}
+    assert build_controls(controls_map)["pick"].value is None
+
+    class Widget:
+        def __init__(self, value):
+            self.value = value
+
+    async def run():
+        ctx, last = RunContext(net=build_numbers(), inbox=asyncio.Queue()), {}
+        for shown, sent in ((None, None), ("three", Extend("In", [5])), (None, None), ("three", Extend("In", [5]))):
+            drain_controls(controls_map, {"pick": Widget(shown)}, ctx, last)
+            assert (None if ctx.inbox.empty() else ctx.inbox.get_nowait()) == sent
+
+    asyncio.run(run())

@@ -16,6 +16,7 @@ from petritype import (
     BeyondReachError,
     CarrierBusyError,
     ClockNotSimulatedError,
+    ControlValueError,
     DueFirstError,
     EncapsulatedNetError,
     FunctionStillRunningError,
@@ -73,6 +74,7 @@ def test_top_level_public_api_exports():
 # Each of the library's errors, with the standard-library base it keeps.
 ERROR_BASES: dict[type[Exception], type[Exception]] = {
     ClockNotSimulatedError: RuntimeError,
+    ControlValueError: ValueError,
     DueFirstError: RuntimeError,
     EncapsulatedNetError: ValueError,
     UndeclaredReachError: ValueError,

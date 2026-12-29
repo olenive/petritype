@@ -66,7 +66,8 @@ def drain_controls(
     handing ``None``, since a press of a button carries no value;
     a **text** control acts when its button is clicked, with what is typed; **stateful**
     controls (toggle / slider / select) act when their value *changes* (tracked in
-    ``last_values``, which the caller should persist across re-runs)."""
+    ``last_values``, which the caller should persist across re-runs), but not as a select
+    comes to show nothing chosen, which is no value of its."""
     for name, spec in control_map.items():
         value = controls[name].value
         if spec.kind == "button":
@@ -77,4 +78,5 @@ def drain_controls(
                 apply_control(ctx, spec, value["text"])
         elif last_values.get(name, _UNSET) != value:
             last_values[name] = value
-            apply_control(ctx, spec, value)
+            if value is not None:
+                apply_control(ctx, spec, value)

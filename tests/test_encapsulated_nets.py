@@ -970,9 +970,9 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             def press() -> int:
                 ctx = RunContext(net=unit, inbox=asyncio.Queue(), strict=strict)
                 if how == "apply_control":
-                    apply_control(ctx, control, 7)
+                    apply_control(ctx, control, a_value(control))
                 else:
-                    ctx.inbox.put_nowait(by_control(ControlSpec.command(control, 7, ctx.net)))
+                    ctx.inbox.put_nowait(by_control(ControlSpec.command(control, a_value(control), ctx.net)))
                 return Runner.drain_inbox(ctx)
 
             before = (tokens(unit, "Inbox"), tokens(unit, "Ledger"), dict(unit.params))
@@ -1005,6 +1005,11 @@ def two_desk_post() -> Net:
         Transition("File", file_it, inputs=[Arcs.take("letter", "Inbox")], outputs=[Arcs.output("ledger", "Ledger")]),
         Transition("Shred", shred_it, inputs=[Arcs.take("letter", "Inbox")], outputs=[Arcs.output("ledger", "Ledger")]),
     ], params={"speed": 1}, template="Test Post", tie_break="round_robin")
+
+
+def a_value(control: ControlSpec):
+    """A value a press of ``control`` can carry."""
+    return {"button": None, "slider": 7, "toggle": True}[control.kind]
 
 
 def caught(action):
@@ -1091,9 +1096,9 @@ class TestWhatElseATransitionFunctionLeavesToTheProgram:
         def press(net):
             ctx = RunContext(net=reach(net), inbox=asyncio.Queue(), strict=strict)
             if how == "apply_control":
-                apply_control(ctx, control, 7)
+                apply_control(ctx, control, a_value(control))
             else:
-                ctx.inbox.put_nowait(by_control(ControlSpec.command(control, 7, ctx.net)))
+                ctx.inbox.put_nowait(by_control(ControlSpec.command(control, a_value(control), ctx.net)))
             Runner.drain_inbox(ctx)
 
         unit = holding_posts_inside() if reach is not REACHES["held"] else post(steps=True)

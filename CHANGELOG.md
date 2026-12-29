@@ -169,6 +169,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 |---|---|
 | a transition that passes a token on waits until the work in its net has landed | it moves the token at once, the work half done; to wait, `Arcs.take("part", "Bench", filter=Filters.nothing_in_flight_inside())` |
 
+- **A press whose value its control cannot have is refused by `apply_control`** with the new `ControlValueError`, a `ValueError` with `act`, `control`, `kind`, `value` and `why`, for the reason the protocol runner's `press` gives: a value for a button, none for another kind, one of another kind, a number outside a slider's range, an option a select does not list. The control's function was handed it (PROTOCOL.md §6.6). A marimo select that shows nothing chosen presses nothing.
+
 ### Other changes
 
 - **Quantitative places, begun.** `QuantitativePlace(name, kind, amount)` declares a place that holds one number, `"whole"` or `"real"`, in place of tokens, with a `capacity`, a `minimum`, a `port` and a `group`. `NestedNets.level(net, place)` reads its level, and the Graphviz drawing shows it as a level that fills. An act on tokens there raises `QuantitativePlaceError`. See [quantitative places](https://github.com/olenive/petritype/blob/main/rules/quantitative-places.md).

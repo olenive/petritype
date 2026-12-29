@@ -1353,6 +1353,31 @@ class ClockNotSimulatedError(PetritypeError, RuntimeError):
         )
 
 
+class ControlValueError(PetritypeError, ValueError):
+    """A control pressed (``apply_control``) with a value it cannot have: one for a button,
+    which takes none, none for any other, a value of another kind than the control's, a
+    number outside a slider's range, or an option a select does not list. The control's
+    function was asked nothing and nothing changed; on the wire its code is
+    ``invalid_params``.
+
+    Attributes:
+        act: What was refused, in a few words (``"pressing control 'Mix'"``).
+        control: The control's label.
+        kind: The control's kind: ``"button"``, ``"toggle"``, ``"slider"``, ``"select"`` or
+            ``"text"``.
+        value: The value given, ``None`` for none.
+        why: Why the control cannot have it, in the protocol runner's words.
+    """
+
+    def __init__(self, act: str, control: str, kind: str, value: Any, why: str):
+        self.act = act
+        self.control = control
+        self.kind = kind
+        self.value = value
+        self.why = why
+        super().__init__(f"{act} is refused: {why}")
+
+
 class DueFirstError(PetritypeError, RuntimeError):
     """``NetOperations.advance`` on a clock that stands still (a simulated clock at rate
     0) while something due has not happened, or past the next time something is due:

@@ -92,7 +92,7 @@ def test_a_command_and_a_control_s_command_are_refused_so(built, value, kind, gi
         event, CommandRefused) else None)
     ctx = RunContext(net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
     ctx.inbox.put_nowait(SetParam("limit", value))
-    apply_control(ctx, ControlSpec(kind="button", label="Limit", node="Send", to_command=lambda _value: SetParam("limit", value)), True)
+    apply_control(ctx, ControlSpec(kind="button", label="Limit", node="Send", to_command=lambda _value: SetParam("limit", value)), None)
     Runner.drain_inbox(ctx)
     assert refusals == [f"setting parameter 'limit' is refused: {said}"] * 2
     assert net.params["limit"] == 1

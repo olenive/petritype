@@ -114,7 +114,7 @@ from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
 
-from petritype.core.characters import Characters
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import LAST_WORDS, ClockStates, _instant
 from petritype.core.firings import Firing, Flights, Launching, _Flight
 from petritype.core.net_components import (
@@ -123,6 +123,7 @@ from petritype.core.net_components import (
     AbandonedFunctions,
     CarriedWrites,
     CarrierBusyError,
+    ControlValueError,
     Containment,
     Counts,
     EncapsulatedNetError,
@@ -683,6 +684,37 @@ class ControlSpec:
         return ControlSpec(transition, kind, label, to_command, dict(config or {}), action="cancel")
 
     @staticmethod
+    def _unfit(spec: "ControlSpec", value: Any) -> Optional[str]:
+        """Why a press of ``spec`` cannot carry ``value``, ``None`` for none, or ``None``
+        where it can, by the control's kind: a ``button`` carries none; a ``toggle`` a
+        boolean; a ``slider`` a finite number, within ``config`` ``start`` and ``stop`` where
+        they are given; a ``select`` one of its ``options``; a ``text`` a string of whole
+        characters. ``True`` is no number and ``"3"`` no number either."""
+        kind, config = spec.kind, spec.config or {}
+        if kind == "button":
+            return None if value is None else "a button takes no value"
+        if value is None:
+            return f"a {kind} control needs a value"
+        if kind == "toggle":
+            return None if isinstance(value, bool) else f"a toggle's value is true or false, not {JsonWords.of(value)}"
+        if kind == "slider":
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if not number or isinstance(value, float) and not math.isfinite(value):
+                return f"a slider's value is a number, not {JsonWords.of(value)}"
+            start, stop = config.get("start"), config.get("stop")
+            if (start is not None and value < start) or (stop is not None and value > stop):
+                return f"{value!r} is outside the slider's range {start}..{stop}"
+            return None
+        if kind == "select":
+            options = list(config.get("options") or ())
+            if isinstance(value, str) and value in options:
+                return None
+            return f"{JsonWords.of(value)} is not one of the options {JsonWords.of(options)}"
+        if not isinstance(value, str):
+            return f"a text's value is a string, not {JsonWords.of(value)}"
+        return Characters.unfit_text(value, "a text's value")
+
+    @staticmethod
     def command(spec: "ControlSpec", value: Any, net: Optional[Net] = None) -> Optional[Command]:
         """``spec.to_command`` applied to ``value``, handed ``net`` too when it takes one."""
         if _takes_net(spec.to_command):
@@ -716,16 +748,21 @@ def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Co
     firing is not failed for it: it is refused the net's knobs and a load into it likewise
     (``EncapsulatedNets.ensure_press``).
     So it is while a firing holds a net it is inside, at any depth
-    (``EncapsulatedNets.ensure_not_held_still``). A refused press asks the control nothing
-    and queues nothing."""
+    (``EncapsulatedNets.ensure_not_held_still``). A ``value`` the control cannot have, ``None``
+    for none, is refused with ``ControlValueError``, as the protocol runner's ``press`` refuses
+    it. A refused press asks the control nothing and queues nothing."""
     act = f"pressing control {spec.label!r}"
+    why = ControlSpec._unfit(spec, value)
+    unfit = [] if why is None else [ControlValueError(act, spec.label, spec.kind, value, why)]
     if OutsideWrites.judges(ctx.net):
-        found = list(OutsideWrites.held(ctx.net, act, by_control=act))
+        found = [*unfit, *OutsideWrites.held(ctx.net, act, by_control=act)]
         if found:
             raise OutsideWrites.refusal(ctx.net, found)
     else:
         _ensure_pressable(ctx.net, act)
         EncapsulatedNets.ensure_not_held_still(ctx.net, act)
+        if unfit:
+            raise unfit[0]
     command = _asked(spec, value, ctx.net)
     if command is not None:
         command = by_control(command)

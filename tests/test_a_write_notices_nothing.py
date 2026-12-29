@@ -144,7 +144,7 @@ ORDER = ControlSpec.inject("Orders", lambda _pressed: 3, "Order")
 def pressed(net: Net) -> None:
     """The control ``Order`` pressed, and the ``Extend`` it gives applied."""
     ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
-    apply_control(ctx, ORDER, True)
+    apply_control(ctx, ORDER, None)
     Runner.drain_inbox(ctx)
 
 

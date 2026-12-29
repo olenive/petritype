@@ -26,7 +26,7 @@ from petritype.core import events as core_events
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunctions, Level
-from petritype.core.characters import Characters, JsonWords
+from petritype.core.characters import Characters
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
@@ -40,6 +40,7 @@ from petritype.core.serialisation import JsonForm
 from petritype.core.type_names import TypeNames
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
+from petritype.runtime import ControlSpec
 
 
 # The wire cap on a label, in Unicode scalar values, *including* the marker
@@ -614,8 +615,7 @@ class LaunchValues:
 
 class Controls:
     """Functions that put a net's declared controls on the wire and check the value a
-    ``press`` carries (PROTOCOL.md §5.1, §6). A control is a ``ControlSpec`` (read by
-    its fields, so this module needs no runtime import)."""
+    ``press`` carries (PROTOCOL.md §5.1, §6). A control is a ``ControlSpec``."""
 
     @staticmethod
     def wire(controls: dict, net: Net) -> list[wire.Control]:
@@ -656,46 +656,14 @@ class Controls:
 
     @staticmethod
     def value(spec: Any, params: dict) -> Any:
-        """The value a ``press`` of ``spec`` carries, checked by its kind: none for a
-        ``button``, whose ``to_command`` is handed ``None``; a boolean for a ``toggle``; a
-        number for a ``slider``, within ``config.start`` and ``config.stop`` where they are
-        given; one of ``config.options`` for a ``select``; a string for a ``text``.
-        ``invalid_params`` otherwise. Pydantic is not used: the JSON type is the rule,
-        so ``true`` is no number and ``"3"`` no number either."""
-        kind, config = spec.kind, spec.config or {}
-        given, value = "value" in params, params.get("value")
-        if kind == "button":
-            if given:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, "a button takes no value")
-            return None
-        if not given:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a {kind} control needs a value")
-        if kind == "toggle":
-            if not isinstance(value, bool):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a toggle's value is true or false, not {JsonWords.of(value)}")
-            return value
-        if kind == "slider":
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a slider's value is a number, not {JsonWords.of(value)}")
-            start, stop = config.get("start"), config.get("stop")
-            if (start is not None and value < start) or (stop is not None and value > stop):
-                raise ProtocolError(
-                    ErrorCode.INVALID_PARAMS, f"{value!r} is outside the slider's range {start}..{stop}",
-                )
-            return value
-        if kind == "select":
-            options = list(config.get("options") or ())
-            if not isinstance(value, str) or value not in options:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{JsonWords.of(value)} is not one of the options {JsonWords.of(options)}")
-            return value
-        if kind == "text":
-            if not isinstance(value, str):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {JsonWords.of(value)}")
-            half = Characters.unfit_text(value, "a text's value")
-            if half is not None:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, half)
-            return value
-        raise ProtocolError(ErrorCode.INTERNAL, f"the control has an unknown kind {kind!r}")
+        """The value a ``press`` of ``spec`` carries, ``None`` for none, judged by the control's
+        kind as the library's own press is (``ControlSpec._unfit``); ``invalid_params`` for
+        one it cannot have."""
+        value = params.get("value")
+        why = ControlSpec._unfit(spec, value)
+        if why is not None:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, why)
+        return value
 
 
 class Amounts:
