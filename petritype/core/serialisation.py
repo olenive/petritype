@@ -1290,7 +1290,8 @@ class NetJson:
         template, marking = saved.get("template"), saved.get("marking", {})
         found.unknown += lacking(names(saved), SAVED_KEYS, "a saved net has no key")
         leaves_out(keys=tuple(key for key in needed if key not in saved or (key == "template" and template is None)))
-        if template is not None and net.template is not None and template != net.template:
+        # One that is no text is malformed (``_load_plan``), and may be of any template.
+        if isinstance(template, str) and net.template is not None and template != net.template:
             found.others.append(f"{NetJson._within(within)}the saved net is a {template!r}, this net a {net.template!r}")
             return
         built_with = saved.get("built_with")
@@ -1631,6 +1632,9 @@ class NetJson:
                 f"not {type(saved).__name__}", act,
             ))
             return {}, {}, {}, {}, {}
+        template = saved.get("template")
+        if template is not None and not isinstance(template, str):
+            found.add(found.tokens, within, MalformedSaveError("template", "a saved net names the template that rebuilds it", act))
         given = saved.get("params", {})
         params: dict[str, Any] = {}
         if not isinstance(given, dict):

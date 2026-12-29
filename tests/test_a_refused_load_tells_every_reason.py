@@ -279,6 +279,8 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     ({"marking": {"North": {}}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
     ({"marking": {"North": [{}, {}]}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
     ({"marking": {"North": [bay_form({"Rack": 5})]}}, "in subnet place 'North': the tokens of 'Rack' must be a list, not int"),
+    ({"template": 5}, "a saved net names the template that rebuilds it"),
+    ({"marking": {"North": [{**bay_form({}), "template": ["Bay"]}]}}, "a saved net names the template that rebuilds it"),
     ({"params": []}, "params must be an object"),
     ({"switched_on": []}, "switched_on must be an object of transition name to boolean"),
     ({"stepping": []},
@@ -298,6 +300,18 @@ def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
     assert str(refusal).endswith("; also, firing 1 of its transition 'Pick' is reserved")
     refusal.also = ()
     assert words.removeprefix("in subnet place 'North': ") in str(refusal)
+
+
+@pytest.mark.parametrize("template", [5, True, [], {"Bay": 1}], ids=repr)
+@pytest.mark.parametrize("make", [bay, lambda: NetOperations.build([Place("Rack", int, [1])])], ids=["a template's", "by code"])
+def test_a_template_that_is_no_text_is_malformed_whether_a_template_built_the_net_or_not(make, template):
+    """And it is told with what else is wrong, since the form may be of no other template."""
+    net = make()
+    form = {**NetJson.save(net), "template": template, "marking": {"Rack": ["x"]}, "stepping": 3}
+    refusal = refused(lambda: NetJson.load_into(net, form))
+    assert [getattr(each, "what", None) for each in told(refusal)] == ["template", None, "stepping"]
+    assert kinds(refusal) == ["MalformedSaveError", "TypeMismatchError", "MalformedSaveError"]
+    assert net.place("Rack").tokens == [1]
 
 
 def test_a_failed_firing_names_a_malformed_form_s_error():
