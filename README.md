@@ -471,7 +471,7 @@ raised if the context is `strict`.
 
 `Runner.run(ctx, stop_after_n_firings=10)` limits one call. A run whose
 limit is spent leaves its inbox for the next.
-`RunContext.error_after_n_firings` counts across its calls and raises
+`RunContext.error_after_n_firings` limits each call too, and raises
 before an excess launch. Both include inner nets.
 
 ### Why nothing fires

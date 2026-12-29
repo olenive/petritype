@@ -44,8 +44,8 @@ Layers built so far:
   argument without taking them, through a read or survey arc (`transition_names_to_read_arcs`).
 - **Limits:** `Runner.run(ctx, stop_after_n_firings=N)` limits its firings — it always returns a
   `RunSummary` whose `quiesced` flag tells a stop from completion. `RunContext.
-  error_after_n_firings` is a run-wide fuse: `TooManyFiringsError` is raised as the net is
-  about to launch past it. Both count launches, in every mode, whoever asked for them, the
+  error_after_n_firings` is a fuse on one run: `TooManyFiringsError` is raised as the run is
+  about to launch past it. Both count each run's launches from none, in every mode, whoever asked for them, the
   run's own and a `Fire` or a `Launch` given as input; a reservation is not among them.
 - **Reservations:** a firing of a transition that waits for its launch
   (``Transition.waits_for_launch``) is reserved as a run chooses it, and a `Launch` given as
@@ -231,7 +231,7 @@ class RunSummary(BaseModel):
 
 
 class TooManyFiringsError(PetritypeError, RuntimeError):
-    """``RunContext.error_after_n_firings`` was spent and the run was about to launch
+    """The run had made the ``RunContext.error_after_n_firings`` launches it may make and was about to launch
     another firing, which its words name by its transition and where its net is. Raised *before*
     the offending firing consumes anything. ``summary`` is a
     ``RunSummary`` of what the interrupted call had executed (attached when the error
@@ -442,19 +442,20 @@ class RunContext:
     - ``thread_limit`` — while a run goes, its thread limit and threads in use
                       (``ThreadLimit``), read from the tree each round and again after
                       the round's landings, for reading; ``None`` otherwise.
-    - ``error_after_n_firings`` — run-wide fuse: if set, the Runner raises
+    - ``error_after_n_firings`` — a fuse on each run: if set, the Runner raises
                       ``TooManyFiringsError`` the moment the run is about to launch
                       firing number n+1, in its net or a net inside it (checked just
                       before the launch, so a net that launches exactly n and quiesces
-                      succeeds). The tally spans every
-                      call driven through this context — this is runaway protection,
-                      not a limit on one call; for that pass ``stop_after_n_firings`` to
-                      ``Runner.run``.
+                      succeeds). Each run counts from none; a budget across runs is the
+                      caller's to keep, from the ``RunSummary.counts`` of each. What
+                      ``Runner.drain_inbox`` launches outside a run is held to none.
+                      This is runaway protection; to end a run without an error after so
+                      many launches pass ``stop_after_n_firings`` to ``Runner.run``.
     - ``n_launched`` — the firings launched while a run goes through this context, in
                       its net and every net inside it, whoever launched them, and those
                       a ``Fire`` or ``Launch`` applied through it outside a run
                       launched (``Runner.drain_inbox``), landed, failed or cancelled
-                      since (the fuse's tally); a reservation is counted at its
+                      since, over every run through it; a reservation is counted at its
                       launch.
     """
 
@@ -473,6 +474,9 @@ class RunContext:
     _n_reserved: int = field(default=0, init=False, repr=False)
     _n_landed: int = field(default=0, init=False, repr=False)
     _n_failed: int = field(default=0, init=False, repr=False)
+    # What ``n_launched`` was as the run going through this context started, from which its
+    # fuse counts (``_launched_in_the_run``).
+    _launched_before: int = field(default=0, init=False, repr=False)
     # The recheck the run last woke for (``KeptAnswers.earliest``, ``_wait_for_a_change``),
     # an instant on the net's clock in milliseconds: one up to it, not worked out again
     # since, wakes it no more.
@@ -1361,8 +1365,18 @@ def _prepare(net: Net) -> tuple[dict, dict, dict]:
     return NetOperations.maps(net)
 
 
+def _launched_in_the_run(ctx: RunContext) -> int:
+    """How many launches the run going through ``ctx`` has counted since it started."""
+    return ctx.n_launched - ctx._launched_before
+
+
 def _fuse_spent(ctx: RunContext) -> bool:
-    return ctx.error_after_n_firings is not None and ctx.n_launched >= ctx.error_after_n_firings
+    """Whether a run goes through ``ctx`` and has made every launch its fuse allows; a
+    command applied outside a run meets no fuse."""
+    return (
+        _in_a_run(ctx) and ctx.error_after_n_firings is not None
+        and _launched_in_the_run(ctx) >= ctx.error_after_n_firings
+    )
 
 
 def _blow_fuse(ctx: RunContext, net: Net, transition: str) -> NoReturn:
@@ -1371,8 +1385,8 @@ def _blow_fuse(ctx: RunContext, net: Net, transition: str) -> NoReturn:
     is from the run's net, as what a net waits for names it (``Containment.where``)."""
     where = Containment.where(Waits.path(ctx.net, net)) if net is not ctx.net else ""
     raise TooManyFiringsError(
-        f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_launched} firings, and transition "
-        f"{transition!r}{where} was about to launch"
+        f"error_after_n_firings={ctx.error_after_n_firings} spent after {_launched_in_the_run(ctx)} firings, "
+        f"and transition {transition!r}{where} was about to launch"
     )
 
 
@@ -1422,6 +1436,7 @@ def _watching(ctx: RunContext, until: Optional[Fraction]) -> _RunWatch:
     is told of its tree, every count that moves (``_counted``) and every firing that
     fails (``_told``)."""
     ctx._failures = []
+    ctx._launched_before = ctx.n_launched
     ctx._until, ctx._over = until, False
     watch = _RunWatch(failed=functools.partial(_told, ctx), counted=functools.partial(_counted, ctx))
     Flights.watch(ctx.net, watch)
@@ -2116,7 +2131,7 @@ def _launches_left(ctx: RunContext, limit: Optional[int], at_start: int) -> Opti
 
 def _tally(ctx: RunContext) -> Counts:
     """What the runs through ``ctx`` have reserved and launched so far, at every depth,
-    the launches being the fuse's tally (``n_launched``), and of those firings the ones
+    the launches being ``n_launched``, and of those firings the ones
     that landed and the ones that failed."""
     return Counts(reserved=ctx._n_reserved, launched=ctx.n_launched, landed=ctx._n_landed, failed=ctx._n_failed)
 
@@ -2694,7 +2709,7 @@ class Runner:
         that ends because every token an enabled transition fits is in use has not
         quiesced either, and ``summary.waiting`` says why.
 
-        If ``ctx.error_after_n_firings`` is spent as the run is about to launch one
+        If the run has made ``ctx.error_after_n_firings`` launches and is about to launch one
         firing more, in its net or a net inside it, raises ``TooManyFiringsError``,
         naming the transition and where its net is, with the interrupted call's summary
         attached; a transition that waits for a free token or a thread, is outranked,

@@ -337,12 +337,17 @@ class TestTheFireCommand:
             self.drained(ctx, Fire("Nowhere"))
 
     def test_a_fire_counts_against_the_fuse(self):
-        ctx = RunContext(net=build_numbers(seed=(2, 4)), inbox=asyncio.Queue(), error_after_n_firings=1)
-        assert self.drained(ctx, Fire("Move")) == 1
-        asyncio.run(land_in_flight(ctx.net))
-        with pytest.raises(TooManyFiringsError):
-            self.drained(ctx, Fire("Move"))
-        assert ctx.net.place_named("In").tokens == [4], "refused before taking anything"
+        """A run's: a ``Fire`` given to it as input launches the one it allows, and
+        another is refused as the run ends."""
+        async def run():
+            ctx = RunContext(net=build_numbers(seed=(2, 4)), inbox=asyncio.Queue(), error_after_n_firings=1)
+            for _ in range(2):
+                ctx.inbox.put_nowait(Fire("Move"))
+            with pytest.raises(TooManyFiringsError):
+                await Runner.run(ctx)
+            assert ctx.net.place_named("In").tokens == [4], "refused before taking anything"
+
+        asyncio.run(run())
 
     def test_a_run_launches_a_fire_in_its_input_step_and_lands_it_before_its_own(self):
         """A sequential run takes a ``Fire`` in its input step, launches it, and lands it

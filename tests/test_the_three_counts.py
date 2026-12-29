@@ -15,6 +15,7 @@ the outer net's and the inner nets' together.
 import asyncio
 import copy
 import pickle
+from typing import Optional
 
 import pytest
 
@@ -30,8 +31,8 @@ from petritype.core.net_components import (
 )
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
-from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, TooManyFiringsError, _tally
-from firing_helpers import fire_and_land, land_in_flight
+from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, SwitchOn, TooManyFiringsError, _tally
+from firing_helpers import fire_and_land
 from saved_form_helpers import saved_form
 
 
@@ -52,13 +53,16 @@ def _make_increment_net(initial_tokens: list[int], template=None) -> Net:
     ], template=template)
 
 
-def _two_lanes(good: list[int], bad: list[int], template=None) -> Net:
-    """Two transitions: ``Inc`` lands, ``Refuse`` fails."""
+def _two_lanes(good: list[int], bad: list[int], template=None, switches_off: Optional[bool] = None) -> Net:
+    """Two transitions: ``Inc`` lands, ``Refuse`` fails, and is then switched off where ``switches_off``."""
     return NetOperations.build([
         Place("Good", int, list(good)),
         Transition("Inc", increment, inputs=[Arcs.take("x", "Good")], outputs=[Arcs.output("output", "Done")]),
         Place("Bad", int, list(bad)),
-        Transition("Refuse", refuse, inputs=[Arcs.take("x", "Bad")], outputs=[Arcs.output("output", "Done")]),
+        Transition(
+            "Refuse", refuse, inputs=[Arcs.take("x", "Bad")], outputs=[Arcs.output("output", "Done")],
+            switched_off_when_failed=switches_off,
+        ),
         Place("Done", int),
     ], template=template)
 
@@ -374,36 +378,22 @@ class TestARunsSummary:
 class TestTheFuseCountsLaunches:
 
     def test_a_failed_firing_spends_the_fuse_in_a_sequential_run(self):
-        net = _two_lanes(good=[1], bad=[2])
-        NetOperations.switch_off(net, "Inc")
-        ctx = RunContext(net=net, error_after_n_firings=1)
-        with pytest.raises(TransitionFailedError):
-            asyncio.run(Runner.run(ctx))
-        assert ctx.n_launched == 1
-        NetOperations.switch_on(net, "Inc")
-        # The failed firing launched, so the fuse is spent: nothing more launches.
-        with pytest.raises(TooManyFiringsError):
-            asyncio.run(Runner.run(ctx))
-        assert FiringCounts.of_transition(net, "Inc") == Counts()
-
-    def test_a_failed_fire_command_spends_the_fuse(self):
-        net = _two_lanes(good=[1], bad=[2])
+        """One switched off by its failure does not end the run, and it launched, so the
+        fuse is spent: nothing more launches."""
+        net = _two_lanes(good=[1], bad=[2], switches_off=True)
         NetOperations.switch_off(net, "Inc")
 
         async def go():
             ctx = RunContext(net=net, inbox=asyncio.Queue(), error_after_n_firings=1)
             ctx.inbox.put_nowait(Fire("Refuse"))
-            assert Runner.drain_inbox(ctx) == 1, "launched; its failure is its outcome, as it lands"
-            [failed] = await land_in_flight(net)
-            assert failed.outcome is not None and isinstance(failed.outcome.error, TransitionFailedError)
-            ctx.inbox.put_nowait(Fire("Refuse"))
-            with pytest.raises(TooManyFiringsError):
-                Runner.drain_inbox(ctx)
+            ctx.inbox.put_nowait(SwitchOn("Inc"))
+            with pytest.raises(TooManyFiringsError, match="'Inc' was about to launch"):
+                await Runner.run(ctx)
             return ctx
 
-        ctx = asyncio.run(go())
-        assert ctx.n_launched == 1
+        assert asyncio.run(go()).n_launched == 1
         assert FiringCounts.of_transition(net, "Refuse") == Counts(reserved=1, launched=1, failed=1)
+        assert FiringCounts.of_transition(net, "Inc") == Counts()
 
     def test_a_landed_fire_command_is_tallied(self):
         net = _make_increment_net([1, 2])

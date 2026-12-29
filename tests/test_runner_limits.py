@@ -2,10 +2,13 @@
 
 A limit: `Runner.run(ctx, stop_after_n_firings=N)` always returns a `RunSummary`;
 `quiesced` distinguishes "nothing left to fire" from "the limit stopped this
-call". Safety: `RunContext.error_after_n_firings` is a run-wide fuse checked
+call". Safety: `RunContext.error_after_n_firings` is a fuse checked
 *before* firing/launching, so `TooManyFiringsError` means the net attempted
-firing n+1 — firing exactly n and quiescing is not an error.
+firing n+1 — firing exactly n and quiescing is not an error. Both count one run's
+launches, from none at each run (``rules/firing.md`` 4).
 """
+
+import asyncio
 
 import pytest
 from pydantic import ValidationError
@@ -20,12 +23,13 @@ from petritype.core.net_components import (
 )
 from petritype.runtime import (
     ExecutionMode,
+    Fire,
     RunContext,
     Runner,
     RunSummary,
     TooManyFiringsError,
 )
-from firing_helpers import run_one
+from firing_helpers import land_in_flight, run_one
 
 
 def _chain_net(n_transitions: int, tokens: list[int]):
@@ -152,12 +156,44 @@ class TestErrorAfterNFirings:
         assert summary.counts == Counts(reserved=3, launched=3, landed=3)
 
     @pytest.mark.asyncio
-    async def test_fuse_tally_spans_calls(self):
-        ctx = RunContext(net=_chain_net(3, [1]), error_after_n_firings=2)
+    @pytest.mark.parametrize("mode", list(ExecutionMode))
+    async def test_each_run_counts_its_own_launches(self, mode):
+        """A limit of 2, and two runs that each stop after 1 launch: a third launches."""
+        ctx = RunContext(net=_chain_net(3, [1]), mode=mode, error_after_n_firings=2)
         await Runner.run(ctx, stop_after_n_firings=1)
-        await Runner.run(ctx, stop_after_n_firings=1)  # spends the fuse, no attempt yet
-        with pytest.raises(TooManyFiringsError):
+        await Runner.run(ctx, stop_after_n_firings=1)
+        third = await Runner.run(ctx)
+        assert third.quiesced is True and third.counts.launched == 1
+        assert ctx.n_launched == 3, "the context's own count goes on"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", list(ExecutionMode))
+    async def test_a_later_run_past_its_own_limit_says_what_it_launched_itself(self, mode):
+        ctx = RunContext(net=_chain_net(4, [1]), mode=mode, error_after_n_firings=2)
+        await Runner.run(ctx, stop_after_n_firings=1)
+        with pytest.raises(TooManyFiringsError, match="error_after_n_firings=2 spent after 2 firings, and .*'T4'") as excinfo:
             await Runner.run(ctx)
+        assert excinfo.value.summary.counts == Counts(reserved=2, launched=2, landed=2)
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_goes_on_until_stopped_counts_its_own_launches(self):
+        ctx = RunContext(net=_chain_net(4, [1]), error_after_n_firings=2)
+        await Runner.run(ctx, stop_after_n_firings=1)
+        with pytest.raises(TooManyFiringsError, match="'T4'"):
+            await Runner.run_indefinitely(ctx)
+        assert ctx.n_launched == 3
+
+    @pytest.mark.asyncio
+    async def test_a_fire_applied_outside_a_run_counts_in_no_run(self):
+        """``Runner.drain_inbox`` is no run: what it launches meets no run's limit and
+        is not counted in the next run."""
+        ctx = RunContext(net=_chain_net(1, [1, 2, 3]), inbox=asyncio.Queue(), error_after_n_firings=1)
+        for _ in range(2):
+            ctx.inbox.put_nowait(Fire("T1"))
+            assert Runner.drain_inbox(ctx) == 1
+            await land_in_flight(ctx.net)
+        summary = await Runner.run(ctx)
+        assert summary.quiesced is True and summary.counts.launched == 1
 
     @pytest.mark.asyncio
     async def test_concurrent_fuse_checks_before_launch(self):
@@ -182,24 +218,28 @@ class TestErrorAfterNFirings:
         assert excinfo.value.summary.transition_counts == {'T1': Counts(reserved=2, launched=2, landed=2)}
 
     @pytest.mark.asyncio
-    async def test_step_past_spent_fuse_raises_before_firing(self):
+    async def test_a_run_of_one_step_has_the_whole_fuse_again(self):
         net = _chain_net(1, [1, 2])
         ctx = RunContext(net=net, error_after_n_firings=1)
         assert await run_one(ctx) == 1
+        assert await run_one(ctx) == 1
+        assert FiringCounts.by_transition(net) == {'T1': Counts(reserved=2, launched=2, landed=2)}
+
+    @pytest.mark.asyncio
+    async def test_a_fuse_of_none_raises_before_a_run_s_first_launch(self):
+        net = _chain_net(1, [1, 2])
         with pytest.raises(TooManyFiringsError) as excinfo:
-            await run_one(ctx)
-        assert FiringCounts.by_transition(net) == {'T1': Counts(reserved=1, launched=1, landed=1)}
+            await run_one(RunContext(net=net, error_after_n_firings=0))
+        assert FiringCounts.of_net(net) == Counts()
         assert excinfo.value.summary.counts == Counts()
 
     @pytest.mark.asyncio
-    async def test_idle_net_past_spent_fuse_does_not_raise(self):
+    async def test_idle_net_with_a_spent_fuse_does_not_raise(self):
         # The fuse blows on an *attempt*, not on being spent: a quiet net stays quiet.
-        ctx = RunContext(net=_chain_net(1, [1]), error_after_n_firings=1)
-        first = await Runner.run(ctx)  # fires exactly 1, quiesces
-        assert first.quiesced is True
-        second = await Runner.run(ctx)  # nothing enabled — spent fuse must not raise
-        assert second.counts == Counts()
-        assert second.quiesced is True
+        ctx = RunContext(net=_chain_net(1, []), error_after_n_firings=0)
+        summary = await Runner.run(ctx)
+        assert summary.counts == Counts()
+        assert summary.quiesced is True
 
 
 class TestRunSummary:
