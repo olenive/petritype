@@ -20,7 +20,7 @@ from datetime import date
 import pytest
 from pydantic import BaseModel
 
-from petritype import Placement, Results
+from petritype import PassOn, Placement, Results
 from petritype.core.net_components import (
     Arcs,
     Counts,
@@ -275,3 +275,19 @@ def test_a_placement_that_gives_one_object_twice_along_one_arc_copies_it_too():
 
     notes = _lands(Count(label="note"), placed=placed).place("Notes").tokens
     assert len(notes) == 3 and _all_apart(notes)
+
+
+def test_a_token_passed_on_twice_in_one_list_is_refused_as_that_and_not_copied():
+    def on(x: str) -> Results:
+        passed = PassOn(x)
+        return Results(y=[passed, passed])
+
+    net = NetOperations.build([
+        Place("A", str, ["a"]), Place("B", str),
+        Transition("Move", on, inline=True, inputs=[Arcs.take("x", "A")],
+                   outputs=[Arcs.output("y", "B", passes_on="x", at_least=0, at_most=1)]),
+    ])
+    firing = asyncio.run(NetOperations.fire(net, "Move", wait=True))
+    assert not firing.outcome.landed
+    assert str(firing.outcome.error.__cause__) == "PassOn of 'a' a second time: a token taken once is passed on once, along one arc"
+    assert net.place("A").tokens == ["a"] and net.place("B").tokens == []

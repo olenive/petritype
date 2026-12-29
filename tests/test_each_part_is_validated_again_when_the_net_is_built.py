@@ -187,6 +187,26 @@ def test_faults_of_every_part_and_of_the_net_come_in_one_list_in_the_order_decla
     assert [mark for mark, each in zip(marks, told, strict=True) if mark not in each] == []
 
 
+def test_a_part_s_own_faults_go_before_and_after_those_of_a_part_it_holds():
+    """The transition's name, its timing, and its tries, each of its own."""
+    timing = behind(Timings.after(datetime.timedelta(seconds=1)), length=datetime.timedelta(seconds=-1))
+    named, timed, tried = refused(Place("Oven", int), rack(), baking(name="", timing=timing, tries=0))
+    assert "named by the empty string" in named and "the length of timing 'after'" in timed and "the tries of" in tried
+
+
+def test_a_place_refused_for_itself_is_told_after_the_faults_of_the_places_before_it():
+    twice, own = refused(Place("Bin", int), Place("Bin", int), oven(capacity=0), rack())
+    assert twice == "Place names must be unique" and own.startswith("place 'Oven' has capacity 0")
+
+
+def test_a_transition_refused_for_itself_is_told_for_that_alone():
+    """Its arc is on a place that is not there, which is told once its own fault is mended."""
+    [own] = refused(rack(), baking(auto_concurrency=0))
+    assert own.startswith("the auto_concurrency of transition 'Bake' is 0")
+    [other] = refused(rack(), baking())
+    assert other == "Input arc references unknown place: Oven"
+
+
 def test_an_arc_on_a_place_that_is_refused_is_not_told_for_it():
     """The place is there, and mending it mends the arc; one that is not there is still told."""
     assert len(refused(oven(capacity=0), rack(), baking())) == 1

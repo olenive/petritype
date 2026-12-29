@@ -199,6 +199,21 @@ def test_a_restore_does_not_count_what_its_template_s_factory_fired():
     assert fired(NetJson.restore(fresh), "Weigh") == 1, "and so does one that keeps none and counts none"
 
 
+def test_a_restored_subnet_goes_by_its_save_whatever_its_template_s_factory_fired():
+    Templates.register("Numbered Stirred Street", lambda: NetOperations.build([
+        SubnetPlace("Corner", Templates.build("Numbered Stirred Shop")),
+    ]))
+    try:
+        saved = NetJson.save(Templates.build("Numbered Stirred Street"))
+        [corner] = saved["marking"]["Corner"]
+        assert corner["highest_firing"] == 2
+        corner["counts"], corner["highest_firing"] = {}, 0
+        restored_corner = NetJson.restore(saved).subnet("Corner")
+        assert restored_corner is not None and fired(restored_corner, "Sell") == 1
+    finally:
+        Templates.forget("Numbered Stirred Street")
+
+
 @every_copy
 def test_each_net_inside_goes_by_its_own_counts(copied: Callable[[Net], Net]):
     net = Templates.build("Numbered Street")
