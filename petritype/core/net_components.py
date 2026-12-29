@@ -6380,8 +6380,8 @@ class Net(BaseModel):
     # (``EncapsulatedNets.told``). Kept in memory only, as the observers are.
     _telling: list[int] = PrivateAttr(default_factory=list)
     # The id the next firing of this net will get (``FiringIds``): from 1, on through a
-    # reset of the protocol runner, which carries it over. A save does not write it: a
-    # restored, copied or unpickled net goes on from its counts.
+    # reset of the protocol runner, which carries it over. A save writes the one
+    # before it, the highest given, from which a restored, copied or unpickled net goes on.
     _next_firing_id: int = PrivateAttr(default=1)
     # The four counts of each transition's firings (``FiringCounts``), by name, each
     # ``[reserved, launched, landed, failed]``; a transition never chosen is absent. A
@@ -6573,8 +6573,9 @@ class Net(BaseModel):
             "title": cls.__name__,
             "description": "A net in its saved form: the template that rebuilds it, its marking by "
                            "place, its parameters, what it was built with where they differ, its "
-                           "transition switches, the stepping rule of each place that holds nets "
-                           "and each transition's landed and failed firings (PROTOCOL.md §12.5).",
+                           "transition switches, the stepping rule of each place that holds nets, "
+                           "each transition's landed and failed firings and the highest number the "
+                           "net has given a firing (PROTOCOL.md §12.5).",
             "type": "object",
             "properties": {
                 "template": {"type": "string"},
@@ -6596,6 +6597,7 @@ class Net(BaseModel):
                         "required": ["landed", "failed"],
                     },
                 },
+                "highest_firing": {"type": "integer", "minimum": 0},
             },
             "required": ["marking", "params", "switched_on", "stepping"],
         }
@@ -6604,7 +6606,7 @@ class Net(BaseModel):
         """A deep copy is a new net, what a save and a restore would give: it gets its
         own ``net_id``, so a duplicated nested token is told apart from the original,
         every token gets the id a restore gives it (``TokenIds._renumber``), it numbers
-        its firings on from its landed and failed ones (``FiringIds.go_on``), its round-robin tie-break and its ring start afresh,
+        its firings on from the highest number given (``FiringIds``), its round-robin tie-break and its ring start afresh,
         the cursors being the original's alone (``forget_cursors``), no firing holds
         it and nothing observes it, no transition landed last and its record holds
         what a restore tells (``_told_as_loaded``), and it goes by a clock of its own
@@ -6647,7 +6649,6 @@ class Net(BaseModel):
         _Writers.field(copy, "net_id", next(_net_ids))
         for place in copy.places:
             place._net = copy.net_id
-        FiringIds.go_on(copy)
         _Writers.field(copy, "last_landed", None)
         copy._last_pick = None
         copy._ring_cursor = None
@@ -6747,8 +6748,8 @@ class Net(BaseModel):
     def __setstate__(self, state: Any) -> None:
         """A net loaded by ``pickle`` is a new net, as a deep copy is: it gets its
         own ``net_id``, its tokens the ids a restore gives them, its record and last
-        landing a restore's, its firings numbered on from its landed and failed ones
-        (``FiringIds.go_on``), its cursors start afresh, no
+        landing a restore's, its firings numbered on from the highest number given
+        (``FiringIds``), its cursors start afresh, no
         firing holds it, no place holds it yet, the nets inside it are inside it, and it
         goes by a clock of its own with the reading and rate pickled. It keeps its counts,
         reserved and launched made their landed plus failed."""
@@ -6758,7 +6759,6 @@ class Net(BaseModel):
         _Writers.field(self, "net_id", next(_net_ids))
         for place in self.places:
             place._net = self.net_id
-        FiringIds.go_on(self)
         _Writers.field(self, "last_landed", None)
         self._last_pick = None
         self._ring_cursor = None
@@ -7278,13 +7278,13 @@ class FiringIds:
     later one, counted on the net itself (``Net._next_firing_id``), each net inside a
     net on its own. An id is never used twice in one net: the count goes on through
     a reset, so the protocol runner, which builds its net afresh at a reset, carries
-    the count over (``carry_over``). A restored, copied or unpickled net goes on from the
-    landed and failed firings its counts record (``go_on``), which is what a save keeps: a
-    firing reserved, in flight or between tries in the net it was made from was never made
-    in it, so its id is given again. A net a saved form is loaded into goes on from the larger
-    of its own next id and one more than the firings the loaded counts record (``loaded``). A
-    newly built net counts from 1, and a load of a marking alone, which has no counts, leaves
-    the net's count as it is."""
+    the count over (``carry_over``). A save keeps the highest id its net has given
+    (``highest``), and the net restored from it, a copy and an unpickled net alike, goes on
+    from there (``go_on``): a firing reserved, in flight or between tries in the net it was
+    made from is not in it, and its id is never given again. A net a saved form is loaded into
+    goes on from the larger of its own next id and one more than the save's highest
+    (``loaded``). A newly built net counts from 1, and a load of a marking alone, which has no
+    such id, leaves the net's count as it is."""
 
     @staticmethod
     def give(net: Net) -> int:
@@ -7301,22 +7301,21 @@ class FiringIds:
         new._next_firing_id = max(old._next_firing_id, new._next_firing_id)
 
     @staticmethod
-    def go_on(net: Net) -> None:
-        """``net`` was just restored, copied or unpickled: its next firing is one more than
-        the landed and failed firings its counts record, summed over its transitions. Each
-        net inside it goes by its own."""
-        net._next_firing_id = FiringIds._after_its_counts(net)
+    def highest(net: Net) -> int:
+        """The highest id ``net`` has given a firing, 0 for none. A copy and a pickle keep it."""
+        return net._next_firing_id - 1
 
     @staticmethod
-    def loaded(net: Net) -> None:
-        """A save's counts were loaded into ``net``, which lives: its next firing is the larger
-        of its own next id and one more than those counts record, so that no id is given
-        twice in it."""
-        net._next_firing_id = max(net._next_firing_id, FiringIds._after_its_counts(net))
+    def go_on(net: Net, highest: int) -> None:
+        """``net`` was just restored from a save that keeps ``highest``, whatever its
+        template's factory fired."""
+        net._next_firing_id = highest + 1
 
     @staticmethod
-    def _after_its_counts(net: Net) -> int:
-        return 1 + sum(kept[2] + kept[3] for kept in net._counts.values())
+    def loaded(net: Net, highest: int) -> None:
+        """A save that keeps ``highest`` was loaded into ``net``, which lives: its next firing is
+        the larger of its own next id and one more than that, so that no id is given twice in it."""
+        net._next_firing_id = max(net._next_firing_id, highest + 1)
 
 
 class Counts(BaseModel):

@@ -169,6 +169,7 @@ class TestSavedForm:
                         "Close Doors": True, "Clear Announcement": True},
             "stepping": {},
             "counts": {},
+            "highest_firing": 0,
         }
         restored = NetJson.restore(json.loads(json.dumps(saved)))
         assert restored is not cabin and restored.net_id != cabin.net_id
@@ -256,6 +257,7 @@ class TestSavedForm:
                             "Close Doors": True, "Clear Announcement": True},
                 "stepping": {},
                 "counts": {},
+                "highest_firing": 0,
             },
         }
         assert Serializable.place_type(Vehicle) and Serializable.place_type(Net)

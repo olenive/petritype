@@ -362,7 +362,7 @@ def test_a_token_replaced_is_let_go_of_once_the_load_is_whole():
 
     top: list[Net] = []
     net = NetOperations.build([Place("Slips", Slip, [Slip(n=1)]), Place("Tray", int, [1])], params={"p": 1})
-    form = {"marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "stepping": {}, "counts": {}}
+    form = {"marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "stepping": {}, "counts": {}, "highest_firing": 0}
     top.append(net)
     NetJson.load_into(net, form)
     top.clear()

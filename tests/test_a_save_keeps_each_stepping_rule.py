@@ -126,7 +126,7 @@ def as_text(form: dict) -> dict:
 
 def test_a_save_gives_the_rule_of_each_place_that_has_one_in_the_order_declared():
     form = NetJson.save(town())
-    assert list(form) == ["template", "marking", "params", "switched_on", "stepping", "counts"]
+    assert list(form) == ["template", "marking", "params", "switched_on", "stepping", "counts", "highest_firing"]
     assert list(form["stepping"].items()) == [("Carts", "outer_first"), ("Theatre", "inner_first")]
     for at in list(NETS)[1:]:
         assert list(form_at(form, at)["stepping"].items()) == [("Stage", "inner_first"), ("Props", "take_turns")]

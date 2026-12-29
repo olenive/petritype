@@ -78,7 +78,7 @@ def switches(count: int) -> dict[str, bool]:
 def form(pumps: int, transitions: int, **parts: Any) -> dict:
     return {
         "template": "Rack", "marking": {"In": []}, "params": {"pumps": pumps}, **parts,
-        "switched_on": switches(transitions), "stepping": {}, "counts": {},
+        "switched_on": switches(transitions), "stepping": {}, "counts": {}, "highest_firing": 0,
     }
 
 
@@ -165,7 +165,7 @@ def test_a_save_says_what_the_net_was_built_with_only_where_a_value_differs():
     assert NetJson.save(net) == form(2, 2)
     NetParams.set(net, "pumps", 3)
     assert NetJson.save(net) == GROWN
-    assert list(NetJson.save(net)) == ["template", "marking", "params", "built_with", "switched_on", "stepping", "counts"]
+    assert list(NetJson.save(net)) == ["template", "marking", "params", "built_with", "switched_on", "stepping", "counts", "highest_firing"]
     NetParams.set(net, "pumps", 2)
     assert NetJson.save(net) == form(2, 2), "set back, there is nothing to say"
 

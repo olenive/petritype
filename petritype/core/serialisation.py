@@ -18,7 +18,8 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "params": {"seats": 2, "capacity": 6},
        "switched_on": {"Sit": true, "Stand": true, ...},
        "stepping": {},
-       "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
+       "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...},
+       "highest_firing": 5}
 
   Where a parameter has been set since the net was built, ``built_with`` follows ``params``:
   every parameter with the value the net was built with (``Net.built_with``), which its
@@ -34,6 +35,9 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   transition that has any (``FiringCounts``), a transition left out having none; a
   net loaded from it has launched as their sum, since a save holds no firing in
   flight, and a form without it loads with every count zero.
+  ``highest_firing`` is the highest number the net has given a firing, whatever became of that
+  firing: a net goes on from there, so that no number names two firings (``FiringIds``). A form
+  without it, from an older version or written by hand, goes on from the sum of its counts.
 
   ``export_marking`` and ``import_marking`` are the marking part on their own,
   for any net whose places all have a JSON form: by place name, oldest token
@@ -135,7 +139,7 @@ IN_A_SAVE = {"petritype_save": True}
 # The same as a token is read only to ask what became of the reals in it: a net is then an empty one.
 READ_BACK = {"petritype_read_back": True}
 
-SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "stepping", "counts")
+SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "stepping", "counts", "highest_firing")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
 NEEDED_KEYS = ("marking", "params", "switched_on", "stepping")
 ENTRY_KEYS = ("template", *NEEDED_KEYS)
@@ -1235,7 +1239,7 @@ class NetJson:
         an encapsulated net, which is loaded with the net around it
         (``EncapsulatedNets.ensure_whole_state``)."""
         plan = NetJson._judged(net, {"marking": marking}, "loading a marking", needed=())[0]
-        NetJson._carry_out(net, (plan, None, None, None, None))
+        NetJson._carry_out(net, (plan, None, None, None, None, None))
 
     @staticmethod
     def _unstamped(place: SubnetPlace, consequence: str) -> str:
@@ -1537,16 +1541,16 @@ class NetJson:
             found.add(found.definition, within, SubnetNotSavedError(
                 place.name, NetJson._unstamped(place, "it has no saved form to load"), act,
             ))
-            return {}, None, None, None, None
+            return {}, None, None, None, None, None
         inside = (*within, place.name)
         if place.name not in marking:
-            return NetJson._marking_plan(place.subnet, {}, inside, found), None, None, None, None
+            return NetJson._marking_plan(place.subnet, {}, inside, found), None, None, None, None, None
         entry = NetJson._subnet_form(marking[place.name])
         if entry is None:
             found.add(found.tokens, within, MalformedSaveError(
                 place.name, f"the entry of subnet place {place.name!r} is a list of one, its subnet in its saved form", act,
             ))
-            return {}, None, None, None, None
+            return {}, None, None, None, None, None
         return NetJson._load_plan(place.subnet, entry, inside, found)
 
     @staticmethod
@@ -1568,25 +1572,27 @@ class NetJson:
         replaced: list[Any] = []
         with _KeptKeys.change():
             with TimedTransitions.event():
-                NetJson._set(net, plan, replaced)
+                NetJson._set(net, plan, replaced, restored)
                 if restored:
                     NetJson._forget_setup(net)
             with NetEvents.one_change():
                 NetEvents.resynced(net)
 
     @staticmethod
-    def _set(net: Net, plan: tuple, replaced: list[Any]) -> None:
+    def _set(net: Net, plan: tuple, replaced: list[Any], restored: bool) -> None:
         """Set all that ``plan`` gives, telling nobody: every place its tokens with fresh ids, or its number,
         a subnet's whole load in its place's turn, then the parameters, switches, stepping
         rules and counts, and the cursors start afresh. Where the parameters are ``None``, of
         a marking alone or a subnet place missing from one, all but the marking is left as it
-        is. The tokens that were there are added to ``replaced``."""
-        marking, params, switched_on, stepping, counts = plan
+        is. The tokens that were there are added to ``replaced``. ``restored``: ``net`` and its
+        subnets were built for this load, and number their firings on from the save's highest
+        number alone."""
+        marking, params, switched_on, stepping, counts, highest = plan
         NetEvents.changed(net)
         KeptAnswers.everything(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                NetJson._set(place.subnet, marking[place.name], replaced)
+                NetJson._set(place.subnet, marking[place.name], replaced, restored)
                 continue
             if isinstance(place, QuantitativePlace):
                 _Writers.number(place, marking[place.name])
@@ -1604,7 +1610,7 @@ class NetJson:
         _Writers.set_stepping(net, stepping)
         NetEvents.changed(net)
         FiringCounts._load(net, counts)
-        FiringIds.loaded(net)
+        (FiringIds.go_on if restored else FiringIds.loaded)(net, highest)
         # A save does not keep which transition landed last, nor the tie-break's
         # and the ring's cursors: a loaded net starts afresh.
         _Writers.field(net, "last_landed", None)
@@ -1613,14 +1619,15 @@ class NetJson:
     @staticmethod
     def save(net: Net) -> dict:
         """The saved form: ``{template?, marking, params, built_with?, switched_on,
-        stepping, counts}``. ``built_with`` gives every parameter of a net built from a template
+        stepping, counts, highest_firing}``. ``built_with`` gives every parameter of a net built from a template
         with the value it was built with, where any now has another. ``template`` is left
         out when the net records none (a top-level net built by a factory); ``restore``
         then cannot rebuild it, but ``load_into`` can load it into a net built the same way.
         Each subnet is saved inside its subnet place's entry of the marking, and each net a
         token carries inside the token, so these must have been built through a template
         (``export_marking``). A save at any moment holds only landed work: a firing reserved or in flight has its tokens written where they were, and its
-        counts are not yet landed or failed (``export_marking``)."""
+        counts are not yet landed or failed (``export_marking``); ``highest_firing`` counts its
+        number among those given."""
         EncapsulatedNets.ensure_may_read(net, "saving it")
         refusals: list[_SaveRefusal] = []
         saved = NetJson._saved(net, (), refusals)
@@ -1653,6 +1660,7 @@ class NetJson:
             name: {"landed": counts.landed, "failed": counts.failed}
             for name, counts in FiringCounts.by_transition(net).items() if counts.landed or counts.failed
         }
+        saved["highest_firing"] = FiringIds.highest(net)
         return saved
 
     @staticmethod
@@ -1668,7 +1676,7 @@ class NetJson:
         depth before anything is changed, and refused with every reason, as ``import_marking``
         is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
-        one more than the firings the loaded counts record, and so is each subnet's
+        one more than the form's ``highest_firing``, and so is each subnet's
         (``FiringIds.loaded``). Everything is set, at every depth, before anyone is told
         (``_carry_out``). Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
@@ -1685,15 +1693,15 @@ class NetJson:
     @staticmethod
     def _load_plan(net: Net, saved: Any, within: tuple[str, ...], found: "_Found") -> tuple:
         """A saved form, whose names ``net`` has, checked and decoded with nothing
-        changed: ``(marking plan, params, switched_on, stepping, counts)``, the counts as each
-        transition's landed and failed. What refuses it is added to ``found``."""
+        changed: ``(marking plan, params, switched_on, stepping, counts, highest firing)``, the
+        counts as each transition's landed and failed. What refuses it is added to ``found``."""
         act = NetJson._act(within)
         if not isinstance(saved, dict):
             found.add(found.tokens, within, MalformedSaveError(
                 "a saved form", f"a saved net is an object with marking, params, switched_on, stepping and counts, "
                 f"not {type(saved).__name__}", act,
             ))
-            return {}, {}, {}, {}, {}
+            return {}, {}, {}, {}, {}, 0
         template = saved.get("template")
         if template is not None and not isinstance(template, str):
             found.add(found.tokens, within, MalformedSaveError("template", "a saved net names the template that rebuilds it", act))
@@ -1730,7 +1738,8 @@ class NetJson:
                     found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {JsonWords.of(on)} for {name!r}", act))
         stepping = NetJson._stepping_plan(saved.get("stepping", {}), within, found)
         ended = NetJson._counts_plan(counts, within, found)
-        return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, stepping, ended
+        highest = NetJson._highest_plan(saved, sum(map(sum, ended.values())), within, found)
+        return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, stepping, ended, highest
 
     @staticmethod
     def _stepping_plan(stepping: Any, within: tuple[str, ...], found: "_Found") -> dict[str, str]:
@@ -1767,6 +1776,28 @@ class NetJson:
         return plan
 
     @staticmethod
+    def _highest_plan(saved: dict, ended: int, within: tuple[str, ...], found: "_Found") -> int:
+        """The highest number the net of ``saved`` has given a firing: ``highest_firing``, a whole
+        number no less than ``ended``, the firings its counts say landed or failed, each of which
+        had one; or, where the form does not give it, ``ended``. One that is not so is added to ``found``."""
+        act = NetJson._act(within)
+        if "highest_firing" not in saved:
+            return ended
+        highest = saved["highest_firing"]
+        if type(highest) is not int or highest < 0:
+            found.add(found.counts, within, MalformedSaveError(
+                "highest_firing", "highest_firing must be a whole number from 0, the highest number the saved net has given a "
+                f"firing, not {JsonWords.of(highest)}", act,
+            ))
+            return ended
+        if highest < ended:
+            found.add(found.counts, within, MalformedSaveError(
+                "highest_firing", f"highest_firing is {highest}, less than the {ended} firings that counts says landed or "
+                "failed, each of which had a number of its own", act,
+            ))
+        return highest
+
+    @staticmethod
     def restore(saved: dict) -> Net:
         """A net rebuilt from its saved form: by its template, handed what the saved net was
         built with, ``built_with``, or else its ``params`` (``Templates.build``), then
@@ -1784,11 +1815,10 @@ class NetJson:
     def _forget_setup(net: Net) -> None:
         """A net just restored starts, as a freshly built net does, with nothing to
         tell: its version starts at zero and the nets around were told nothing of it, and
-        so for every subnet (``NetEvents.tell_as_it_is``). It numbers its firings on from
-        its counts, whatever its template's factory fired (``FiringIds.go_on``)."""
+        so for every subnet (``NetEvents.tell_as_it_is``). The numbers of
+        its firings are set with the rest (``_set``)."""
         net._version = 0
         net._told = {}
-        FiringIds.go_on(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 NetJson._forget_setup(place.subnet)

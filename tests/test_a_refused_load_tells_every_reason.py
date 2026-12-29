@@ -329,9 +329,11 @@ def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
     refusal = refused(lambda: NetJson.load_into(yard(), {
         "marking": with_subnets(yard(), {"Shelf": 5}), "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True},
         "stepping": {"North": "passive", "Crates": 0, "South": None}, "counts": {"Pick": {}, "Open": {}},
+        "highest_firing": "x",
     }))
     assert [each.what for each in told(refusal)] == [
         "Shelf", "params", "switched_on", "switched_on", "stepping", "stepping", "counts", "counts",
+        "highest_firing",
     ]
 
 

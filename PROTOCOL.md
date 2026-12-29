@@ -1819,10 +1819,9 @@ a net's first firing, the next integer at each later launch. No net uses
 one twice: the count goes on through a `reset` (a runner that rebuilds its
 net carries it over), and starts at 1 for a net loaded afresh and for
 every inner net built new. A net restored from a save, or duplicated, goes on
-from the firings its save records: its next number is one more than its landed
-and failed ones together (since 2026-12-24 in the Python library), so one
-reserved, in flight or between tries as the save was made, which was never
-made in it, has its number given again. A reader treats it as opaque. `launched_at` is
+from the highest number its save keeps, `highest_firing` (§12.5, since
+2026-12-29), so the number of one reserved, in flight or between tries as the
+save was made, which is not in it, is never given again. A reader treats it as opaque. `launched_at` is
 the time of the launch, as its `in_flight` entry (§5.2) and its log entry's
 `started_at` (§8) give it; `reserved_at` the time of a reservation, as its
 `reserved` entry gives it. `due_at`, on a firing of a timed transition, is the
@@ -2126,7 +2125,7 @@ enforces that by its own means (§13.4).
   a driving request may carry `viewer` and `request_number`, and is
   refused `overtaken` where a later one was applied first (§3, §6.7);
   the error of a write refused for several reasons tells the others in
-  `data` (§3); a saved net gives `stepping` and may give
+  `data` (§3); a saved net gives `stepping` and `highest_firing` and may give
   `built_with` (§12.5); and a net may hold quantitative places: a place's
   `quantity`, `absolute_tolerance` and `relative_tolerance`, an arc's `amount` and its limits, `runs`
   `"none"` with no `real_time_limit`, `amount` in place of the `arc` of
@@ -2862,7 +2861,8 @@ each inner net, that net's state:
            "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                            "Go To Door From Standing": true, "Close Doors": true, "Clear Announcement": true},
            "stepping": {},
-           "counts": {"Sit": {"landed": 2, "failed": 0}, "Go To Door": {"landed": 3, "failed": 1}}}}
+           "counts": {"Sit": {"landed": 2, "failed": 0}, "Go To Door": {"landed": 3, "failed": 1}},
+           "highest_firing": 7}}
 ```
 
 - `template` names the factory, registered by name with the runtime, that
@@ -2879,13 +2879,21 @@ each inner net, that net's state:
   declared (since 2026-12-25), and `counts` the landed and failed firings of
   each transition that has any (§5.2); a loaded net's launched are their
   sum. A loaded net numbers its tokens afresh.
+- `highest_firing` is the highest number the net has given a firing, 0 for
+  none, always written, in each net by its own (since 2026-12-29). The net
+  built from the form numbers its next firing one more, so a firing reserved,
+  in flight or between tries at the save, which the form does not hold, has a
+  number that no other firing gets; a net that lives and loads it goes on
+  from the larger of that and its own next number. Left out, it is the sum of
+  `counts`; no whole number from 0, or less than that sum, it is refused as
+  malformed.
 - `built_with`, beside `params` where one has changed since the build,
   gives every parameter the value it was built with:
   `"params": {"pumps": 3}, "built_with": {"pumps": 2}` (since 2026-12-24).
   Left out, it is `params`. The template builds with it, then `params` are
   set; a net or a subnet built otherwise refuses the form.
 - A place missing from `marking` loads empty, and without `counts` every count
-  is zero; nothing else may be left out: `params`, and `built_with` where
+  is zero; nothing but those and `highest_firing` may be left out: `params`, and `built_with` where
   given, give every parameter, `switched_on` every transition and `stepping`
   every subnet place and place that holds nets, each `{}` where there is
   none, and `marking` every subnet place (§12.7) and quantitative place. A form that leaves one
@@ -2901,7 +2909,8 @@ each inner net, that net's state:
   (§12.3).
 - An inner net may hold subnet places of its own (§12.7). In its `marking`,
   a subnet place's entry is a list of one: its subnet in this same form,
-  `{template, marking, params, built_with?, switched_on, stepping, counts}`.
+  `{template, marking, params, built_with?, switched_on, stepping, counts,
+  highest_firing}`.
   A port place's tokens are written once, in the subnet's `marking`. A
   subnet built
   without a template has no such form, so neither has a net that holds one.

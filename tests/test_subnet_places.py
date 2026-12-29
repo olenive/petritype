@@ -1065,6 +1065,7 @@ def test_saving_and_restoring_a_net_with_a_subnet():
         "switched_on": {"Walk": True, "Out": True},
         "stepping": {},
         "counts": {"Walk": {"landed": 1, "failed": 0}},
+        "highest_firing": 1,
     }], "a list of one, the subnet in its saved form, and nothing of the ports outside it"
     assert saved["counts"] == {"Enter": {"landed": 1, "failed": 0}}, "the level's Walk is the level's"
     assert set(saved["marking"]) == {"Door", "Level 3", "Gone"}
