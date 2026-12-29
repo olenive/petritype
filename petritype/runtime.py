@@ -1826,6 +1826,8 @@ async def _cancel_and_cleanup(ctx: RunContext, ending_with: Optional[BaseExcepti
         await Flights._end_overdue(flight, kind)
         if task is None and not (flight.firing_ids.timed_out or flight.firing_ids.deadline_passed):
             continue  # its function, on a thread, ended first: it is let go of below, by what that came to
+        if flight.handle.outcome is not None or flight.done is None:
+            continue  # another call ended it, or failed its try, in the turn its function was given to stop
         try:
             _land(ctx, flight)
         except Exception as error:  # an observer told of the failure raised it, the firing ended
