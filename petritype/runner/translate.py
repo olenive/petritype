@@ -634,8 +634,9 @@ class Controls:
         control whose name is unfit (``Characters.unfit_name``), a ``node`` that is no place
         or transition of the net, a ``launch`` or ``cancel`` control whose ``node`` is no
         transition that waits for its launch, or a ``config`` that is not plain JSON, every such
-        fault of every control told at once, in the order given; and pydantic's (a ``ValueError`` too) for a kind or an action outside
-        the vocabulary."""
+        fault of every control told at once, in the order given. Each control is validated first as
+        it was when it was created (``ControlSpec.validate``), and one refused there, or that is no
+        ``ControlSpec``, is told for that alone."""
         nodes = {place.name for place in net.places} | {transition.name for transition in net.transitions}
         waiting = {transition.name for transition in net.transitions if transition.waits_for_launch}
         controls_on_the_wire: list[wire.Control] = []
@@ -646,6 +647,14 @@ class Controls:
             why = Characters.unfit_name(name, "a control")
             if why is not None:
                 found.append(why)
+            if not isinstance(spec, ControlSpec):
+                found.append(f"control {name!r} is a ControlSpec, not {type(spec).__name__}")
+                continue
+            try:
+                ControlSpec.validate(spec)
+            except ValueError as error:
+                found.append(str(error))
+                continue
             config = dict(spec.config or {})
             if spec.kind not in KINDS_WITH_INITIAL:
                 config.pop("value", None)

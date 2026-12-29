@@ -7,12 +7,12 @@ do. The faults come in the order of the declaration (``Fault.at``). A fault that
 from another is left out, since mending that one mends it (``Fault.of``)."""
 
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 import functools
 from typing import Any, NoReturn, Optional
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 # Where a fault comes in the declaration: compared as tuples are.
 At = tuple[int, ...]
@@ -46,7 +46,8 @@ class Fault:
     for itself, a field or a part of the declaration, and ``of`` what the fault rests on: it
     is left out where one of those is itself at fault. ``refused`` is pydantic's own refusal
     of a field, raised as it is where the fault is alone. Of more than three faults of one
-    ``kind``, the tokens a place cannot hold say, the words tell three and how many more."""
+    ``kind``, the tokens a place cannot hold say, the words tell three and how many more.
+    ``unnamed``: the words are pydantic's, which name the field and not the part it is of."""
 
     error: Exception
     at: At = ()
@@ -54,6 +55,7 @@ class Fault:
     of: frozenset[Hashable] = frozenset()
     refused: Optional[ValidationError] = None
     kind: Optional[Hashable] = None
+    unnamed: bool = False
 
 
 class FaultsFound(ValueError):
@@ -64,6 +66,15 @@ class FaultsFound(ValueError):
     def __init__(self, faults: Sequence[Fault]) -> None:
         super().__init__("; also, ".join(str(fault.error) for fault in faults))
         self.faults = tuple(faults)
+
+
+@dataclass
+class ValidatedAgain:
+    """What pydantic is handed as its context where ``part``, made already, has its fields
+    validated again (``Faults.of_a_part``): the faults found, each apart, go to ``faults``."""
+
+    part: Any
+    faults: list[Fault] = field(default_factory=list)
 
 
 class Faults:
@@ -170,17 +181,22 @@ class Faults:
             elif isinstance(given, FaultsFound):
                 own.extend(given.faults)
             else:
-                own.append(Fault(given if isinstance(given, Exception) else ValueError(detail["msg"])))
+                own.append(
+                    Fault(given) if isinstance(given, Exception) else Fault(ValueError(detail["msg"]), unnamed=True)
+                )
         for part, told in parts.items():
             field, *index = part if isinstance(part, tuple) else (part,)
             given, at = told[0].get("ctx", {}).get("error"), (*order.get(str(field), ()), *index)
             if len(told) == 1 and isinstance(given, FaultsFound):
                 own.extend(Fault(fault.error, at, part) for fault in given.faults)
                 continue
-            error = given if len(told) == 1 and isinstance(given, Exception) else ValueError("; ".join(
+            unnamed = len(told) > 1 or not isinstance(given, Exception)
+            error = given if not unnamed else ValueError("; ".join(
                 f"{'.'.join(str(step) for step in each['loc'])}: {each['msg']}" for each in told
             ))
-            own.append(Fault(error, at, part, refused=refused if len(parts) == 1 and not missing else None))
+            own.append(Fault(
+                error, at, part, refused=refused if len(parts) == 1 and not missing else None, unnamed=unnamed,
+            ))
         return own, {*parts, *missing}
 
     @staticmethod
@@ -188,6 +204,7 @@ class Faults:
         handler: Callable[[Any], Any], values: Any, order: Callable[[], Mapping[str, At]],
         check: Optional[Callable[[Any], Iterable[Fault]]] = None, *, before: Sequence[Fault] = (),
         again: Mapping[str, Any] = {}, lacks: Optional[Callable[[Sequence[str]], str]] = None,
+        context: Any = None,
     ) -> Any:
         """What pydantic's ``handler`` makes of ``values``, or one error that tells every fault:
         those found ``before``, whose fields are left out of ``values``, those of the fields,
@@ -195,7 +212,8 @@ class Faults:
         sound, so where some are not, the others are handed over again without them, with
         ``again`` in place of theirs; ``check`` is asked of one model alone. What is
         made already, no mapping, is checked and handed on.
-        ``lacks`` words the fields that are not there (``of_fields``)."""
+        ``lacks`` words the fields that are not there (``of_fields``). ``context`` is pydantic's,
+        a ``ValidatedAgain`` where what is made was made before."""
         found = list(before)
         left_out: set[Hashable] = {fault.about for fault in before if fault.about is not None}
         sound = Faults._without(values, left_out)
@@ -215,7 +233,34 @@ class Faults:
                 if not found:
                     return made
                 break
-        Faults.raise_one(Faults.told(found))
+        told = Faults.told(found)
+        if isinstance(context, ValidatedAgain):
+            context.faults.extend(told)
+        Faults.raise_one(told)
+
+    @staticmethod
+    def of_a_part(part: BaseModel, order: Mapping[str, At], left_out: Collection[Hashable] = ()) -> tuple[list[Fault], Any]:
+        """What the validation of the class of ``part``, which its creation ran, finds in the
+        fields ``part`` has now, the fields and elements ``left_out`` apart, each fault by itself;
+        and the part it makes of them, ``None`` where it refuses them. A field left at its
+        default is not given, nor one whose default is none that has none."""
+        fields = {
+            name: part.__dict__[name] for name, declared in type(part).model_fields.items()
+            if name in part.__dict__ and (
+                part.__dict__[name] is not declared.default
+                or (name in part.model_fields_set and declared.default is not None)
+            )
+        }
+        again, kind = ValidatedAgain(part), type(part)
+        try:
+            # As ``BaseModel.__init__`` does, which hands on no context.
+            return [], kind.__pydantic_validator__.validate_python(
+                Faults._without(fields, left_out), self_instance=kind.__new__(kind), context=again,
+            )
+        except ValidationError as refused:
+            return again.faults or Faults.of_fields(refused, order)[0], None
+        except (TypeError, ValueError, NotImplementedError) as error:
+            return again.faults or [Fault(error)], None
 
     @staticmethod
     def _without(values: Any, left_out: Collection[Any]) -> Any:

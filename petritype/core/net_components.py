@@ -13,12 +13,12 @@ from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 from typing import TypeAliasType
-from types import UnionType
+from types import MappingProxyType, UnionType
 import typing
 from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Hashable, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, cast, get_type_hints, get_origin, get_args
 from uuid import UUID
 from pydantic import (
-    BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictFloat,
+    BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, InstanceOf, NonNegativeInt, PrivateAttr, StrictBool, StrictFloat,
     StrictInt,
     ValidationError, ValidationInfo, field_validator, model_serializer, model_validator,
 )
@@ -47,7 +47,7 @@ from petritype.core.events import (
     Launched, LaunchedToken, LaunchValue, LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
-from petritype.core.faults import At, Fault, Faults, FaultsFound, OfArc
+from petritype.core.faults import At, Fault, Faults, FaultsFound, OfArc, ValidatedAgain
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
@@ -3310,7 +3310,7 @@ class Place(PositionalArgsBaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
         """The keys as given become the dict of ``Key``, each with its kind
         (``_declared_keys``), and a place is refused with every fault it has at once: its
         name, its type, its limits, its keys, its other settings, and then its tokens."""
@@ -3321,7 +3321,16 @@ class Place(PositionalArgsBaseModel):
             at = _in_order(cls, _PLACE_ORDER)["keys"]
             # The other keys are kept: no field is left out for one.
             found = [dataclasses.replace(fault, at=(*at, *fault.at), about=None) for fault in unfit]
-        return Faults.building(handler, values, lambda: _in_order(cls, _PLACE_ORDER), cls._faults, before=found)
+
+        def check(place: "Place") -> list[Fault]:
+            if isinstance(info.context, ValidatedAgain):
+                # The keys the place has worked out are read, and no key function is asked again.
+                place._keys = list(info.context.part._keys)
+            return cls._faults(place)
+
+        return Faults.building(
+            handler, values, lambda: _in_order(cls, _PLACE_ORDER), check, before=found, context=info.context,
+        )
 
     # Stable ids of the tokens, parallel to ``tokens`` (same length, same order). Assigned
     # by the net that holds the place (``TokenIds``); empty until then.
@@ -3639,7 +3648,7 @@ class QuantitativePlace(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _declares_what_it_may(cls, values: Any, handler: Any) -> Any:
+    def _declares_what_it_may(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
         """Refuses a declaration that contradicts itself, every reason at once
         (``QuantityPlaces.contradictions``), then an unfit name of its own or its group's, and
         any other field that is none,
@@ -3659,14 +3668,14 @@ class QuantitativePlace(BaseModel):
             rest = {**values, "name": "place", "kind": "whole", "group": None, **dict.fromkeys(numbers), "amount": 0, "minimum": 0}
             Faults.building(handler, rest, lambda: _in_order(cls), before=[
                 Fault(ValueError(f"quantitative place {name!r}: {'; also, '.join(found)}"), (-1,)),
-            ])
+            ], context=info.context)
         kind = typing.cast(QuantityKind, kind)
         defaults = QuantityPlaces.tolerances(kind)
         settled = {
             each: defaults.get(each) if value is None else QuantityKinds.settled(kind, value)
             for each, value in numbers.items()
         }
-        return Faults.building(handler, {**values, **settled}, lambda: _in_order(cls))
+        return Faults.building(handler, {**values, **settled}, lambda: _in_order(cls), context=info.context)
 
     def model_post_init(self, context: Any, /) -> None:
         self._number = self.amount
@@ -4087,8 +4096,8 @@ class Reach(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
-        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults, context=info.context)
 
     @staticmethod
     def _faults(entry: "Reach") -> Iterator[Fault]:
@@ -4309,8 +4318,8 @@ class InputArc(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
-        return Faults.building(handler, values, lambda: _in_order(cls, _INPUT_ARC_ORDER), cls._faults)
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls, _INPUT_ARC_ORDER), cls._faults, context=info.context)
 
     @field_validator("at_least")
     @classmethod
@@ -4533,8 +4542,8 @@ class OutputArc(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
-        return Faults.building(handler, values, lambda: _in_order(cls, _OUTPUT_ARC_ORDER), cls._faults)
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
+        return Faults.building(handler, values, lambda: _in_order(cls, _OUTPUT_ARC_ORDER), cls._faults, context=info.context)
 
     @staticmethod
     def _faults(arc: "OutputArc") -> Iterator[Fault]:
@@ -5610,11 +5619,11 @@ class Transition(PositionalArgsBaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
         """Refuse a transition with every fault it has at once: its settings in the order
         the rules first name them (``_TRANSITION_ORDER``), then its input arcs and its output
         arcs, each in the order declared."""
-        return Faults.building(handler, values, lambda: _in_order(cls, _TRANSITION_ORDER), cls._faults)
+        return Faults.building(handler, values, lambda: _in_order(cls, _TRANSITION_ORDER), cls._faults, context=info.context)
 
     @field_validator("kwargs", mode="before")
     @classmethod
@@ -6329,8 +6338,9 @@ class Net(BaseModel):
     outermost net is built and real unless said; every instant the net tells is read
     from it (``NetOperations.now``, ``NetClocks``).
     """
-    places: Sequence[Union[Place, "SubnetPlace", QuantitativePlace]]
-    transitions: Sequence[Transition]
+    # Every one is validated as a net is built (``_NetFaults.of``), where pydantic checks its class alone.
+    places: Sequence[Union[InstanceOf[Place], InstanceOf["SubnetPlace"], InstanceOf[QuantitativePlace]]]
+    transitions: Sequence[InstanceOf[Transition]]
     # The transition of this net whose firing landed most recently (``NetEvents._record_landed``),
     # or None before any landing, so a drawing can mark what just landed without inferring it
     # from token counts (ambiguous for self-loops). Neither a save nor a copy keeps it.
@@ -7129,7 +7139,7 @@ class SubnetPlace(PositionalArgsBaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _every_fault(cls, values: Any, handler: Any) -> Any:
+    def _every_fault(cls, values: Any, handler: Any, info: ValidationInfo) -> Any:
         """A subnet place declares no capacity or minimum: it holds its one net for
         good, and a port of its subnet declares its own limits in the subnet. It is no port: a
         port is an ordinary place or a nested one, so that no arc crosses two
@@ -7151,7 +7161,7 @@ class SubnetPlace(PositionalArgsBaseModel):
                     f"Place(..., port=True, capacity=n), in the net that owns it"
                 ), (last + 1,), limits[0]))
             values = {name: value for name, value in values.items() if name not in ("port", "capacity", "minimum")}
-        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults, before=found)
+        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults, before=found, context=info.context)
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Its ``name``, its ``subnet`` and its ``group`` are fixed when it is
@@ -20809,6 +20819,81 @@ class _Declared:
         return self.by_name.get(name)
 
 
+class _Parts:
+    """The parts of a net, each validated again as the net is built (``rules/nets-and-tokens.md``
+    16), by the very validation that its creation ran (``Faults.of_a_part``)."""
+
+    # The parts a part holds, by the field that holds them.
+    HELD: ClassVar[Mapping[type, Mapping[str, type]]] = MappingProxyType({
+        Transition: MappingProxyType({
+            "timing": Timing, "net_time_deadline": Timing, "wait_between_tries": Timing, "inputs": InputArc,
+            "outputs": OutputArc,
+        }),
+        InputArc: MappingProxyType({"reaches": Reach}),
+    })
+    ORDER: ClassVar[Mapping[type, tuple[str, ...]]] = MappingProxyType({
+        Place: _PLACE_ORDER, InputArc: _INPUT_ARC_ORDER, OutputArc: _OUTPUT_ARC_ORDER, Transition: _TRANSITION_ORDER,
+    })
+
+    @staticmethod
+    def faults(part: Any) -> list[Fault]:
+        """Every fault of ``part`` by itself, those of the parts it holds among them, in the order
+        its creation tells them. A sound part is left as it is, but a place keeps the keys worked out."""
+        kind = next(each for each in type(part).__mro__ if each.__module__.startswith("petritype."))
+        order = _in_order(kind, _Parts.ORDER.get(kind, ()))
+        found: list[Fault] = []
+        for name, holds in _Parts.HELD.get(kind, {}).items():
+            held = part.__dict__.get(name)
+            several = isinstance(held, (tuple, list))
+            for index, inner in enumerate(held if several else (held,)):
+                if not isinstance(inner, holds):
+                    continue  # refused with the part's own fields, or none
+                said = _Parts.named(part) if several else f"the {_Parts.SETTING[name]} of {_Parts.named(part)}"
+                at, about = ((*order[name], index), (name, index)) if several else (order[name], name)
+                found.extend(
+                    Fault(_Parts.said(said, fault.error), (*at, *fault.at), about) for fault in _Parts.faults(inner)
+                )
+        own, made = Faults.of_a_part(part, order, {fault.about for fault in found if fault.about is not None})
+        if made is not None and not found:
+            # One made around its creation holds what validation makes of what it was given.
+            part.__dict__.update({
+                name: value for name, value in made.__dict__.items() if type(value) is not type(part.__dict__.get(name))
+            })
+            if isinstance(part, Place):
+                part._keys = made._keys
+        return Faults.told([*found, *(
+            dataclasses.replace(fault, error=_Parts.said(_Parts.named(part), fault.error) if fault.unnamed else fault.error,
+                                refused=None, unnamed=False)
+            for fault in own
+        )])
+
+    # How a transition's timings are named.
+    SETTING: ClassVar[Mapping[str, str]] = MappingProxyType({
+        "timing": "timing", "net_time_deadline": "net-time deadline", "wait_between_tries": "wait_between_tries",
+    })
+
+    @staticmethod
+    def said(named: str, error: Exception) -> Exception:
+        """``error`` with what it is about, ``named``, before its words."""
+        told = (type(error) if type(error) in (TypeError, NotImplementedError) else ValueError)(f"{named}: {error}")
+        told.__cause__ = error.__cause__
+        return told
+
+    @staticmethod
+    def named(part: Any) -> str:
+        """``part`` as a message names it."""
+        name = part.__dict__.get("name")
+        if isinstance(part, (InputArc, OutputArc)):
+            way, to = ("input", "on") if isinstance(part, InputArc) else ("output", "to")
+            return f"{way} arc {name!r} {to} {_named(typing.cast(Any, part.__dict__.get('place')))}"
+        if isinstance(part, Reach):
+            return f"the reach of {part.__dict__.get('place')!r}"
+        if isinstance(part, Timing):
+            return f"timing {part.__dict__.get('function')!r}"
+        kinds = {Transition: "transition", SubnetPlace: "subnet place", QuantitativePlace: "quantitative place"}
+        return f"{next((words for kind, words in kinds.items() if isinstance(part, kind)), 'place')} {name!r}"
+
+
 class _NetFaults:
     """Every fault of a net being built, found before the net is made, so that one refused has
     changed nothing. They are told in the order of the declaration: the net's settings
@@ -20835,18 +20920,34 @@ class _NetFaults:
                 ))
                 continue
             for position, node in enumerate(given):
-                if isinstance(node, kinds):
+                # A node that is not kept is told after the node before it, whatever that one's faults.
+                after = (at, len(kept) - 1, sys.maxsize, position)
+                if not isinstance(node, kinds):
+                    found.append(Fault(ValueError(
+                        f"a net's {name} are {words}, not {reprlib.repr(node)}, given at position {position}"
+                    ), after, f"all {name}"))
+                    continue
+                # A place of another net is refused for that alone (``_own_places``).
+                own = _Parts.faults(node) if at == 2 or node._net is None else []
+                if all(fault.kind is not None for fault in own):  # its tokens alone are wrong: its arcs are judged
+                    found.extend(dataclasses.replace(fault, at=(at, len(kept), *fault.at)) for fault in own)
                     kept.append(node)
                     continue
-                # Told after the node before it, whatever that one's faults.
-                found.append(Fault(ValueError(
-                    f"a net's {name} are {words}, not {reprlib.repr(node)}, given at position {position}"
-                ), (at, len(kept) - 1, sys.maxsize), f"all {name}"))
-        net = _NetFaults.declared({**values, "places": places, "transitions": transitions})
+                named = node.__dict__.get("name")
+                about = ("unsound", named) if at == 1 and isinstance(named, str) else None
+                found.extend(dataclasses.replace(fault, at=(*after, *fault.at), about=about, of=frozenset()) for fault in own)
+        wait = values.get("wait_between_tries")
+        unfit = _Parts.faults(wait) if isinstance(wait, Timing) else []
+        found.extend(
+            Fault(_Parts.said("the wait_between_tries of the net", fault.error), _NetFaults.setting("wait_between_tries"), "wait_between_tries")
+            for fault in unfit
+        )
+        net = _NetFaults.declared({
+            **values, "places": places, "transitions": transitions, "wait_between_tries": None if unfit else wait,
+        })
         found.extend(_NetFaults._names(net, values.get("template")))
         found.extend(_NetFaults._own_places(net.places))
         found.extend(_NetFaults._unique_names(net))
-        found.extend(_NetFaults._keys(net.places))
         for check in (
             NetCheck.ranges_of_tokens, _AmountArcs.faults, NetCheck.output_arcs_may_share_their_places, _NetFaults._arcs,
             NetCheck.arcs_may_share_their_places, NetCheck.arc_limits_are_sound, NetCheck.filters_are_sound,
@@ -20909,9 +21010,11 @@ class _NetFaults:
 
     @staticmethod
     def _cycle(fields: Mapping[str, Any]) -> list[Fault]:
-        """The cycle of a net with ``fields`` that is declared to have none, last of its faults."""
+        """The cycle of a net with ``fields`` that is declared to have none, last of its faults,
+        among its transitions that are sound themselves."""
+        transitions = [each for each in fields["transitions"] if not _Parts.faults(each)]
         try:
-            return Faults.met(NetCheck.assert_acyclic, _NetFaults.declared(fields), at=(3,))
+            return Faults.met(NetCheck.assert_acyclic, _NetFaults.declared({**fields, "transitions": transitions}), at=(3,))
         except KeyError:  # an arc's least is read from a parameter that is not there, which is told
             return []
 
@@ -20949,6 +21052,12 @@ class _NetFaults:
         """What a fault of an arc on the place ``key`` rests on: that the place is there for an arc
         to stand on, and that its name, or that of the subnet place of a port, is no other's."""
         return frozenset((("no place", key), ("place", key.place if isinstance(key, Port) else key)))
+
+    @staticmethod
+    def unsound(key: PlaceKey) -> frozenset[Hashable]:
+        """What the fault of an arc on the place ``key``, which is not among those of the net,
+        rests on: that no place was given that is none, nor that one with faults of its own."""
+        return frozenset(("all places", ("unsound", key.place if isinstance(key, Port) else key)))
 
     @staticmethod
     def _names(net: _Declared, template: Any) -> Iterator[Fault]:
@@ -21036,14 +21145,6 @@ class _NetFaults:
                             yield Fault(_Refusals.naming(ValueError(carried(_Refusals.library_name)), carried), at)
 
     @staticmethod
-    def _keys(places: Sequence[Any]) -> Iterator[Fault]:
-        """Each key that can no longer be read, its token's nets changed since its place was
-        built (``_KeptKeys.built``)."""
-        for position, place in enumerate(places):
-            if isinstance(place, Place) and place.keys and place._net is None:
-                yield from (Fault(failure, (1, position), kind="key") for failure in _KeptKeys.built(place))
-
-    @staticmethod
     def _unique_names(net: _Declared) -> Iterator[Fault]:
         """No two places share a name, nor two transitions; and a subnet place holds a net of its
         own: the same net in two subnet places of one net would be stepped and told twice."""
@@ -21123,7 +21224,7 @@ class _NetFaults:
 
                 on = _NetFaults.on(arc.place)
                 missing = Faults.met(_arc_place, places, arc.place, "Input", named, at=where(OfArc.PLACE), about=("no place", arc.place))
-                yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
+                yield from (dataclasses.replace(fault, of=_NetFaults.unsound(arc.place)) for fault in missing)
                 place = net.place_named(arc.place)
                 if arc.name in net.params:
                     yield Fault(ValueError(
@@ -21184,7 +21285,7 @@ class _NetFaults:
                     _arc_place, places, arc.place, "Output", named, at=_NetFaults.at_arc(position, transition, arc, OfArc.PLACE),
                     about=("no place", arc.place),
                 )
-                yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
+                yield from (dataclasses.replace(fault, of=_NetFaults.unsound(arc.place)) for fault in missing)
                 lost = lost or bool(missing)
                 if not missing and arc in outputs:
                     yield from Faults.met(
