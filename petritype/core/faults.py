@@ -8,6 +8,7 @@ from another is left out, since mending that one mends it (``Fault.of``)."""
 
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import IntEnum
 import functools
 from typing import Any, NoReturn, Optional
 
@@ -15,6 +16,28 @@ from pydantic import ValidationError
 
 # Where a fault comes in the declaration: compared as tuples are.
 At = tuple[int, ...]
+
+
+class OfArc(IntEnum):
+    """What of one arc is wrong, in the order its faults are told, last in their ``Fault.at``."""
+
+    NAME = 0
+    PLACE = 1
+    NUMBER = 2  # how many tokens, or how much: its limits, a batch, its place's limits and the arc it follows
+    WHICH = 3  # which tokens: its filter
+    CANCELS_RESERVED = 4
+    REACH = 5
+    SHARED = 6  # what it shares with another arc on its place
+    FUNCTION = 7  # what a function gives it or asks of it
+
+    @staticmethod
+    def of_fields(fields: Iterable[str]) -> "OfArc":
+        """What ``fields`` of an arc declare, the first of them in this order: its number, where none is of another."""
+        parts = {
+            "name": OfArc.NAME, "place": OfArc.PLACE, "passes_on": OfArc.WHICH, "filter": OfArc.WHICH,
+            "cancels_reserved": OfArc.CANCELS_RESERVED, "reaches": OfArc.REACH, "chosen_by": OfArc.FUNCTION,
+        }
+        return min((parts.get(field, OfArc.NUMBER) for field in fields), default=OfArc.NUMBER)
 
 
 @dataclass(frozen=True)

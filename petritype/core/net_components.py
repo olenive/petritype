@@ -47,7 +47,7 @@ from petritype.core.events import (
     Launched, LaunchedToken, LaunchValue, LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
     Switched, TryFailed,
 )
-from petritype.core.faults import At, Fault, Faults, FaultsFound
+from petritype.core.faults import At, Fault, Faults, FaultsFound, OfArc
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
@@ -4197,6 +4197,15 @@ InputDoes = Literal["take", "read", "inhibit"]
 ListOf = Union[StrictInt, Literal["all"]]
 
 
+# The fields of an arc in the order its faults are told (``OfArc``).
+_INPUT_ARC_ORDER = (
+    "name", "place", "does", "list_of", "count", "amount", "at_least", "at_most", "filter", "cancels_reserved", "reaches",
+)
+_OUTPUT_ARC_ORDER = (
+    "name", "place", "count", "amount", "at_least", "at_most", "recheck_limits_when_landing", "passes_on",
+)
+
+
 class InputArc(BaseModel):
     """An input arc of a transition, declared inside it (``Transition(...,
     inputs=[...])``) and made by ``Arcs``. The fields are the definition's:
@@ -4298,7 +4307,7 @@ class InputArc(BaseModel):
     @model_validator(mode="wrap")
     @classmethod
     def _every_fault(cls, values: Any, handler: Any) -> Any:
-        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
+        return Faults.building(handler, values, lambda: _in_order(cls, _INPUT_ARC_ORDER), cls._faults)
 
     @field_validator("at_least")
     @classmethod
@@ -4353,9 +4362,9 @@ class InputArc(BaseModel):
 
     @staticmethod
     def _faults(arc: "InputArc") -> Iterator[Fault]:
-        """What one arc may not declare, each with what to write instead, in the order the
-        fields are declared."""
-        at, place = _in_order(InputArc), _named(arc.place)
+        """What one arc may not declare, each with what to write instead, in the order
+        of ``_INPUT_ARC_ORDER``."""
+        at, place = _in_order(InputArc, _INPUT_ARC_ORDER), _named(arc.place)
         yield from Faults.met(_ensure_named, arc.name, f"an input arc on {place}", at=at["name"])
         if arc.amount is not None:
             return  # judged with its place, whose kind and limits it needs
@@ -4522,16 +4531,16 @@ class OutputArc(BaseModel):
     @model_validator(mode="wrap")
     @classmethod
     def _every_fault(cls, values: Any, handler: Any) -> Any:
-        return Faults.building(handler, values, lambda: _in_order(cls), cls._faults)
+        return Faults.building(handler, values, lambda: _in_order(cls, _OUTPUT_ARC_ORDER), cls._faults)
 
     @staticmethod
     def _faults(arc: "OutputArc") -> Iterator[Fault]:
         """What one output arc may not declare, each with what to write instead, in the order
-        the fields are declared. What needs its transition's input arcs is checked with them
+        of ``_OUTPUT_ARC_ORDER``. What needs its transition's input arcs is checked with them
         (``Transition._output_faults``), and the numbers of a range with its
         place, since they are of tokens or of an amount (``NetCheck.ranges_of_tokens``,
         ``_AmountArcs``)."""
-        at = _in_order(OutputArc)
+        at = _in_order(OutputArc, _OUTPUT_ARC_ORDER)
         yield from Faults.met(_ensure_named, arc.name, f"an output arc to {_named(arc.place)}", at=at["name"])
         if arc.amount is not None:
             return  # judged with its place, whose kind and limits it needs
@@ -5663,13 +5672,13 @@ class Transition(PositionalArgsBaseModel):
                     yield Fault(ValueError(
                         f"transition {named!r} has two {direction} arcs named {arc.name!r}; each of its "
                         f"{direction} arcs has a name of its own"
-                    ), (*at[f"{direction}s"], position), (direction, arc.name))
+                    ), (*at[f"{direction}s"], position, OfArc.NAME), (direction, arc.name))
         asking = next((position for position, arc in enumerate(transition.inputs) if arc.name == FIRING_ARGUMENT), None)
         if asking is not None or FIRING_ARGUMENT in (transition.kwargs or {}):
             yield Fault(ValueError(
                 f"transition {named!r} names an input arc or a constant {FIRING_ARGUMENT!r}, which is the "
                 f"argument by which a transition function asks for its firing; name it otherwise"
-            ), at["kwargs"] if asking is None else (*at["inputs"], asking))
+            ), at["kwargs"] if asking is None else (*at["inputs"], asking, OfArc.NAME))
 
     @staticmethod
     def _output_faults(transition: "Transition", at: Mapping[str, At]) -> Iterator[Fault]:
@@ -5685,7 +5694,7 @@ class Transition(PositionalArgsBaseModel):
                 arc, f"output arc {arc.name!r} of transition {transition.name!r}", inputs, "an output arc", "arc",
             ):
                 yield Fault(
-                    ValueError(why), (*at["outputs"], position), of=frozenset(("inputs", ("input", name))),
+                    ValueError(why), (*at["outputs"], position, OfArc.NUMBER), of=frozenset(("inputs", ("input", name))),
                 )
 
     @staticmethod
@@ -5701,10 +5710,10 @@ class Transition(PositionalArgsBaseModel):
         for position, arc in enumerate(transition.inputs):
             for reach in arc.reaches:
                 said = f"the reach of {reach.place!r} on input arc {arc.name!r} of transition {transition.name!r}"
-                where, order = (*at["inputs"], position), [each.name for each in transition.inputs]
+                where, order = (*at["inputs"], position, OfArc.REACH), [each.name for each in transition.inputs]
                 for name, why in Transition._numbers_that_follow(reach, said, inputs, "a reach", "entry"):
                     last = max(position, order.index(name) if name in order else 0)
-                    yield Fault(ValueError(why), (*at["inputs"], last), of=frozenset((("input", name),)))
+                    yield Fault(ValueError(why), (*at["inputs"], last, OfArc.REACH), of=frozenset((("input", name),)))
                 if (Arcs.counted_by(reach) is not None or reach.passes_on is not None) and Arcs.weight(arc) != 1:
                     declares = (
                         f"passes on {reach.passes_on}" if reach.passes_on is not None
@@ -5806,13 +5815,13 @@ class Transition(PositionalArgsBaseModel):
                 yield Fault(ValueError(
                     f"output arc {arc.name!r} of {said} to {_place_words(arc.place)} declares no amount, and the transition has no "
                     f"transition function to give what goes along it"
-                ), (*at["outputs"], position), of=frozenset(("function",)))
+                ), (*at["outputs"], position, OfArc.FUNCTION), of=frozenset(("function",)))
         for position, arc in enumerate(transition.inputs):
             if arc.reaches:
                 yield Fault(ValueError(
                     f"input arc {arc.name!r} of {said} on {_place_words(arc.place)} declares a reach, and the transition has no "
                     f"transition function to change a net it takes"
-                ), (*at["inputs"], position), of=frozenset(("function",)))
+                ), (*at["inputs"], position, OfArc.REACH), of=frozenset(("function",)))
         constants, placement = tuple(transition.kwargs or ()), transition.placement_function
         named = f"constant{'' if len(constants) == 1 else 's'} {', '.join(repr(name) for name in constants)}"
         for setting, is_declared, what, why in (
@@ -6010,7 +6019,7 @@ class Transition(PositionalArgsBaseModel):
                 f"for each time of a batch firing"
             ), at["batch"], of=batch)
         naming = [
-            ((*at[f"{way}s"], position), f"{way} arc {arc.name!r}")
+            ((*at[f"{way}s"], position, OfArc.NUMBER), f"{way} arc {arc.name!r}")
             for way, arcs in (("input", transition.inputs), ("output", transition.outputs))
             for position, arc in enumerate(arcs) if arc.amount is not None and _AmountArcs.names_its_amount(arc)
         ]
@@ -6029,7 +6038,9 @@ class Transition(PositionalArgsBaseModel):
                     f"{said}, but its guard {part.function!r} names input arc {asked!r}, of an amount: a guard is asked of "
                     f"each time of a batch firing on its own, and what it would be handed of an amount there is not "
                     f"settled. Declare at_least on an arc that surveys the place, or a minimum on the place"
-                ), (*at["inputs"], next(index for index, arc in enumerate(transition.inputs) if arc.name == asked)), of=batch)
+                ), (
+                    *at["inputs"], next(index for index, arc in enumerate(transition.inputs) if arc.name == asked), OfArc.FUNCTION,
+                ), of=batch)
         for position, arc in enumerate(transition.inputs):
             if arc.does != "take" or arc.amount is not None:
                 continue
@@ -6038,18 +6049,18 @@ class Transition(PositionalArgsBaseModel):
                 yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} takes all; a batch firing takes a number of tokens each "
                     f"time, so an arc of it that takes declares a number: list_of=n"
-                ), where, of=batch)
+                ), (*where, OfArc.NUMBER), of=batch)
             if arc.reaches:
                 yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} declares a reach; a batch transition declares no reach "
                     f"into the nets its tokens carry"
-                ), where, of=batch)
+                ), (*where, OfArc.REACH), of=batch)
             if arc.list_of is None:
                 yield Fault(ValueError(
                     f"{said}, but input arc {arc.name!r} takes one token and declares no list; along an arc that "
                     f"takes, a batch firing hands its transition function a list of its times times the arc's "
                     f"weight, so the arc declares a list: list_of=1 for one token each time"
-                ), where, of=batch)
+                ), (*where, OfArc.NUMBER), of=batch)
         if not any(arc.does == "take" for arc in transition.inputs):
             yield Fault(ValueError(
                 f"{said}, but none of its input arcs takes a number of tokens; its times are counted in the tokens "
@@ -11330,16 +11341,15 @@ class _AmountArcs:
         no firing could move or that says what goes with tokens, every reason, at the arc; and
         what arcs of one transition declare together, at the later of them."""
         for position, transition in enumerate(net.transitions):
-            for arc, why, of in _AmountArcs._of_the_transition(net, transition):
+            for arc, part, why in _AmountArcs._of_the_transition(net, transition):
                 about = ("range", position, arc.name) if isinstance(arc, OutputArc) else None
-                yield Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), about, _NetFaults.on(arc.place) | of)
+                yield Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc, part), about, _NetFaults.on(arc.place))
 
     @staticmethod
     def _of_the_transition(
         net: "_Declared", transition: Transition,
-    ) -> Iterator[tuple[Union[InputArc, OutputArc], str, frozenset[str]]]:
-        """``faults`` of one transition: the arc each is told at, its words, and what else it rests on."""
-        nothing: frozenset[str] = frozenset()
+    ) -> Iterator[tuple[Union[InputArc, OutputArc], OfArc, str]]:
+        """``faults`` of one transition: the arc each is told at, what of it is wrong, and its words."""
         at: dict[PlaceKey, dict[str, list[Any]]] = {}
         unsound: set[PlaceKey] = set()
         naming = {name: list(arcs) for name, arcs in _AmountArcs.named(transition).items()}
@@ -11356,18 +11366,18 @@ class _AmountArcs:
                     if _AmountArcs.names_its_amount(arc):
                         naming.pop(arc.amount, None)
                     if isinstance(place, Place):  # one that is not there, or a subnet place, is told as that
-                        yield arc, f"{said}: it declares an amount, and the place holds tokens", nothing
+                        yield arc, OfArc.NUMBER, f"{said}: it declares an amount, and the place holds tokens"
                 elif isinstance(arc, OutputArc):
                     if arc.recheck_limits_when_landing and isinstance(place, Place):
-                        yield arc, f"{said}: {_AmountArcs._RECHECKS_NONE}", nothing
+                        yield arc, OfArc.NUMBER, f"{said}: {_AmountArcs._RECHECKS_NONE}"
                     for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most)):
                         if isinstance(limit, (float, Parameter)):
-                            yield arc, (
+                            yield arc, OfArc.NUMBER, (
                                 f"{said}: the {name} is {limit!r}, a float, and the place holds tokens, whose number is an int"
                                 if isinstance(limit, float) else
                                 f"{said}: the {name} is the net parameter {limit.name!r}, and the place holds tokens: an "
                                 f"output arc of tokens declares a number of its own"
-                            ), nothing
+                            )
                 continue
             reasons = _AmountArcs._of_the_arc(arc, place, net.params, transition)
             if reasons:
@@ -11375,11 +11385,11 @@ class _AmountArcs:
                 if arc in naming.get(arc.amount, ()):
                     naming.pop(arc.amount)
             elif way == "input":
-                reasons = _AmountArcs._of_the_argument(arc, place, transition)
+                reasons = [(OfArc.FUNCTION, why) for why in _AmountArcs._of_the_argument(arc, place, transition)]
             elif arc.amount is None:
-                reasons = _AmountArcs._of_the_result(arc, transition, gives_tokens)
-            for reason in (*reasons, *_AmountArcs._of_the_askers(arc, place, transition, net.params)):
-                yield arc, f"{said}: {reason}", nothing
+                reasons = [(OfArc.FUNCTION, why) for why in _AmountArcs._of_the_result(arc, transition, gives_tokens)]
+            reasons.extend((OfArc.FUNCTION, why) for why in _AmountArcs._of_the_askers(arc, place, transition, net.params))
+            yield from ((arc, part, f"{said}: {why}") for part, why in reasons)
             at.setdefault(arc.place, {}).setdefault(_AmountArcs._kind(arc), []).append(arc)
         for key, by_kind in at.items():
             for kind, arcs in by_kind.items():
@@ -11392,37 +11402,37 @@ class _AmountArcs:
                         "survey": ("survey", ""),
                         "inhibitor": ("are inhibited by", ", of the smallest amount"),
                     }[kind]
-                    yield arcs[-1], (
+                    yield arcs[-1], OfArc.SHARED, (
                         f"transition {transition.name!r} has {len(arcs)} arcs that {does} "
                         f"{_place_words(key)}, {', '.join(repr(arc.name) for arc in arcs)}: one transition has one "
                         f"such arc there{of}"
-                    ), nothing
+                    )
             place = net.place_named(key)
             if key not in unsound and isinstance(place, QuantitativePlace):
                 together = _AmountArcs._of_the_arcs_together(
                     transition, key, place, {kind: arcs[0] for kind, arcs in by_kind.items()},
                 )
                 if together is not None:
-                    yield [arcs[0] for arcs in by_kind.values()][-1], together, nothing
-        for arc, why in _AmountArcs._of_the_names(transition, net.params):
-            yield arc, why, nothing
+                    yield [arcs[0] for arcs in by_kind.values()][-1], OfArc.NUMBER, together
+        yield from _AmountArcs._of_the_names(transition, net.params)
         for name, arcs in naming.items():
-            for why in (
-                *_AmountArcs._of_the_kind(transition, name, arcs, net), *_AmountArcs._of_the_bound(transition, name, arcs, net),
-                *(found.why for found in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params)),
+            for part, why in (
+                *_AmountArcs._of_the_kind(transition, name, arcs, net),
+                *((OfArc.FUNCTION, each) for each in _AmountArcs._of_the_bound(transition, name, arcs, net)),
+                *((OfArc.NUMBER, each.why) for each in _AmountArcs._of_what_is_shared(transition, name, arcs, net, net.params)),
             ):
-                yield arcs[-1], why, nothing
+                yield arcs[-1], part, why
         outputs = {arc.name: arc for arc in transition.outputs}
         for arc in transition.inputs:
             other = outputs.get(arc.name)
             if other is None or other.place == arc.place:
                 continue
             if any(isinstance(net.place_named(each.place), QuantitativePlace) for each in (arc, other)):
-                yield other, (
+                yield other, OfArc.NAME, (
                     f"transition {transition.name!r} names {arc.name!r} an input arc on {_place_words(arc.place)} "
                     f"and an output arc on {_place_words(other.place)}: where an arc moves an amount, two arcs of "
                     f"one name share their place"
-                ), nothing
+                )
 
     @staticmethod
     def names_its_amount(arc: Union[InputArc, OutputArc]) -> bool:
@@ -11457,11 +11467,11 @@ class _AmountArcs:
         return f"output arc {arc.name!r}, which puts the {amount} at {_place_words(arc.place)}"
 
     @staticmethod
-    def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[tuple[Union[InputArc, OutputArc], str]]:
+    def _of_the_names(transition: Transition, params: Mapping[str, Any]) -> list[tuple[Union[InputArc, OutputArc], OfArc, str]]:
         """Why each amount ``transition`` names may not be named so, or is given by no binding
         function: its name is that of another argument a function may be handed, or the
         transition has no binding function, or a standard one that gives no such amount. Each with
-        the last arc that names it, or the input arc called so where that comes after."""
+        the last arc that names it, or the input arc called so where that comes after, and what of it is wrong."""
         found = []
         binding_function = transition.binding_function
         inputs = {arc.name: arc for arc in transition.inputs}
@@ -11474,7 +11484,7 @@ class _AmountArcs:
             ):
                 if taken:
                     last = max(arcs[-1], inputs.get(name, arcs[-1]), key=lambda arc: order.index(id(arc)))
-                    found.append((last,
+                    found.append((last, OfArc.NUMBER,
                         f"transition {transition.name!r} names an amount {name!r} as {by} is named: a function is handed one "
                         f"argument by that name. Name one of them otherwise"
                     ))
@@ -11483,7 +11493,7 @@ class _AmountArcs:
                 f"{' and '.join(_AmountArcs._said(arc) for arc in arcs)}"
             )
             if binding_function is None:
-                found.append((arcs[-1],
+                found.append((arcs[-1], OfArc.FUNCTION,
                     f"{said}, and has no binding function to give it: declare one, BindingFunctions.function(f), whose answer "
                     f"gives it by name"
                 ))
@@ -11492,7 +11502,7 @@ class _AmountArcs:
                     f"gives the amount {binding_function.arc!r} alone" if binding_function.arc in _AmountArcs.named(transition)
                     else "gives no such amount: it decides arcs that take all tokens"
                 )
-                found.append((arcs[-1], f"{said}, and its binding function {binding_function.function!r} {gives}"))
+                found.append((arcs[-1], OfArc.FUNCTION, f"{said}, and its binding function {binding_function.function!r} {gives}"))
         return found
 
     @staticmethod
@@ -11515,18 +11525,18 @@ class _AmountArcs:
         ]
 
     @staticmethod
-    def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"]) -> list[str]:
+    def _of_the_kind(transition: Transition, name: str, arcs: Sequence[Union[InputArc, OutputArc]], net: Union[Net, "_Declared"]) -> list[tuple[OfArc, str]]:
         """Why ``arcs``, each on a quantitative place, may not all name the amount ``name`` of
         ``transition``: their places are of two kinds."""
         kinds = {arc.name: typing.cast(QuantitativePlace, net.place_named(arc.place)).kind for arc in arcs}
         first, other = arcs[0], next((arc for arc in arcs if kinds[arc.name] != kinds[arcs[0].name]), None)
         if other is None:
-            return _AmountArcs._of_a_named_argument(transition, name, kinds[first.name])
-        return [
+            return [(OfArc.FUNCTION, why) for why in _AmountArcs._of_a_named_argument(transition, name, kinds[first.name])]
+        return [(OfArc.NUMBER, (
             f"transition {transition.name!r} moves the amount {name!r} along {_AmountArcs._said(first)}, at a place of "
             f"{kinds[first.name]} numbers, and {_AmountArcs._said(other)}, at a place of {kinds[other.name]} numbers: one amount "
             f"is of one kind"
-        ]
+        ))]
 
     @staticmethod
     def _of_a_named_argument(transition: Transition, name: str, kind: QuantityKind) -> list[str]:
@@ -11611,9 +11621,9 @@ class _AmountArcs:
         )
 
     @staticmethod
-    def _of_an_arc_that_takes_nothing(arc: InputArc, place: QuantitativePlace, example: str) -> list[str]:
+    def _of_an_arc_that_takes_nothing(arc: InputArc, place: QuantitativePlace, example: str) -> list[tuple[OfArc, str]]:
         """Why ``arc``, which reads, surveys or is inhibited by ``place``, a quantitative place,
-        may not stand there as declared."""
+        may not stand there as declared, each with what of it is wrong."""
         amount, inhibits, limits = arc.amount, arc.does == "inhibit", place._limits
         declare = f"declare a number, {example}"
         or_all = f"{example}, or amount=\"all\" for a survey"
@@ -11629,7 +11639,7 @@ class _AmountArcs:
             elif amount is not None:
                 unfit = ArcAmounts.inhibitor_contradiction(place.name, limits, amount)
         elif amount is None and arc.list_of == "all":
-            return ["a survey of an amount declares amount=\"all\", and list_of goes with tokens"]
+            return [(OfArc.NUMBER, "a survey of an amount declares amount=\"all\", and list_of goes with tokens")]
         elif amount is None:
             unfit = f"it declares no amount, and the place holds a number and no tokens: declare one, {or_all}"
         elif amount == "all":
@@ -11638,7 +11648,7 @@ class _AmountArcs:
             unfit = f"the amount is {amount!r}, and what an arc reads has no name: declare a number, {or_all}"
         else:
             unfit = ArcAmounts.read_contradiction(place.name, limits, amount)
-        found = [] if unfit is None else [unfit]
+        found = [] if unfit is None else [(OfArc.NUMBER, unfit)]
         listed = [name for name, declared in {
             "list_of": arc.list_of is not None,
             # An inhibitor arc that declares no amount has the count 1 (``InputArc``).
@@ -11646,24 +11656,28 @@ class _AmountArcs:
             "filter": arc.filter is not None, "reaches": bool(arc.reaches), "cancels_reserved": arc.cancels_reserved,
         }.items() if declared]
         if listed:
-            found.append(f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens")
+            found.append(_AmountArcs._goes_with_tokens(listed))
         if amount != "all" and arc.at_least is not None and (amount is not None or arc.at_least != 0):
-            found.append("it declares at_least, which goes with a survey, amount=\"all\"")
+            found.append((OfArc.NUMBER, "it declares at_least, which goes with a survey, amount=\"all\""))
         if arc.at_most is not None:
-            found.append("it declares at_most, which goes with an arc that takes all tokens")
+            found.append((OfArc.NUMBER, "it declares at_most, which goes with an arc that takes all tokens"))
         return found
 
     @staticmethod
     def _of_the_arc(
         arc: Union[InputArc, OutputArc], place: QuantitativePlace, params: Mapping[str, Any], transition: Transition,
-    ) -> list[str]:
+    ) -> list[tuple[OfArc, str]]:
         """Why ``arc`` of ``transition`` may not stand on ``place``, a quantitative place, as
         declared, with its net's ``params``: a batch transition moves fixed amounts, judged at its
-        least (``Batches``)."""
+        least (``Batches``). Each with what of the arc is wrong."""
         example = "amount=2" if place.kind == "whole" else "amount=2.0"
         if isinstance(arc, InputArc) and arc.does != "take":
             return _AmountArcs._of_an_arc_that_takes_nothing(arc, place, example)
-        found = []
+        found: list[tuple[OfArc, str]] = []
+
+        def of_its_number(*reasons: str) -> None:
+            found.extend((OfArc.NUMBER, why) for why in reasons)
+
         if isinstance(arc, InputArc):
             of_tokens = {
                 "list_of": arc.list_of is not None and (arc.amount is not None or arc.list_of != "all"),
@@ -11677,20 +11691,20 @@ class _AmountArcs:
             bounds = {"at_least": arc.at_least is not None, "at_most": arc.at_most is not None}
             to_the_function = arc.amount is None and any(bounds.values())
         if to_the_function and transition.batch:
-            found.append(
+            of_its_number(
                 f"it leaves its amount to the transition function, and a batch transition moves fixed amounts, each "
                 f"multiplied by its times: declare a number, {example}"
             )
         elif to_the_function:
-            found.extend(each.why for each in _AmountArcs._of_the_limits(arc, place, params))
+            of_its_number(*(each.why for each in _AmountArcs._of_the_limits(arc, place, params)))
         elif arc.amount == "all" or (isinstance(arc, InputArc) and arc.amount is None and arc.list_of == "all"):
-            found.append(f"no arc takes all of an amount: declare a number, {example}")
+            of_its_number(f"no arc takes all of an amount: declare a number, {example}")
         elif arc.amount is None:
-            found.append(f"it declares no amount, and the place holds a number and no tokens: declare one, {example}")
+            of_its_number(f"it declares no amount, and the place holds a number and no tokens: declare one, {example}")
         elif _AmountArcs.names_its_amount(arc):
-            found.extend(each.why for each in _AmountArcs._of_the_limits(arc, place, params))
+            of_its_number(*(each.why for each in _AmountArcs._of_the_limits(arc, place, params)))
         elif isinstance(arc.amount, str):
-            found.append(
+            of_its_number(
                 f"the amount is \"{arc.amount}\", which names none: declare a number, {example}, or a name, "
                 f"amount=\"extent\", which a binding function gives"
             )
@@ -11699,26 +11713,31 @@ class _AmountArcs:
                 place.name, place._limits, arc.amount, isinstance(arc, OutputArc), Batches.least(transition),
             )
             if unfit is not None:
-                found.append(unfit)
+                of_its_number(unfit)
         listed = [name for name, declared in of_tokens.items() if declared]
         if listed:
-            found.append(f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens")
+            found.append(_AmountArcs._goes_with_tokens(listed))
         listed = [name for name, declared in bounds.items() if declared]
         if listed and arc.amount is not None and not isinstance(arc.amount, str):
-            found.append(
+            of_its_number(
                 f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with an amount chosen at each "
                 f"firing: an arc that moves a fixed amount always moves that much"
             )
         if isinstance(arc, OutputArc) and arc.recheck_limits_when_landing:
             if not to_the_function:
-                found.append(_AmountArcs._RECHECKS_NONE)
+                of_its_number(_AmountArcs._RECHECKS_NONE)
             elif not _ArcLimits.parameters(arc):
-                found.append(
+                of_its_number(
                     "it declares recheck_limits_when_landing, and neither of its limits is a net parameter, so none can change "
                     "while a firing is under way: read one from a net parameter, at_most=Parameter(\"load\"), or leave the "
                     "option out"
                 )
         return found
+
+    @staticmethod
+    def _goes_with_tokens(listed: Sequence[str]) -> tuple[OfArc, str]:
+        """Why an arc on a quantitative place may not declare ``listed``, told where the first is."""
+        return OfArc.of_fields(listed), f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with tokens"
 
     @staticmethod
     def _of_the_limits(
@@ -20792,9 +20811,9 @@ class _NetFaults:
     """Every fault of a net being built, found before the net is made, so that one refused has
     changed nothing. They are told in the order of the declaration: the net's settings
     (``_NET_ORDER``), its places in the order declared, then its transitions, each with its
-    settings (``_TRANSITION_ORDER``), its input arcs and its output arcs. A fault of two parts is told at
-    the later. An arc on a place that is not there, or whose name two places share, is told
-    for that alone."""
+    settings (``_TRANSITION_ORDER``), its input arcs and its output arcs, those of one arc in the
+    order of ``OfArc``. A fault of two parts is told at the later. An arc on a place that is not
+    there, or whose name two places share, is told for that alone."""
 
     @staticmethod
     def of(values: Mapping[str, Any], before: Sequence[Fault] = ()) -> list[Fault]:
@@ -20906,20 +20925,21 @@ class _NetFaults:
         return 2, position, _TRANSITION_ORDER.index(setting), *arc
 
     @staticmethod
-    def at_arc(position: int, transition: Transition, arc: Union[InputArc, OutputArc]) -> At:
-        """Where a fault of ``arc`` of ``transition``, the one at ``position``, is told."""
+    def at_arc(position: int, transition: Transition, arc: Union[InputArc, OutputArc], of: OfArc) -> At:
+        """Where a fault ``of`` what ``arc`` of ``transition``, the one at ``position``, declares is told."""
         way, arcs = ("inputs", transition.inputs) if isinstance(arc, InputArc) else ("outputs", transition.outputs)
-        return _NetFaults.at(position, way, next(index for index, each in enumerate(arcs) if each is arc))
+        return _NetFaults.at(position, way, next(index for index, each in enumerate(arcs) if each is arc), of)
 
     @staticmethod
     def at_named(position: int, transition: Transition, setting: str, names: Iterable[str]) -> At:
         """Where a fault of a ``setting`` of ``transition``, the one at ``position``, and of its
-        arcs called one of ``names`` is told: at the last of them, the setting where it has none so called."""
+        arcs called one of ``names`` is told: at the last of them, as what a function asks of it, or at
+        the setting where it has none so called."""
         called = set(names)
         return max((
             _NetFaults.at(position, setting),
-            *(_NetFaults.at(position, "inputs", index) for index, arc in enumerate(transition.inputs) if arc.name in called),
-            *(_NetFaults.at(position, "outputs", index) for index, arc in enumerate(transition.outputs) if arc.name in called),
+            *(_NetFaults.at(position, "inputs", index, OfArc.FUNCTION) for index, arc in enumerate(transition.inputs) if arc.name in called),
+            *(_NetFaults.at(position, "outputs", index, OfArc.FUNCTION) for index, arc in enumerate(transition.outputs) if arc.name in called),
         ))
 
     @staticmethod
@@ -21096,8 +21116,11 @@ class _NetFaults:
             )
             handed: Hashable = ("handed", position)  # whether the function has an argument for all it is handed
             for index, arc in enumerate(transition.inputs):
-                where, on = at("inputs", index), _NetFaults.on(arc.place)
-                missing = Faults.met(_arc_place, places, arc.place, "Input", named, at=where, about=("no place", arc.place))
+                def where(of: OfArc, index: int = index) -> At:
+                    return at("inputs", index, of)
+
+                on = _NetFaults.on(arc.place)
+                missing = Faults.met(_arc_place, places, arc.place, "Input", named, at=where(OfArc.PLACE), about=("no place", arc.place))
                 yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
                 place = net.place_named(arc.place)
                 if arc.name in net.params:
@@ -21105,25 +21128,31 @@ class _NetFaults:
                         f"input arc {arc.name!r} of transition {named!r} is named as the net parameter "
                         f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
                         f"the parameter otherwise"
-                    ), where)
+                    ), where(OfArc.NAME))
                 if arc.name in (transition.kwargs or {}):
                     yield Fault(ValueError(
                         f"input arc {arc.name!r} of transition {named!r} is named as its constant "
                         f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
                         f"the constant otherwise"
-                    ), where, ("argument", position, arc.name))
+                    ), where(OfArc.NAME), ("argument", position, arc.name))
                 if arc.does == "inhibit":
-                    yield from Faults.met(NetCheck.ensure_inhibitor_is_no_argument, arc, transition, at=where, about=handed)
+                    yield from Faults.met(NetCheck.ensure_inhibitor_is_no_argument, arc, transition, at=where(OfArc.FUNCTION), about=handed)
                 elif arc.amount is None:  # one of an amount is judged by itself (``_AmountArcs.faults``)
-                    received = Faults.met(NetCheck.ensure_arc_is_an_argument, arc, transition, at=where, about=handed)
+                    received = Faults.met(NetCheck.ensure_arc_is_an_argument, arc, transition, at=where(OfArc.FUNCTION), about=handed)
                     yield from received
                     if missing or isinstance(place, QuantitativePlace):
                         continue
                     if not received:
-                        yield from Faults.met(NetCheck.ensure_argument_agrees_with_list_of, arc, place, transition, at=where, of=on)
+                        yield from Faults.met(
+                            NetCheck.ensure_argument_agrees_with_list_of, arc, place, transition, at=where(OfArc.FUNCTION), of=on,
+                        )
                     alone: Hashable = ("fits", position, arc.place)
-                    yield from Faults.met(NetCheck.ensure_take_fits_limits, arc, place, transition, at=where, about=alone, of=on)
-                    yield from Faults.met(NetCheck.ensure_read_fits_limits, arc, place, transition, at=where, about=alone, of=on)
+                    yield from Faults.met(
+                        NetCheck.ensure_take_fits_limits, arc, place, transition, at=where(OfArc.NUMBER), about=alone, of=on,
+                    )
+                    yield from Faults.met(
+                        NetCheck.ensure_read_fits_limits, arc, place, transition, at=where(OfArc.NUMBER), about=alone, of=on,
+                    )
             for constant in transition.kwargs or {}:
                 if constant in net.params:
                     yield Fault(ValueError(
@@ -21140,23 +21169,28 @@ class _NetFaults:
                 for error in NetCheck.arguments_not_supplied(transition, net.params)
             )
             yield from (
-                Fault(error, _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place) | {("fits", position, arc.place)})
+                Fault(
+                    error, _NetFaults.at_arc(position, transition, arc, OfArc.NUMBER),
+                    of=_NetFaults.on(arc.place) | {("fits", position, arc.place)},
+                )
                 for arc, error in NetCheck.takes_together_past_limits(transition, net)
             )
             outputs = NetCheck.outputs_of_tokens(transition, places)
             lost = False
             for arc in transition.outputs:
-                where = _NetFaults.at_arc(position, transition, arc)
-                missing = Faults.met(_arc_place, places, arc.place, "Output", named, at=where, about=("no place", arc.place))
+                missing = Faults.met(
+                    _arc_place, places, arc.place, "Output", named, at=_NetFaults.at_arc(position, transition, arc, OfArc.PLACE),
+                    about=("no place", arc.place),
+                )
                 yield from (dataclasses.replace(fault, of=frozenset(("all places",))) for fault in missing)
                 lost = lost or bool(missing)
                 if not missing and arc in outputs:
                     yield from Faults.met(
-                        NetCheck.ensure_room_can_be_reserved, arc, net.place_named(arc.place), transition, at=where,
-                        about=("room", position, arc.place), of=(*_NetFaults.on(arc.place), ("range", position, arc.name)),
+                        NetCheck.ensure_room_can_be_reserved, arc, net.place_named(arc.place), transition,
+                        at=_NetFaults.at_arc(position, transition, arc, OfArc.NUMBER), about=("room", position, arc.place), of=(*_NetFaults.on(arc.place), ("range", position, arc.name)),
                     )
             yield from (
-                Fault(error, _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place) | {
+                Fault(error, _NetFaults.at_arc(position, transition, arc, OfArc.NUMBER), of=_NetFaults.on(arc.place) | {
                     ("room", position, arc.place), *(("range", position, each.name) for each in outputs),
                 })
                 for arc, error in NetCheck.room_together_past_limits(transition, net)
@@ -21170,14 +21204,14 @@ class _NetFaults:
             ))
             unfit = list(NetCheck.results_that_fit_no_output(transition, places))
             yield from (
-                Fault(error, _NetFaults.at_arc(position, transition, arc), of=shapes)
+                Fault(error, _NetFaults.at_arc(position, transition, arc, OfArc.FUNCTION), of=shapes)
                 for arc, error in unfit
             )
             for arc, error in (
                 *(() if unfit else NetCheck.results_past_output_counts(transition, places)),
                 *NetCheck.none_token_not_annotated(transition, places),
             ):
-                yield Fault(error, _NetFaults.at_arc(position, transition, arc), of=shapes)
+                yield Fault(error, _NetFaults.at_arc(position, transition, arc, OfArc.FUNCTION), of=shapes)
 
 
 class MapPlaceNames:
@@ -21248,7 +21282,7 @@ class NetCheck:
         net's or holds no such limit, or puts a least above a most (``_ArcLimits.contradicted``)."""
         for position, transition in enumerate(net.transitions):
             for each in _ArcLimits.contradicted(transition, net.params):
-                yield Fault(ValueError(each.why), _NetFaults.at_arc(position, transition, each.told_at), of=frozenset(("params",)))
+                yield Fault(ValueError(each.why), _NetFaults.at_arc(position, transition, each.told_at, OfArc.NUMBER), of=frozenset(("params",)))
 
     @staticmethod
     def filters_are_sound(net: _Declared) -> Iterator[Fault]:
@@ -21318,7 +21352,7 @@ class NetCheck:
             for arc in transition._token_inputs:
                 if arc.filter is None:
                     continue
-                place, where = places.get(arc.place), _NetFaults.at_arc(position, transition, arc)
+                place, where = places.get(arc.place), _NetFaults.at_arc(position, transition, arc, OfArc.WHICH)
                 said = f"input arc {arc.name!r} of transition {transition.name!r}"
                 for part in Filtering.parts(arc.filter):
                     if part.call is not None:
@@ -21625,7 +21659,7 @@ class NetCheck:
             if sum([arc.does == "take" and arc.list_of == "all" for arc in transition._token_inputs]) > 1:
                 places = places if places is not None else MapPlaceNames.to_places(net)
                 yield from (
-                    Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc), of=on)
+                    Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc, OfArc.SHARED), of=on)
                     for arc, why in NetCheck._room_not_settled(transition, places)
                 )
 
@@ -21928,7 +21962,7 @@ class NetCheck:
                         f"one arc takes all and one reads all, since each is given all its filter accepts that the "
                         f"arcs before it left{up_to}. Join the two into one arc whose filter accepts what both would, or split "
                         f"the work between two transitions"
-                    ), _NetFaults.at_arc(position, transition, second), of=_NetFaults.on(place))
+                    ), _NetFaults.at_arc(position, transition, second, OfArc.SHARED), of=_NetFaults.on(place))
 
     @staticmethod
     def arc_words(arc: InputArc) -> str:
@@ -21966,7 +22000,7 @@ class NetCheck:
                     f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that pass on input "
                     f"arc {arc.passes_on!r}, {first.name!r} and {arc.name!r}; of one transition into one place at "
                     f"most one output arc passes on each input arc. Declare one arc with passes_on={arc.passes_on!r}"
-                ), _NetFaults.at_arc(position, transition, arc), ("shared", position))
+                ), _NetFaults.at_arc(position, transition, arc, OfArc.SHARED), ("shared", position))
 
     @staticmethod
     def reaches_are_sound(net: _Declared) -> Iterator[Fault]:
@@ -21986,7 +22020,7 @@ class NetCheck:
                 if not arc.reaches:
                     continue
                 said = f"input arc {arc.name!r} from {_named(arc.place)} to transition {transition.name!r}"
-                place, where = net.place_named(arc.place), _NetFaults.at_arc(position, transition, arc)
+                place, where = net.place_named(arc.place), _NetFaults.at_arc(position, transition, arc, OfArc.REACH)
                 on = _NetFaults.on(arc.place)
                 if not (isinstance(place, Place) and place.nested):
                     yield Fault(ValueError(
@@ -22018,7 +22052,7 @@ class NetCheck:
                         f"the input arc {arc.name!r} from {_named(arc.place)} to transition {transition.name!r} "
                         f"declares cancels_reserved, but its place holds no nets: it cancels the firings reserved in "
                         f"the nets a nested place's tokens carry. Leave the declaration out, or take from a nested place"
-                    ), _NetFaults.at_arc(position, transition, arc), of=_NetFaults.on(arc.place))
+                    ), _NetFaults.at_arc(position, transition, arc, OfArc.CANCELS_RESERVED), of=_NetFaults.on(arc.place))
 
     @staticmethod
     def ensure_reaches_may_enter(
@@ -22420,7 +22454,8 @@ class NetCheck:
             for arc in transition._token_outputs:
                 if isinstance(net.place_named(arc.place), QuantitativePlace):
                     continue
-                said, at = f"output arc {arc.name!r} to {_named(arc.place)}", _NetFaults.at_arc(position, transition, arc)
+                said = f"output arc {arc.name!r} to {_named(arc.place)}"
+                at = _NetFaults.at_arc(position, transition, arc, OfArc.NUMBER)
                 about, on = ("range", position, arc.name), _NetFaults.on(arc.place)
                 least, most = arc.at_least, arc.at_most
                 found = []

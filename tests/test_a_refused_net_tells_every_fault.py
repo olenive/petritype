@@ -261,9 +261,9 @@ EVERY_KIND = [
     "output arc 'many' of transition 'Takes' to 'Small' may",
     "input arc 'x' from place 'Text' to transition 'Holds':",
     "Type mismatch for return arc from transition 'Holds' to",
+    "the input arc 'xs' from 'Text' to transition 'Reads'",
+    "the input arc 'xs' from 'Text' to transition 'Reads'",
     "input arc 'xs' from place 'Text' to transition 'Reads':",
-    "the input arc 'xs' from 'Text' to transition 'Reads'",
-    "the input arc 'xs' from 'Text' to transition 'Reads'",
 ]
 
 

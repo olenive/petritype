@@ -26,7 +26,7 @@ net's subnet places is named by the net around it with ``port`` beside
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Optional, Union
 
@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from petritype.core.characters import Characters, JsonWords
-from petritype.core.faults import Fault, Faults
+from petritype.core.faults import At, Fault, Faults, OfArc
 from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.quantities import QuantityKind, QuantityKinds, QuantityPlaces, WrittenAmounts
 from petritype.core.timings import TAKES
@@ -197,9 +197,13 @@ class Tolerant(Wire):
         """Refuse a part of a topology with every fault it has at once, in the order its fields
         are declared, first each field it lacks that the protocol always sends (``Faults``)."""
         return Faults.building(
-            handler, data, lambda: {name: (position,) for position, name in enumerate(cls.model_fields)}, cls._faults,
-            lacks=cls._lacks,
+            handler, data, cls._told_at, cls._faults, lacks=cls._lacks,
         )
+
+    @classmethod
+    def _told_at(cls) -> dict[str, At]:
+        """Where a fault of each field comes among those of the model."""
+        return {name: (position,) for position, name in enumerate(cls.model_fields)}
 
     def _faults(self) -> Iterator[Fault]:
         """What the model may not say, its fields together."""
@@ -857,7 +861,18 @@ class Arc(Tolerant):
             FilterJson.read(value, by_name=True)
         return value
 
+    @classmethod
+    def _told_at(cls) -> dict[str, At]:
+        """In the order an arc's faults are told (``OfArc``)."""
+        return {name: (OfArc.of_fields((name,)), position) for position, name in enumerate(cls.model_fields)}
+
     def _faults(self) -> Iterator[Fault]:
+        """What the arc carries that no arc does, each told as what of it is wrong (``_ArcAmount.placed``)."""
+        yield from _ArcAmount.placed(self._faults_of_tokens() if self.amount is None else _ArcAmount.faults(self))
+        if self.recheck_limits_when_landing:
+            yield from _ArcAmount.placed(_ArcAmount.rechecks(self))
+
+    def _faults_of_tokens(self) -> Iterator[Fault]:
         """An input arc that takes or reads carries ``list_of`` or nothing, never
         ``count``; an inhibitor arc carries a ``count``, a number of tokens, never
         ``"all"`` or ``list_of``, and a ``count`` on an arc whose ``does`` this
@@ -865,11 +880,6 @@ class Arc(Tolerant):
         in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` and
         ``chosen_by`` are on no output arc and no arc that reads or inhibits."""
         said = _arc_words(self)
-        if self.recheck_limits_when_landing:
-            yield from _ArcAmount.rechecks(self)
-        if self.amount is not None:
-            yield from _ArcAmount.faults(self)
-            return
         if isinstance(self.at_least, (int, float)) and self.at_least < 0:
             yield Fault(ValueError(f"{said} has at_least {self.at_least}; a least is 0 or more"))
         if self.direction == "in" and (isinstance(self.at_least, float) or isinstance(self.at_most, float)):
@@ -880,9 +890,9 @@ class Arc(Tolerant):
             yield Fault(ValueError(
                 f"{has} cancels_reserved; only an arc that takes cancels what is reserved in the nets of the tokens it "
                 f"takes"
-            ))
+            ), (OfArc.CANCELS_RESERVED,))
         if self.chosen_by is not None and other:
-            yield Fault(ValueError(f"{has} chosen_by; a binding function decides only arcs that take"))
+            yield Fault(ValueError(f"{has} chosen_by; a binding function decides only arcs that take"), (OfArc.FUNCTION,))
         if self.direction == "in":
             if self.does in ("take", "read") and self.count is not None:
                 yield Fault(ValueError(
@@ -945,6 +955,12 @@ class _ArcAmount:
     )
 
     @staticmethod
+    def placed(faults: Iterator[Fault], *before: int) -> Iterator[Fault]:
+        """``faults`` of one arc, each told as what of it is wrong (``OfArc``), its number where it
+        does not say, after the position ``before``."""
+        yield from (replace(fault, at=(*before, *(fault.at or (OfArc.NUMBER,)))) for fault in faults)
+
+    @staticmethod
     def faults(arc: Arc) -> Iterator[Fault]:
         """What is wrong with an arc with an ``amount`` that no arc declares: one with
         what goes with tokens; an amount that is no number above 0, no name on an arc that takes or
@@ -953,7 +969,7 @@ class _ArcAmount:
         said, amount = _arc_words(arc), arc.amount
         beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
         if beside:
-            yield Fault(ValueError(f"{said} carries an amount and {', '.join(beside)}, which goes with tokens"))
+            yield Fault(ValueError(f"{said} carries an amount and {', '.join(beside)}, which goes with tokens"), (OfArc.of_fields(beside),))
         shown, moves = JsonWords.of(amount), arc.direction == "out" or arc.does == "take"
         does = "" if arc.direction == "out" else f"{arc.does}s and "
         if isinstance(amount, str):
@@ -1008,7 +1024,10 @@ class _ArcAmount:
         on = f"{said} is on quantitative place {place.name!r} and carries"
         beside = [name for name in _ArcAmount.OF_TOKENS if getattr(arc, name) is not None]
         if beside or isinstance(arc.at_most, AsManyAs):
-            yield Fault(ValueError(f"{on} {', '.join(beside) or 'as many as an input arc took'}, which goes with tokens"))
+            yield Fault(
+                ValueError(f"{on} {', '.join(beside) or 'as many as an input arc took'}, which goes with tokens"),
+                (OfArc.of_fields(beside),),
+            )
         if arc.amount is None and arc.direction == "in":
             yield Fault(ValueError(f"{on} no amount"))
         for name in ("amount", "at_least", "at_most"):
@@ -1076,7 +1095,7 @@ class Topology(Tolerant):
         for position, arc in enumerate(self.arcs):
             place = holding.get((arc.place, arc.port))
             if place is not None and (arc.direction == "out" or arc.does in ("take", "read", "inhibit")):
-                yield from (Fault(fault.error, (at, position)) for fault in _ArcAmount.faults_at(arc, place))
+                yield from _ArcAmount.placed(_ArcAmount.faults_at(arc, place), at, position)
 
 
 class Counts(Wire):
