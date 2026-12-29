@@ -10,8 +10,11 @@ order of every sum and difference is part of what a function answers:
 - a whole number is reckoned exactly, whatever its size on the way, and only a figure
   handed on is brought within the range;
 - a real number is reckoned in 64-bit floats, one operation after another, in the order
-  the function states. A difference, or a sum that ends at a place's number, that passes
-  the range is taken as its end before the next operation.
+  the function states. Where one passes the range in the reckoning of a figure of the level,
+  or of a sum of what firings hold, the same operations are done on halves of the numbers and
+  the outcome doubled, so that only the figure is cut to the range (``QuantityHalves``). In
+  any other reckoning a difference, or a sum that ends at a place's number, that passes the
+  range is taken as its end before the next operation.
 """
 
 import functools
@@ -108,6 +111,18 @@ class QuantityKinds:
         return figure if kind == "whole" else QuantityKinds.within(kind, figure)
 
     @staticmethod
+    def passed(kind: QuantityKind, figure: Quantity) -> bool:
+        """Whether ``figure``, the outcome of operations on numbers of ``kind``, has passed the
+        range of a real number on the way, and so is an infinity. Never true of whole numbers,
+        which are exact whatever their size."""
+        return kind == "real" and math.isinf(figure)
+
+    @staticmethod
+    def doubled(half: Quantity) -> Quantity:
+        """The real figure that ``half`` is the half of, within the range."""
+        return QuantityKinds.within("real", half + half)
+
+    @staticmethod
     def above(kind: QuantityKind, amount: Quantity, floor: Quantity) -> Quantity:
         """``amount`` less ``floor``, within the range, 0 where that is below 0."""
         return max(QuantityKinds.within(kind, amount - floor), QuantityKinds.zero(kind))
@@ -115,11 +130,20 @@ class QuantityKinds:
     @staticmethod
     def room(kind: QuantityKind, top: Quantity, amount: Quantity, out: Quantity, coming: Quantity) -> Quantity:
         """``top``, the most a place may hold, less what is present, less what is out, less
-        what is coming, in that order, within the range, 0 where that is below 0."""
-        room = QuantityKinds.step(kind, top - amount)
-        room = QuantityKinds.step(kind, room - out)
-        room = QuantityKinds.step(kind, room - coming)
+        what is coming, in that order, within the range, 0 where that is below 0. Each is a
+        number of ``kind``, and where a step passes the range the steps are made on halves
+        (``room_on_halves``)."""
+        room = top - amount - out - coming
+        if QuantityKinds.passed(kind, room):
+            return QuantityKinds.room_on_halves(top, QuantityHalves(amount / 2, out / 2, coming / 2))
         return max(QuantityKinds.within(kind, room), QuantityKinds.zero(kind))
+
+    @staticmethod
+    def room_on_halves(top: Quantity, halves: "QuantityHalves") -> Quantity:
+        """``room`` at a real place of whose figures ``halves`` are the halves."""
+        room = QuantityKinds.step("real", top / 2 - halves.amount)
+        room = QuantityKinds.step("real", room - halves.out)
+        return max(QuantityKinds.doubled(room - halves.coming), 0.0)
 
     @staticmethod
     def text(kind: QuantityKind, number: Quantity) -> str:
@@ -135,6 +159,18 @@ class QuantityKinds:
         if whole <= highest:
             return QuantityKinds.text(kind, whole)
         return f"past {QuantityKinds.text(kind, highest)}, the end of the range of a {kind} number,"
+
+
+class QuantityHalves(NamedTuple):
+    """Half of what is present at a real place, ``amount``, of what is ``out`` and of what is
+    ``coming``, where a step of the reckoning of one of them has passed the range. A step on
+    halves reaches twice as far, and gives half of what the step on the numbers would.
+    ``amount`` is within the range; ``out`` and ``coming`` are an infinity where a sum of halves
+    passes the range too."""
+
+    amount: Quantity
+    out: Quantity
+    coming: Quantity
 
 
 class WrittenAmounts:
@@ -467,13 +503,15 @@ class QuantityHold(BaseModel):
 class QuantityTotals(NamedTuple):
     """What the firings at one place hold, added up (``QuantityHolds.totals``): ``taken``,
     what they took that is still in the place's number; ``out``, all they took, before a set
-    of the number too; ``coming``; and ``reading``, the most any of them reads, ``None`` for
-    none."""
+    of the number too; ``coming``; ``reading``, the most any of them reads, ``None`` for
+    none; and ``on_halves``, the first three added up from halves, ``None`` until one of them
+    has passed the range of a real number and so is an infinity."""
 
     taken: Quantity
     out: Quantity
     coming: Quantity
     reading: Optional[Quantity] = None
+    on_halves: Optional["QuantityTotals"] = None
 
 
 class QuantityHolds:
@@ -508,8 +546,7 @@ class QuantityHolds:
     def total(kind: QuantityKind, amounts: Iterable[Quantity]) -> Quantity:
         """``amounts`` added up: from 0, in the order given, by plain addition one after
         another. Never ``sum``, which compensates for rounding, so that a second library
-        agrees to the bit. A real total past the range is an infinity, which a difference
-        then takes to the end of the range (``QuantityKinds.step``)."""
+        agrees to the bit. A real total past the range is an infinity."""
         total = QuantityKinds.zero(kind)
         for amount in amounts:
             total = total + amount
@@ -517,7 +554,9 @@ class QuantityHolds:
 
     @staticmethod
     def totals(kind: QuantityKind, holds: Iterable[QuantityHold]) -> QuantityTotals:
-        """``holds`` added up in the order given, each figure as ``total`` adds."""
+        """``holds`` added up in the order given, each figure as ``total`` adds, and on halves too
+        where one passes the range."""
+        holds = tuple(holds)
         taken = out = coming = QuantityKinds.zero(kind)
         reading: Optional[Quantity] = None
         for hold in holds:
@@ -528,17 +567,33 @@ class QuantityHolds:
             coming = coming + hold.coming
             if read is not None and (reading is None or read > reading):
                 reading = read
+        if math.inf in (out, coming):  # what is taken is among what is out
+            zero = QuantityKinds.zero(kind)
+            return functools.reduce(QuantityHolds.and_one_more, holds, QuantityTotals(zero, zero, zero))
         return QuantityTotals(taken, out, coming, reading)
+
+    @staticmethod
+    def halves(totals: QuantityTotals) -> QuantityTotals:
+        """The sums of ``totals``, of a real place, on halves: as they were added up, or, where none
+        has passed the range, half of each."""
+        return totals.on_halves or QuantityTotals(totals.taken / 2, totals.out / 2, totals.coming / 2)
 
     @staticmethod
     def and_one_more(totals: QuantityTotals, hold: QuantityHold) -> QuantityTotals:
         """``totals`` with ``hold``, which comes after every hold in them: what adding all of
-        them up afresh gives."""
-        taken, out, coming, reading = totals
+        them up afresh gives. From the hold with which a sum passes the range all three are added
+        up on halves too."""
+        taken, out, coming, reading, on_halves = totals
         take, read = hold.take, hold.read
         if read is not None and (reading is None or read > reading):
             reading = read
-        return QuantityTotals(taken if hold.before_set else taken + take, out + take, coming + hold.coming, reading)
+        out, coming = out + take, coming + hold.coming
+        if on_halves is not None or math.inf in (out, coming):
+            half, half_take = QuantityHolds.halves(totals), take / 2
+            on_halves = QuantityTotals(
+                half.taken if hold.before_set else half.taken + half_take, half.out + half_take, half.coming + hold.coming / 2,
+            )
+        return QuantityTotals(taken if hold.before_set else taken + take, out, coming, reading, on_halves)
 
     @staticmethod
     def as_a_set_leaves(holds: Iterable[QuantityHold]) -> tuple[QuantityHold, ...]:
@@ -551,9 +606,12 @@ class QuantityStanding(BaseModel):
     """What stands at a quantitative place, as its limits judge it: its ``limits``;
     ``number``, the one it keeps, what firings took still in it; ``amount``, what is present; ``out``, what firings took; ``coming``, the room they
     reserved beyond that, counted also where no capacity is declared, since the range
-    then bounds the place; and ``reading``, the most that is being read, ``None`` where
-    nothing is. ``out`` and ``coming`` may be past the range. ``QuantityLevels.level``
-    gives the figures to hand on. Made by ``QuantityLevels.standing``. Frozen."""
+    then bounds the place; ``reading``, the most that is being read, ``None`` where
+    nothing is; and ``halves``, half of ``amount``, ``out`` and ``coming`` at a real place where
+    one of them has passed the range, else ``None``. ``out`` and ``coming`` may be past the range,
+    a real one an infinity, and ``amount`` is its end where it is past it.
+    ``QuantityLevels.level`` gives the figures to hand on. Made by ``QuantityLevels.standing``.
+    Frozen."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -563,6 +621,7 @@ class QuantityStanding(BaseModel):
     out: Quantity
     coming: Quantity
     reading: Optional[Quantity] = None
+    halves: Optional[InstanceOf[QuantityHalves]] = None
 
 
 class QuantityLevels:
@@ -580,10 +639,21 @@ class QuantityLevels:
     @staticmethod
     def of_totals(limits: QuantityLimits, number: Quantity, totals: QuantityTotals) -> QuantityStanding:
         """``standing`` where what firings hold is added up already."""
+        amount, halves = number - totals.taken, None
+        if totals.on_halves is not None or QuantityKinds.passed(limits.kind, amount):
+            half = QuantityHolds.halves(totals)
+            halves = QuantityHalves(QuantityKinds.step("real", number / 2 - half.taken), half.out, half.coming)
+            if QuantityKinds.passed(limits.kind, amount):
+                amount = QuantityKinds.doubled(halves.amount)
         return QuantityStanding(
-            limits=limits, number=number, amount=QuantityKinds.step(limits.kind, number - totals.taken), out=totals.out,
-            coming=totals.coming, reading=totals.reading,
+            limits=limits, number=number, amount=amount, out=totals.out, coming=totals.coming, reading=totals.reading,
+            halves=halves,
         )
+
+    @staticmethod
+    def halves(standing: QuantityStanding) -> QuantityHalves:
+        """Half of what is present, out and coming at a real place."""
+        return standing.halves or QuantityHalves(standing.amount / 2, standing.out / 2, standing.coming / 2)
 
     @staticmethod
     def as_own_arcs_leave(
@@ -599,13 +669,21 @@ class QuantityLevels:
         kind = standing.limits.kind
         zero = QuantityKinds.zero(kind)
         reads = [amount for amount in (standing.reading, read) if amount is not None]
+        take, reserved = zero if take is None else take, QuantityHolds.reserved(kind, take, put)
+        amount, coming, halves = standing.amount - take, standing.coming + reserved, None
+        if standing.halves is not None or QuantityKinds.passed(kind, amount) or QuantityKinds.passed(kind, coming):
+            half = QuantityLevels.halves(standing)
+            halves = QuantityHalves(
+                QuantityKinds.step("real", half.amount - take / 2), half.out, half.coming + reserved / 2,
+            )
         return QuantityStanding(
             limits=standing.limits,
             number=standing.number,
-            amount=QuantityKinds.step(kind, standing.amount - (zero if take is None else take)),
+            amount=QuantityKinds.step(kind, amount),  # only ever past the lower end, where it is that end
             out=standing.out,
-            coming=standing.coming + QuantityHolds.reserved(kind, take, put),
+            coming=coming,
             reading=max(reads, default=None),
+            halves=halves,
         )
 
     @staticmethod
@@ -626,10 +704,20 @@ class QuantityLevels:
         """The capacity less what is present, less what is out, less what is coming, in that
         order, 0 where that is below 0: the most that may be put. Where no capacity is
         declared the upper end of the range bounds the place as a capacity does."""
-        limits = standing.limits
-        return QuantityKinds.room(
-            limits.kind, QuantityLevels.top(limits), standing.amount, standing.out, standing.coming,
-        )
+        limits, top = standing.limits, QuantityLevels.top(standing.limits)
+        if standing.halves is not None:
+            return QuantityKinds.room_on_halves(top, standing.halves)
+        return QuantityKinds.room(limits.kind, top, standing.amount, standing.out, standing.coming)
+
+    @staticmethod
+    def comes_to(standing: QuantityStanding, value: Quantity) -> Quantity:
+        """``value``, plus what is out, plus what is coming, added in that order: an infinity where
+        the sum itself, and not only a step to it, is past the range of a real number."""
+        whole = value + standing.out + standing.coming
+        if not QuantityKinds.passed(standing.limits.kind, whole):
+            return whole
+        half = QuantityLevels.halves(standing)
+        return 2 * (value / 2 + half.out + half.coming)
 
     @staticmethod
     def top(limits: QuantityLimits) -> Quantity:
@@ -1394,11 +1482,14 @@ class QuantityNumbers:
         """The number a save writes: the number, with the total of what was taken before a set
         added, and so the exact number where there was no set. Each amount it adds is what one
         firing had taken."""
-        taken = tuple(hold.take for hold in holds if hold.before_set and hold.take)
-        if not taken:
+        before = [hold for hold in holds if hold.before_set and hold.take]
+        if not before:
             return number
-        total = QuantityHolds.total(limits.kind, taken)
-        return QuantityNumbers.at_rest(limits, number + total, (number, total), taken)
+        totals = QuantityHolds.totals(limits.kind, before)
+        whole = number + totals.out
+        if QuantityKinds.passed(limits.kind, whole):
+            whole = QuantityKinds.doubled(number / 2 + QuantityHolds.halves(totals).out)
+        return QuantityNumbers.at_rest(limits, whole, (number, totals.out), tuple(hold.take for hold in before))
 
 
 class QuantityWrites:
@@ -1467,7 +1558,7 @@ class QuantityWrites:
         is there, and is no amount moved."""
         standing = QuantityLevels.standing(limits, number, holds)
         minimum, top = limits.minimum, QuantityLevels.top(limits)
-        whole = value + standing.out + standing.coming
+        whole = QuantityLevels.comes_to(standing, value)
         added = (value, standing.out, standing.coming, 0 if limits.capacity is None else limits.capacity)
         refused = []
         if not QuantityComparing.no_more(limits, whole, top, added):

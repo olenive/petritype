@@ -3616,13 +3616,12 @@ class _AmountRefusals:
                 words = QuantityComparing.too_small_words(f"the amount {asked}", refusal.had, f"quantitative place {place.name!r}")
             return WithinToleranceError(key, act, amount, tolerance, words)
         if refusal.reason == "place_full":
-            stays, held = standing.out + standing.coming, _AmountRefusals._under_way(standing)
+            stays, held = QuantityLevels.comes_to(standing, 0 if sets else present), _AmountRefusals._under_way(standing)
             if not sets:
                 why = (
                     f"{_AmountRefusals._most(named, limits)} and holds {text(present)}{held}, so it has room for {had} and "
                     f"not for {asked}"
                 )
-                stays = present + standing.out + standing.coming
             else:
                 past = f"{text(amount)} is above it" if not held else f"{text(amount)}{held}, comes to {asked}"
                 why = f"{_AmountRefusals._most(named, limits).removesuffix(',')}, and {past}"

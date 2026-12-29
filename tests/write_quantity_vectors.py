@@ -14,8 +14,8 @@ seed after, then those added since (``Later``), at the end, the last of them ran
 with the next seed, then those of an amount that the difference allowed does not help (``Larger``),
 then those of a firing that takes and puts at one place, and of an amount too small to change its
 number (``Beyond``), then those of a put no more than the room its firing's take leaves (``Leaves``), each with
-random ones from the next seed, and last those of a sliver that is left, and of a batch whose whole amounts
-would pass the range. ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
+random ones from the next seed, then those of a sliver that is left, and of a batch whose whole amounts
+would pass the range, and last those where a step of a reckoning passes the range (``StepsPastTheRange``). ``tests/test_the_quantity_vectors_are_current.py`` holds it to that.
 
 ``{"seed", "cases": [{"name"?, "question", "kind", ..., "answer"}]}``. A number of a whole
 place is a JSON integer; a real is ``{"bits", "repr"}``, the 16 hexadecimal digits of its 64
@@ -1072,6 +1072,66 @@ class Leaves:
         yield Asked.land(limits, number, QuantityHolds.of_firing("real", take, room), room)
 
 
+class StepsPastTheRange:
+    """Functions that give the cases where a step of the reckoning of a real figure passes the range, at its
+    upper end and at its lower one: the figure is worked out on halves and cut at its end alone."""
+
+    @staticmethod
+    def every() -> list[Case]:
+        named, at, of, end = Examples.named, Examples.place, QuantityHolds.of_firing, sys.float_info.max
+        deep: dict[str, Any] = {"minimum": -end}
+        full: dict[str, Any] = {**deep, "capacity": end}
+        taken, coming = of("real", 1e308), of("real", None, 9e307)
+        earlier = QuantityHolds.as_a_set_leaves([taken])[0]
+        drawn = at("real", end, taken, taken, **full)  # two takes of it add up to more than the range
+        low = at("real", -1e308, coming, minimum=-1e308, capacity=1e308)  # its room passes it on the way
+        filling = at("real", -end, coming, coming, **full)  # and here what is coming adds up to more
+        between = at("real", 0.0, earlier, taken, **full)  # and here what is out, but not what is in the number
+        spent = at("real", 0.0, QuantityHolds.as_a_set_leaves([of("real", 5e307)])[0], of("real", None, 5e307), **{**deep, "capacity": 1e308})
+        level, fits = Asked.level, Asked.as_much_as_fits
+        return [
+            *named("a step past the range: the level", *(level(place) for place in (drawn, low, filling, between)),
+                   level(at("real", -5e299, of("real", None, 5e307), minimum=-1e300, capacity=end)),
+                   level(at("real", -end, **full)), level(at("real", -1e308, of("real", 1e307), of("real", None, 1.7e308), **full)),
+                   level(at("real", end, taken, of("real", 1e308, None, 1e307), **full)),
+                   level(at("real", end, of("real", 1.7e308), of("real", 1.7e308), **full)),
+                   level(at("real", 1e308, *[of("real", 9e307, 1.7e308)] * 3, **full))),
+            *named("a step past the range: the level as own arcs leave it", level(drawn, 1e307, 2e307, 1e306), level(low, None, 5e307),
+                   level(at("real", 0.0, of("real", 9e307), **full), 8e307, 1.7e308), level(between, 7e307, None),
+                   level(at("real", -end, of("real", None, 1e308), **full), None, 1e308)),
+            *named("a step past the range: a take", Asked.take(drawn, 1.5e308), Asked.take(drawn, 1.7e308), Asked.take(between, 7e307),
+                   Asked.take(at("real", end, taken, of("real", 1e308, None, 1e307), **full), 1e307, 5e306)),
+            *named("a step past the range: a put", Asked.put(low, 1e308), Asked.put(low, 1.2e308), Asked.put(filling, 1.7e308),
+                   Asked.put(between, 7e307), Asked.put(between, 9e307)),
+            *named("a step past the range: a put beside a take", Asked.put(spent, 1.5e308, 1.5e308), Asked.put(spent, 1.6e308, 1.5e308),
+                   Asked.put(low, 1.2e308, None, 2e307), Asked.put(between, 1.7e308, 1e308), Asked.put(between, 1.79e308, 9e307)),
+            *named("a step past the range: a read, a survey and an inhibitor",
+                   *(asks(place, 5e307) for asks in (Asked.read, Asked.inhibitor) for place in (
+                       at("real", end, *[of("real", 5e307)] * 2, earlier, **full), drawn)),
+                   Asked.survey(drawn, -3e307), Asked.survey(drawn, -1e307), Asked.survey(drawn, -3e307, 1e307, 1e306)),
+            *named("a step past the range: as much as fits", fits([(drawn, True, False)], 0.0, None), fits([(low, False, True)], 0.0, None),
+                   fits([(drawn, True, False), (low, False, True)], 1e308, None), fits([(between, False, True)], 0.0, None, 5e307)),
+            *named("a step past the range: a batch's times", Asked.times(100, (drawn, {"take": 1e307})), Asked.times(100, (low, {"put": 1e307})),
+                   Asked.times(100, (between, {"take": 1e306, "put": 2e306}))),
+            *named("a step past the range: a set", *(Asked.write("set", place, value) for place, value in (
+                       (drawn, -1e308), (drawn, 0.0), (drawn, -end), (filling, -1e308), (filling, 0.0), (between, -5e307), (between, 0.0))),
+                   *(Asked.write("set", at("real", -1e308, earlier, earlier, minimum=-end, capacity=capacity), value)
+                     for capacity, value in ((1e307, -1e308), (1e308, -1e308), (1e308, -9.99999999e307), (end, end)))),
+            *named("a step past the range: an amount added or removed", Asked.write("add", low, 1e308), Asked.write("add", low, 1.2e308),
+                   Asked.write("add", between, 5e307), Asked.write("add", filling, 1.7e308), Asked.write("remove", drawn, 1.5e308),
+                   Asked.write("remove", drawn, 1.7e308)),
+            *named("a step past the range: a save", *(
+                Asked.save(at("real", number, earlier, earlier, minimum=-end)) for number in (-end, -1e308, 0.0))),
+            *named("a step past the range: by hand", *(Asked.level_by_hand("real", **figures) for figures in (
+                {"amount": -1e308, "coming": 9e307, "minimum": -1e308, "capacity": 1e308},
+                {"amount": -end, "out": end, **full}, {"amount": -end, "out": end, **full, "room": 1e308},
+                {"amount": 0.0, "out": end, **full, "room": 1.0}, {"amount": -end, "coming": end, **full, "room": 1e308},
+                {"amount": -end, **deep, "capacity": 0.0, "out": 1e308, "room": 9e307},
+                {"amount": -1e308, "out": 1e308, **full, "room": 1e308},
+            ))),
+        ]
+
+
 class ByHand:
     """Functions that give the cases of a level made by hand."""
 
@@ -1245,6 +1305,7 @@ class Vectors:
         leaves = [
             *Leaves.every(), *(case for _ in range(4) for case in Leaves.round(chooser)), *Leaves.bounded_elsewhere(), *Leaves.slivers(),
             *Leaves.slivers_elsewhere(), *Leaves.past_the_range(), *Leaves.held_past_the_range(),
+            *StepsPastTheRange.every(),
         ]
         return [
             *first, *Tolerances.every(), *drawn, *WithinTolerance.every(), *ByHand.every(), *by_hand, *later, *larger, *beyond,

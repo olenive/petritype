@@ -33,7 +33,9 @@ def assert_accepted(level: Any) -> None:
         assert checked.model_dump_json(exclude_unset=unset) == level.model_dump_json(exclude_unset=unset)
     worked_out = made(**{name: figure for name, figure in figures.items() if name not in ("available", "room")})
     assert repr(worked_out.available) == repr(level.available)
-    if QuantityKinds.highest("whole") not in (level.out, level.coming):  # the end of the range stands for more
+    kind = "real" if made is Level[float] else "whole"
+    past = QuantityKinds.highest(kind) in (level.out, level.coming) or kind == "real" and level.amount == QuantityKinds.lowest(kind)
+    if not past:  # the end of the range stands for more
         assert repr(worked_out) == repr(level)
 
 

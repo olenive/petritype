@@ -52,7 +52,7 @@ def test_reals_halfway_between_two_shortest_texts_end_the_file():
 
 def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
     cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
-    assert 300 <= len(cases) <= 1400
+    assert 300 <= len(cases) <= 1500
     asked = Counter((case["question"], case["kind"]) for case in cases)
     questions = {
         "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",

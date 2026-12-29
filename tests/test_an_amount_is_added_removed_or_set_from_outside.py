@@ -585,10 +585,10 @@ def test_what_firings_hold_is_told_as_the_end_of_the_range_where_it_adds_up_to_m
     assert a_set.held == end
 
 
-def test_what_a_place_holds_is_no_infinity_where_what_firings_took_is_past_the_range():
+def test_what_a_place_holds_is_right_where_what_firings_took_is_past_the_range():
     """A firing took from it before the number was set, and another after."""
     net = of(QuantitativePlace("Vat", "real", 0.0, minimum=-END))
     holds(net, "Vat", first={"take": 1e308}, second={"take": 1e308})
     place: Any = net.place_named("Vat")
     place._holds[(0, 1)] = QuantityHolds.as_a_set_leaves([place._holds[(0, 1)]])[0]
-    assert refused(NestedNets.add_amount, net, "Vat", 5e307).held == END
+    assert refused(NestedNets.add_amount, net, "Vat", 9e307).held == 1e308

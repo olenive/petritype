@@ -389,9 +389,11 @@ class _Levels:
         if known("room", "amount", "out", "coming") and capacity is not None:
             left = QuantityKinds.room(kind, capacity, amount, out, coming)
             # What is out or coming is handed as the end of the range where it is more, and the
-            # room is then less than these figures leave.
-            more = kind == "whole" and QuantityKinds.highest(kind) in (out, coming)
-            if room is None or (room > left if more else room != left):
+            # room is then less than these figures leave. A tolerance may let a take bring what is
+            # present at a real place below the range, and the room is then more.
+            less = QuantityKinds.highest(kind) in (out, coming)
+            more = kind == "real" and amount == QuantityKinds.lowest(kind)
+            if room is None or (room > left and not more) or (room < left and not less):
                 found.append(
                     f"a level has a room of {left}, its capacity less what is present, out and coming, not "
                     f"{'none' if room is None else room}"
