@@ -281,6 +281,21 @@ for each element.
 Seeding and writes from outside accept `None` wherever the place admits
 it.
 
+**In JSON.** The classes that `from-outside.md` 11 speaks of are the
+pydantic models of a union.
+
+- `Net` is not one of them.
+- An instance of a subclass is written under the name of the member
+  that it fits. If it fits several, it is written under the nearest of
+  them.
+- A generic model that is given its argument is named with it, as
+  `Box[int]`.
+- A union has no JSON form if JSON would write a value of one of its
+  types as it writes a value of another. Examples are `int | float`,
+  two models of the same name, and a model beside a dict or a `Net`. A
+  save of a net that has a place of such a type is refused. The refusal
+  names the place and says why.
+
 ### 18. The return annotation
 
 A return annotation is checked when the net is built. Each arm of a
