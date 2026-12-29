@@ -649,11 +649,13 @@ once per generation and lays it out.
 
   An output arc there without `amount` leaves it to the transition function,
   within `at_least` and `at_most`, both always sent, each a number or a net
-  parameter, the most perhaps `"any"`. A reader refuses an arc there that
+  parameter, the most perhaps `"any"`. `recheck_limits_when_landing?`, `true`
+  where declared, is on one that reads either from a net parameter: its limits
+  are checked again as a firing lands. A reader refuses an arc there that
   carries none of these, or beside them what goes with tokens or a limit not
   named here, a number not of the place's kind, a fixed amount or a most of
-  0 or less, a least above a most, and an `amount` on an arc whose place
-  holds tokens.
+  0 or less, a least above a most, `recheck_limits_when_landing` on any other
+  arc, and an `amount` on an arc whose place holds tokens.
 
   ```json Arc
   {"name": "acid", "place": "Vat", "transition": "React", "direction": "in", "does": "take", "amount": "extent", "at_most": 1.0}

@@ -4492,6 +4492,9 @@ class OutputArc(BaseModel):
       capacity; either may be a net parameter (``Parameter``), read as it stands at the
       firing's first moment. Room for the most is kept from then, and what the
       function does not use is free as the firing lands (``_AmountArcs``).
+    - ``recheck_limits_when_landing``: on such an arc, where either limit is a net parameter,
+      whether its limits are checked again as the firing lands: the amount is then within those
+      the firing began with and within those as it lands, or the firing fails.
 
     An arc that declares none of these carries exactly one token for each firing.
     Into a place of lists, a list given along an arc of exactly 1 or 0 to 1 is one
@@ -4514,6 +4517,7 @@ class OutputArc(BaseModel):
     at_most: Optional[OutputArcMost] = None
     passes_on: Optional[str] = None
     amount: Any = None
+    recheck_limits_when_landing: StrictBool = False
 
     @model_validator(mode="wrap")
     @classmethod
@@ -4663,6 +4667,7 @@ class Arcs:
         at_most: Optional[Union[int, float, Literal["any"], AsManyAs, Parameter]] = None,
         passes_on: Optional[str] = None,
         amount: Optional[Union[int, float, str]] = None,
+        recheck_limits_when_landing: bool = False,
     ) -> OutputArc:
         """An output arc, along which a transition function gives its result by
         ``name`` (``Results``): one token for each firing; with ``count=n``
@@ -4682,10 +4687,13 @@ class Arcs:
         ``"any"`` where the place declares no capacity: ``Arcs.output("mix", "Tank",
         at_most=2.0)``. The firing keeps room for the most until it lands. Either limit may be a
         net parameter, ``Parameter("load")``: a firing goes by both as they stand at its first
-        moment, and one set while it is under way applies from the next firing."""
+        moment, and one set while it is under way applies from the next firing. With
+        ``recheck_limits_when_landing=True``, for which one limit must be a net parameter, what the
+        function gave is within the limits as they stand when the firing lands too, or the firing
+        fails."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
-            amount=amount,
+            amount=amount, recheck_limits_when_landing=recheck_limits_when_landing,
         )
 
     @staticmethod
@@ -11308,6 +11316,9 @@ class _AmountArcs:
     # The limits that hold a transition back, where any other reason leaves no binding.
     LIMITS: ClassVar[frozenset[str]] = frozenset(("at_most", "minimum", "read", "room"))
 
+    # Why an arc that leaves no amount to the transition function may not have them checked again.
+    _RECHECKS_NONE = "it declares recheck_limits_when_landing, which goes with an amount left to the transition function"
+
     # --- what a net may declare ---
 
     @staticmethod
@@ -11344,6 +11355,8 @@ class _AmountArcs:
                     if isinstance(place, Place):  # one that is not there, or a subnet place, is told as that
                         yield arc, f"{said}: it declares an amount, and the place holds tokens", nothing
                 elif isinstance(arc, OutputArc):
+                    if arc.recheck_limits_when_landing and isinstance(place, Place):
+                        yield arc, f"{said}: {_AmountArcs._RECHECKS_NONE}", nothing
                     for name, limit in (("at_least", arc.at_least), ("at_most", arc.at_most)):
                         if isinstance(limit, (float, Parameter)):
                             yield arc, (
@@ -11684,6 +11697,15 @@ class _AmountArcs:
                 f"it declares {', '.join(listed)}, which {'goes' if len(listed) == 1 else 'go'} with an amount chosen at each "
                 f"firing: an arc that moves a fixed amount always moves that much"
             )
+        if isinstance(arc, OutputArc) and arc.recheck_limits_when_landing:
+            if not to_the_function:
+                found.append(_AmountArcs._RECHECKS_NONE)
+            elif not _ArcLimits.parameters(arc):
+                found.append(
+                    "it declares recheck_limits_when_landing, and neither of its limits is a net parameter, so none can change "
+                    "while a firing is under way: read one from a net parameter, at_most=Parameter(\"load\"), or leave the "
+                    "option out"
+                )
         return found
 
     @staticmethod
@@ -12485,7 +12507,8 @@ class _AmountArcs:
         kind, below 0, or outside the arc's limits (``ArcAmounts.outside``), and, where the most
         is any, for more than the place has room for. The limits are those of the firing's first
         moment, for the most of which it keeps room (``_AmountAt.left``): a net parameter set since
-        applies from the next firing."""
+        applies from the next firing, but where the arc has its limits checked again as they stand
+        now (``OutputArc.recheck_limits_when_landing``)."""
         assert isinstance(results, Results), "a placement function beside such an arc is refused as the net is built"
         by_arc = dict(results.by_arc)
         faults: dict[ArgumentName, str] = {}
@@ -12495,36 +12518,56 @@ class _AmountArcs:
                 continue
             value = by_arc.pop(each.put_arc, None)
             amount = 0 if value is None else value
-            fault = _AmountArcs._fault_of(each, amount, _AmountArcs._key(firing_ids, each))
+            arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
+            fault = _AmountArcs._fault_of(
+                each, _AmountArcs._limits_of(arc, each.place.kind, net.params), arc.recheck_limits_when_landing, amount,
+                f"this firing gave {'nothing' if value is None else _short_repr(value)} along it",
+                _AmountArcs._key(firing_ids, each),
+            )
             if fault is None:
                 put[each.key] = dataclasses.replace(each, put=QuantityKinds.settled(each.place.kind, amount))
-                continue
-            arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
-            now = _AmountArcs._limits_of(arc, each.place.kind, net.params)
-            faults[each.put_arc] = _AmountArcs._fault_words(each, value, fault, now)
+            else:
+                faults[each.put_arc] = f"output arc {each.put_arc!r} to {_place_words(each.key)} {fault}"
         return Results(**by_arc), _AmountArcs._with(amounts, put), faults
 
     @staticmethod
-    def _fault_words(
-        each: _AmountAt, value: Any, fault: Union[str, "_PassedLimit"], now: tuple[Quantity, Optional[Quantity]],
-    ) -> str:
-        """Why ``value``, what the transition function gave along the arc of ``each`` that leaves
-        its amount to it, is not put there, in words: ``fault``, with the limits it was judged by,
-        those of the firing's first moment, and, where they have been set to others since, ``now``."""
-        kind, first = each.place.kind, each.left
+    def _fault_of(
+        each: _AmountAt, now: tuple[Quantity, Optional[Quantity]], rechecks: bool, amount: Any, gave: str, firing: tuple[int, int],
+    ) -> Optional[str]:
+        """Why ``amount``, what the transition function of ``firing`` gave along the arc of
+        ``each`` that leaves it to that function, is not put there, in words that follow the arc's
+        name, or ``None`` where it is. It is judged by the limits of the firing's first moment, and,
+        where the arc ``rechecks`` them, by those as they stand ``now`` too. ``gave`` says what was given."""
+        kind, limits, first = each.place.kind, each.place._limits, each.left
         assert first is not None
-        gave = f"this firing gave {'nothing' if value is None else _short_repr(value)} along it"
-        said = f"output arc {each.put_arc!r} to {_place_words(each.key)}"
-        if now == first:
-            why = fault.advice if isinstance(fault, _PassedLimit) else fault
-            return f"{said} declares {_AmountArcs._range(kind, first)} for each firing, and {gave}: {why}"
-        began = f"{said} declared {_AmountArcs._range(kind, first)} as this firing began, and {gave}"
-        if not isinstance(fault, _PassedLimit):
-            return f"{began}: {fault}"
-        return (
-            f"{began}, {fault.words(kind)}: a limit set meanwhile applies from the next firing, which may put "
-            f"{_AmountArcs._range(kind, now)}"
-        )
+        began, changed = _AmountArcs._range(kind, first), now != first
+        why = QuantityKinds.contradiction(kind, amount) or ("an arc puts 0 or more" if amount < 0 else None)
+        if why is None:
+            passed = _PassedLimit.of(limits, amount, first)
+            later = _PassedLimit.of(limits, amount, now) if rechecks and changed else None
+            if passed is None and later is None:
+                why = None if first[1] is not None else _AmountArcs._past_the_room(each, amount, firing)
+                if why is None:
+                    return None
+            elif not changed:
+                assert passed is not None
+                why = passed.advice
+            elif not rechecks:
+                assert passed is not None
+                return (
+                    f"declared {began} as this firing began, and {gave}, {passed.words(kind)}: a limit set meanwhile applies "
+                    f"from the next firing, which may put {_AmountArcs._range(kind, now)}"
+                )
+            else:
+                told = [passed.words(kind)] if passed is not None and passed == later else [
+                    f"{limit.words(kind)} {when}"
+                    for limit, when in ((passed, "it began with"), (later, "set meanwhile")) if limit is not None
+                ]
+                return (
+                    f"declared {began} as this firing began and declares {_AmountArcs._range(kind, now)} as it lands, and "
+                    f"{gave}, {' and '.join(told)}: with recheck_limits_when_landing an amount is within both"
+                )
+        return f"{f'declared {began} as this firing began' if changed else f'declares {began} for each firing'}, and {gave}: {why}"
 
     @staticmethod
     def _range(kind: QuantityKind, limits: tuple[Quantity, Optional[Quantity]]) -> str:
@@ -12532,23 +12575,11 @@ class _AmountArcs:
         return "..".join("any" if limit is None else QuantityKinds.text(kind, limit) for limit in limits)
 
     @staticmethod
-    def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Union[str, "_PassedLimit", None]:
-        """Why ``amount``, what the transition function of ``firing`` gave along the arc of
-        ``each`` that leaves it to that function, is not put there, in words or as the limit of the
-        firing's first moment that it passes, or ``None`` where it is."""
+    def _past_the_room(each: _AmountAt, amount: Quantity, firing: tuple[int, int]) -> Optional[str]:
+        """Why ``amount``, which ``firing`` puts along the arc of ``each`` whose most is any, and so
+        with no room kept for it, does not fit at its place, in words, or ``None`` where it does."""
         kind, limits = each.place.kind, each.place._limits
-        found = QuantityKinds.contradiction(kind, amount)
-        if found is not None:
-            return found
-        if amount < 0:
-            return "an arc puts 0 or more"
-        assert each.left is not None
-        passed = _PassedLimit.of(limits, amount, each.left)
-        if passed is not None:
-            return passed
-        if each.left[1] is not None:
-            return None
-        # No room was kept. What the firing took there is taken off the put, asked only where it matters.
+        # What the firing took there is taken off the put, asked only where it matters.
         standing = _QuantitativePlaces.standing(each.place)
         if amount <= QuantityLevels.room(standing):
             return None

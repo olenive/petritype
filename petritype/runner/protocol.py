@@ -826,7 +826,11 @@ class Arc(Tolerant):
     whose output arc carries neither form, or both, or a value of another shape, is
     refused, as one whose input arc carries what it cannot: a ``count`` that is no
     number of tokens, a ``count`` on an arc that takes or reads, a ``list_of``
-    on any other arc, or a limit that is none of an arc that takes all."""
+    on any other arc, or a limit that is none of an arc that takes all.
+
+    ``recheck_limits_when_landing``, ``true`` and only where declared, on an output arc that
+    leaves its amount to the transition function and reads a limit from a net parameter, says
+    that its limits are checked again as a firing lands; on any other arc it is refused."""
 
     name: str
     place: str
@@ -844,6 +848,7 @@ class Arc(Tolerant):
     reaches: Optional[list[ReachEntry]] = None
     cancels_reserved: Optional[Literal[True]] = None
     chosen_by: Optional[Literal["binding_function"]] = None
+    recheck_limits_when_landing: Optional[Literal[True]] = None
 
     @field_validator("filter")
     @classmethod
@@ -860,6 +865,8 @@ class Arc(Tolerant):
         in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` and
         ``chosen_by`` are on no output arc and no arc that reads or inhibits."""
         said = _arc_words(self)
+        if self.recheck_limits_when_landing:
+            yield from _ArcAmount.rechecks(self)
         if self.amount is not None:
             yield from _ArcAmount.faults(self)
             return
@@ -966,6 +973,16 @@ class _ArcAmount:
         if amount != "all" and isinstance(least, (int, float)) and least < 0:
             yield Fault(ValueError(f"{said} has at_least {least}; a least is 0 or more"))
         yield from _ArcAmount._limits_agree(said, least, most)
+
+    @staticmethod
+    def rechecks(arc: Arc) -> Iterator[Fault]:
+        """Why ``arc``, which has ``recheck_limits_when_landing``, is none that declares it: it
+        leaves no amount to the transition function, or neither of its limits is a net parameter."""
+        has = f"{_arc_words(arc)} has recheck_limits_when_landing"
+        if arc.direction == "in" or arc.amount is not None or arc.count is not None:
+            yield Fault(ValueError(f"{has}; only an output arc that leaves its amount to the transition function carries it"))
+        elif not (isinstance(arc.at_least, _ParameterNamed) or isinstance(arc.at_most, _ParameterNamed)):
+            yield Fault(ValueError(f"{has}; neither at_least nor at_most is a net parameter"))
 
     @staticmethod
     def _limits_agree(said: str, least: Any, most: Any) -> Iterator[Fault]:

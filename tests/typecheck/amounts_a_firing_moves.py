@@ -6,7 +6,7 @@ transition with no transition function."""
 from typing import Any, Callable, Optional, assert_type
 
 from petritype import (
-    AmountArc, Arcs, Guards, Level, NestedNets, NetOperations, Place, Priorities, QuantitativePlace, Results, Transition,
+    AmountArc, Arcs, Guards, Level, NestedNets, NetOperations, Parameter, Place, Priorities, QuantitativePlace, Results, Transition,
 )
 
 
@@ -89,6 +89,7 @@ drain = Transition("Drain", None, inputs=[Arcs.take("water", "Water", amount=0.5
 assert_type(drain.function, Optional[Callable[..., Any]])
 Arcs.output("dissolved", "Waste", at_most="any")
 Arcs.output("dissolved", "Waste", at_least=1, at_most=2.5)
+Arcs.output("dissolved", "Waste", at_most=Parameter("load"), recheck_limits_when_landing=True)
 Arcs.output("dissolved", "Waste", at_most="extent")  # pyright: ignore[reportArgumentType]
 Arcs.output("dissolved", "Waste", at_least="any")  # pyright: ignore[reportArgumentType]
 # What a function returns is judged as the net is built, not by the type checker.

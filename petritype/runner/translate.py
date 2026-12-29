@@ -815,7 +815,7 @@ class Topologies:
         them beside a name, a least of 0 on an arc that takes being none, or the least beside
         ``"all"``, a net parameter as ``{"parameter": name}``; and, on an output arc that leaves
         its amount to the transition function, both of those, the least 0 where it declares none,
-        and no ``amount``."""
+        no ``amount``, and ``recheck_limits_when_landing``, ``true``, where it declares it."""
         def limit(declared: Any) -> Any:
             if isinstance(declared, Parameter):
                 return {"parameter": declared.name}
@@ -831,7 +831,8 @@ class Topologies:
         if isinstance(arc.amount, str):
             return {"amount": arc.amount, **limits}
         if arc.amount is None and isinstance(arc, OutputArc):
-            return {"at_least": WrittenAmounts.written(kind, 0), **limits}
+            rechecks = {"recheck_limits_when_landing": True} if arc.recheck_limits_when_landing else {}
+            return {"at_least": WrittenAmounts.written(kind, 0), **limits, **rechecks}
         return {"amount": WrittenAmounts.written(kind, 1 if arc.amount is None else arc.amount)}
 
     @staticmethod

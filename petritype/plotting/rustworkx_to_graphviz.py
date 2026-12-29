@@ -35,6 +35,8 @@ from petritype.helpers.structures import SafeMerge
 
 # What ``Filters.nothing_in_flight_inside`` is called at its arc (``ArcMarks``).
 NOTHING_INSIDE = "nothing in flight inside"
+# What an output arc's ``recheck_limits_when_landing`` is called at it.
+RECHECKED = "rechecked when landing"
 
 type NamesToTypeRelationships = set[tuple[tuple[str, str], TypeRelationship]]
 type TypeNamesToNodeIndices = dict[TypeName, int]
@@ -644,7 +646,8 @@ class ArcMarks:
     and the input arc whose tokens it passes on, where the number is left out
     when it is as many as that arc took; and, into a quantitative place, the amount
     it puts, where that is not 1, or that amount's name, as an input arc writes it, or its least and its most, ``0.0..2.0``, where it leaves
-    that to the transition function.
+    that to the transition function, with ``rechecked when landing`` on a line above where they
+    are checked again as a firing lands.
 
     An arc's reach is drawn as arrows between its transition and a cell for each
     place reached on the place that holds the nets (``of_reach``,
@@ -770,6 +773,8 @@ class ArcMarks:
         if arc.amount is not None:
             return {} if arc.amount == 1 else {"headlabel": ArcMarks.amount_label(arc)}
         label = ArcMarks.output_label(arc, passes_on_arc)
+        if arc.recheck_limits_when_landing:
+            label = f"{RECHECKED}\n{label}"
         return {} if label is None else {"headlabel": f'"{NodeLabel.quoted_text(label)}"'}
 
     @staticmethod
