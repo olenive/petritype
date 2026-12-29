@@ -698,8 +698,9 @@ every fault together (`nets-and-tokens.md` 2).
 **A part made without its check.** A program can make a part without
 the check of its creation, with pydantic's `model_construct`. When the
 net is built, the library reports the faults that such a part has by
-itself, and does not check that part against the other parts. It
-checks every other part in full.
+itself. It also checks the part against the other parts, in everything
+that does not depend on a value it found faulty
+(`nets-and-tokens.md` 2). It checks every other part in full.
 
 **A control.** A control is no part of the net, so the build of the
 net does not validate it. The library validates a control again when a
