@@ -633,34 +633,42 @@ class Controls:
         when the kind has no initial value (``KINDS_WITH_INITIAL``). ``ValueError`` for a
         control whose name is unfit (``Characters.unfit_name``), a ``node`` that is no place
         or transition of the net, a ``launch`` or ``cancel`` control whose ``node`` is no
-        transition that waits for its launch, or a ``config`` that is not plain JSON, and pydantic's (a ``ValueError`` too) for a kind or an action outside
+        transition that waits for its launch, or a ``config`` that is not plain JSON, every such
+        fault of every control told at once, in the order given; and pydantic's (a ``ValueError`` too) for a kind or an action outside
         the vocabulary."""
         nodes = {place.name for place in net.places} | {transition.name for transition in net.transitions}
         waiting = {transition.name for transition in net.transitions if transition.waits_for_launch}
-        controls_on_the_wire = []
+        controls_on_the_wire: list[wire.Control] = []
+        found: list[str] = []
+        cause: Optional[Exception] = None  # of the first fault, where that is what JSON said
         for name, spec in controls.items():
+            told = len(found)
             why = Characters.unfit_name(name, "a control")
             if why is not None:
-                raise ValueError(why)
+                found.append(why)
             config = dict(spec.config or {})
             if spec.kind not in KINDS_WITH_INITIAL:
                 config.pop("value", None)
             try:
                 config = json.loads(json.dumps(config, allow_nan=False))
             except (TypeError, ValueError) as error:
-                raise ValueError(f"control {name!r}: config is not plain JSON: {error}") from error
+                cause = cause if found else error
+                found.append(f"control {name!r}: config is not plain JSON: {error}")
             if spec.node and spec.node not in nodes:
-                raise ValueError(f"control {name!r} names {spec.node!r}, no place or transition of the net")
-            if spec.action in ("launch", "cancel") and spec.node not in waiting:
+                found.append(f"control {name!r} names {spec.node!r}, no place or transition of the net")
+            elif spec.action in ("launch", "cancel") and spec.node not in waiting:
                 does = "launches" if spec.action == "launch" else "cancels"
-                raise ValueError(
+                found.append(
                     f"control {name!r} {does} {spec.node!r}, which is no transition of the net that waits for its "
                     f"launch; a {spec.action} control's node is a transition declared waits_for_launch"
                 )
-            controls_on_the_wire.append(wire.Control(
-                name=name, label=spec.label, kind=spec.kind, node=spec.node or None,
-                action=spec.action, config=config or None,
-            ))
+            if len(found) == told:
+                controls_on_the_wire.append(wire.Control(
+                    name=name, label=spec.label, kind=spec.kind, node=spec.node or None,
+                    action=spec.action, config=config or None,
+                ))
+        if found:
+            raise ValueError("; also, ".join(found)) from cause
         return controls_on_the_wire
 
     @staticmethod

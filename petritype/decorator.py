@@ -56,7 +56,8 @@ def petri_net(
     Raises:
         ValueError: If mode="cron" but no schedule provided; for a ``name``, or a
             control's in a control-map given as a dict, that is empty or holds half a
-            character (a callable's map is checked when the runner loads the net).
+            character (a callable's map is checked when the runner loads the net). Every
+            fault is told at once, in the order of the arguments.
 
     Example:
         @petri_net(
@@ -70,22 +71,17 @@ def petri_net(
                 # ...
             ])
     """
-    if mode == "cron" and not schedule:
-        raise ValueError("mode='cron' requires a schedule parameter")
-
-    if schedule and mode != "cron":
-        raise ValueError("schedule parameter is only valid for mode='cron'")
-
-    named = [(name, "a net")]
-    if isinstance(controls, dict):
-        named.extend((control, f"a control of net {name!r}") for control in controls)
-    for given, what in named:
-        why = Characters.unfit_name(given, what)
-        if why is not None:
-            raise ValueError(why)
-    why = Characters.unfit_text(description, f"the description of net {name!r}")
-    if why is not None:
-        raise ValueError(why)
+    found = [
+        Characters.unfit_name(name, "a net"),
+        "mode='cron' requires a schedule parameter" if mode == "cron" and not schedule else None,
+        Characters.unfit_text(description, f"the description of net {name!r}"),
+        "schedule parameter is only valid for mode='cron'" if schedule and mode != "cron" else None,
+        *(Characters.unfit_name(control, f"a control of net {name!r}")
+          for control in (controls if isinstance(controls, dict) else ())),
+    ]
+    told = [why for why in found if why is not None]
+    if told:
+        raise ValueError("; also, ".join(told))
 
     def decorator(fn: F) -> F:
         config = {

@@ -578,58 +578,92 @@ class ControlSpec:
         takes the widget's default, and its other keys are the runtime's own (a
         notebook's button ``kind``), unchecked. Whether ``node`` names a node of the
         net is checked when the protocol runner loads the net, as whether the config is
-        plain JSON is."""
-        def refuse(problem: str) -> NoReturn:
-            raise ValueError(f"control {spec.label!r}: {problem}")
+        plain JSON is. Every fault is told at once, joined by ``; also, `` (``_faults``)."""
+        found = ControlSpec._faults(spec)
+        if not found:
+            return
+        told, named = [], False  # the control is named once, by the first fault that needs its name
+        for own, problem in found:
+            told.append(problem if own or named else f"control {spec.label!r}: {problem}")
+            named = named or not own
+        raise ValueError("; also, ".join(told))
 
-        if spec.kind not in CONTROL_KINDS:
-            refuse(f"kind is one of {', '.join(CONTROL_KINDS)}, not {spec.kind!r}")
-        if spec.action is not None and spec.action not in CONTROL_ACTIONS:
-            refuse(f"action is one of {', '.join(CONTROL_ACTIONS)} or None, not {spec.action!r}")
-        if not isinstance(spec.label, str):
-            raise ValueError(f"a control's label is a string, not {spec.label!r}")
-        unfit = Characters.unfit_text(spec.label, "a control's label")
-        if unfit is not None:
-            raise ValueError(unfit)
+    @staticmethod
+    def _faults(spec: "ControlSpec") -> list[tuple[bool, str]]:
+        """Every fault of ``spec`` (``validate``), in the order its fields are declared and, in
+        ``config``, a slider's ``start``, ``stop``, ``step`` and ``value``: each in words, and
+        whether they stand alone, the label's, rather than follow the control's name. One that follows from another
+        is left out: what a config of an unknown kind holds, how a slider's numbers stand to
+        one that is none, and whether a value is within a range or among options that are wrong."""
+        found: list[tuple[bool, str]] = []
+
+        def fault(problem: str, own: bool = False) -> None:
+            found.append((own, problem))
+
         if not isinstance(spec.node, str):
-            refuse(f"node is the name of a place or a transition, or \"\" for none, not {spec.node!r}")
+            fault(f"node is the name of a place or a transition, or \"\" for none, not {spec.node!r}")
+        if spec.kind not in CONTROL_KINDS:
+            fault(f"kind is one of {', '.join(CONTROL_KINDS)}, not {spec.kind!r}")
+        unfit = (
+            Characters.unfit_text(spec.label, "a control's label") if isinstance(spec.label, str)
+            else f"a control's label is a string, not {spec.label!r}"
+        )
+        if unfit is not None:
+            fault(unfit, own=True)
         if not callable(spec.to_command):
-            refuse(f"to_command is a function, not {spec.to_command!r}")
+            fault(f"to_command is a function, not {spec.to_command!r}")
         if not isinstance(spec.config, dict):
-            refuse(f"config is a dict, not {spec.config!r}")
-        config = spec.config
+            fault(f"config is a dict, not {spec.config!r}")
+        else:
+            for problem in ControlSpec._config_faults(spec.kind, spec.config):
+                fault(problem)
+        if spec.action is not None and spec.action not in CONTROL_ACTIONS:
+            fault(f"action is one of {', '.join(CONTROL_ACTIONS)} or None, not {spec.action!r}")
+        return found
+
+    @staticmethod
+    def _config_faults(kind: str, config: dict) -> list[str]:
+        """What ``_faults`` finds in the ``config`` of a control of ``kind``."""
+        found: list[str] = []
         for text in (text for held in config.values() for text in (held if isinstance(held, (list, tuple)) else [held])):
             half = Characters.shown_half(text)
             if half is not None:
-                refuse(f"its config holds {half}")
-        if spec.kind == "toggle" and "value" in config and not isinstance(config["value"], bool):
-            refuse(f"a toggle's value is True or False, not {config['value']!r}")
-        elif spec.kind == "slider":
+                found.append(f"its config holds {half}")
+        if kind == "toggle" and "value" in config and not isinstance(config["value"], bool):
+            found.append(f"a toggle's value is True or False, not {config['value']!r}")
+        elif kind == "slider":
+            sound: dict[str, Any] = {}
             for key in ("start", "stop", "step", "value"):
                 number = config.get(key)
-                if key in config and (
-                    isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number)
-                ):
-                    refuse(f"a slider's {key} is a finite number, not {number!r}")
-            start, stop, step, value = (config.get(key) for key in ("start", "stop", "step", "value"))
-            if start is not None and stop is not None and start > stop:
-                refuse(f"a slider's start {start!r} is above its stop {stop!r}")
+                if key not in config:
+                    continue
+                if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
+                    found.append(f"a slider's {key} is a finite number, not {number!r}")
+                else:
+                    sound[key] = number
+            start, stop, step, value = (sound.get(key) for key in ("start", "stop", "step", "value"))
+            crossed = start is not None and stop is not None and start > stop
+            if crossed:
+                found.append(f"a slider's start {start!r} is above its stop {stop!r}")
             if step is not None and step <= 0:
-                refuse(f"a slider's step is above zero, not {step!r}")
-            if value is not None and ((start is not None and value < start) or (stop is not None and value > stop)):
-                refuse(f"a slider's value {value!r} is outside its range {start}..{stop}")
-        elif spec.kind == "select":
+                found.append(f"a slider's step is above zero, not {step!r}")
+            if value is not None and not crossed and (
+                (start is not None and value < start) or (stop is not None and value > stop)
+            ):
+                found.append(f"a slider's value {value!r} is outside its range {start}..{stop}")
+        elif kind == "select":
             options = config.get("options")
             if not isinstance(options, (list, tuple)) or not options:
-                refuse(f"a select has at least one option in config['options'], not {options!r}")
-            if not all(isinstance(option, str) for option in options):
-                refuse(f"a select's options are strings, not {list(options)!r}")
-            if "value" in config and config["value"] not in options:
-                refuse(f"a select's value {config['value']!r} is not one of its options {list(options)!r}")
-        elif spec.kind == "text":
+                found.append(f"a select has at least one option in config['options'], not {options!r}")
+            elif not all(isinstance(option, str) for option in options):
+                found.append(f"a select's options are strings, not {list(options)!r}")
+            elif "value" in config and config["value"] not in options:
+                found.append(f"a select's value {config['value']!r} is not one of its options {list(options)!r}")
+        elif kind == "text":
             for key in ("placeholder", "value"):
                 if key in config and not isinstance(config[key], str):
-                    refuse(f"a text's {key} is a string, not {config[key]!r}")
+                    found.append(f"a text's {key} is a string, not {config[key]!r}")
+        return found
 
     @staticmethod
     def inject(place: str, make: Callable[..., Any], label: str, kind: str = "button",
