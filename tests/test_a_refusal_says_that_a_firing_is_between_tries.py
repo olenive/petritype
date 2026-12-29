@@ -6,17 +6,20 @@ holds a token or a net (rules/time.md 20).
 No test waits by time: the clocks stand still, and every function that ends is inline."""
 
 import asyncio
+import datetime
 from typing import Any, Callable
 
 import pytest
 
 from petritype import (
-    Arcs, BeingReadError, CarrierBusyError, Filters, FreeTokenWaiting, HeldByFiringError, HeldWaiting, NestedNets, Net, NetHeldError,
-    NetOperations, Place, PlaceFullError, Port, SubnetHeldError, SubnetPlace, TokensBeingReadError, Transition, petri_net,
+    AmountBeingReadError, Arcs, BeingReadError, CarrierBusyError, Clock, Filters, FiringInfo, FreeTokenWaiting, HeldByFiringError,
+    HeldWaiting, ManualTime, NestedNets, Net, NetHeldError, NetOperations, Place, PlaceFullError, Port, QuantitativePlace,
+    SubnetHeldError, SubnetPlace, Timings, TokensBeingReadError, Transition, petri_net,
 )
 from petritype.core.net_components import _Refusals
 from petritype.runner import protocol as wire
 from tests.test_a_wait_that_failed_at_a_parameter_ends_its_firing_whatever_call_comes_next import close
+from tests.test_a_firing_is_tried_again import NINE, Gate
 from tests.test_runner_owner import Harness, result
 
 ENDS = "until it lands, fails for good or is cancelled"
@@ -405,3 +408,103 @@ def test_the_wire_says_so_of_an_inject():
         close(h)
 
     asyncio.run(go())
+
+
+# --- an amount a firing between tries reads ---
+
+
+def vat(state: str) -> Net:
+    """``Look`` reads 5 of the 6 at ``Vat``, its firing as ``state`` says; ``Pour`` would take 3."""
+    return NetOperations.build([
+        QuantitativePlace("Vat", "whole", 6),
+        Transition("Look", declined, inputs=[Arcs.read("x", "Vat", amount=5)], inline=True,
+                   **({"waits_for_launch": True} if state == "reserved" else {"tries": 2})),
+        Transition("Pour", lambda x: None, inputs=[Arcs.take("x", "Vat", amount=3)], inline=True),
+    ], exposed=True)
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_a_take_that_waits_for_an_amount_such_a_firing_reads_says_so(state: str):
+    async def go() -> None:
+        net, between = vat(state), state == "between tries"
+        look = await NetOperations.fire(net, "Look")
+        assert look is not None and look.between_tries is between
+        reads = "reads 5 of the 6 that place 'Vat' holds"
+        said = f", between tries, {reads}, {ENDS}" if between else f" {reads}, until it lands"
+        with pytest.raises(AmountBeingReadError) as fired:
+            await NetOperations.fire(net, "Pour")
+        assert str(fired.value) == (
+            f"firing 'Pour' by name is refused: transition 'Pour' waits for a read to end: firing {look.id} of transition "
+            f"'Look'{said}, so 1 may be taken and not the 3 of input arc 'x'. Fire it again once that firing has "
+            f"{'ended' if between else 'landed'}."
+        )
+        assert fired.value.between_tries is between
+        with pytest.raises(AmountBeingReadError) as removed:
+            NestedNets.remove_amount(net, "Vat", 3)
+        assert (removed.value.firing, removed.value.between_tries) == (look.id, between)
+
+    asyncio.run(go())
+
+
+# --- a firing between tries whose last try's function runs on ---
+
+
+def test_a_token_that_such_a_firing_reads_and_its_abandoned_function_keeps_is_told_as_held_by_both():
+    """The function of the first try runs on, and the firing reads the token after it returns too."""
+    source = ManualTime(NINE)
+    gate = Gate(source, datetime.timedelta(seconds=2))
+
+    def look(box: Net, firing: FiringInfo) -> None:
+        gate(1, firing)
+
+    work = plain()
+    net = NetOperations.build([
+        Place("Dock", Net, [work], nested=True, stepping="passive"),
+        Transition("Look", look, inputs=[Arcs.read("box", "Dock")], inline=False, tries=3, real_time_limit=1.0,
+                   wait_between_tries=Timings.after(datetime.timedelta(seconds=5))),
+        Transition("Eat", lambda m: None, inputs=[Arcs.take("m", "Dock")], inline=True),
+    ], clock=Clock.simulated(NINE, rate=0, source=source), exposed=True)
+
+    async def go() -> None:
+        firing = await NetOperations.fire(net, "Look")
+        assert firing is not None and gate.entered.acquire(timeout=5)
+        assert await NetOperations.catch_up(net) == [] and firing.between_tries
+
+        def both(what: str, of: str = "") -> str:
+            return (
+                f"the function of firing {firing.id} of transition 'Look'{of}, abandoned when its firing ran out of time, was handed "
+                f"{what}, until it returns, and the firing, between tries, reads it, {ENDS}, and"
+            )
+
+        once = "once the function has returned and that firing has ended."
+        with pytest.raises(HeldByFiringError) as written:
+            NestedNets.put(work, "In", [1])
+        assert both("the token that carries the net", f" of net '#{net.net_id}'") in str(written.value)
+        assert str(written.value).endswith(f"Make the change {once}") and written.value.between_tries
+        assert written.value.also == ()  # one firing is one reason
+        assert [each.firing for each in NetOperations.net_held_by(work)] == [firing.id]
+        with pytest.raises(BeingReadError) as moved:
+            NestedNets.take(net, "Dock", 1)
+        assert both("a token there") in str(moved.value)
+        assert str(moved.value).endswith(f"Make the change {once}") and moved.value.between_tries
+
+        waiting = NetOperations.waiting(work)
+        assert waiting is not None and waiting.words.endswith(
+            f"is held by the function of firing {firing.id} of transition 'Look' of net '#{net.net_id}', abandoned when its firing "
+            f"ran out of time, until it returns, and by the firing, between tries, {ENDS}"
+        )
+
+        gate.open.set()
+        await NetOperations.until_returned(net)
+        await NetOperations.catch_up(net)
+        assert firing.between_tries
+        with pytest.raises(BeingReadError) as still:
+            NestedNets.take(net, "Dock", 1)
+        assert f"firing {firing.id} of transition 'Look', between tries, reads a token there, {ENDS}, and" in str(still.value)
+        await NetOperations.cancel_in_flight(net)
+        assert len(NestedNets.take(net, "Dock", 1)) == 1
+
+    try:
+        asyncio.run(go())
+    finally:
+        gate.open.set()

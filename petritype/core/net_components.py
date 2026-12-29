@@ -162,7 +162,6 @@ _ABANDONED_REASON = (
     "a firing that ran out of time, passed its deadline or was cancelled keeps every token it was handed in use, "
     "those put back included, while its function, abandoned, has not returned"
 )
-_ABANDONED_TOKEN_WHY = f"{_ABANDONED_REASON}. Make the change once the function has returned."
 
 # Why an abandoned transition function changes no net of its tree, after why it was abandoned
 # (``EncapsulatedNets.ensure_not_abandoned``).
@@ -3817,6 +3816,7 @@ class AmountBeingReadError(PetritypeError, ValueError):
         reading: The most that is being read.
         firing: The id of the firing that reads the most, the lowest of several.
         holder: That firing's transition.
+        between_tries: Whether that firing waits between tries.
         transition: The transition named by a ``fire``; ``None`` for a write.
         arc: The input arc of that transition whose take waits; ``None`` for a write.
         why: Why it is refused, in words.
@@ -3828,7 +3828,7 @@ class AmountBeingReadError(PetritypeError, ValueError):
     def __init__(
         self, place: Any, act: str, amount: Quantity, present: Quantity, reading: Quantity, why: str,
         firing: Optional[int] = None, holder: Optional[str] = None, transition: Optional[str] = None,
-        arc: Optional[str] = None,
+        arc: Optional[str] = None, between_tries: bool = False,
     ):
         self.place = place
         self.act = act
@@ -3839,6 +3839,7 @@ class AmountBeingReadError(PetritypeError, ValueError):
         self.holder = holder
         self.transition = transition
         self.arc = arc
+        self.between_tries = between_tries
         self.why = self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
 
@@ -3887,8 +3888,8 @@ class _AmountRefusals:
         why = f"firings read {text(reading)} of the {text(present)} that {named} holds" + (
             ", and the amount is set only while none reads it" if sets else f", so {had} may be removed and not {asked}"
         )
-        firing, holder, _cancel_asked, _net = _AmountArcs.reads_most(place)
-        return AmountBeingReadError(key, act, amount, present, reading, why, firing, holder)
+        firing, holder, between_tries, _cancel_asked, _net = _AmountArcs.reads_most(place)
+        return AmountBeingReadError(key, act, amount, present, reading, why, firing, holder, between_tries=between_tries)
 
     @staticmethod
     def of_a_load(place: "QuantitativePlace", number: Quantity, act: str) -> Optional[PlaceFullError]:
@@ -9543,7 +9544,9 @@ class HeldTokens:
                 for side in HeldTokens.sides(outer, inside[1], place):
                     outward += 1
                     firings = [(flight.transition.name, flight.firing_ids) for flight in side._live.values()]
-                    firings += [entry for entry in side._reading if entry[1].ended]
+                    # One between tries, whose last function runs on, is among those under way already.
+                    under_way = {id(firing_ids) for _transition, firing_ids in firings}
+                    firings += [entry for entry in side._reading if entry[1].ended and id(entry[1]) not in under_way]
                     for transition, firing_ids in firings:
                         if firing_ids.firing is None:
                             continue
@@ -9659,9 +9662,16 @@ class HeldTokens:
     def once_let_go(firing_ids: FiringTokenIds) -> str:
         """What has happened once the firing ``firing_ids`` lets go of a token it reads or its
         function keeps, in words that follow ``once``."""
+        ended = "that firing has ended" if HeldTokens.between_tries(firing_ids) else None
         if HeldTokens.keeps(firing_ids):
-            return "the function has returned"
-        return "that firing has ended" if HeldTokens.between_tries(firing_ids) else "that firing has landed"
+            return "the function has returned" + ("" if ended is None else f" and {ended}")
+        return ended or "that firing has landed"
+
+    @staticmethod
+    def keeps_why(firing_ids: FiringTokenIds) -> str:
+        """Why no one changes a token that the function of the firing ``firing_ids``, abandoned, was handed, and
+        when the change can be made."""
+        return f"{_ABANDONED_REASON}. Make the change once {HeldTokens.once_let_go(firing_ids)}."
 
     @staticmethod
     def holder_said(
@@ -9670,12 +9680,13 @@ class HeldTokens:
         """``holder_words`` from what it needs of the firing: its id, what it ``does``
         with the token, ``"has"`` (took it), ``"reads"`` or ``"keeps"`` (its function,
         abandoned, was handed it), ``how`` it was let go of
-        (``NetTimeDeadlines.how``), and whether it waits ``between_tries``."""
+        (``NetTimeDeadlines.how``), and whether it waits ``between_tries``: one whose function, abandoned,
+        runs on reads the token after that returns too."""
         if does == "keeps":
             return (
                 f"the function of firing {firing} of transition {transition!r}{of}, abandoned when {how}, "
                 f"was handed {what}, until it returns"
-            )
+            ) + (f", and the firing, between tries, reads it, {_BETWEEN_TRIES_UNTIL}" if between_tries else "")
         if between_tries:
             return f"firing {firing} of transition {transition!r}{of}, between tries, {does} {what}, {_BETWEEN_TRIES_UNTIL}"
         return f"firing {firing} of transition {transition!r}{of} {does} {what}, until it lands"
@@ -9716,7 +9727,7 @@ class HeldTokens:
 
         return _Refusals.held_by_firing(
             net, f"{act} at {_place_words(place)}", "other",
-            why=_ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else (
+            why=HeldTokens.keeps_why(firing_ids) if HeldTokens.keeps(firing_ids) else (
                 f"{_READ_TOKEN_WHY}. Make the change once {HeldTokens.once_let_go(firing_ids)}."
             ),
             who=words("a token there"), reason_of=words(f"token {token_id}"), kind=BeingReadError, place=place,
@@ -9848,7 +9859,7 @@ class HeldTokens:
             if held is not None:
                 holder, firing_ids, side = held
                 keeps = HeldTokens.keeps(firing_ids)
-                why = _ABANDONED_TOKEN_WHY if keeps and not handed else (
+                why = HeldTokens.keeps_why(firing_ids) if keeps and not handed else (
                     f"{_HANDED_WHY if handed else _TAKER_WHY}. Fire it again once {HeldTokens.once_let_go(firing_ids)}."
                 )
 
@@ -9988,12 +9999,13 @@ class HeldTokens:
             )
 
         kept = sum(1 for hold in holds if hold.does == "keeps")
-        landing = len(holds) - kept
+        # A firing between tries whose function runs on holds the net in its own right too.
+        landing = sum(1 for hold in holds if hold.does != "keeps" or hold.between_tries)
         reasons = ([_HELD_REASON] if landing else []) + ([_ABANDONED_REASON] if kept else [])
-        ended = "ended" if any(hold.between_tries and hold.does != "keeps" for hold in holds) else "landed"
-        once = ([f"{'that firing has' if landing == 1 else 'those firings have'} {ended}"] if landing else []) + (
-            [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
-        )
+        ended = "ended" if any(hold.between_tries for hold in holds) else "landed"
+        firings = [f"{'that firing has' if landing == 1 else 'those firings have'} {ended}"] if landing else []
+        functions = [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
+        once = [*functions, *firings] if len(holds) == 1 else [*firings, *functions]
         why = f"{', and '.join(reasons)}."
         return who, f"{why} Make the change once {' and '.join(once)}." if closes else why
 
@@ -12395,10 +12407,10 @@ class _AmountArcs:
         return _AmountArcs._waiting_for(net, transition) is not None
 
     @staticmethod
-    def reads_most(place: QuantitativePlace) -> tuple[Optional[int], Optional[str], bool, Optional[Net]]:
+    def reads_most(place: QuantitativePlace) -> tuple[Optional[int], Optional[str], bool, bool, Optional[Net]]:
         """The firing that reads the most at ``place``, the lowest id of several, at a port one of
-        its own net before one of the net around: its id, its transition, whether its cancel was
-        asked, and its net. Looked for only as a refusal or a waiting answer names it."""
+        its own net before one of the net around: its id, its transition, whether it waits between tries,
+        whether its cancel was asked, and its net. Looked for only as a refusal or a waiting answer names it."""
         best: Optional[tuple[int, int]] = None
         for key, hold in sorted(place._holds.items()):
             if hold.read is not None and (best is None or hold.read > place._holds[best].read):
@@ -12408,8 +12420,8 @@ class _AmountArcs:
             owner = KeptAnswers._around_the_port(owner)
         flight = None if best is None or owner is None else owner._live.get(best[1])
         if best is None or flight is None:
-            return None if best is None else best[1], None, False, owner
-        return best[1], flight.transition.name, flight.cancel_asked, owner
+            return None if best is None else best[1], None, False, False, owner
+        return best[1], flight.transition.name, Retries.state(flight) == "between_tries", flight.cancel_asked, owner
 
     @staticmethod
     def being_read(net: Net, transition: Transition) -> Optional[_InUse]:
@@ -12420,23 +12432,23 @@ class _AmountArcs:
             return None
         each, why = found
         assert why.amount is not None
-        firing, holder, cancel_asked, side = _AmountArcs.reads_most(each.place)
+        firing, holder, between, cancel_asked, side = _AmountArcs.reads_most(each.place)
         side = net if side is None else side
         judged, standing = why.amount.judged, why.amount.standing
         text = functools.partial(QuantityKinds.text, standing.limits.kind)
 
         def who(name: Callable[[Net], str]) -> str:
             return (
-                f"firing {firing} of transition {holder!r}{HeldTokens.side_words(net, side, name)} reads "
+                f"firing {firing} of transition {holder!r}{HeldTokens.side_words(net, side, name)}{', between tries,' if between else ''} reads "
                 f"{text(typing.cast(Quantity, standing.reading))} of the "
                 f"{text(QuantityKinds.within(standing.limits.kind, standing.amount))} that {_place_words(each.key)} holds, "
-                f"until it lands, so {text(judged.had)} may be taken and not the {text(judged.asked)} of input arc {why.arc!r}"
+                f"{_BETWEEN_TRIES_UNTIL if between else 'until it lands'}, so {text(judged.had)} may be taken and not the {text(judged.asked)} of input arc {why.arc!r}"
             )
 
         return _InUse(
-            who(_Refusals.library_name), "Fire it again once that firing has landed.", holder or "", firing,
+            who(_Refusals.library_name), f"Fire it again once that firing has {'ended' if between else 'landed'}.", holder or "", firing,
             carrier=False, place=each.key, way=HeldTokens.way_to(net, each.key, side), who_of=who, cancel_asked=cancel_asked,
-            amount=why,
+            amount=why, between_tries=between,
         )
 
     @staticmethod
@@ -12453,7 +12465,7 @@ class _AmountArcs:
         return AmountBeingReadError(
             found.place, act, judged.asked, QuantityKinds.within(standing.limits.kind, standing.amount),
             typing.cast(Quantity, standing.reading), f"{_AmountArcs.waiting_words(transition.name, found.who)}. {found.why}",
-            found.firing, found.holder, transition.name, found.amount.arc,
+            found.firing, found.holder, transition.name, found.amount.arc, found.between_tries,
         )
 
     @staticmethod

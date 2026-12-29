@@ -611,13 +611,15 @@ class Waits:
         if path is None and around is not None:
             around.append(side)
         who = f"firing {firing} of transition {transition!r} of {name(side)}"
+        until = _WAITING_SAID[under_way][1] if under_way in _WAITING_SAID else "until it lands"
         return (
             WaitingHolder(
                 firing=firing, transition=transition, path=path, state=state or under_way,
                 cancel_asked=flight is not None and flight.cancel_asked,
             ),
-            f"the function of {who}, abandoned when {how}, until it returns" if state == "keeps"
-            else f"{who}, {_WAITING_SAID[under_way][1] if under_way in _WAITING_SAID else 'until it lands'}",
+            f"{who}, {until}" if state != "keeps" else f"the function of {who}, abandoned when {how}, until it returns" + (
+                f", and by the firing, between tries, {until}" if under_way == "between_tries" else ""
+            ),
         )
 
     @staticmethod
