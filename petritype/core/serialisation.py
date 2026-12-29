@@ -127,6 +127,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.outside_writes import OutsideWrites
 from petritype.core.quantities import QuantityKinds, WrittenAmounts
+from petritype.core.read_back import NotKept, ReadBack
 from petritype.core.type_comparisons import CompareTypes
 from petritype.core.type_names import TypeNames
 from petritype.core.union_schemas import ClassNames, UnionSchemas
@@ -138,7 +139,7 @@ REPLACED = "\ufffd"
 # What ``Net`` reads, as it is written within a token, as pydantic's context: the token is saved, so
 # the net must be one a restore can build.
 IN_A_SAVE = {"petritype_save": True}
-# The same as a token is read only to ask what became of the reals in it: a net is then an empty one.
+# The same as a token is read back only to ask what became of it: a net is then an empty one, and written as none.
 READ_BACK = {"petritype_read_back": True}
 
 SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "stepping", "counts", "highest_firing")
@@ -212,6 +213,14 @@ class RealTexts:
         changed = dict(held) if isinstance(held, dict) else list(held)
         changed[first] = RealTexts.put(held[first], rest, value)
         return changed
+
+    @staticmethod
+    def given(dumped: Any) -> Any:
+        """``dumped`` with the text of each real in it that is no number."""
+        if RealTexts.needed(dumped):
+            for path, number in list(RealTexts.among(dumped)):
+                dumped = RealTexts.put(dumped, path, RealTexts.of(number))
+        return dumped
 
     @staticmethod
     def words(path: Sequence[Any]) -> str:
@@ -517,20 +526,19 @@ class JsonForm:
         (``Net._as_saved_form``)."""
         if type(token) in (bool, int, str):
             return token
-        dumped = JsonForm._dumped(token, saving, place_type)
+        dumped = JsonForm._dumped(token, IN_A_SAVE if saving else None, place_type)
         if not RealTexts.needed(dumped):
             return dumped
         return JsonForm._with_texts(type(token) if place_type is None else place_type, dumped, finite)
 
     @staticmethod
-    def _dumped(token: Any, saving: bool = False, kind: Any = None) -> Any:
+    def _dumped(token: Any, context: Any = None, kind: Any = None) -> Any:
         """``token``, of the type ``kind`` where it is known, as ``encode`` writes it, but for a real that is
-        no number, which stays as it is."""
+        no number, which stays as it is. ``context`` is pydantic's."""
         name = None
         if kind is not None and not isinstance(kind, type):
             kind, name = JsonTypes.member_of(kind, token)
         if isinstance(token, BaseModel):
-            context = IN_A_SAVE if saving else None
             if UnionSchemas.has_unions(type(token)):
                 written = UnionSchemas.serializer(type(token)).to_python(token, mode="json", by_alias=True, context=context)
             else:
@@ -542,9 +550,9 @@ class JsonForm:
         if isinstance(token, float):
             return float(token)
         if token_type is list:
-            return [JsonForm._dumped(each, saving, JsonTypes.element(kind)) for each in token]
+            return [JsonForm._dumped(each, context, JsonTypes.element(kind)) for each in token]
         if token_type is dict and all(isinstance(key, str) for key in token):
-            return {key: JsonForm._dumped(each, saving, JsonTypes.by_text(kind)) for key, each in token.items()}
+            return {key: JsonForm._dumped(each, context, JsonTypes.by_text(kind)) for key, each in token.items()}
         return json.loads(json.dumps(token, allow_nan=False))
 
     @staticmethod
@@ -558,10 +566,8 @@ class JsonForm:
             raise ValueError(
                 f"Out of range float values are not JSON compliant: {number!r}{f' at {RealTexts.words(path)!r}' if path else ''}"
             )
-        written = dumped
-        for path, number in found:
-            written = RealTexts.put(written, path, RealTexts.of(number))
-        back = JsonForm._read_back(place_type, written)
+        written = RealTexts.given(dumped)
+        back = JsonForm._dumped(JsonForm._read_back(place_type, written), kind=place_type)
         for path, number in found:
             if isinstance(RealTexts.at(back, path), str):
                 raise ValueError(
@@ -572,14 +578,26 @@ class JsonForm:
 
     @staticmethod
     def _read_back(place_type: Any, written: Any) -> Any:
-        """What ``written`` gives, read as a token of ``place_type`` and dumped again. A net in it is
+        """What ``written`` gives, read as a token of ``place_type``. A net in it is
         read as an empty one, since nothing in it is asked; where a model's own validators fail at
         that, as itself."""
         try:
-            back = JsonForm.decode(place_type, written, context=READ_BACK)
+            return JsonForm.decode(place_type, written, context=READ_BACK)
         except Exception:
-            back = JsonForm.decode(place_type, written)
-        return JsonForm._dumped(back, kind=place_type)
+            return JsonForm.decode(place_type, written)
+
+    @staticmethod
+    def not_kept(token: Any, place: Place, written: Any) -> Optional[NotKept]:
+        """Why a save does not keep ``token`` of ``place``, ``written`` as it is (``ReadBack``), or ``None``
+        where it does. The nets it carries are left out: the save of each reads back its own."""
+        kind = place.type
+        if type(token) is kind and (kind in (bool, int, str) or (kind is float and math.isfinite(token))):
+            return None
+
+        return ReadBack.not_kept(
+            token, written, kind, lambda: JsonForm._read_back(kind, written),
+            lambda each: RealTexts.given(JsonForm._dumped(each, READ_BACK, kind)),
+        )
 
     @staticmethod
     def whole(token: Any, place_type: Any = None, *, saving: bool = False) -> Any:
@@ -1213,7 +1231,7 @@ class NetJson:
         naming the place if one has no JSON form or a subnet place holds a net
         built without a template, and ``ValueError`` naming the token if one will not
         encode, one that holds half a character or carries a net built without a template
-        included. The error is the first, in the order of the places and their tokens, and its
+        included, or if what it is written as would be read back as another token (``ReadBack``). The error is the first, in the order of the places and their tokens, and its
         message tells the others, three of each kind (``_ensure_saved``).
 
         A marking holds only landed work. A token a firing reserved or in flight took
@@ -1274,26 +1292,31 @@ class NetJson:
     ) -> list:
         """The tokens of ``place``, each with its id, as JSON, looked through for half a
         character all at once, and one by one (``JsonForm.whole``) where one holds it or
-        will not encode, to name each such token in ``refusals``."""
+        will not encode, to name each such token in ``refusals``. Each is read back, and one that
+        would come back as another is named there too (``JsonForm.not_kept``)."""
+        written: Optional[list]
         try:
             written = [JsonForm.encode(token, place.type, saving=True) for _token_id, token in landed]
             text = json.dumps(written, ensure_ascii=False)
-            if not Characters.holds_half_a_character(text) and REPLACED not in text:
-                return written
+            if Characters.holds_half_a_character(text) or REPLACED in text:
+                written = None
         except Exception:
-            pass
-        written = []
-        for token_id, token in landed:
+            written = None
+        found: list = []
+        for at, (token_id, token) in enumerate(landed):
             try:
-                written.append(JsonForm.whole(token, place.type, saving=True))
+                found.append(JsonForm.whole(token, place.type, saving=True) if written is None else written[at])
+                not_kept = JsonForm.not_kept(token, place, found[-1])
             except Exception as error:
-                refusal = ValueError(
-                    f"{'a token' if token_id is None else f'token {token_id}'} of {place.name!r} will not encode as "
-                    f"JSON: {error}"
-                )
-                refusal.__cause__ = error
+                not_kept = NotKept(str(error), error)
+                why = f"will not encode as JSON: {error}"
+            else:
+                why = "" if not_kept is None else f"cannot be saved: {not_kept.why}"
+            if not_kept is not None:
+                refusal = ValueError(f"{'a token' if token_id is None else f'token {token_id}'} of {place.name!r} {why}")
+                refusal.__cause__ = not_kept.cause
                 refusals.append(_SaveRefusal("token", within, refusal))
-        return written
+        return found
 
     @staticmethod
     def _landed(place: Place, taken: list[tuple[int, Optional[int], Any]]) -> list[tuple[Optional[int], Any]]:

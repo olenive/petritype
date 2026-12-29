@@ -6582,7 +6582,9 @@ class Net(BaseModel):
         as before. A net no template built is refused within a token that is saved
         (``JsonForm.encode``): no restore could build it."""
         if info.mode == "json":
-            from petritype.core.serialisation import IN_A_SAVE, NetJson
+            from petritype.core.serialisation import IN_A_SAVE, READ_BACK, NetJson
+            if info.context == READ_BACK:  # its token is asked what became of the rest of it
+                return None
             if self.template is None and info.context == IN_A_SAVE:
                 raise PydanticSerializationError("the net was not built from a template, so it cannot be rebuilt")
             return NetJson.save(self)

@@ -132,8 +132,10 @@ def test_a_net_a_token_carries_writes_its_own_tokens_so():
 
 
 def test_an_instance_of_a_subclass_of_a_member_is_written_under_the_member_s_name():
-    [found], _back = through_a_save(Union[Sale, Refund], SpecialRefund(amount=5))
-    assert found == {"Refund": {"amount": 5}}
+    """As ``get_token`` gives it; a save refuses it, since it would come back as the member."""
+    assert JsonForm.encode(SpecialRefund(amount=5), Union[Sale, Refund]) == {"Refund": {"amount": 5}}
+    with pytest.raises(ValueError, match="of type Refund and not SpecialRefund. Declare the place as one of both classes, for example Sale | Refund | SpecialRefund"):
+        through_a_save(Union[Sale, Refund], SpecialRefund(amount=5))
 
 
 @pytest.mark.parametrize("kind", [Union[Refund, SpecialRefund], Union[SpecialRefund, Refund]])

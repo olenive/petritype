@@ -2877,7 +2877,8 @@ each inner net, that net's state:
   it. `marking` lists
   each place's tokens oldest first, in the JSON form of its place, so a net
   with a place that is not `serializable` has no JSON form, nor has a token
-  that holds it. A quantitative place's entry is its number, `"Vat": 1.5`
+  that holds it. Nor has a net with a token whose JSON would be read back as
+  another token: the save is refused and names it. A quantitative place's entry is its number, `"Vat": 1.5`
   (§2), with what firings had taken back in it. `params` are the inner net's parameters by name, a length
   as its seconds and an instant as its text, as `set_param` takes them,
   `switched_on` its transition switches, `stepping` the stepping rule
