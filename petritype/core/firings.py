@@ -604,6 +604,11 @@ class Flights:
         return [flight for flight in net._live.values() if not flight.reserved]
 
     @staticmethod
+    def tries_again(net: Net) -> bool:
+        """Whether a firing of ``net`` itself is in flight on a try after its first."""
+        return any(flight.firing_ids.try_number > 1 for flight in net._live.values() if not flight.reserved)
+
+    @staticmethod
     def returned_after(net: Net, instant: float) -> bool:
         """Whether a firing in flight in ``net`` or a net inside it, not landed yet, has a
         transition function that returned once the net's clock read later than
@@ -3450,7 +3455,8 @@ class Launching:
         try launches (``Flights.launch_due_in``), and
         ``chooses``, given, once what has returned has landed, before a due try launches
         and before an unnamed fire chooses: nothing launches once it says no; such a fire is a
-        started net's turn, and so launches every try that comes due before it chooses. ``due_by``
+        started net's turn, and so launches every try that comes due before it chooses, and
+        chooses nothing while a later try of a firing of ``net`` is in flight (``Flights.tries_again``). ``due_by``
         is as for ``choice``. ``own``, given, gathers what the call changes itself."""
         def may_try(due: int) -> bool:
             return (chooses is None or chooses()) and (goes_on is None or goes_on(due))
@@ -3468,7 +3474,7 @@ class Launching:
             if transition is not None:
                 flight = Launching.named(net, transition, thread_limit, act)
             else:
-                if chooses is not None and not chooses():
+                if chooses is not None and (Flights.tries_again(net) or not chooses()):
                     return None
                 Launching.none_abandoned(net, act, thread_limit)
                 Launching.held(net, act)

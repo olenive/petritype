@@ -34,7 +34,8 @@ firing out of time or the try of one that is due, it tells itself. A ``reset`` o
 then cancels what is in flight (``NetOperations.cancel_in_flight``).
 
 A started net fires one transition at a time, each turn the net's choice, the next
-launched once the run's own last firing has ended: at its landing, or through the
+launched once the run's own last firing has ended, and no later try of a firing of the net
+is in flight: at its landing, or through the
 caller's queue (a ``Landing`` with no firing) when it ended within the turn, so that
 requests are served between turns. It stops for its own firing's failure, a failing
 choice or a refusal of the whole net, and at rest with nothing in flight, as the
@@ -3080,7 +3081,9 @@ class Owner:
 
     async def _drive(self, out: Outgoing) -> None:
         """Keep a running net going, one transition at a time: once the run's own last
-        firing has ended, its next turn, an unnamed ``fire``, after what has returned
+        firing has ended, its next turn, an unnamed ``fire``, which launches the tries due and
+        chooses nothing while a later try of a firing of the net, whoever launched it, is in
+        flight (``Flights.tries_again``), after what has returned
         lands: a failure told in the tree then launches nothing, and the run stops as
         the call settles (``_settle``), as it does for a failure of its own inline
         firing. While a function abandoned in the tree runs, the run stops with

@@ -1358,8 +1358,10 @@ request when it arrives.
   `set_clock_rate`). On a clock that moves, `advance` passes what is due.
 - **`start {until?}`** runs the net until `stop`, one transition at a time:
   each turn is an unnamed `fire`, the next launched once the run's own last
-  firing has ended. A `fire`, `step`, `launch` or press that arrives meanwhile
-  is judged at once and launches beside the run's firing if it can; its
+  firing has ended and no later try of a firing of the net (Tries, below),
+  whoever launched it, is in flight (since 2026-12-29). A `fire`, `step`,
+  `launch` or press that arrives meanwhile is judged at once and launches
+  beside the run's firing if it can; its
   refusal does not stop the run. The run stops, launching nothing more, a due
   try included (since 2026-12-22; Tries, below), when a firing anywhere in the
   tree fails while it runs, whoever launched it, the host included, or a
