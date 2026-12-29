@@ -887,6 +887,174 @@ async def test_a_cancel_of_everything_ends_both_where_nothing_of_the_move_runs_o
     load.go.release()
 
 
+ENDED = {
+    "returned": ("landed", {}), "failed": ("transition_function", {"fails": 1}),
+    "out of its real-time limit": ("timed_out", {}), "past its deadline": ("deadline_passed", {}),
+    "returned late": ("timed_out", {}), "failed late": ("timed_out", {"fails": 1}),
+}
+
+
+async def ended_inside(how: str, load: Work, loading: Firing, source: ManualTime) -> None:
+    """``Load``, whose function ran on in the player's net, comes to its end ``how``, which
+    no call has noticed."""
+    await load.has_begun()
+    if how not in ("returned", "failed"):
+        source.move_on(6 * SECOND)
+    if how.startswith(("returned", "failed")):
+        load.go.release()
+        await returned(loading)
+
+
+def limited(how: str) -> dict[str, Any]:
+    return {
+        **dict.fromkeys(("out of its real-time limit", "returned late", "failed late"), {"real_time_limit": 5}),
+        "past its deadline": {"real_time_limit": 1000, "net_time_deadline": Timings.after(5 * SECOND)},
+    }.get(how, {"real_time_limit": 1000})
+
+
+def came_to(loading: Firing, work: Net, kind: str) -> None:
+    """``Load`` ended as ``kind`` says, and not by the cancel."""
+    assert loading.outcome is not None and not loading.cancel_asked
+    assert ("landed" if loading.outcome.landed else loading.outcome.kind) == kind
+    assert (tokens(work, "Ask"), tokens(work, "Data")) == (([], [1]) if kind == "landed" else ([1], []))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ENDED)
+async def test_a_cancel_of_everything_lands_the_work_that_had_ended_once_it_has_ended_the_move(how):
+    """``rules/firing.md`` 23: in a net a firing holds, once the cancel has ended that firing."""
+    started = asyncio.Event()
+
+    async def move(x: Any) -> PassOn:
+        started.set()
+        await asyncio.Event().wait()
+        return PassOn(x)
+
+    kind, declared = ENDED[how]
+    source, load = ManualTime(NINE), Work(**declared)
+    work = player(load, **limited(how))
+    net = hall(work, Transition("Assign", move, inputs=[Arcs.take("x", "Waiting")], outputs=[PASSED], real_time_limit=1000),
+               clock=Clock.simulated(NINE, rate=1, source=source))
+    told = heard(net)
+    loading = await NetOperations.fire(work, "Load")
+    assigning = await NetOperations.fire(net, "Assign")
+    await started.wait()
+    await ended_inside(how, load, loading, source)
+    assert await NetOperations.cancel_in_flight(net) == [assigning, loading]
+    assert assigning.outcome.kind == "cancelled" and tokens(net, "Waiting") == [work]
+    came_to(loading, work, kind)
+    assert told[-2:] == [
+        ("Failed", "Assign", ()), ("Landed" if kind == "landed" else "Failed", "Load", ("Waiting",)),
+    ]
+    load.go.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ENDED)
+async def test_a_cancel_leaves_the_work_that_had_ended_to_land_once_the_moving_function_has_returned(how):
+    """``Assign``'s function runs on, abandoned, and keeps the player: nothing there ends."""
+    kind, declared = ENDED[how]
+    source, load, move = ManualTime(NINE), Work(**declared), Work(pass_on)
+    work = player(load, **limited(how))
+    net = hall(work, assign(move, real_time_limit=1000), clock=Clock.simulated(NINE, rate=1, source=source))
+    loading = await NetOperations.fire(work, "Load")
+    assigning = await moving(net, move)
+    await ended_inside(how, load, loading, source)
+    assert await NetOperations.cancel_in_flight(net) == [assigning]
+    assert loading.outcome is None and not loading.cancel_asked
+    [record] = AbandonedFunctions.of(net)
+    move.go.release()
+    await AbandonedFunctions.returned(record)
+    await NetOperations.catch_up(net)
+    came_to(loading, work, kind)
+    load.go.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["a cancel", "a net replaced"])
+@pytest.mark.parametrize("had", ["ended", "passed its limit"])
+async def test_so_does_an_async_function_that_had_ended_as_the_cancel_looks(had, ends):
+    """Its task has ended, or its limit passed, and no call of the task's has said so."""
+    source, gate, stopped, move = ManualTime(NINE), asyncio.Event(), [], Work(pass_on)
+
+    async def load(x: int) -> int:
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            stopped.append(x)
+            raise
+        return x
+
+    work = player(load, real_time_limit=5)
+    net = hall(work, assign(move, real_time_limit=1000), clock=Clock.simulated(NINE, rate=1, source=source))
+    loading = await NetOperations.fire(work, "Load")
+    assigning = await moving(net, move)
+    if had == "ended":
+        gate.set()
+        await asyncio.sleep(0)
+        assert loading._flight.task.done() and loading._flight.done is None
+    else:
+        source.move_on(6 * SECOND)
+    assert await NetOperations.cancel_in_flight(net) == [assigning]
+    assert loading.outcome is None and not loading.cancel_asked
+    [record] = AbandonedFunctions.of(net)
+    if ends == "a net replaced":
+        Flights.end_left(net)
+        assert loading.outcome.kind == ("cancelled" if had == "ended" else "timed_out")
+        await asyncio.sleep(0)
+    move.go.release()
+    await AbandonedFunctions.returned(record)
+    if ends == "a cancel":
+        await NetOperations.catch_up(net)
+        came_to(loading, work, "landed" if had == "ended" else "timed_out")
+    assert stopped == ([] if had == "ended" else [1])
+
+
+@pytest.mark.asyncio
+async def test_a_try_that_had_failed_meanwhile_is_followed_by_no_other_and_the_firing_ends_as_cancelled():
+    started = asyncio.Event()
+
+    async def move(x: Any) -> PassOn:
+        started.set()
+        await asyncio.Event().wait()
+        return PassOn(x)
+
+    load = Work(fails=1)
+    work = player(load, tries=2)
+    net = hall(work, Transition("Assign", move, inputs=[Arcs.take("x", "Waiting")], outputs=[PASSED]))
+    told = heard(net)
+    loading = await NetOperations.fire(work, "Load")
+    assigning = await NetOperations.fire(net, "Assign")
+    await started.wait()
+    load.go.release()
+    await returned(loading)
+    assert await NetOperations.cancel_in_flight(net) == [assigning, loading]
+    assert loading.outcome.kind == "cancelled" and load.calls == 1
+    assert told[-2:] == [("TryFailed", "Load", ("Waiting",)), ("Failed", "Load", ("Waiting",))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["runs on", *ENDED])
+async def test_a_net_replaced_during_a_move_ends_the_work_inside_where_it_is(how):
+    """As the protocol runner's ``reset`` ends it: as cancelled, or by a limit that had passed."""
+    kind, declared = ENDED.get(how, ("cancelled", {}))
+    source, load, move = ManualTime(NINE), Work(**declared), Work(pass_on)
+    work = player(load, **limited(how))
+    net = hall(work, assign(move, real_time_limit=1000), clock=Clock.simulated(NINE, rate=1, source=source))
+    told = heard(net)
+    loading = await NetOperations.fire(work, "Load")
+    await moving(net, move)
+    if how != "runs on":
+        await ended_inside(how, load, loading, source)
+    await NetOperations.cancel_in_flight(net)
+    assert loading.outcome is None
+    Flights.end_left(net)
+    assert loading.outcome.kind == (kind if kind in ("timed_out", "deadline_passed") else "cancelled")
+    assert told[-1] == ("Failed", "Load", ("Waiting",))
+    load.go.release()
+    move.go.release()
+
+
 @pytest.mark.asyncio
 @MODES
 @pytest.mark.parametrize("of", ["the net around", "the player's net"])

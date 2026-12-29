@@ -761,8 +761,6 @@ def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Co
     else:
         _ensure_pressable(ctx.net, act)
         EncapsulatedNets.ensure_not_held_still(ctx.net, act)
-        if unfit:
-            raise unfit[0]
     command = _asked(spec, value, ctx.net)
     if command is not None:
         command = by_control(command)

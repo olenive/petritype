@@ -28595,8 +28595,9 @@ class NetOperations:
         lands what has returned, in every net of the tree ``net`` is in, from the
         outermost down, tells the returns of abandoned functions there, also where nothing
         is under way, and fails what is out of time, a firing between tries past its
-        deadline or whose wait failed among it, in a net a firing holds with a token
-        once the cancel has ended that one; it hands back none of a net around ``net``
+        deadline or whose wait failed among it: both, in a net a firing holds with a token,
+        once the cancel has ended that one, or, where its abandoned function keeps the net,
+        at the first call that lands once that has returned, not handed back; it hands back none of a net around ``net``
         or beside it, as a catch-up does not, and launches no try there or here;
         each firing still in flight then fails as
         ``"cancelled"``: its tokens go back with their ids, ``Failed`` is told to the
