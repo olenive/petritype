@@ -7,9 +7,12 @@ an ``inject`` refused with ``encapsulated_net`` where the same ``inject`` into t
 post lands.
 
 Its names, places, transitions, templates and seed match its Rust twin's (PROTOCOL.md §11), so that both
-runners replay ``tests/protocol/19_encapsulated_nets.json``. A post is a net built from the template
+runners replay ``tests/protocol/19_encapsulated_nets.json``,
+``33_a_refused_write_tells_every_reason.json`` and ``36_a_place_of_two_classes.json``. A post is a net built from the template
 ``Post`` or ``Exposed Post``: ``Inbox``, a port, and ``Ledger``, its own place, both
-of strings and empty, and no transitions; ``Exposed Post`` declares itself exposed.
+of strings and empty, ``Shelf``, a port, empty, and no transitions; ``Exposed Post`` declares itself
+exposed. ``Shelf`` holds tokens of two classes, ``Parcel`` and ``Packet``, each with the one
+field ``weight``, so that only the class's name in a token's JSON says which it is.
 The net's ``Deliver`` takes a letter and the front post, through an arc that
 names ``Inbox`` in its ``reaches``, as a transition function writing a port of an
 encapsulated net it took must, puts the letter into the post's ``Inbox`` and passes the
@@ -39,6 +42,8 @@ The templates are registered, so a post has a saved form and ``Posts`` is
 serializable through them, as the ``trays`` net registers its own.
 """
 
+from pydantic import BaseModel
+
 from petritype import PassOn, petri_net
 from petritype.core.net_components import (
     Arcs,
@@ -51,17 +56,30 @@ from petritype.core.net_components import (
 from petritype.core.serialisation import Templates
 
 
+class Parcel(BaseModel):
+    """A parcel, by its weight in grams."""
+
+    weight: int
+
+
+class Packet(BaseModel):
+    """A packet, by its weight in grams: the same field as a parcel's."""
+
+    weight: int
+
+
 def _post(exposed: bool) -> Net:
     return NetOperations.build([
         Place("Inbox", str, port=True),
         Place("Ledger", str),
+        Place("Shelf", Parcel | Packet, port=True),
     ], exposed=exposed)
 
 
 @Templates.template("Post")
 def post_template() -> Net:
     """The ``Post`` template: the port ``Inbox`` and the place ``Ledger``, of
-    strings, holding no tokens, and no transitions. No parameters. It does not
+    strings, and the port ``Shelf``, of parcels and packets, holding no tokens, and no transitions. No parameters. It does not
     declare itself exposed, so it is encapsulated."""
     return _post(exposed=False)
 
