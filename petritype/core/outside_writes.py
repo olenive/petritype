@@ -310,10 +310,11 @@ class OutsideWrites:
         if itself:
             return _Refusals.held_by_firing(
                 net, act, "other", whole_state, why=itself_why, reason_of=who, place=place, firing=hold.firing,
-                transition=hold.transition,
+                transition=hold.transition, between_tries=hold.between_tries,
             )
         return _Refusals.held_by_firing(
             net, act, "other", why=why, who=who, place=place, firing=hold.firing, transition=hold.transition,
+            between_tries=hold.between_tries,
         )
 
 

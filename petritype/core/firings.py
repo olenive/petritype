@@ -2967,7 +2967,9 @@ class Launching:
                 found.state == "between_tries", found.busy,
             )
         else:
-            refusal = TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)
+            refusal = TokensBeingReadError(
+                transition.name, act, found.holder, found.firing, found.who, found.why, found.between_tries,
+            )
         who_of = found.who_of
         if who_of is not None:
             _Refusals.naming(

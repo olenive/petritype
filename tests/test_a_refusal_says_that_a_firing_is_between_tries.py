@@ -11,8 +11,8 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, CarrierBusyError, Filters, FreeTokenWaiting, HeldWaiting, NestedNets, Net, NetHeldError, NetOperations, Place, PlaceFullError,
-    Port, SubnetHeldError, SubnetPlace, Transition, petri_net,
+    Arcs, BeingReadError, CarrierBusyError, Filters, FreeTokenWaiting, HeldByFiringError, HeldWaiting, NestedNets, Net, NetHeldError,
+    NetOperations, Place, PlaceFullError, Port, SubnetHeldError, SubnetPlace, TokensBeingReadError, Transition, petri_net,
 )
 from petritype.core.net_components import _Refusals
 from petritype.runner import protocol as wire
@@ -280,3 +280,128 @@ def test_a_net_held_still_says_what_ends_the_hold():
         "until that transition has its turn in its net, is no longer firable or waits only for firings reserved or "
         "between tries"
     )
+
+
+# --- a token a firing between tries took or reads ---
+
+
+HOLDS = {"has": Arcs.take, "reads": Arcs.read}
+
+
+def quay(work: Net, does: str, state: str = "between tries") -> Net:
+    """``Look`` takes or reads the token at ``Dock``, which carries ``work``, or a net around it, and its
+    firing is as ``state`` says. ``Eat`` would take that token, and ``Stew`` as in ``dock``."""
+    async def stews(x: int) -> None:
+        await asyncio.Event().wait()
+
+    return NetOperations.build([
+        Place("Dock", Net, [work], nested=True, stepping="passive"),
+        Transition("Look", declined, inputs=[HOLDS[does]("x", "Dock")], inline=True,
+                   **({"waits_for_launch": True} if state == "reserved" else {"tries": 2})),
+        Transition("Eat", lambda m: None, inputs=[Arcs.take("m", "Dock")], inline=True),
+        Place("Pots", int, [1]), Transition("Stew", stews, inputs=[Arcs.take("x", "Pots")]),
+    ], exposed=True)
+
+
+def plain() -> Net:
+    return NetOperations.build([
+        Place("In", int, port=True), Place("Spare", int, [1]),
+        Transition("Other", lambda x: None, inputs=[Arcs.take("x", "Spare")], inline=True),
+    ], template="Worker", exposed=True)
+
+
+@pytest.mark.parametrize("does", HOLDS)
+@pytest.mark.parametrize("depth", [0, 1], ids=["the carried net", "a net inside it"])
+@pytest.mark.parametrize("act", ["a write", "a step"])
+def test_a_net_whose_token_such_a_firing_holds_is_refused_and_says_so(act: str, depth: int, does: str):
+    async def go() -> None:
+        work = plain()
+        around = NetOperations.build([Place("Seats", Net, [work], nested=True)], template="Middle", exposed=True) if depth else work
+        net = quay(around, does)
+        look = await NetOperations.fire(net, "Look")
+        assert look is not None and look.between_tries
+        with pytest.raises(HeldByFiringError) as refused:
+            if act == "a write":
+                NestedNets.put(work, "In", [1])
+            else:
+                await NetOperations.step(work)
+        what = "the token that carries a net it is inside" if depth else "the token that carries the net"
+        assert str(refused.value).endswith(
+            f"on net 'Worker' is refused: firing {look.id} of transition 'Look' of net '#{net.net_id}', between tries, {does} "
+            f"{what}, {ENDS}, and a firing holds the token it reads, shared, and the token it takes, alone, until it lands, so "
+            f"that what it read or took is still true when it lands. Make the change once that firing has ended."
+        ), str(refused.value)
+        assert (refused.value.firing, refused.value.between_tries) == (look.id, True)
+        twin = _Refusals.twin(refused.value)
+        assert isinstance(twin, HeldByFiringError) and twin.between_tries
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("does", HOLDS)
+def test_a_switch_of_such_a_net_says_so_too(does: str):
+    async def go() -> None:
+        work = plain()
+        await NetOperations.fire(quay(work, does), "Look")
+        with pytest.raises(HeldByFiringError, match=f"is refused: a firing, between tries, holds the net {ENDS}, and ") as refused:
+            NetOperations.switch_off(work, "Other")
+        assert refused.value.between_tries
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("does", HOLDS)
+def test_a_firing_reserved_that_holds_the_token_is_not_between_tries(does: str):
+    async def go() -> None:
+        work = plain()
+        net = quay(work, does, "reserved")
+        look = await NetOperations.fire(net, "Look")
+        assert look is not None and look.reserved
+        with pytest.raises(HeldByFiringError) as refused:
+            NestedNets.put(work, "In", [1])
+        assert f"of net '#{net.net_id}' {does} the token that carries the net, until it lands, and" in str(refused.value)
+        assert not refused.value.between_tries
+
+    asyncio.run(go())
+
+
+def test_so_does_a_refusal_of_what_would_take_the_token_it_reads():
+    async def go() -> None:
+        net = quay(plain(), "reads")
+        look = await NetOperations.fire(net, "Look")
+        assert look is not None
+        with pytest.raises(BeingReadError) as moved:
+            NestedNets.take(net, "Dock", 1)
+        assert f"firing {look.id} of transition 'Look', between tries, reads a token there, {ENDS}, and" in str(moved.value)
+        assert str(moved.value).endswith("Make the change once that firing has ended.") and moved.value.between_tries
+        with pytest.raises(TokensBeingReadError) as fired:
+            await NetOperations.fire(net, "Eat")
+        assert f"firing {look.id} of transition 'Look', between tries, reads a token it would take, {ENDS}, and" in str(fired.value)
+        assert str(fired.value).endswith("Fire it again once that firing has ended.") and fired.value.between_tries
+        await NetOperations.fire(net, "Stew")
+        waiting = NetOperations.waiting(net)
+        assert waiting is not None
+        assert f"firing {look.id} of transition 'Look', between tries, reads " in waiting.words and ENDS in waiting.words
+
+    asyncio.run(go())
+
+
+def test_the_wire_says_so_of_an_inject():
+    made: dict[str, Net] = {}
+
+    @petri_net(name="port")
+    def port() -> Net:
+        made["work"] = plain()
+        return quay(made["work"], "reads")
+
+    async def go() -> None:
+        h = Harness(port)
+        await h.loaded("port")
+        await h.send("fire", {"transition": "Look"}, land=False)
+        refused = (await h.send("inject", {"nested_id": str(made["work"].net_id), "place": "In", "token": 1}, land=False))[-1]
+        assert refused["error"]["code"] == "held_by_firing"
+        assert f"of transition 'Look' of net 'port', between tries, reads the token that carries the net, {ENDS}, and" \
+            in refused["error"]["message"]
+        close(h)
+
+    asyncio.run(go())

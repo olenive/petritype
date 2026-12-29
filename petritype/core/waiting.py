@@ -741,7 +741,7 @@ class Waits:
             firing = firing_ids.firing
             who = HeldTokens.holder_said(
                 firing, transition, "keeps" if keeps else "reads", NetTimeDeadlines.how(firing_ids),
-                "the token that carries it", "",
+                "the token that carries it", "", HeldTokens.between_tries(firing_ids),
             )
             assert step.token is not None
             return HeldWaiting(

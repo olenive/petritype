@@ -153,7 +153,7 @@ _HELD_REASON = (
 # Why no one but its reader removes or replaces a token a firing reads.
 _READ_TOKEN_WHY = (
     "a firing holds the token it reads, shared, until it lands, so that what it read is still true when it "
-    "lands, and only a firing that has a token alone takes it. Make the change once that firing has landed."
+    "lands, and only a firing that has a token alone takes it"
 )
 
 # Why no one changes a token that the abandoned function of a firing that ran out of time, or was
@@ -211,8 +211,7 @@ _ABANDONED_WHEN = {
 
 # Why a transition is not fired by name while a token it would take is read.
 _TAKER_WHY = (
-    "a firing that takes a token needs it alone, and one being read is held, shared, until its firing lands. "
-    "Fire it again once that firing has landed."
+    "a firing that takes a token needs it alone, and one being read is held, shared, until its firing lands"
 )
 
 # Why an arc that takes all whose filter is handed the tokens waits while one it may not take is in use; followed
@@ -677,6 +676,7 @@ class HeldByFiringError(PetritypeError, ValueError):
         firing: The id of the firing that holds it, the first where the message names
             several; ``None`` where the message names none.
         transition: That firing's transition.
+        between_tries: Whether that firing waits between tries.
     """
 
     _nets: tuple = ()  # as for ``EncapsulatedNetError``
@@ -687,7 +687,7 @@ class HeldByFiringError(PetritypeError, ValueError):
     def __init__(
         self, net: str, act: str, holder: str = "caller", whole_state: bool = False,
         why: Optional[str] = None, who: Optional[str] = None, *, place: Any = None, token: Optional[int] = None,
-        firing: Optional[int] = None, transition: Optional[str] = None,
+        firing: Optional[int] = None, transition: Optional[str] = None, between_tries: bool = False,
     ):
         self.net = net
         self.act = act
@@ -697,10 +697,11 @@ class HeldByFiringError(PetritypeError, ValueError):
         self.token = token
         self.firing = firing
         self.transition = transition
+        self.between_tries = between_tries
         self._why = why
         self._who = who
         super().__init__(_Refusals.held_by_firing_words(
-            _Refusals.library_words(net)[0], act, holder, whole_state, why, who,
+            _Refusals.library_words(net)[0], act, holder, whole_state, why, who, between_tries,
         ))
 
 
@@ -739,7 +740,6 @@ class InFlightError(HeldByFiringError):
     """
 
     reserved: bool = False
-    between_tries: bool = False
 
 
 class UnknownPlaceError(PetritypeError, KeyError):
@@ -1283,13 +1283,17 @@ class TokensBeingReadError(PetritypeError, ValueError):
         act: What was refused, in a few words.
         holder: The transition of the firing that holds the token.
         firing: That firing's id.
+        between_tries: Whether that firing waits between tries.
     """
 
-    def __init__(self, transition: str, act: str, holder: str, firing: Optional[int], who: str, why: str):
+    def __init__(
+        self, transition: str, act: str, holder: str, firing: Optional[int], who: str, why: str, between_tries: bool = False,
+    ):
         self.transition = transition
         self.act = act
         self.holder = holder
         self.firing = firing
+        self.between_tries = between_tries
         super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
@@ -1759,7 +1763,7 @@ class _Refusals:
         net: "Net", act: str, holder: str = "caller", whole_state: bool = False,
         why: Optional[str] = None, who: Union[None, str, Callable[[Callable[["Net"], str]], str]] = None,
         *, kind: type[HeldByFiringError] = HeldByFiringError, place: Any = None, token: Optional[int] = None,
-        firing: Optional[int] = None, transition: Optional[str] = None,
+        firing: Optional[int] = None, transition: Optional[str] = None, between_tries: bool = False,
         reason_of: Optional[Callable[[Callable[["Net"], str]], str]] = None,
     ) -> HeldByFiringError:
         """The ``HeldByFiringError`` the rule raises, of ``kind``, keeping the net, and
@@ -1769,7 +1773,7 @@ class _Refusals:
         named = who(_Refusals.library_name) if callable(who) else who
         refusal = kind(
             EncapsulatedNets.label(net), act, holder, whole_state, why, named, place=place, token=token, firing=firing,
-            transition=transition,
+            transition=transition, between_tries=between_tries,
         )
         refusal._nets = (net,)
         if callable(who):
@@ -2194,13 +2198,17 @@ class _Refusals:
     @staticmethod
     def held_by_firing_words(
         net: str, act: str, holder: str, whole_state: bool, why: Optional[str], who: Optional[str],
+        between_tries: bool = False,
     ) -> str:
         """``HeldByFiringError``'s sentence, ``net`` as named."""
         if who is None:
             who = {
                 "caller": "a transition function of the net around it holds the net",
                 "inside": "the net is inside a net that the running transition function holds",
-                "other": "a firing holds the net until it lands",
+                "other": (
+                    f"a firing, between tries, holds the net {_BETWEEN_TRIES_UNTIL}" if between_tries
+                    else "a firing holds the net until it lands"
+                ),
                 "in_flight": "a firing is in flight there until it lands",
             }[holder]
         if why is not None:
@@ -2454,7 +2462,9 @@ class _Refusals:
             return _Refusals.undeclared_reach_words(first, error.place, act, error.transition, error.arc)
         if isinstance(error, HeldByFiringError):
             who = error._who if error._who_of is None else error._who_of(lambda each: name(each, False)[0])
-            return _Refusals.held_by_firing_words(first, act, error.holder, error.whole_state, error._why, who)
+            return _Refusals.held_by_firing_words(
+                first, act, error.holder, error.whole_state, error._why, who, error.between_tries,
+            )
         if isinstance(error, NotCarriedError):
             return _Refusals.not_carried_words(error.asked, first, act, error._why)
         return _Refusals.read_only_words(error.asked, first, act, error._why)
@@ -9280,7 +9290,8 @@ class _InUse(NamedTuple):
     net around it, across a port; ``busy``, the id of a carrier's firing under
     way, where one is found; ``who_of``, who as a function of how a
     net is named (``_Refusals.naming``), ``who`` being it as the library names one; and
-    ``cancel_asked``, whether the holder's cancel was asked. An amount being read
+    ``cancel_asked``, whether the holder's cancel was asked; and ``between_tries``, whether a holder
+    that reads the token waits between tries. An amount being read
     (``_AmountArcs.being_read``) has no ``token``, and ``amount`` says why the take does
     not fit."""
 
@@ -9298,12 +9309,14 @@ class _InUse(NamedTuple):
     who_of: Optional[Callable[[Callable[["Net"], str]], str]] = None
     cancel_asked: bool = False
     amount: Optional["_Why"] = None
+    between_tries: bool = False
 
 
 class _Holds(NamedTuple):
     """A firing that holds a net still (``HeldTokens.holding_still``): its id, its
     transition, the net it is a firing of, what it ``does`` with the token it holds the
-    net by, ``how`` it was let go of and what that token is (``HeldTokens.holder_said``)."""
+    net by, ``how`` it was let go of, what that token is (``HeldTokens.holder_said``) and
+    whether it waits between tries."""
 
     firing: Optional[int]
     transition: str
@@ -9311,6 +9324,7 @@ class _Holds(NamedTuple):
     does: str
     how: str
     what: str
+    between_tries: bool
 
 
 # Before any instant a firing began at.
@@ -9627,20 +9641,38 @@ class HeldTokens:
         (``NetTimeDeadlines.how``)."""
         return HeldTokens.holder_said(
             firing_ids.firing, transition, "keeps" if HeldTokens.keeps(firing_ids) else "reads",
-            NetTimeDeadlines.how(firing_ids), what, of,
+            NetTimeDeadlines.how(firing_ids), what, of, HeldTokens.between_tries(firing_ids),
         )
 
     @staticmethod
-    def holder_said(firing: Optional[int], transition: str, does: str, how: str, what: str, of: str) -> str:
+    def between_tries(firing_ids: FiringTokenIds) -> bool:
+        """Whether the firing ``firing_ids``, which holds a token, waits between tries, also while
+        the function of its last try, abandoned, has not returned."""
+        return firing_ids.next_try_ms is not None
+
+    @staticmethod
+    def once_let_go(firing_ids: FiringTokenIds) -> str:
+        """What has happened once the firing ``firing_ids`` lets go of a token it reads or its
+        function keeps, in words that follow ``once``."""
+        if HeldTokens.keeps(firing_ids):
+            return "the function has returned"
+        return "that firing has ended" if HeldTokens.between_tries(firing_ids) else "that firing has landed"
+
+    @staticmethod
+    def holder_said(
+        firing: Optional[int], transition: str, does: str, how: str, what: str, of: str, between_tries: bool = False,
+    ) -> str:
         """``holder_words`` from what it needs of the firing: its id, what it ``does``
         with the token, ``"has"`` (took it), ``"reads"`` or ``"keeps"`` (its function,
-        abandoned, was handed it), and ``how`` it was let go of
-        (``NetTimeDeadlines.how``)."""
+        abandoned, was handed it), ``how`` it was let go of
+        (``NetTimeDeadlines.how``), and whether it waits ``between_tries``."""
         if does == "keeps":
             return (
                 f"the function of firing {firing} of transition {transition!r}{of}, abandoned when {how}, "
                 f"was handed {what}, until it returns"
             )
+        if between_tries:
+            return f"firing {firing} of transition {transition!r}{of}, between tries, {does} {what}, {_BETWEEN_TRIES_UNTIL}"
         return f"firing {firing} of transition {transition!r}{of} {does} {what}, until it lands"
 
     @staticmethod
@@ -9679,9 +9711,12 @@ class HeldTokens:
 
         return _Refusals.held_by_firing(
             net, f"{act} at {_place_words(place)}", "other",
-            why=_ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _READ_TOKEN_WHY,
+            why=_ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else (
+                f"{_READ_TOKEN_WHY}. Make the change once {HeldTokens.once_let_go(firing_ids)}."
+            ),
             who=words("a token there"), reason_of=words(f"token {token_id}"), kind=BeingReadError, place=place,
             token=token_id, firing=firing_ids.firing, transition=transition,
+            between_tries=HeldTokens.between_tries(firing_ids),
         )
 
     @staticmethod
@@ -9808,9 +9843,8 @@ class HeldTokens:
             if held is not None:
                 holder, firing_ids, side = held
                 keeps = HeldTokens.keeps(firing_ids)
-                once = "the function has returned" if keeps else "that firing has landed"
-                why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
-                    _ABANDONED_TOKEN_WHY if keeps else _TAKER_WHY
+                why = _ABANDONED_TOKEN_WHY if keeps and not handed else (
+                    f"{_HANDED_WHY if handed else _TAKER_WHY}. Fire it again once {HeldTokens.once_let_go(firing_ids)}."
                 )
 
                 def reader(name: Callable[[Net], str], holder: str = holder, firing_ids: FiringTokenIds = firing_ids,
@@ -9822,6 +9856,7 @@ class HeldTokens:
                     place=item.arc.place, token=ids[index], use=use, state="keeps" if keeps else "reads",
                     way=HeldTokens.way_to(net, item.arc.place, side), who_of=reader,
                     cancel_asked=HeldTokens.holder(side, holder, firing_ids).cancel_asked,
+                    between_tries=HeldTokens.between_tries(firing_ids),
                 )
             found = (
                 Containment.busy_firing(place.tokens[index], reserved) if place.nested and reserved is not None else None
@@ -9927,7 +9962,7 @@ class HeldTokens:
             _Holds(
                 firing_ids.firing, transition, side,
                 "has" if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads", NetTimeDeadlines.how(firing_ids),
-                f"the token that carries {'the net' if own else 'a net it is inside'}",
+                f"the token that carries {'the net' if own else 'a net it is inside'}", HeldTokens.between_tries(firing_ids),
             )
             for firing_ids, transition, side, took, own in HeldTokens.net_holds(net) if firing_ids is not active
         ]
@@ -9941,14 +9976,17 @@ class HeldTokens:
         where the message ``closes`` with it."""
         def who(name: Callable[["Net"], str]) -> str:
             return "; ".join(
-                HeldTokens.holder_said(each.firing, each.transition, each.does, each.how, each.what, f" of {name(each.net)}")
+                HeldTokens.holder_said(
+                    each.firing, each.transition, each.does, each.how, each.what, f" of {name(each.net)}", each.between_tries,
+                )
                 for each in holds
             )
 
         kept = sum(1 for hold in holds if hold.does == "keeps")
         landing = len(holds) - kept
         reasons = ([_HELD_REASON] if landing else []) + ([_ABANDONED_REASON] if kept else [])
-        once = ([f"{'that firing has' if landing == 1 else 'those firings have'} landed"] if landing else []) + (
+        ended = "ended" if any(hold.between_tries and hold.does != "keeps" for hold in holds) else "landed"
+        once = ([f"{'that firing has' if landing == 1 else 'those firings have'} {ended}"] if landing else []) + (
             [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
         )
         why = f"{', and '.join(reasons)}."
@@ -19384,6 +19422,7 @@ class EncapsulatedNets:
             who, why = HeldTokens.still_words(holds, closes=not at_ports)
             refusal = _Refusals.held_by_firing(
                 net, act, "other", why=why, who=who, firing=holds[0].firing, transition=holds[0].transition,
+                between_tries=holds[0].between_tries,
             )
             if at_ports:
                 kept = " and each abandoned function has returned" if any(hold.does == "keeps" for hold in holds) else ""
@@ -19751,17 +19790,18 @@ class EncapsulatedNets:
         if holder is None:
             EncapsulatedNets.ensure_not_held_still(net, act)
             return
-        firing, transition = EncapsulatedNets._first_holder(net) if holder == "other" else (None, None)
-        refusal = _Refusals.held_by_firing(net, act, holder, firing=firing, transition=transition)
+        firing, transition, between = EncapsulatedNets._first_holder(net) if holder == "other" else (None, None, False)
+        refusal = _Refusals.held_by_firing(net, act, holder, firing=firing, transition=transition, between_tries=between)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
     @staticmethod
-    def _first_holder(net: Net) -> tuple[Optional[int], Optional[str]]:
+    def _first_holder(net: Net) -> tuple[Optional[int], Optional[str], bool]:
         """The id and the transition of the first firing that holds ``net``
-        (``HeldTokens.holding_still``), ``None`` for each where none is listed."""
+        (``HeldTokens.holding_still``), ``None`` for each where none is listed, and whether it
+        waits between tries."""
         holds = HeldTokens.holding_still(net)
-        return (holds[0].firing, holds[0].transition) if holds else (None, None)
+        return (holds[0].firing, holds[0].transition, holds[0].between_tries) if holds else (None, None, False)
 
     @staticmethod
     def ensure_not_by_its_holder(net: Net, act: str, why: str) -> None:
@@ -19796,8 +19836,10 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_not_by_its_holder(net, act, why)
         if not net._holds:
             return
-        firing, transition = EncapsulatedNets._first_holder(net)
-        refusal = _Refusals.held_by_firing(net, act, "other", why=_PRESS_WHY, firing=firing, transition=transition)
+        firing, transition, between = EncapsulatedNets._first_holder(net)
+        refusal = _Refusals.held_by_firing(
+            net, act, "other", why=_PRESS_WHY, firing=firing, transition=transition, between_tries=between,
+        )
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
