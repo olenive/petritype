@@ -20,6 +20,13 @@ Inspectors arrive at ``Inspectors``, the third port, empty at first. ``Inspect``
 declared last, takes one, reads the oldest pot of the shelf and waits for its launch,
 four firings at most at a time: while they are reserved the pot they read is neither
 removed nor replaced. It puts nothing anywhere.
+``Glaze``, a quantitative place and a port, holds up to 10 litres of glaze, none at
+first. ``Thin`` and ``Thin Rechecked`` each take 1 litre of it and put back, along
+``thinned``, the 1.5 litres their transition function gives, no more than the net
+parameter ``load``, 2.0 at first. Each waits for its launch, so that ``load`` may be set
+between a firing's reservation and its launch. ``Thin`` goes by the most its firing
+began with, and ``Thin Rechecked``, which declares ``recheck_limits_when_landing``, by
+that and by the most as its firing lands.
 The control ``break_one`` removes the oldest pot of the shelf, the others keeping
 their ids, and is refused where that would leave the shelf below its minimum;
 ``glaze_one`` replaces the oldest pot not yet glazed by the same pot glazed, its id
@@ -38,8 +45,8 @@ from typing import Optional
 
 from pydantic import BaseModel
 
-from petritype import ControlSpec, PassOn, petri_net
-from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Place, Transition
+from petritype import ControlSpec, PassOn, QuantitativePlace, Results, petri_net
+from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Parameter, Place, Transition
 from petritype.core.serialisation import Templates
 from petritype.runtime import Remove, Replace
 
@@ -97,6 +104,11 @@ def inspect(inspector: Inspector, pot: Pot) -> None:
     """The pot is looked at: nothing is put anywhere."""
 
 
+def thin() -> Results:
+    """The glaze thinned, in litres: always 1.5."""
+    return Results(thinned=1.5)
+
+
 GLAZED = "-glazed"
 
 
@@ -140,6 +152,7 @@ def kiln() -> Net:
         Place("Clay", Lump, port=True),
         Place("Wheel", str, ["wheel"]),
         Place("Inspectors", Inspector, port=True),
+        QuantitativePlace("Glaze", "real", 0.0, capacity=10.0, port=True),
         Transition(
             "Load", pass_on_each,
             inputs=[Arcs.take("pots", "Greenware", list_of=2)],
@@ -175,4 +188,16 @@ def kiln() -> Net:
             inputs=[Arcs.take("inspector", "Inspectors"), Arcs.read("pot", "Shelf")],
             waits_for_launch=True, auto_concurrency=4,
         ),
-    ])
+        Transition(
+            "Thin", thin,
+            inputs=[Arcs.take("glaze", "Glaze", amount=1.0)],
+            outputs=[Arcs.output("thinned", "Glaze", at_most=Parameter("load"))],
+            waits_for_launch=True,
+        ),
+        Transition(
+            "Thin Rechecked", thin,
+            inputs=[Arcs.take("glaze", "Glaze", amount=1.0)],
+            outputs=[Arcs.output("thinned", "Glaze", at_most=Parameter("load"), recheck_limits_when_landing=True)],
+            waits_for_launch=True,
+        ),
+    ], params={"load": 2.0})
