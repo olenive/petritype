@@ -9865,9 +9865,10 @@ class HeldTokens:
 
 class _HoldsAtPort(NamedTuple):
     """A firing that holds a subnet still at a port (``EncapsulatedNets.holding_at_ports``):
-    the subnet's place, the firing's transition, what it is and its id, and whether the net
-    asked about is inside that subnet rather than the subnet itself."""
+    the net it is a firing of, the subnet's place there, the firing's transition, what it is and
+    its id, and whether the net asked about is inside that subnet rather than the subnet itself."""
 
+    around: "Net"
     place: str
     transition: str
     state: Literal["in_flight", "reserved", "between_tries"]
@@ -19231,7 +19232,7 @@ class EncapsulatedNets:
             for transition, state, firing in NestedNets.holding_subnet(around, place):
                 flight = None if firing is None else around._live.get(firing)
                 order = (_BEFORE_ANY, -outward, firing or 0) if flight is None else HeldTokens.order(flight.firing_ids, outward)
-                found.append((order, _HoldsAtPort(place, transition, state, firing, inside)))
+                found.append((order, _HoldsAtPort(around, place, transition, state, firing, inside)))
         found.sort(key=lambda each: each[0])
         return [hold for _order, hold in found]
 

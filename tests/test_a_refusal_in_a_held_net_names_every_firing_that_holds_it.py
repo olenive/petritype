@@ -1,7 +1,8 @@
 """A refusal in a net that several firings hold names each of them by its id and transition, in the
 order holders are listed, the first to begin first (PROTOCOL.md §12.3): of a launch or a cancel over
 the wire, and of the library's own calls; a write's names the first three. It says when the change
-can be made: once that firing, or each of those told, has ended."""
+can be made: once that firing, or each of those told, has ended. What such a net waits
+for names the first of them."""
 
 import asyncio
 import threading
@@ -11,8 +12,8 @@ from typing import Any
 import pytest
 
 from petritype import (
-    Arcs, Clock, HeldByFiringError, ManualTime, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, SubnetHeldError,
-    SubnetPlace, Transition, petri_net,
+    Arcs, Clock, ClockWaiting, HeldByFiringError, HeldWaiting, LaunchWaiting, ManualTime, NestedNets, Net, NetOperations,
+    Place, Port, QuantitativePlace, SubnetHeldError, SubnetPlace, Timings, Transition, petri_net,
 )
 from tests.test_runner_owner import Harness, result
 
@@ -163,6 +164,53 @@ async def test_a_net_held_by_its_token_and_at_a_port_names_the_firings_of_both()
     with pytest.raises(HeldByFiringError) as caught_up:
         await NetOperations.catch_up(subnet)
     assert str(caught_up.value) == said.replace("firing 'Leak' by name", "a catch-up", 1)
+
+
+@pytest.mark.asyncio
+async def test_what_it_waits_for_names_the_firing_that_took_hold_first():
+    """``Pour`` is declared before ``Peek``, and ``Peek`` took hold first: the library and
+    the wire name it, until it ends, and then the next that took hold."""
+    net = tavern()
+    subnet = net.subnet("Cellar")
+    assert subnet is not None
+    await begun(net, *ORDER)
+    for firing, transition in enumerate(ORDER, start=1):
+        waiting = NetOperations.waiting(subnet)
+        assert isinstance(waiting, HeldWaiting) and waiting.token is None
+        assert (waiting.holder.firing, waiting.holder.transition, waiting.holder.state) == (firing, transition, "reserved")
+        assert f"is held by firing {firing} of transition {transition!r} of net 'Tavern'" in waiting.words
+        await NetOperations.cancel(net, firing=firing)
+    assert NetOperations.waiting(subnet) is None
+
+    harness = Harness(petri_net(name="tavern")(tavern))
+    result(await harness.send("load", {"net": "tavern"}))
+    for name in ORDER:
+        result(await harness.send("fire", {"transition": name}))
+    told = result(await harness.send("get_state", {"path": [{"place": "Cellar"}]}))["waiting"]
+    assert told["kind"] == "held" and (told["holder"]["firing"], told["holder"]["transition"]) == (1, "Peek")
+
+
+@pytest.mark.asyncio
+async def test_what_is_due_in_it_names_the_firing_that_took_hold_first():
+    """A timed transition of the subnet is due and waits for the hold to end."""
+    minute, nine = timedelta(minutes=1), datetime(2026, 12, 29, 9, tzinfo=timezone.utc)
+    port = Port("Cellar", "Keg")
+    net = NetOperations.build([
+        SubnetPlace("Cellar", NetOperations.build([
+            QuantitativePlace("Keg", "whole", 9, port=True), QuantitativePlace("Sump", "whole", 0),
+            Transition("Drip", None, inputs=[Arcs.take("beer", "Keg", amount=1)],
+                       outputs=[Arcs.output("lost", "Sump", amount=1)], timing=Timings.after(minute)),
+        ], exposed=True)),
+        reads("Pour", port), reads("Peek", port),
+    ], clock=Clock.simulated(nine))
+    assert await NetOperations.fire(net) is not None, "a look that notes when Drip was enabled"
+    await NetOperations.cancel(net, "Pour")
+    await begun(net, "Peek", "Pour")
+    NetOperations.advance(net, by=minute)
+    waiting = NetOperations.waiting(net)
+    assert isinstance(waiting, LaunchWaiting) and isinstance(waiting.clock, ClockWaiting)
+    assert waiting.clock.transition == "Drip"
+    assert waiting.clock.holder is not None and waiting.clock.holder.transition == "Peek"
 
 
 def test_nothing_is_held_once_they_end():

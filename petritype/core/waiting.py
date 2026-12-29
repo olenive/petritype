@@ -603,14 +603,9 @@ class Waits:
             state = None if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads"
             flight = None if firing is None else side._live.get(firing)
         else:
-            at_port = EncapsulatedNets.held_at_a_port(held)
-            assert at_port is not None
-            side, _place, transition, reserved, _inside = at_port
-            flight = next(
-                each for each in side._live.values()
-                if each.transition.name == transition and each.reserved == reserved
-            )
-            firing, state = flight.handle.id, None
+            at_port = EncapsulatedNets.holding_at_ports(held)[0]
+            side, transition, firing, state = at_port.around, at_port.transition, at_port.firing, None
+            flight = None if firing is None else side._live.get(firing)
         under_way = "in_flight" if flight is None else Retries.state(flight)
         path = Waits.way_down(net, side)
         if path is None and around is not None:

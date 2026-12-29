@@ -358,6 +358,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A page's `limit`, `offset`, `after` or `token_limit`, or `load`'s `threads`, above 2^64 - 1 is refused `invalid_params`, as in the Rust runner (PROTOCOL.md §6). It was taken.
 - A `launch` or a `cancel` of a `firing` below 1 is `invalid_params`, as in the Rust runner: it was `not_reserved` (PROTOCOL.md §6.3).
 - A connection's filter that compares a key with a parameter shows no token of a place while the parameter holds a value that cannot be compared with that place's key (PROTOCOL.md §13.4). A whole number too large for a key with a fraction had the `set_param` that gave it, and every later read of the net, answered `internal`, and `not_equal` showed every token.
+- What a subnet waits for (`HeldWaiting`, and `ClockWaiting` where something is due in it) names, of the firings that hold it at its ports, the first to take hold, as a refusal there names them, in the library and on the wire. It named one of the transition declared first.
 
 ## 0.7.0, 2026-12-15
 
