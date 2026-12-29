@@ -25,8 +25,14 @@ What is not built yet, and what happens meanwhile, is rule 44.
    capacity less `amount`, less `out`, less `coming`, in that order;
    each 0 where that is below 0. `amount`, `minimum` and `capacity` may
    be below 0, no other figure. A figure past the range is handed as its
-   end. `absolute_tolerance` and `relative_tolerance` are the place's, none
-   at a place of whole numbers; no other figure is widened by them.
+   end, and only the figure is so cut: where a step of its reckoning, or
+   of a sum of what firings hold (rule 5), passes the range of a real
+   number, the same steps are made on halves of the numbers and the
+   result doubled, then cut. So no figure is told smaller for a step
+   that passed the range, and one whose steps all stay within it is
+   unchanged. `absolute_tolerance` and `relative_tolerance` are the
+   place's, none at a place of whole numbers; no other figure is widened
+   by them.
 7. A real place has two tolerances, fixed in its definition and no net
    parameters. Its absolute tolerance is an amount in the place's own
    unit, 0 unless declared and never below 0. Its relative tolerance is
