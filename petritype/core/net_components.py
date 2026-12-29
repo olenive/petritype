@@ -28553,8 +28553,9 @@ class NetOperations:
         force in the tree (``ThreadLimits``), and hand back the firings of ``net`` it
         ended, in that order; the others are told to their nets' observers and logs. For
         a program that draws frames and must not stop to wait. Refused with
-        ``HeldByFiringError`` where a fire of ``net`` would be, while a firing holds it by the
-        token that carries it or, a subnet, at a port: a catch-up on the net around lands
+        ``HeldByFiringError`` where a fire of ``net`` would be, while a firing, or its
+        abandoned function, holds it by the token that carries it or, a subnet, a firing at a
+        port: a catch-up on the net around lands
         what has returned there."""
         from petritype.core.firings import Flights, Launching
         with Flights.handing_back() as handed, _KeptKeys.change():
@@ -28618,7 +28619,8 @@ class NetOperations:
         the order reserved among the others, its tokens back and no function
         abandoned. For a program about to replace its net, as the protocol runner
         does at a ``reset`` or a ``load``. An observer that raises as it is told is
-        raised once every firing it ends has ended."""
+        raised once every firing it ends has ended. Refused, whatever is under way, where a
+        fire of ``net`` would be for a firing or an abandoned function that holds it."""
         from petritype.core.firings import Flights, Launching
         with Flights.handing_back() as handed, _KeptKeys.change():
             return await Launching.cancel_in_flight(net, handed)

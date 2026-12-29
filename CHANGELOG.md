@@ -173,7 +173,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A run that fires one firing at a time launches every try that has come due before it chooses a new firing**, one that came due while an inline try ran included, and so does the runner's started net (`rules/firing.md` 27). It chose a new firing first, and launched the try a round later. A fire, a step and a launch still look once.
 
-- **A catch-up of a subnet that a firing holds at a port is refused**, with `SubnetHeldError`, as a fire and a cancel there are, and as one of a net whose token a firing has already was (`rules/nets-inside-nets.md` 5, 20). It landed what had returned, the firing in the net around among it. A catch-up on the net around lands it all.
+- **A catch-up of a subnet that a firing holds at a port is refused**, with `SubnetHeldError`, as a fire and a cancel there are, and as one of a net whose token a firing has already was (`rules/nets-inside-nets.md` 5, 20). Where an abandoned function keeps the net, a catch-up and a cancel of everything are refused too whatever else is under way in the tree; with nothing else under way they answered `[]`. It landed what had returned, the firing in the net around among it. A catch-up on the net around lands it all.
 
 ### Other changes
 

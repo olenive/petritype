@@ -3615,12 +3615,13 @@ class Launching:
         tree, only the returns of abandoned functions are told. ``goes_on``, given, is
         asked before each try due launches (``Flights.launch_due_in``); ``handed`` is as for
         ``Flights.land_net``. Refused as a fire is while a firing has or reads the token that
-        carries the net, or holds it at a port (``EncapsulatedNets.ensure_not_driven``)."""
+        carries the net, or its abandoned function keeps it, or a firing holds the net at a
+        port (``EncapsulatedNets.ensure_not_driven``)."""
         EncapsulatedNets.ensure_not_told(net, "a catch-up")
+        EncapsulatedNets.ensure_not_driven(net, "a catch-up")
         if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
-        EncapsulatedNets.ensure_not_driven(net, "a catch-up")
         ended = await Flights.land_tree(net, handed)
         launched: list[_Flight] = []
         try:
@@ -3637,7 +3638,8 @@ class Launching:
 
     @staticmethod
     async def cancel_in_flight(net: Net, handed: list[Firing]) -> list[Firing]:
-        """``NetOperations.cancel_in_flight``: what has returned in each net of the tree
+        """``NetOperations.cancel_in_flight``: refused as a fire of ``net`` is where a firing or
+        an abandoned function holds it. What has returned in each net of the tree
         ``net`` is in lands first, from the outermost down, and what is out of time
         fails, and what failed between tries, or a cancel left, ends (``_end_waiting``), but in a
         net a firing holds with a token, where it lands or fails once the cancel, or a later
@@ -3669,11 +3671,11 @@ class Launching:
         abandoned functions are told, as by a catch-up."""
         act = "a cancellation"
         EncapsulatedNets.ensure_not_told(net, act)
+        EncapsulatedNets.ensure_not_driven(net, act)
         outermost = Containment.outermost(net)
         if not any(each._live for each in Flights.tree(outermost)):
             AbandonedFunctions.notice(net)
             return []
-        EncapsulatedNets.ensure_not_driven(net, act)
         ended: list[Firing] = []
         cancelled: list[_Flight] = []
         with NetEvents.one_change():

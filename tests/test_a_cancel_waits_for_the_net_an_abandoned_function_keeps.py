@@ -101,12 +101,15 @@ class City:
         assert charge.reserved if self.waits == "reserved" else charge.between_tries
         if self.where == "a net whose token Tow has":
             await fired(self.depot, "Tow")
+        return await self.moves(), charge
+
+    async def moves(self) -> Firing:
         move = await fired(self.net, "Move")
         if self.move.startswith("async"):
             await asyncio.sleep(0)
         else:
             assert await asyncio.to_thread(self.moving.wait, 5), "Move never began"
-        return move, charge
+        return move
 
     async def returns(self) -> None:
         """The abandoned function of ``Move`` returns; no call on the net has looked."""
@@ -450,5 +453,34 @@ def test_the_kept_net_says_what_waits_there_and_the_firing_whose_function_keeps_
             assert NetOperations.waiting(city.depot) is None
         finally:
             city.gate.set()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("call, act", [("catch_up", "a catch-up"), ("cancel_in_flight", "a cancellation")])
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["nothing under way", "a reservation under way"])
+@pytest.mark.parametrize("move", MOVES)
+def test_a_catch_up_and_a_cancel_of_the_kept_net_are_refused_as_a_fire_is(move: str, elsewhere: bool, call: str, act: str):
+    """Whether or not anything else is under way in the tree (rules/nets-inside-nets.md 20)."""
+    async def go() -> None:
+        city = City(move, "reserved")
+        lands = getattr(NetOperations, call)
+        try:
+            firing = (await city.begun())[0] if elsewhere else await city.moves()
+            await NetOperations.cancel_in_flight(city.net)
+            assert how(firing) == "cancelled"
+            assert [each.transition for each in NetOperations.firings_reserved(city.depot)] == ["Charge"] * elsewhere
+            with pytest.raises(HeldByFiringError) as fire:
+                await NetOperations.fire(city.depot, "Ring")
+            with pytest.raises(HeldByFiringError) as refused:
+                await lands(city.depot)
+            assert str(refused.value) == str(fire.value).replace("firing 'Ring' by name", act, 1)
+            assert (refused.value.firing, refused.value.transition) == (firing.id, "Move")
+            await city.returns()
+            await NetOperations.catch_up(city.net)
+            assert await lands(city.depot) == []
+        finally:
+            city.gate.set()
+            city.open.set()
 
     asyncio.run(go())
