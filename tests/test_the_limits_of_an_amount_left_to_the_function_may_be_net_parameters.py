@@ -1,6 +1,7 @@
 """The ``at_least`` and ``at_most`` of an output arc that leaves its amount to the transition function
-may each be a net parameter: read as it stands from the firing's first moment, for the room kept, and
-as the firing lands, for what the function gave (rules/quantitative-places.md)."""
+may each be a net parameter, read as it stands at the firing's first moment
+(rules/quantitative-places.md). What one set meanwhile does is in
+``test_a_firing_keeps_the_limits_it_began_with.py``."""
 
 import re
 from typing import Any, Optional
@@ -125,37 +126,6 @@ def test_whether_it_fits_follows_the_parameter():
     assert not TransitionStatuses.of(net, "Dissolve").enabling.enabled
     NetParams.set(net, "load", 1.5)
     assert TransitionStatuses.of(net, "Dissolve").enabling.enabled
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name, then, gives, why", [
-    ("load", 1.0, 1.5, "declares 0.0..1.0 for each firing, and this firing gave 1.5 along it: to let it put more"),
-    ("few", 1.0, 0.5, "declares 1.0..2.0 for each firing, and this firing gave 0.5 along it: to let it put less"),
-    ("load", 1.0, 1.0, None), ("few", 1.0, 1.0, None),
-])
-async def test_what_the_function_gave_is_judged_by_the_limits_as_it_lands(name, then, gives, why):
-    net = dissolving(gives, least=FEW)
-    await NetOperations.fire(net, "Dissolve")
-    NetParams.set(net, name, then)
-    firing = await NetOperations.launch(net, "Dissolve")
-    assert firing is not None and firing.outcome is not None
-    if why is None:
-        assert firing.outcome.landed and NestedNets.level(net, "Water").amount == gives
-        return
-    assert not firing.outcome.landed and why in str(firing.outcome.error)
-    assert NestedNets.level(net, "Water").amount == 0.0 and coming(net) == 0.0
-
-
-@pytest.mark.asyncio
-async def test_a_most_set_higher_meanwhile_gives_a_firing_under_way_no_more_room_than_it_kept():
-    net = dissolving(2.5)
-    await NetOperations.fire(net, "Dissolve")
-    NetParams.set(net, "load", 3.0)
-    firing = await NetOperations.launch(net, "Dissolve")
-    assert firing is not None and firing.outcome is not None and not firing.outcome.landed
-    assert "and this firing gave 2.5 along it: it keeps room for 2.0, the at_most as its first moment had it" in str(
-        firing.outcome.error
-    )
 
 
 # --- drawn ---

@@ -4489,7 +4489,8 @@ class OutputArc(BaseModel):
       declares ``at_least`` and ``at_most`` instead leaves its amount to the transition
       function, which gives it by the arc's name (``Results``), a number from the least, 0
       unless given, to the most, a number, or ``"any"`` where the place declares no
-      capacity; either may be a net parameter (``Parameter``). Room for the most is kept from the firing's first moment, and what the
+      capacity; either may be a net parameter (``Parameter``), read as it stands at the
+      firing's first moment. Room for the most is kept from then, and what the
       function does not use is free as the firing lands (``_AmountArcs``).
 
     An arc that declares none of these carries exactly one token for each firing.
@@ -4680,8 +4681,8 @@ class Arcs:
         ``Results(mix=0.3)``, from ``at_least``, 0 unless given, to ``at_most``, a number, or
         ``"any"`` where the place declares no capacity: ``Arcs.output("mix", "Tank",
         at_most=2.0)``. The firing keeps room for the most until it lands. Either limit may be a
-        net parameter, ``Parameter("load")``, read as it stands at the firing's first moment, for
-        the room, and as the firing lands, for what the function gave."""
+        net parameter, ``Parameter("load")``: a firing goes by both as they stand at its first
+        moment, and one set while it is under way applies from the next firing."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
             amount=amount,
@@ -11249,6 +11250,36 @@ class _AmountShort:
     puts: bool = False  # of an arc's own most, whether the arc puts
 
 
+class _PassedLimit(NamedTuple):
+    """The limit of its arc that an amount a transition function gave passes: which, and its number."""
+
+    limit: Literal["at_least", "at_most"]
+    number: Quantity
+
+    @staticmethod
+    def of(
+        limits: QuantityLimits, amount: Quantity, declared: tuple[Quantity, Optional[Quantity]],
+    ) -> Optional["_PassedLimit"]:
+        """The one ``amount`` passes of ``declared``, the least and the most of its arc at a
+        place of ``limits``, or ``None`` where it is within both (``ArcAmounts.outside``)."""
+        least, most = declared
+        passed = ArcAmounts.outside(limits, amount, least, most)
+        if passed is None:
+            return None
+        return _PassedLimit(passed, typing.cast(Quantity, least if passed == "at_least" else most))
+
+    def words(self, kind: QuantityKind) -> str:
+        """The limit passed, as a message tells it."""
+        return f"{'below' if self.limit == 'at_least' else 'above'} the {self.limit} {QuantityKinds.text(kind, self.number)}"
+
+    @property
+    def advice(self) -> str:
+        """What to declare for such an amount to be put."""
+        if self.limit == "at_least":
+            return "to let it put less, declare a lower at_least, 0 for nothing (Arcs.output)"
+        return "to let it put more, declare a higher at_most (Arcs.output)"
+
+
 class _AmountArcs:
     """Functions of the arcs of a transition on quantitative places. Each is of a fixed
     amount, a survey, or an output arc that leaves its amount to the transition function and
@@ -12452,9 +12483,9 @@ class _AmountArcs:
         for the landing to tell with the tokens at fault (``NetOperations._add_tokens_to_places``).
         An arc left out, or given ``None``, puts nothing. At fault is what is no number of the place's
         kind, below 0, or outside the arc's limits (``ArcAmounts.outside``), and, where the most
-        is any, for more than the place has room for. A limit that is a net parameter is read as
-        it stands now. One set higher since the firing's first moment lets it put no more than it
-        keeps room for."""
+        is any, for more than the place has room for. The limits are those of the firing's first
+        moment, for the most of which it keeps room (``_AmountAt.left``): a net parameter set since
+        applies from the next firing."""
         assert isinstance(results, Results), "a placement function beside such an arc is refused as the net is built"
         by_arc = dict(results.by_arc)
         faults: dict[ArgumentName, str] = {}
@@ -12464,26 +12495,47 @@ class _AmountArcs:
                 continue
             value = by_arc.pop(each.put_arc, None)
             amount = 0 if value is None else value
-            arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
-            kept, now = each.left[1], _AmountArcs._limits_of(arc, each.place.kind, net.params)
-            fault = _AmountArcs._fault_of(dataclasses.replace(each, left=now), amount, _AmountArcs._key(firing_ids, each))
-            if fault is None and kept is not None and ArcAmounts.outside(each.place._limits, amount, amount, kept):
-                fault = f"it keeps room for {QuantityKinds.text(each.place.kind, kept)}, the at_most as its first moment had it"
+            fault = _AmountArcs._fault_of(each, amount, _AmountArcs._key(firing_ids, each))
             if fault is None:
                 put[each.key] = dataclasses.replace(each, put=QuantityKinds.settled(each.place.kind, amount))
                 continue
-            least, most = (QuantityKinds.text(each.place.kind, limit) if limit is not None else "any" for limit in now)
-            shown = "nothing" if value is None else _short_repr(value)
-            faults[each.put_arc] = (
-                f"output arc {each.put_arc!r} to {_place_words(each.key)} declares {least}..{most} for each firing, and "
-                f"this firing gave {shown} along it: {fault}"
-            )
+            arc = next(arc for arc in transition.outputs if arc.name == each.put_arc)
+            now = _AmountArcs._limits_of(arc, each.place.kind, net.params)
+            faults[each.put_arc] = _AmountArcs._fault_words(each, value, fault, now)
         return Results(**by_arc), _AmountArcs._with(amounts, put), faults
 
     @staticmethod
-    def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Optional[str]:
+    def _fault_words(
+        each: _AmountAt, value: Any, fault: Union[str, "_PassedLimit"], now: tuple[Quantity, Optional[Quantity]],
+    ) -> str:
+        """Why ``value``, what the transition function gave along the arc of ``each`` that leaves
+        its amount to it, is not put there, in words: ``fault``, with the limits it was judged by,
+        those of the firing's first moment, and, where they have been set to others since, ``now``."""
+        kind, first = each.place.kind, each.left
+        assert first is not None
+        gave = f"this firing gave {'nothing' if value is None else _short_repr(value)} along it"
+        said = f"output arc {each.put_arc!r} to {_place_words(each.key)}"
+        if now == first:
+            why = fault.advice if isinstance(fault, _PassedLimit) else fault
+            return f"{said} declares {_AmountArcs._range(kind, first)} for each firing, and {gave}: {why}"
+        began = f"{said} declared {_AmountArcs._range(kind, first)} as this firing began, and {gave}"
+        if not isinstance(fault, _PassedLimit):
+            return f"{began}: {fault}"
+        return (
+            f"{began}, {fault.words(kind)}: a limit set meanwhile applies from the next firing, which may put "
+            f"{_AmountArcs._range(kind, now)}"
+        )
+
+    @staticmethod
+    def _range(kind: QuantityKind, limits: tuple[Quantity, Optional[Quantity]]) -> str:
+        """The least and the most of an arc at a place of ``kind``, as the drawing writes them."""
+        return "..".join("any" if limit is None else QuantityKinds.text(kind, limit) for limit in limits)
+
+    @staticmethod
+    def _fault_of(each: _AmountAt, amount: Any, firing: tuple[int, int]) -> Union[str, "_PassedLimit", None]:
         """Why ``amount``, what the transition function of ``firing`` gave along the arc of
-        ``each`` that leaves it to that function, is not put there, in words, or ``None`` where it is."""
+        ``each`` that leaves it to that function, is not put there, in words or as the limit of the
+        firing's first moment that it passes, or ``None`` where it is."""
         kind, limits = each.place.kind, each.place._limits
         found = QuantityKinds.contradiction(kind, amount)
         if found is not None:
@@ -12491,17 +12543,10 @@ class _AmountArcs:
         if amount < 0:
             return "an arc puts 0 or more"
         assert each.left is not None
-        least, most = each.left
-        passed = ArcAmounts.outside(limits, amount, least, most)
+        passed = _PassedLimit.of(limits, amount, each.left)
         if passed is not None:
-            asked = least if passed == "at_least" else most
-            assert asked is not None
-            how = (
-                "to let it put less, declare a lower at_least, 0 for nothing" if passed == "at_least"
-                else "to let it put more, declare a higher at_most"
-            )
-            return f"{how} (Arcs.output)"
-        if most is not None:
+            return passed
+        if each.left[1] is not None:
             return None
         # No room was kept. What the firing took there is taken off the put, asked only where it matters.
         standing = _QuantitativePlaces.standing(each.place)
