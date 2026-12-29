@@ -120,6 +120,9 @@ told apart by their keys:
   discarded up to its newline without being read, answered with
   `invalid_params` and the `id` `""`, since none could be read, as a line that
   is not JSON is, and the process goes on serving the lines after it.
+- A line that holds a whole number of more digits than the runtime reads, 4,300
+  in the Python runner, is `invalid_params`, answered with its `id` (since
+  2026-12-29).
 - When stdin reaches end of file the net process exits at once, abandoning
   the transition functions still running; an inline one holds the runner
   until its firing lands (§6.3).

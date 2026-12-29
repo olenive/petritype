@@ -240,6 +240,13 @@ class Requests:
     """Functions that read requests."""
 
     @staticmethod
+    def id_of(raw: Any) -> str:
+        """The ``id`` a refusal of ``raw``, a decoded JSON value, carries: its own where it gives
+        one that a line can carry back, else ``""``."""
+        request_id = raw.get("id") if isinstance(raw, dict) else None
+        return request_id if isinstance(request_id, str) and not Characters.holds_half_a_character(request_id) else ""
+
+    @staticmethod
     def parse(raw: Any) -> Union[Request, Malformed]:
         """A decoded JSON value as a request, or why it is not one. A ``null``
         field of its params counts as absent (``null_as_absent``)."""

@@ -247,6 +247,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Fixes
 
+- **A request that holds a whole number of more digits than Python reads, 4,300, is refused as that**, `invalid_params` under the request's `id`. It was refused as no JSON, under no `id` (PROTOCOL.md §3).
+
 - **A cancelled run no longer fails a firing a second time** that another run lands as the first gives its async function, out of time, a turn to stop: its `Failed` was told and counted twice, and its tokens came back twice.
 
 - A call that reaches one of many nets that the tokens of one place carry costs what it costs among few. Each firing, in the outer net or in a carried one, each put or take in a carried net and each request to the protocol runner took time in proportion to the number of nets in the place, whichever net it was and whether or not it touched the place: with 3000 nets, a firing took 14 to 20 ms where it now takes under 0.2 ms, and a program that reached each net once a tick paid their number twice over. A load in the runner takes time that grows with the nets loaded, where it grew with their number times itself. What a call answers, tells and refuses is as it was. A token is changed by replacing it (`NestedNets.replace`): a net a program puts into a token object already at rest, which the library does not promise to see, may go unseen where a search used to come across it. `just bench` times these calls among 3 nets and among 3000, the cases `many-...`.

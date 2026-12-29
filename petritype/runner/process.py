@@ -74,6 +74,7 @@ abandoned with the process, as ``shutdown`` asks: the process ends with
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib
 import json
 import os
@@ -247,7 +248,9 @@ class Reading:
     def parse(raw: Union[bytes, TooLong]) -> Optional[Union[Request, Malformed]]:
         """One line as a request, a ``Malformed`` for the owner to refuse, or
         ``None`` for a blank line (ignored). A line too long to read
-        (``TooLong``) is a ``Malformed`` with no ``id``, since none could be read."""
+        (``TooLong``) is a ``Malformed`` with no ``id``, since none could be read. One that
+        holds a number of more digits than Python reads (``sys.get_int_max_str_digits``) is a
+        ``Malformed`` that says so, with its ``id`` where it gives one, the number not read."""
         if isinstance(raw, TooLong):
             return Malformed(
                 "", f"a request line is at most {raw.limit} bytes long; a longer one was discarded unread",
@@ -258,13 +261,37 @@ class Reading:
             return Malformed("", "a request line must be UTF-8")
         if not text.strip():
             return None
+        too_long: list[int] = []  # how many digits each number has that is too long to read
         try:
-            value = json.loads(text, parse_constant=Reading._no_constant)
+            try:
+                value = json.loads(text, parse_constant=Reading._no_constant)
+            except json.JSONDecodeError:
+                raise
+            except ValueError:  # a number Python does not read, or a word that is not JSON: read on past the first
+                value = json.loads(
+                    text, parse_constant=Reading._no_constant, parse_int=functools.partial(Reading._whole, too_long),
+                )
         except ValueError as error:
             return Malformed("", f"a request line must be JSON: {error}")
         except RecursionError:
             return Malformed("", "a request line is nested too deep to be read")
+        if too_long:
+            return Malformed(
+                Requests.id_of(value), f"a request holds a number too long to read, of {too_long[0]} digits: a whole number "
+                f"of at most {sys.get_int_max_str_digits()} is read",
+            )
         return Requests.parse(value)
+
+    @staticmethod
+    def _whole(too_long: list[int], text: str) -> Optional[int]:
+        """The whole number ``text`` spells, or, of more digits than Python reads, ``None``, and how
+        many it has added to ``too_long``: to read it would cost time that grows with the square
+        of its length."""
+        digits, most = len(text.lstrip("-")), sys.get_int_max_str_digits()
+        if most and digits > most:
+            too_long.append(digits)
+            return None
+        return int(text)
 
     @staticmethod
     def _no_constant(word: str) -> NoReturn:

@@ -1,7 +1,8 @@
 """Python refuses to turn a text of more than 4,300 digits into a number. An id so long
 names nothing, as any id that nothing has, wherever the runner reads one: of a token, of a
 net, in a step of a path, and in an error's own words that the runner reads out. A heartbeat's
-period longer than a thread can wait is the longest it can."""
+period longer than a thread can wait is the longest it can. A number so long in a request is
+not read, and refused as that, under the request's id (PROTOCOL.md 3)."""
 
 import asyncio
 import threading
@@ -9,7 +10,8 @@ import threading
 import pytest
 
 from petritype import Arcs, Net, NetOperations, Place, Transition, petri_net
-from petritype.runner.process import HEARTBEAT_ENV, CommandLine
+from petritype.runner.process import HEARTBEAT_ENV, CommandLine, Malformed, Reading
+from petritype.runner.protocol import Request
 from petritype.runner.translate import NetNames
 from tests.test_runner_owner import Harness, result
 
@@ -62,3 +64,45 @@ def test_a_heartbeat_longer_than_a_thread_can_wait_is_the_longest_it_can(digits)
     stopping = threading.Event()
     stopping.set()
     assert stopping.wait(period)
+
+
+# --- a number in a request ---
+
+INJECT = '{"id": %s, "method": "inject", "params": {"place": "In", "token": %s}}'
+TOO_LONG = "a request holds a number too long to read, of 5000 digits: a whole number of at most 4300 is read"
+
+
+@pytest.mark.parametrize("line, id", [
+    (INJECT % ('"7"', NINES), "7"), (INJECT % ('"7"', "-" + NINES), "7"), (INJECT % ('"7"', f"[1, {NINES}, {NINES}]"), "7"),
+    (INJECT % (NINES, "1"), ""), (INJECT % ('"\\ud83d"', NINES), ""), (INJECT % ("7", NINES), ""), (NINES, ""),
+    ('{"params": {"token": %s}, "method": "inject", "id": "7"}' % NINES, "7"),
+], ids=[
+    "a token", "below 0", "within a token", "the id", "beside half a character in the id", "beside an id that is a number",
+    "the line", "before the id",
+])
+def test_a_number_too_long_to_read_is_refused_as_one_under_the_request_s_id(line, id):
+    assert Reading.parse(line.encode()) == Malformed(id, TOO_LONG)
+
+
+@pytest.mark.parametrize("line, words", [
+    (INJECT % ('"7"', NINES) + "}", "a request line must be JSON: Extra data"),
+    (INJECT % ('"7"', f"[{NINES}, NaN]"), "a request line must be JSON: NaN is not JSON"),
+], ids=["more after the object", "a word that is not JSON"])
+def test_a_line_with_such_a_number_that_is_not_json_is_refused_as_that(line, words):
+    refused = Reading.parse(line.encode())
+    assert isinstance(refused, Malformed) and refused.id == "" and refused.message.startswith(words)
+
+
+@pytest.mark.parametrize("digits", [4299, 4300])
+def test_the_longest_number_python_reads_is_read(digits):
+    request = Reading.parse((INJECT % ('"7"', "9" * digits)).encode())
+    assert isinstance(request, Request) and request.params["token"] == 10**digits - 1
+
+
+@pytest.mark.asyncio
+async def test_the_answer_carries_the_id_and_the_net_is_as_it_was():
+    ran = Harness(ferry)
+    await ran.send("load", {"net": "ferry"})
+    [answer] = (await ran.owner.handle(Reading.parse((INJECT % ('"7"', NINES)).encode()))).lines
+    assert answer == {"id": "7", "error": {"code": "invalid_params", "message": TOO_LONG}}
+    assert ran.owner._loaded.outer.net.place("In").tokens == [1, 2]
