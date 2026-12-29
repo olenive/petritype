@@ -5125,7 +5125,7 @@ def _count(params: dict, key: str) -> Optional[int]:
 
 def _firing_id(params: dict) -> Optional[int]:
     """The ``firing`` a ``launch`` or a ``cancel`` may name: a firing's id, a whole number of
-    1 or more, or ``None`` when left out; anything else is ``invalid_params``."""
+    1 or more that 64 bits hold, or ``None`` when left out; anything else is ``invalid_params``."""
     value = params.get("firing")
     if value is None:
         return None
@@ -5133,7 +5133,7 @@ def _firing_id(params: dict) -> Optional[int]:
     if not whole or value < 1:
         kind = "a whole number of 1 or more" if whole else "a whole number"
         raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, {kind}, not {JsonWords.of(value)}')
-    return value
+    return _count(params, "firing")
 
 
 def _flag(params: dict, key: str) -> bool:

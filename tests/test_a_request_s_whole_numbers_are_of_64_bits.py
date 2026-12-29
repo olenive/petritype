@@ -1,7 +1,7 @@
 """A whole number in a request that 64 bits cannot hold is refused as
 ``invalid_params``, its field named, as one below its least is (PROTOCOL.md §6): the
-pages of ``get_place_tokens``, ``get_log``, ``get_state`` and ``query``, and ``load``'s
-``threads``."""
+pages of ``get_place_tokens``, ``get_log``, ``get_state`` and ``query``, ``load``'s
+``threads``, and the ``firing`` of ``launch`` and ``cancel``."""
 
 import pytest
 
@@ -70,3 +70,14 @@ async def test_the_largest_number_of_64_bits_is_taken_as_a_thread_limit():
     ran = Harness(ferry)
     result(await ran.send("load", {"net": "ferry", "threads": LARGEST}))
     assert result(await ran.send("get_state"))["threads"]["limit"] == LARGEST
+
+
+@pytest.mark.parametrize("method", ["launch", "cancel"])
+async def test_a_firing_numbered_past_64_bits_is_refused(method):
+    ran = Harness(ferry)
+    await ran.send("load", {"net": "ferry"})
+    for number in (LARGEST + 1, 10**400):
+        refused = refusal(await ran.send(method, {"firing": number}))
+        assert refused["code"] == "invalid_params"
+        assert refused["message"] == "'firing' must be a non-negative integer, 18446744073709551615 or less"
+    assert refusal(await ran.send(method, {"firing": LARGEST}))["code"] == "not_reserved"
