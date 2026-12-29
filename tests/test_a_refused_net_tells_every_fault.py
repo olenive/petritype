@@ -587,3 +587,52 @@ async def test_a_result_tells_every_fault(given, faults):
     assert firing.outcome.error is not None
     assert str(firing.outcome.error.__cause__).split(ALSO) == faults
     assert list(net.place("In").tokens) == [3] and list(net.place("Out").tokens) == []
+
+
+# --- a quantitative place of a topology --------------------------------------------------------------------
+
+ABOVE = "quantitative place 'Vat': the minimum 8.0 is above the capacity 5.0"
+BELOW = "quantitative place 'Vat': the absolute tolerance is -1.0: it is 0 or more"
+SHARE = "quantitative place 'Vat': the relative tolerance is 1.0: it is a share, less than 1"
+TOO_LARGE = "quantitative place 'Vat': the absolute tolerance 4.0 and the relative tolerance 1e-09 allow a difference of 4.0"
+NO_CAPACITY, NO_MINIMUM = "capacity.", "minimum."
+EXACT = "quantitative place 'Vat': {} tolerance is declared, and whole numbers are compared exactly"
+
+
+@pytest.mark.parametrize("numbers, begins", [
+    ({"capacity": 5.0, "minimum": 8.0, "absolute_tolerance": -1.0}, [ABOVE, BELOW]),
+    ({"capacity": 5.0, "minimum": 8.0, "absolute_tolerance": -1.0, "relative_tolerance": 1.0}, [ABOVE, BELOW, SHARE]),
+    # A capacity that is no number is judged by nothing, and judges nothing.
+    ({"capacity": "five", "minimum": 8.0, "absolute_tolerance": -1.0}, [BELOW, NO_CAPACITY]),
+    ({"capacity": "five", "minimum": 8.0}, [NO_CAPACITY]),
+    # Nor is it by the 0 that a place has for its minimum where it says none.
+    ({"capacity": -18.0, "minimum": "low"}, [NO_MINIMUM]),
+    ({"capacity": 5.0, "absolute_tolerance": 4.0}, [TOO_LARGE]),
+    ({"capacity": 5.0, "minimum": "low", "absolute_tolerance": 4.0}, [NO_MINIMUM]),
+    ({"capacity": 5.0, "absolute_tolerance": 4.0, "relative_tolerance": "none"}, ["relative_tolerance."]),
+    # One that is no number is not one left out.
+    ({"absolute_tolerance": None, "relative_tolerance": "none"}, [
+        "quantitative place 'Vat': a real place carries its absolute_tolerance", "relative_tolerance.",
+    ]),
+    ({"quantity": "whole", "capacity": "five", "absolute_tolerance": 1, "relative_tolerance": 1}, [
+        EXACT.format("an absolute"), EXACT.format("a relative"), NO_CAPACITY,
+    ]),
+    ({"quantity": "whole", "capacity": 2.5, "minimum": 1.5, "absolute_tolerance": None, "relative_tolerance": None}, [
+        "quantitative place 'Vat': the minimum is 1.5", "quantitative place 'Vat': the capacity is 2.5",
+    ]),
+])
+def test_every_contradiction_of_a_quantitative_place_read_from_a_topology_is_told(numbers, begins):
+    vat = {"name": "Vat", "quantity": "real", "absolute_tolerance": 0.0, "relative_tolerance": 1e-9, **numbers}
+    with pytest.raises(ValidationError) as raised:
+        wire.TopologyQuantitativePlace.model_validate(vat)
+    detail, *more = raised.value.errors()
+    # A field alone at fault is told as pydantic tells it, each way it could be read.
+    alone = {str(each["loc"][0]) for each in (detail, *more)} if detail["loc"] else set()
+    faults = [f"{name}." for name in alone] or str(detail["ctx"]["error"]).split(ALSO)
+    assert [fault[:len(begin)] for fault, begin in zip(faults, begins)] == begins, faults
+    assert len(faults) == len(begins), faults
+
+
+def test_a_quantitative_place_read_already_is_read_again():
+    vat = wire.TopologyQuantitativePlace(name="Vat", quantity="real", absolute_tolerance=0.0, relative_tolerance=1e-9, capacity=5)
+    assert wire.TopologyQuantitativePlace.model_validate(vat) == vat and vat.capacity == 5.0

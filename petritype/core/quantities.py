@@ -20,7 +20,7 @@ order of every sum and difference is part of what a function answers:
 import functools
 import math
 import sys
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union, get_args
 
@@ -273,6 +273,16 @@ class QuantityPlaces:
         return next(iter(found), None)
 
     @staticmethod
+    def limits_contradictions(
+        kind: Any, minimum: Any = 0, capacity: Any = None, absolute_tolerance: Any = None, relative_tolerance: Any = None, *,
+        unread: Collection[str] = (),
+    ) -> tuple[str, ...]:
+        """Every contradiction of ``limits_contradiction``, in its order. ``unread`` names those of
+        the four numbers that were given and could not be read as one: each is handed as one not
+        given, and none is compared with it."""
+        return QuantityPlaces._of_the_limits(kind, minimum, capacity, absolute_tolerance, relative_tolerance, unread)
+
+    @staticmethod
     def tolerances(kind: QuantityKind) -> dict[str, Optional[Quantity]]:
         """The two tolerances, by name, of a place of ``kind`` that declares neither: ``None``
         both at a whole place, which has none."""
@@ -337,8 +347,9 @@ class QuantityPlaces:
     @staticmethod
     def _of_the_limits(
         kind: Any, minimum: Any, capacity: Any, absolute_tolerance: Any, relative_tolerance: Any,
+        unread: Collection[str] = (),
     ) -> tuple[str, ...]:
-        """Every contradiction of ``limits_contradiction``, in its order."""
+        """``limits_contradictions``."""
         if kind not in get_args(QuantityKind):
             return (f"the kind of a quantitative place is \"whole\" or \"real\", not {kind!r}",)
         given = [("the minimum", minimum), *([] if capacity is None else [("the capacity", capacity)])]
@@ -346,7 +357,7 @@ class QuantityPlaces:
             words for words in (QuantityPlaces._no_number(kind, value, what) for what, value in given)
             if words is not None
         ]
-        if not found and capacity is not None and minimum > capacity:
+        if not found and capacity is not None and "minimum" not in unread and minimum > capacity:
             found.append(
                 f"the minimum {QuantityKinds.text(kind, minimum)} is above the capacity "
                 f"{QuantityKinds.text(kind, capacity)}"
@@ -357,7 +368,7 @@ class QuantityPlaces:
             if words is not None:
                 found.append(words)
         # What they allow is compared with the limits only where every one of these may be declared.
-        if not found and kind == "real":
+        if not found and not unread and kind == "real":
             tolerances = [
                 default if declared[name] is None else declared[name]
                 for name, default in QuantityPlaces.tolerances(kind).items()

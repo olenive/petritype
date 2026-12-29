@@ -197,13 +197,18 @@ class Tolerant(Wire):
         """Refuse a part of a topology with every fault it has at once, in the order its fields
         are declared, first each field it lacks that the protocol always sends (``Faults``)."""
         return Faults.building(
-            handler, data, cls._told_at, cls._faults, lacks=cls._lacks,
+            handler, data, cls._told_at, lambda made: made._faults_of(data), lacks=cls._lacks,
         )
 
     @classmethod
     def _told_at(cls) -> dict[str, At]:
         """Where a fault of each field comes among those of the model."""
         return {name: (position,) for position, name in enumerate(cls.model_fields)}
+
+    def _faults_of(self, given: Any) -> Iterator[Fault]:
+        """``_faults``, for a model that needs what it was ``given`` too: a field that could not be
+        read is not among its own."""
+        return self._faults()
 
     def _faults(self) -> Iterator[Fault]:
         """What the model may not say, its fields together."""
@@ -422,21 +427,27 @@ class TopologyQuantitativePlace(Tolerant):
     relative_tolerance: Optional[_Amount] = None
     group: Optional[str] = None
 
-    def _faults(self) -> Iterator[Fault]:
+    def _faults_of(self, given: Any) -> Iterator[Fault]:
         kept = [name for name in _PLACE_OF_TOKENS if name in (self.model_extra or {})]
-        found = [ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}")] if kept else []
-        for name in ("capacity", "minimum", "absolute_tolerance", "relative_tolerance"):
+        if kept:
+            yield Fault(ValueError(f"{self.name!r}: a quantitative place carries no {' and no '.join(kept)}"))
+        numbers = ("minimum", "capacity", "absolute_tolerance", "relative_tolerance")
+        unread = [
+            name for name in numbers
+            if getattr(self, name) is None and isinstance(given, dict) and given.get(name) is not None
+        ]
+        for name in numbers:
             setattr(self, name, WrittenAmounts.read(self.quantity, getattr(self, name)))
-        unfit = QuantityPlaces.limits_contradiction(
+        unfit = QuantityPlaces.limits_contradictions(
             self.quantity, 0 if self.minimum is None else self.minimum, self.capacity, self.absolute_tolerance,
-            self.relative_tolerance,
+            self.relative_tolerance, unread=unread,
         )
-        if unfit is not None:
-            found.append(ValueError(f"quantitative place {self.name!r}: {unfit}"))
-        missing = [name for name in ("absolute_tolerance", "relative_tolerance") if getattr(self, name) is None]
+        yield from (Fault(ValueError(f"quantitative place {self.name!r}: {why}")) for why in unfit)
+        missing = [
+            name for name in ("absolute_tolerance", "relative_tolerance") if getattr(self, name) is None and name not in unread
+        ]
         if self.quantity == "real" and missing:
-            found.append(ValueError(f"quantitative place {self.name!r}: a real place carries its {' and its '.join(missing)}"))
-        yield from (Fault(error) for error in found)
+            yield Fault(ValueError(f"quantitative place {self.name!r}: a real place carries its {' and its '.join(missing)}"))
 
 
 # What only a place of tokens carries.
