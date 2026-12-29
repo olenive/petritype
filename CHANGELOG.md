@@ -353,6 +353,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A `distinct` whose key holds half a character is refused `invalid_params`: it was answered `internal`, since its answer could not be written (PROTOCOL.md §3).
 - A page's `limit`, `offset`, `after` or `token_limit`, or `load`'s `threads`, above 2^64 - 1 is refused `invalid_params`, as in the Rust runner (PROTOCOL.md §6). It was taken.
 - A `launch` or a `cancel` of a `firing` below 1 is `invalid_params`, as in the Rust runner: it was `not_reserved` (PROTOCOL.md §6.3).
+- A connection's filter that compares a key with a parameter shows no token of a place while the parameter holds a value that cannot be compared with that place's key (PROTOCOL.md §13.4). A whole number too large for a key with a fraction had the `set_param` that gave it, and every later read of the net, answered `internal`, and `not_equal` showed every token.
 
 ## 0.7.0, 2026-12-15
 

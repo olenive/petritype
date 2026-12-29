@@ -609,6 +609,16 @@ class Filtering:
         return None
 
     @staticmethod
+    def parameters_serve(filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any]) -> bool:
+        """Whether each parameter that ``filter``'s standard parts compare a key of ``kinds``
+        with holds, in ``params``, a value of its key's kind, so that the two can be compared."""
+        return all(
+            part.parameter in params and _of_kind(params[part.parameter], kinds[key])
+            for part in Filtering.parts(filter)
+            if part.function in STANDARD and part.parameter is not None and (key := _key(part)) in kinds
+        )
+
+    @staticmethod
     def unfit_parameters(
         filter: Filter, kinds: Mapping[str, type], values: Mapping[str, Any], place: str,
     ) -> list[tuple[str, str]]:

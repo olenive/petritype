@@ -3487,6 +3487,10 @@ filter:
   filter lets through (present only while a filter is set); `get_place_tokens`
   pages the matching tokens and `has_more` is relative to them. `get_token`
   on a token the filter hides is `unknown_token`.
+- While a parameter it names holds a value that cannot be compared with a
+  place's key, given since the filter was set, it lets no token of that place
+  through, `not_equal` too, until the value can be compared again. No set of a
+  parameter is refused for a connection's filter (since 2026-12-29).
 - `added`, `removed` and `mutated` are sent for matching tokens only. For a
   token the filter hides the connection receives instead
   `hidden {kind, place}` (§7.1), a state notification that moves the

@@ -474,7 +474,9 @@ class ConnectionFilter:
     """What a ``query`` keeps or a connection is shown (§13.3, §13.4): the tokens
     ``filter`` keeps (every token without one), within ``places`` and the places
     whose name begins with ``prefix`` when given. A place that does not declare a
-    key the filter names keeps none."""
+    key the filter names keeps none, and nor does one whose key a parameter has since
+    taken a value that cannot be compared with, until its value serves
+    (``Filtering.parameters_serve``)."""
 
     filter: Optional[Filter] = None
     places: Optional[tuple[PlaceKey, ...]] = None
@@ -492,7 +494,10 @@ class ConnectionFilter:
         is not its own name: a port, by its pair."""
         if not self.covers(place.name if key is None else key):
             return False
-        return self.filter is None or Filtering.keeps(self.filter, place, token, params, kept)
+        if self.filter is None:
+            return True
+        return Filtering.parameters_serve(self.filter, place.key_kinds, params) \
+            and Filtering.keeps(self.filter, place, token, params, kept)
 
 
 class WireFilters:
