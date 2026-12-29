@@ -141,6 +141,13 @@ def test_an_input_arc_wrong_in_everything_it_declares():
     ])
 
 
+def test_the_place_an_arc_does_not_have_is_told_after_its_name_and_before_what_the_function_lacks():
+    assert_begin(told(lambda: net([], [Transition("Work", nothing, inputs=[Arcs.take("x", "Lost")])], params={"x": 1})), [
+        "input arc 'x' of transition 'Work' is named as the net parameter 'x' is", "Input arc references unknown place: Lost",
+        "input arc 'x' from place 'Lost' to transition 'Work': the arc hands the transition function its tokens",
+    ])
+
+
 def test_an_output_arc_wrong_in_everything_it_declares():
     """What a function gives an arc is judged only where the arcs share their places as they may."""
     def work(x: int) -> str: ...

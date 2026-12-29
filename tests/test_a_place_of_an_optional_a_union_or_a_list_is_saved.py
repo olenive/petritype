@@ -1,6 +1,8 @@
-"""A place whose tokens are an optional, one of several types or a list has a JSON form where each
-type in it has one and JSON tells them apart: a token is written as a place of its own type would
-write it, ``None`` as ``null`` and a list as an array, and read back as the type it was."""
+"""A place whose tokens are an optional, one of several types, a list or a dict by text has a JSON
+form where each type in it has one and JSON tells them apart: a token is written as a place of its
+own type would write it, ``None`` as ``null``, a list as an array and a dict as an object, and read
+back as the type it was. So has a place of a literal of texts, and one of a named alias of any
+such type."""
 
 import asyncio
 import json
@@ -13,6 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field, RootModel, computed_field, fi
 from petritype import NestedNets, Net, NetJson, NetOperations, NotSerializableError, Place, Templates, TypeMismatchError, petri_net
 from petritype.core.serialisation import JsonForm
 from tests.test_a_token_s_keys_are_worked_out_as_it_lands import Wire
+
+
+type Count = int
+type Speed = float
+type Stock = dict[str, Count]
+type Tree = list[Tree]
 
 
 class Colour(str):
@@ -161,14 +169,25 @@ def the_template() -> Iterator[None]:
     (Union[Cat, Dog], [Dog(name="Rex"), Cat(name="Tib")], [{"kind": "dog", "name": "Rex"}, {"kind": "cat", "name": "Tib"}]),
     (Union[Read, Named], [Read(value=1.5), Named(value="1.5")], [{"value": 1.5}, {"value": "1.5"}]),
     (list[Union[Order, Refund]], [[Refund(id=1, why="late")]], [[{"id": 1, "why": "late"}]]),
+    (dict[str, int], [{"b": 2, "a": 1}, {}], [{"b": 2, "a": 1}, {}]),
+    (dict[str, Order], [{"a": Order(id=1)}], [{"a": {"id": 1}}]),
+    (dict[str, Optional[int]], [{"a": None, "b": 1}], [{"a": None, "b": 1}]),
+    (dict[str, list[int]], [{"a": [1]}], [{"a": [1]}]), (list[dict[str, int]], [[{"a": 1}]], [[{"a": 1}]]),
+    (Union[dict[str, int], list[int], None], [{"a": 1}, [1], None], [{"a": 1}, [1], None]),
+    (Literal["small", "large"], ["large", "small"], ["large", "small"]), (list[Literal["small"]], [["small"]], [["small"]]),
+    (Union[Literal["small"], int, None], ["small", 3, None], ["small", 3, None]),
+    (Union[Literal["small"], Literal["large"]], ["large", "small"], ["large", "small"]),
+    (Count, [1], [1]), (Stock, [{"a": 1}], [{"a": 1}]), (list[Count], [[1]], [[1]]), (Optional[Stock], [None, {}], [None, {}]),
 ])
 def test_a_token_is_written_as_its_own_type_is_and_read_back_as_it_was(kind, tokens, written):
     found, back = through_a_save(kind, *tokens)
     assert found == written and [type(each) for each in found] == [type(each) for each in written]
     assert back == tokens and [type(each) for each in back] == [type(each) for each in tokens]
     for one, other in zip(back, tokens):
-        if isinstance(other, list):
+        if isinstance(other, (list, dict)):
             assert [type(each) for each in one] == [type(each) for each in other]
+        if isinstance(other, dict):
+            assert [(name, type(each)) for name, each in one.items()] == [(name, type(each)) for name, each in other.items()]
 
 
 @pytest.mark.parametrize("kind", [Optional[float], list[float], Union[float, Order, None]])
@@ -178,6 +197,16 @@ def test_a_real_that_is_not_a_number_is_written_as_its_text_there_too(kind):
     assert json.dumps(found) == ('[["NaN", 1.0]]' if kind == list[float] else '["NaN", 1.0]')
     [first, second] = back[0] if kind == list[float] else back
     assert math.isnan(first) and type(second) is float and second == 1.0
+
+
+def test_so_it_is_in_a_dict_and_at_a_place_of_an_alias():
+    for kind, token, text in (
+        (dict[str, float], {"a": math.inf, "b": 1.0}, '{"a": "Infinity", "b": 1.0}'),
+        (Optional[Speed], -math.inf, '"-Infinity"'), (Union[Speed, Order, None], math.inf, '"Infinity"'),
+        (dict[str, Read], {"a": Read(value=math.inf)}, '{"a": {"value": "Infinity"}}'),
+    ):
+        [found], [back] = through_a_save(kind, token)
+        assert json.dumps(found) == text and back == token
 
 
 def test_so_it_is_in_one_of_two_lists():
@@ -223,8 +252,9 @@ def test_a_save_builds_no_net_to_ask_what_becomes_of_such_a_real_in_one_of_two_m
 
 @pytest.mark.parametrize("kind, token", [
     (list[str], ["a", "\ud800"]), (list[Refund], [Refund(id=1, why="\ud800")]), (list[Counts], [Counts(of={"\ud800": 1})]),
+    (dict[str, int], {"\ud800": 1}), (dict[str, str], {"a": "\ud800"}), (dict[str, Counts], {"a": Counts(of={"\ud800": 1})}),
 ])
-def test_a_list_with_half_a_character_is_not_saved(kind, token):
+def test_a_list_or_a_dict_with_half_a_character_is_not_saved(kind, token):
     with pytest.raises(ValueError, match="token 1 of 'Shelf' will not encode as JSON: it holds half a character"):
         shelf(kind, token).export_marking()
 
@@ -236,11 +266,13 @@ DOUBTFUL = [
     Union[int, float], Optional[Union[int, float]], list[Union[int, float]], Union[list[int], list[float]], Union[str, Colour],
     Union[Order, Twin], Union[Order, Note], Union[Order, Numbers], Union[list[int], Numbers], Union[Order, Net], Optional[Numbers],
     Union[Refund, Worked], Union[Refund, Open], Union[Refund, Hidden], Union[Named, Spelt], Union[list[int], Written],
-    Union[Order, TwoNames], Union[list[Order], list[Refund]],
+    Union[Order, TwoNames], Union[list[Order], list[Refund]], Union[Order, dict[str, int]], Union[dict[str, int], dict[str, str]],
+    Union[Literal["small"], str], Union[Literal["small", "large"], Literal["small"]], Union[Count, float],
 ]
 NO_FORM = [
-    Optional[Opaque], list[Opaque], Union[int, Opaque], list, dict[str, int], Optional[dict[str, int]], Union[Order, dict[str, int]],
-    tuple[int, str], set[int], Any, Literal["a", "b"], Annotated[int, "metres"], bytes,
+    Optional[Opaque], list[Opaque], Union[int, Opaque], list, dict, dict[int, int], dict[Colour, int],
+    dict[str, Opaque], Optional[dict[str, Any]], tuple[int, str], set[int], Any, Literal[1, 2], Literal["a", 1], Literal["a", None],
+    Annotated[int, "metres"], bytes,
 ]
 
 
@@ -254,6 +286,10 @@ def test_a_place_of_any_other_type_has_no_form_and_its_save_says_so(kind, why):
         net.export_marking()
     with pytest.raises(TypeMismatchError, match="has no JSON form"):
         net.import_marking({"Shelf": [1]})
+
+
+def test_an_alias_that_names_itself_has_no_form():
+    assert not JsonForm.place_type(Tree) and not JsonForm.place_type(Optional[dict[str, Tree]])
 
 
 def test_a_type_json_cannot_tell_apart_says_which_two():
@@ -281,6 +317,11 @@ def test_a_type_json_cannot_tell_apart_says_which_two():
     (list[list[int]], [[], [1, None]], "[1][1]: expected a JSON scalar for int, got NoneType"),
     (Optional[list[int]], {"a": 1}, "expected a list, got {\"a\": 1}"),
     (list[str], ["\ud800"], "[0]: it holds half a character"),
+    (dict[str, int], [1], "expected an object, got [1]"), (dict[str, int], {"a": 1, "b": "x"}, "[\"b\"]: expected an integer, got \"x\""),
+    (dict[str, list[int]], {"a": [1, None]}, "[\"a\"][1]: expected a JSON scalar for int, got NoneType"),
+    (dict[str, int], {1: 1}, "expected a text for a key, got 1"), (dict[str, int], {"\ud800": 1}, "it holds half a character"),
+    (Literal["small", "large"], "tiny", "expected Literal['small', 'large'], got \"tiny\""),
+    (Literal["small"], 1, "expected Literal['small'], got 1"), (Count, "a", "expected an integer, got \"a\""),
     (Union[list[int], list[str]], [1, "a"], "expected list[int] | list[str], got [1, \"a\"]"),
 ])
 def test_what_is_no_such_token_is_refused_and_says_where(kind, given, why):
@@ -298,7 +339,7 @@ def test_the_wire_calls_such_a_place_serializable_and_takes_and_gives_its_tokens
     def mixed() -> Net:
         return NetOperations.build([
             Place("Maybe", Optional[int]), Place("Lists", list[int]), Place("Numbers", Union[int, float]),
-            Place("Either", Union[float, str], [math.nan]),
+            Place("Either", Union[float, str], [math.nan]), Place("Sizes", Literal["small"]), Place("Stock", Stock),
         ], exposed=True)
 
     async def go() -> None:
@@ -307,9 +348,9 @@ def test_the_wire_calls_such_a_place_serializable_and_takes_and_gives_its_tokens
         told = (await wire.answer("get_state", {}))["result"]["topology"]["places"]
         assert [(place["name"], place["type_name"], place["serializable"]) for place in told] == [
             ("Maybe", "int | None", True), ("Lists", "list[int]", True), ("Numbers", "int | float", False),
-            ("Either", "float | str", True),
+            ("Either", "float | str", True), ("Sizes", "Literal['small']", True), ("Stock", "Stock", True),
         ]
-        for place, token in (("Maybe", None), ("Lists", [1, 2])):
+        for place, token in (("Maybe", None), ("Lists", [1, 2]), ("Sizes", "small"), ("Stock", {"a": 1})):
             assert "result" in await wire.answer("inject", {"place": place, "token": token})
             [entry] = (await wire.answer("get_place_tokens", {"place": place}))["result"]["tokens"]
             answer = (await wire.answer("get_token", {"id": entry["id"]}))["result"]

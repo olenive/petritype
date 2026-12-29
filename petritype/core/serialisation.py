@@ -78,7 +78,7 @@ import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType, UnionType
-from typing import Any, Callable, ClassVar, Literal, Optional, Union, get_args, get_origin
+from typing import Any, Callable, ClassVar, Literal, Optional, TypeAliasType, Union, get_args, get_origin
 
 from pydantic import BaseModel, PydanticUserError, RootModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
@@ -286,13 +286,28 @@ _JSON_KINDS = frozenset(("null", "boolean", "number", "text", "array", "object")
 
 class JsonTypes:
     """Functions of the types whose tokens have a JSON form: a JSON scalar or a subclass of one, a
-    pydantic model, a list of such a type, and a union of such types, ``None`` among them, that JSON
-    tells apart, so that a token is read back as the type it was."""
+    pydantic model, a literal of texts, a list of such a type, a dict of such a type by text, and a
+    union of such types, ``None`` among them, that JSON tells apart, so that a token is read back as
+    the type it was. A named alias, ``type Count = int``, is the type it names."""
+
+    @staticmethod
+    def named(kind: Any) -> Any:
+        """The type that ``kind``, an alias, names, or ``kind`` itself where it is none, or an alias
+        of itself."""
+        seen: list[Any] = []
+        while isinstance(kind, TypeAliasType) and kind not in seen:
+            seen.append(kind)
+            kind = kind.__value__
+        return kind
 
     @staticmethod
     def members(kind: Any) -> Optional[tuple[Any, ...]]:
-        """The types ``kind`` joins, a union or an optional, or ``None`` for any other type."""
-        return get_args(kind) if get_origin(kind) in (Union, UnionType) else None
+        """The types ``kind`` joins, a union or an optional, each alias as the type it names, or ``None``
+        for any other type."""
+        if get_origin(kind) not in (Union, UnionType):
+            return None
+        joined = Union[tuple(map(JsonTypes.named, get_args(kind)))]
+        return get_args(joined) or (joined,)
 
     @staticmethod
     def element(kind: Any) -> Any:
@@ -301,13 +316,29 @@ class JsonTypes:
         return arguments[0] if get_origin(kind) is list and len(arguments) == 1 else None
 
     @staticmethod
-    def lacking(kind: Any) -> Optional[str]:
+    def by_text(kind: Any) -> Any:
+        """The type of the values of ``kind``, a dict by text, ``dict[str, T]``, or ``None`` for any
+        other type."""
+        arguments = get_args(kind)
+        return arguments[1] if get_origin(kind) is dict and arguments[0] is str else None
+
+    @staticmethod
+    def texts(kind: Any) -> Optional[tuple[str, ...]]:
+        """The values of ``kind``, a literal of texts alone, or ``None`` for any other type."""
+        values = get_args(kind) if get_origin(kind) is Literal else ()
+        return values if values and all(type(value) is str for value in values) else None
+
+    @staticmethod
+    def lacking(kind: Any, within: tuple[Any, ...] = ()) -> Optional[str]:
         """Why no token of the type ``kind`` has a JSON form, in words that follow ``has no JSON
-        form``, none where one of its types alone has none; ``None`` where it has one."""
+        form``, none where one of its types alone has none; ``None`` where it has one. ``within`` are
+        the aliases it is met in: one that names itself has none."""
+        if isinstance(kind, TypeAliasType):
+            return "" if kind in within else JsonTypes.lacking(kind.__value__, (*within, kind))
         members = JsonTypes.members(kind)
         if members is not None:
             each = [member for member in members if member is not type(None)]
-            why = next((why for why in map(JsonTypes.lacking, each) if why is not None), None)
+            why = next((why for why in (JsonTypes.lacking(member, within) for member in each) if why is not None), None)
             if why is not None:
                 return why
             for at, other in enumerate(members):
@@ -315,9 +346,11 @@ class JsonTypes:
                     if not JsonTypes._told_apart(one, other):
                         return f", since JSON cannot tell a value of {TypeNames.of(one)} from one of {TypeNames.of(other)}"
             return None
-        element = JsonTypes.element(kind)
-        if element is not None:
-            return JsonTypes.lacking(element)
+        for inner in (JsonTypes.element(kind), JsonTypes.by_text(kind)):
+            if inner is not None:
+                return JsonTypes.lacking(inner, within)
+        if JsonTypes.texts(kind) is not None:
+            return None
         if not isinstance(kind, type) or get_origin(kind) is not None:
             return ""
         if JsonForm.scalar(kind) is not None or (issubclass(kind, BaseModel) and _model_has_json_schema(kind)):
@@ -328,6 +361,7 @@ class JsonTypes:
     def written_as(kind: Any) -> frozenset[str]:
         """What JSON writes a value of the type ``kind`` as, of ``_JSON_KINDS``: every one of them
         for a type that is not known to write some alone."""
+        kind = JsonTypes.named(kind)
         members = JsonTypes.members(kind)
         if members is not None:
             return frozenset().union(*map(JsonTypes.written_as, members))
@@ -358,11 +392,12 @@ class JsonTypes:
     @staticmethod
     def _told_apart(one: Any, other: Any) -> bool:
         """Whether no JSON of a value of one of two types of a union reads as a value of the other: it
-        writes them as different things, or as lists of different things, or as models of which one
+        writes them as different things, or as lists of different things, or they are literals with no
+        value in common, or as models of which one
         needs a field the other lacks, or whose field of one name holds different things: of two
         models that both read it, pydantic takes the one with more of its fields given."""
-        kinds, others = JsonTypes.written_as(one), JsonTypes.written_as(other)
-        if not kinds & others:
+        one, other = JsonTypes.named(one), JsonTypes.named(other)
+        if JsonTypes._hold_nothing_alike(one, other):
             return True
         elements = JsonTypes.element(one), JsonTypes.element(other)
         if None not in elements:
@@ -397,6 +432,7 @@ class JsonTypes:
     def _hold_nothing_alike(one: Any, other: Any) -> bool:
         """Whether JSON tells the values of two types, of fields or of elements, apart: it writes them as different
         things, or they are literals with no value in common."""
+        one, other = JsonTypes.named(one), JsonTypes.named(other)
         if get_origin(one) is Literal and get_origin(other) is Literal:
             return not set(get_args(one)) & set(get_args(other))
         return not JsonTypes.written_as(one) & JsonTypes.written_as(other)
@@ -419,8 +455,9 @@ class JsonForm:
         """Whether the tokens of a place of ``place_type`` have a JSON form (``JsonTypes``): a pydantic
         model (whose JSON schema builds, so it has one; ``Net`` and models holding one included), a JSON
         scalar type (``bool``, ``int``, ``float``, ``str``) or a subclass of one,
-        whose JSON form is its scalar's (``scalar``), a list of such a type, and an optional or a
-        union of such types that JSON tells apart. Whether a nested
+        whose JSON form is its scalar's (``scalar``), a literal of texts, a list of such a type, a dict
+        of such a type by text, an optional or a union of such types that JSON tells apart, and a named
+        alias of any of these. Whether a nested
         token's inner nets have a JSON form is known only per net (it depends on
         their places), so a nested place of a model type counts as serializable
         and a token whose inner net will not save shows as text."""
@@ -431,7 +468,7 @@ class JsonForm:
         """The token as plain JSON (for a serializable place). Raises if it has
         none. A pydantic model dumps by alias, so a field spelt differently in
         Python (``class_`` for ``class``) carries its JSON name, the one
-        ``decode`` accepts, and a list as each of its elements. A real that is no number, a NaN or
+        ``decode`` accepts, a list as each of its elements, and a dict as each of its values by its key. A real that is no number, a NaN or
         an infinity, the token
         itself or within a model or a list, is written as its text (``RealTexts``), and with ``finite``, for
         a parameter, refused; so is one where the text would be read as something
@@ -458,6 +495,8 @@ class JsonForm:
             return float(token)
         if token_type is list:
             return [JsonForm._dumped(each, saving) for each in token]
+        if token_type is dict and all(isinstance(name, str) for name in token):
+            return {name: JsonForm._dumped(each, saving) for name, each in token.items()}
         return json.loads(json.dumps(token, allow_nan=False))
 
     @staticmethod
@@ -505,7 +544,7 @@ class JsonForm:
             Characters.ensure_whole(token, "it", JsonForm.members)
             raise HalfCharacterError("it holds half a character") from error
         Characters.ensure_whole(written, "it")
-        if isinstance(token, (BaseModel, list)) and REPLACED in json.dumps(written, ensure_ascii=False):
+        if isinstance(token, (BaseModel, list, dict)) and REPLACED in json.dumps(written, ensure_ascii=False):
             Characters.ensure_whole(token, "it", JsonForm.members)
         return written
 
@@ -827,16 +866,24 @@ class JsonForm:
         as a mismatch does. Text that holds half a character, at any depth, is refused:
         no landing judges it later.
 
-        A list is read element by element, and a token of a union as the type in it that JSON
+        A list is read element by element, a dict value by value, and a token of a union as the type in it that JSON
         shows, a text as a text where a real may be one too. ``context`` is pydantic's."""
-        members, element = JsonTypes.members(place_type), JsonTypes.element(place_type)
-        if members is not None or element is not None:
+        if not isinstance(place_type, type) or get_origin(place_type) is not None:
             why = JsonTypes.lacking(place_type)
             if why is not None:
                 raise ValueError(f"{TypeNames.of(place_type)} has no JSON form{why}")
+            place_type = JsonTypes.named(place_type)
+            members, texts = JsonTypes.members(place_type), JsonTypes.texts(place_type)
             if members is not None:
                 return JsonForm._decode_as_one_of(place_type, members, payload, finite, context)
-            return JsonForm._decode_each(element, payload, finite, context)
+            if texts is not None:
+                if not isinstance(payload, str) or payload not in texts:
+                    raise ValueError(f"expected {TypeNames.of(place_type)}, got {JsonWords.of(payload)}")
+                return payload
+            if JsonTypes.element(place_type) is not None:
+                return JsonForm._decode_each(JsonTypes.element(place_type), payload, finite, context)
+            if JsonTypes.by_text(place_type) is not None:
+                return JsonForm._decode_by_text(JsonTypes.by_text(place_type), payload, finite, context)
         if isinstance(place_type, type) and issubclass(place_type, BaseModel):
             return JsonForm.validate(place_type, payload, context) if finite else JsonForm._read_model(place_type, payload, context)
         scalar = JsonForm.scalar(place_type)
@@ -873,14 +920,29 @@ class JsonForm:
         ``ValueError`` naming the position of the first that is none."""
         if not isinstance(payload, list):
             raise ValueError(f"expected a list, got {JsonWords.of(payload)}")
-        read = []
-        for index, each in enumerate(payload):
-            try:
-                read.append(JsonForm.decode(element, each, finite=finite, context=context))
-            except ValueError as error:
-                why = JsonForm.message(error)
-                raise ValueError(f"[{index}]{'' if why.startswith('[') else ': '}{why}") from error
-        return read
+        return [JsonForm._decode_at(index, element, each, finite, context) for index, each in enumerate(payload)]
+
+    @staticmethod
+    def _decode_by_text(kind: Any, payload: Any, finite: bool, context: Any) -> dict:
+        """The dict by text ``payload`` gives, each value of the type ``kind`` (``decode``);
+        ``ValueError`` naming the key of the first that is none."""
+        if not isinstance(payload, dict):
+            raise ValueError(f"expected an object, got {JsonWords.of(payload)}")
+        for name in payload:
+            if not isinstance(name, str):
+                raise ValueError(f"expected a text for a key, got {JsonWords.of(name)}")
+            Characters.ensure_whole(name, "it")
+        return {name: JsonForm._decode_at(JsonWords.of(name), kind, each, finite, context) for name, each in payload.items()}
+
+    @staticmethod
+    def _decode_at(where: Any, kind: Any, payload: Any, finite: bool, context: Any) -> Any:
+        """The token of ``kind`` that ``payload``, which stands at ``where`` in another, gives;
+        ``ValueError`` that begins with ``where``."""
+        try:
+            return JsonForm.decode(kind, payload, finite=finite, context=context)
+        except ValueError as error:
+            why = JsonForm.message(error)
+            raise ValueError(f"[{where}]{'' if why.startswith('[') else ': '}{why}") from error
 
     @staticmethod
     def _decode_as_one_of(place_type: Any, members: tuple[Any, ...], payload: Any, finite: bool, context: Any) -> Any:

@@ -1571,8 +1571,9 @@ request when it arrives.
   and appends it. Rust decodes with the place's `from_json`, which needs a
   place marked `serializable` (`not_serializable` otherwise); Python with
   pydantic in strict JSON mode for models and exact JSON types for scalars,
-  a list element by element, and an optional or a union as the type in it
-  that the JSON shows.
+  a list element by element, a dict by text value by value, a literal of
+  texts as one of them, and an optional or a union as the type in it that
+  the JSON shows.
   **Decoding is strict in both runtimes**, with JSON's own types as the
   rule: a number spelt as a string, a string given as a number, a float for
   an integer, or a boolean for a number is `invalid_token`; an integer for a

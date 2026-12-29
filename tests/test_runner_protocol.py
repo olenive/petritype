@@ -259,7 +259,7 @@ def test_serializable_and_decode():
 
     assert Serializable.place_type(Model) and Serializable.place_type(str)
     assert not Serializable.place_type(Arbitrary)
-    assert not Serializable.place_type(dict[str, int])
+    assert Serializable.place_type(dict[str, int]) and not Serializable.place_type(dict[int, int])
     assert Serializable.decode(Model, {"a": 1}) == Model(a=1)
     assert Serializable.decode(float, 2) == 2.0
     assert Serializable.decode(bool, False) is False
