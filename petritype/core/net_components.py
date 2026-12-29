@@ -26799,17 +26799,23 @@ class CarriedWrites:
         firing_ids: FiringTokenIds,
         handed: dict[int, list[tuple[ArgumentName, int]]],
         claimed: set[tuple[ArgumentName, int]],
+        unfit: Sequence[Fault] = (),
     ) -> list[tuple[CarriedWrite, Place, list[Any]]]:
         """Each write of the firing as it will land, checked with nothing changed:
         its place, and for a put the tokens that land, a token passed on by the
         token the engine kept (``PassingOn.claim``, sharing ``handed`` and
-        ``claimed`` with the outputs). ``ValueError`` for a token a removal names
-        that is no longer in its place; for a token passed on into a place whose
+        ``claimed`` with the outputs). Raises one error that tells every fault: those
+        ``unfit`` of the firing's outputs; then each token passed on that the firing may
+        not pass on; then the first of each place written or reached, in the order of the
+        writes, a token a removal names that is no longer in its place, or one passed on into a place whose
         reach entry does not pass on its input arc, or a new one into a place whose
-        entry passes on (``NetCheck.ensure_passed_on_into``); for a number put into
-        a place of a net taken that its entry does not allow, none counted
-        (``NetCheck.ensure_reach_count``), and so for a number removed
-        (``NetCheck.ensure_reach_removal_count``); ``PlaceFullError`` for writes that would
+        entry passes on (``NetCheck.ensure_passed_on_into``); and last, of the places of
+        which nothing is told yet, a number put there or removed that its entry does not
+        allow, none counted (``NetCheck.ensure_reach_count``,
+        ``NetCheck.ensure_reach_removal_count``).
+
+        What the writes come to is judged against the limits of their places only where
+        nothing else is wrong: ``PlaceFullError`` for writes that would
         take a place over its capacity, checked as they were made (``over_capacity``)
         and again here; and ``BelowMinimumError`` where the transition function's
         writes into a place, all together, would leave fewer tokens present than
@@ -26825,46 +26831,69 @@ class CarriedWrites:
         arcs = {id(net): arc for net, arc in firing_ids.reaching}
         put: dict[tuple[int, PlaceKey], int] = {}
         removed: dict[tuple[int, PlaceKey], int] = {}
-        for write in firing_ids.writes:
+        found: list[Fault] = []
+        told: set[tuple[int, PlaceKey]] = set()  # the places of which a fault is told, as ``put`` names them
+        # The input arc each token passed on came along and its index there, by its write and its position in it.
+        claims: dict[tuple[int, int], tuple[ArgumentName, int]] = {}
+
+        def entry_of(net: Net, place_name: PlaceKey) -> tuple[Optional[InputArc], Optional[Reach]]:
+            arc = arcs.get(id(net))
+            return arc, None if arc is None else next((each for each in arc.reaches if each.place == place_name), None)
+
+        for index, write in enumerate(firing_ids.writes):
+            _arc, entry = entry_of(write.net, write.place)
+            for position, element in enumerate(write.tokens):
+                if isinstance(element, PassOn):
+                    try:
+                        claims[index, position] = PassingOn.claim(
+                            element, handed, claimed, firing_ids.taken, along=entry.passes_on if entry else None,
+                        )
+                    except (TypeError, ValueError) as error:
+                        found.append(Fault(error))
+                        told.add((id(write.net), write.place))
+        for index, write in enumerate(firing_ids.writes):
+            at = (id(write.net), write.place)
             place = NestedNets.token_place(write.net, write.place)
             if place.capacity is not None or place.minimum:
                 _place, key, written, change = changes.get(id(place), (place, write.place, write.net, 0))
                 changes[id(place)] = (place, key, written, change + len(write.tokens) - len(write.removed))
             if write.removed:
-                if any(token_id not in place._token_ids for token_id in write.removed):
-                    raise ValueError(
+                if at not in told and any(token_id not in place._token_ids for token_id in write.removed):
+                    told.add(at)
+                    found.append(Fault(ValueError(
                         f"a token the transition function removed from {_place_words(write.place)} is no longer "
                         f"there, so its removal cannot land"
-                    )
-                removed[id(write.net), write.place] = removed.get((id(write.net), write.place), 0) + len(write.removed)
+                    )))
+                removed[at] = removed.get(at, 0) + len(write.removed)
                 plan.append((write, place, []))
                 continue
-            arc = arcs.get(id(write.net))
-            entry = next((reach for reach in arc.reaches if reach.place == write.place), None) if arc else None
+            arc, entry = entry_of(write.net, write.place)
             deposited = []
-            for element in write.tokens:
-                if isinstance(element, PassOn):
-                    name, index = PassingOn.claim(
-                        element, handed, claimed, firing_ids.taken, along=entry.passes_on if entry else None,
+            for position, element in enumerate(write.tokens):
+                claim = claims.get((index, position))
+                if arc is not None and entry is not None and at not in told:
+                    unlike = Faults.met(
+                        NetCheck.ensure_passed_on_into, entry, arc, write.net, None if claim is None else claim[0],
+                        firing_ids.transition,
                     )
-                    if arc is not None and entry is not None:
-                        NetCheck.ensure_passed_on_into(entry, arc, write.net, name, firing_ids.transition)
-                    element = firing_ids.taken[name][index]
-                elif arc is not None and entry is not None:
-                    NetCheck.ensure_passed_on_into(entry, arc, write.net, None, firing_ids.transition)
-                deposited.append(element)
-            put[id(write.net), write.place] = put.get((id(write.net), write.place), 0) + len(deposited)
+                    if unlike:
+                        told.add(at)
+                        found.extend(unlike)
+                deposited.append(element if claim is None else firing_ids.taken[claim[0]][claim[1]])
+            put[at] = put.get(at, 0) + len(deposited)
             plan.append((write, place, deposited))
         for net, arc in firing_ids.reaching:
             for entry in arc.reaches:
-                if PlaceLimits._own_place(net, entry.place) is not None:
+                at = (id(net), entry.place)
+                if at not in told and PlaceLimits._own_place(net, entry.place) is not None:
                     # What the transition function removes is judged first, as it removes first.
-                    NetCheck.ensure_reach_removal_count(
-                        entry, arc, net, removed.get((id(net), entry.place), 0), firing_ids.transition,
-                    )
-                    NetCheck.ensure_reach_count(
-                        entry, arc, net, put.get((id(net), entry.place), 0), firing_ids.taken, firing_ids.transition,
-                    )
+                    found.extend(Faults.met(
+                        NetCheck.ensure_reach_removal_count, entry, arc, net, removed.get(at, 0), firing_ids.transition,
+                    ) or Faults.met(
+                        NetCheck.ensure_reach_count, entry, arc, net, put.get(at, 0), firing_ids.taken, firing_ids.transition,
+                    ))
+        if unfit or found:
+            Faults.raise_one([*unfit, *Faults.told(found)])
         for place, key, written, change in changes.values():
             # The room the firing holds there is its own, until it lets it go as it lands (``PlaceLimits``).
             own = sum(out + coming for held, out, coming in firing_ids.holds if held is place)
@@ -28751,7 +28780,7 @@ class NetOperations:
         net, is never copied, so sending it along two arcs is refused.
 
         What the transition function wrote into the nets it took with their tokens
-        (``firing_ids.writes``) is checked with the outputs and lands before them, in
+        (``firing_ids.writes``) is checked with the outputs, its faults told after theirs, and lands before them, in
         the order written (``CarriedWrites``), and every net a landing token carries
         lands once (``CarriedWrites.ensure_nets_land_once``). Once everything fits,
         and before anything lands, every firing reserved in the nets of the tokens an
@@ -28786,7 +28815,10 @@ class NetOperations:
         landing_state = _Landing(net, firing_ids, transition, place_names_to_nodes, handed, taken, judged, claimed,
                                  carriers, landed)
         if isinstance(results, Placement):
-            deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state, all_outputs)
+            try:
+                deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state, all_outputs)
+            except (TypeError, ValueError) as error:  # a placement tells its first
+                unfit.append(Fault(error))
         by_arc = results.by_arc if isinstance(results, Results) else {}
         follows_an_amount = False  # whether the fault told last is an amount's, which has named the transition
         for arc in outputs if isinstance(results, Results) else ():
@@ -28827,11 +28859,11 @@ class NetOperations:
             except (TypeError, ValueError) as error:  # each arc tells its first
                 unfit.append(Fault(error))
                 follows_an_amount = False
-        if unfit:
+        if unfit and firing_ids is None:
             Faults.raise_one(unfit)
 
         if firing_ids is not None:
-            writes = CarriedWrites.planned(firing_ids, handed, claimed)
+            writes = CarriedWrites.planned(firing_ids, handed, claimed, unfit)
             landing = [token for _arc, _name, _place, deposited, *_rest in deposits for token in deposited]
             landing += [token for _write, _place, put in writes for token in put]
             CarriedWrites.ensure_nets_land_once(landing, firing_ids, writes)
