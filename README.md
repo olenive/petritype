@@ -480,6 +480,9 @@ Check `TransitionStatuses.of(net, name)` for the enabling degree,
 place limits, priority, due time and function errors.
 `NetOperations.waiting(net)` and `RunSummary.waiting` report the
 reason a net is waiting. Read `.words` for an explanation.
+`RunSummary.ended_because` says why a run ended, and
+`RunSummary.waits_for` names everything it waits for, each with what
+holds it back.
 
 | `kind` | The net waits for | What you can do |
 | --- | --- | --- |
