@@ -9,7 +9,7 @@ import threading
 from typing import Any, Callable, Optional, Union
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, Filter, Filters, Net, NetOperations, Place, Query, Results, Timings, Transition,
+    AbandonedFunctions, Arcs, Clock, ExternalState, Filter, Filters, Guards, Net, NetOperations, Place, Query, Results, Timings, Transition,
 )
 from petritype.core.firings import Firing
 
@@ -54,6 +54,11 @@ class Counted:
         """How often it was asked since the last look."""
         calls, self.calls = self.calls, 0
         return calls
+
+
+def external(guard: Any, **declared: Any) -> dict[str, Any]:
+    """What a transition declares whose guard ``guard`` reads external state."""
+    return {"guard": Guards.function(guard, name="willing"), "reads_external_state": ExternalState(what="the valve", **declared)}
 
 
 def drain(oil: int) -> int:

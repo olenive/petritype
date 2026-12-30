@@ -209,6 +209,7 @@ from petritype.core.net_components import (
     Within,
 )
 from petritype.core.keys import Filtering, Keys, Query
+from petritype.core.quiescence import Quiescence
 from petritype.core.quantities import WrittenAmounts
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
@@ -380,6 +381,7 @@ class _PlaceView:
     key: Optional[PlaceKey] = None
     loaded: Optional[Net] = None
     keys: list[Optional[dict]] = field(default_factory=list)
+    piece: int = 0  # the piece of work that reads the place, for the key ``quiescent``
     _kept: Optional[list[int]] = None
 
     @property
@@ -394,7 +396,7 @@ class _PlaceView:
             else:
                 self._kept = [
                     index for index in range(min(len(self.ids), len(self.tokens)))
-                    if self.filter.keeps(self.place, self.tokens[index], self.params, kept=self.kept_keys(index))
+                    if self.filter.keeps(self.place, self.tokens[index], self.params, kept=self.kept_keys(index), piece=self.piece)
                 ]
         return self._kept
 
@@ -417,7 +419,7 @@ class _PlaceView:
         of either net at a port, named as seen from ``loaded``, the loaded net; its
         keys ``kept``, those it rests with or was taken with, when given."""
         nets = Tokens.nets(token, self.prefix, self.name, token_id, self.stamp_of) if self.nested else None
-        keys = Tokens.keys(self.place, token, kept) if self.place is not None else None
+        keys = Tokens.keys(self.net, self.place, token, kept, self.piece) if self.place is not None and self.net is not None else None
         held = (
             _holders(NetOperations.token_held_by(self.net, self.key, token_id), self.loaded)
             if self.net is not None and self.key is not None else None
@@ -479,6 +481,7 @@ class _NetRecord:
     # The connection's projection of this net (§13.4), and the ids it has been shown.
     filter: Optional[ConnectionFilter] = None
     visible: set[int] = field(default_factory=set)
+    quiescent: dict[int, bool] = field(default_factory=dict)  # the key ``quiescent`` of each token, as last looked at
     # What each firing in flight in this net listed under the filter in its
     # ``launched``, by firing, which its ``failed`` lists too (§13.4).
     launched_shown: dict[int, set[tuple[PlaceKey, int]]] = field(default_factory=dict)
@@ -1644,7 +1647,7 @@ class Owner:
         owner, own = self._owner_of(record, key)
         if owner.filter is None:
             return True
-        return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept)
+        return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept, piece=owner.net._piece)
 
     def _kept_for(self, record: Optional[_NetRecord], key: PlaceKey, token: Any) -> Optional[dict]:
         """The keys a live token of the place ``record`` names ``key`` rests with
@@ -2244,7 +2247,7 @@ class Owner:
             for index in range(min(len(view.ids), len(view.tokens))):
                 token = view.tokens[index]
                 if chosen is not None:
-                    if not chosen.keeps(place, token, record.net.params, key, view.kept_keys(index)):
+                    if not chosen.keeps(place, token, record.net.params, key, view.kept_keys(index), view.piece):
                         continue
                 elif not view.keeps(index):
                     continue
@@ -2306,7 +2309,7 @@ class Owner:
             return chosen
         for key, place in record.place_nodes.items():
             if chosen.covers(key) and Filtering.declared_by(chosen.filter, place):
-                why = Filtering.unfit(chosen.filter, place.key_kinds, record.net.params, Places.words(key))
+                why = Filtering.unfit(chosen.filter, Filtering.kinds(place), record.net.params, Places.words(key))
                 if why is not None:
                     raise ProtocolError(ErrorCode.INVALID_PARAMS, why)
         return chosen
@@ -2317,31 +2320,43 @@ class Owner:
         ``added`` for a token now kept that it did not have, ``removed`` for one
         it had that is kept no more. The token events of a batch keep ``visible``
         in step as they go, so what is left here is what no token event told of:
-        a net parameter a filter names has changed (§13.4). Only the net's own
-        places, its ports among them: a subnet's ports are its subnet's to project."""
+        a net parameter a filter names has changed (§13.4). A token that comes or goes
+        only because its key ``quiescent`` has turned is not told of: no line tells of that
+        key. Only the net's own places, its ports among them: a subnet's ports are its subnet's to project."""
         if record.filter is None:
-            record.visible = set()
+            record.visible, record.quiescent = set(), {}
             return
         visible: dict[int, tuple[str, Any]] = {}
+        reads_quiescent = record.filter.filter is not None and record.filter.filter.names_quiescent
+        quiescent: dict[int, bool] = {}
+        turned: set[int] = set()
         for place in record.net.places:
             if not isinstance(place, Place) or not record.filter.covers(place.name):
                 continue
             ids = place.token_ids
             for index, token in enumerate(place.tokens):
                 if index < len(ids) and record.filter.keeps(
-                    place, token, record.net.params, kept=Keys.kept_at(place, index, token),
+                    place, token, record.net.params, kept=Keys.kept_at(place, index, token), piece=record.net._piece,
                 ):
                     visible[ids[index]] = (place.name, token)
+                if reads_quiescent and place.nested and index < len(ids):
+                    token_id = ids[index]
+                    quiescent[token_id] = Quiescence.value(place, token, record.net._piece)
+                    was = record.quiescent.get(token_id, quiescent[token_id])
+                    if was != quiescent[token_id] and record.filter.keeps(
+                        place, token, record.net.params, kept=Keys.kept_at(place, index, token), was=was,
+                    ) == (token_id in record.visible):
+                        turned.add(token_id)
         if out is not None:
             stamp = {"marking_stamp": record.marking_stamp, **self._run_told()}
-            for token_id in sorted(record.visible - set(visible)):
+            for token_id in sorted(record.visible - set(visible) - turned):
                 found = TokenIds.locate(record.net, token_id)
                 if found is not None:  # still live, just no longer kept
                     self._emit(record, wire.Removed(place=found[0], id=str(token_id), **stamp), out, (found[0],))
-            for token_id in sorted(set(visible) - record.visible):
+            for token_id in sorted(set(visible) - record.visible - turned):
                 place_name, token = visible[token_id]
                 self._emit(record, self._added(record, place_name, token_id, token, stamp), out, (place_name,))
-        record.visible = set(visible)
+        record.visible, record.quiescent = set(visible), quiescent
 
     def _stamp_of(self, net_id: int) -> int:
         """The ``marking_stamp`` a net a token carries stands at, by its id: 0, where each
@@ -2349,9 +2364,10 @@ class Owner:
         record = self._loaded.inner.get(net_id)
         return record.marking_stamp if record is not None else 0
 
-    def _view(self, record: _NetRecord, key: PlaceKey) -> _PlaceView:
+    def _view(self, record: _NetRecord, key: PlaceKey, piece: Optional[int] = None) -> _PlaceView:
         """The place ``record`` names ``key`` as it stands, seen as its owner sees it:
-        a port as a place of its subnet (``_owner_of``)."""
+        a port as a place of its subnet (``_owner_of``). ``piece`` is the piece of work that
+        reads it, or without one it is read by itself."""
         place = record.place_nodes[key]
         owner, own = self._owner_of(record, key)
         nested = own in owner.nested_places
@@ -2371,6 +2387,7 @@ class Owner:
             net=record.net,
             key=key,
             loaded=self._loaded.outer.net,
+            piece=Quiescence.new_piece() if piece is None else piece,
         )
 
     def _subnet_entry(self, record: _NetRecord, place: SubnetPlace, views: dict[PlaceKey, _PlaceView]) -> wire.SubnetEntry:
@@ -2390,10 +2407,11 @@ class Owner:
         Progress counts the firings of the net's own transitions (§5.4,
         ``FiringCounts``)."""
         net = record.net
-        places = {key: self._view(record, key) for key in record.place_nodes}
+        transitions = self._transition_states(record)  # begins the piece of work, which the places are read in
+        places = {key: self._view(record, key, net._piece) for key in record.place_nodes}
         return _Snapshot(
             marking_stamp=record.marking_stamp,
-            transitions=self._transition_states(record),
+            transitions=transitions,
             places=places,
             progress=wire.Progress(
                 counts=_wire_counts(FiringCounts.of_net(net)),
@@ -2611,7 +2629,7 @@ class Owner:
                 continue
             view = views.get(token.place)
             if view is None:
-                view = views[token.place] = self._view(record, token.place)
+                view = views[token.place] = self._view(record, token.place, record.net._piece)
             entry = view.render(token.id, value, kept)
             tokens.append(wire.FiringToken(
                 arc=token.arc, **_where(token.place), does=token.does, **entry.model_dump(exclude_none=True),
@@ -4082,7 +4100,9 @@ class Owner:
                 if token is _MISSING:
                     continue
                 keys = Keys.kept_for(node, token)
-                placed[(key, token_id)] = _AsPlaced(Labels.of(token), Fills.of(token), Tokens.keys(node, token, keys))
+                placed[(key, token_id)] = _AsPlaced(
+                    Labels.of(token), Fills.of(token), Tokens.keys(net, node, token, keys),
+                )
                 verdict = self._judged(net, key, token, keys)
                 if verdict is not None:
                     kept[(key, token_id)] = verdict
@@ -4118,7 +4138,7 @@ class Owner:
         if owner is None or owner.filter is None:
             return None
         try:
-            return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept)
+            return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept, piece=owner.net._piece)
         except Exception:
             return None
 
@@ -4599,7 +4619,7 @@ class Owner:
         if record is None or token is _MISSING:
             return None
         node = record.place_nodes.get(place)
-        return Tokens.keys(node, token, Keys.kept_for(node, token)) if node is not None else None
+        return Tokens.keys(record.net, node, token, Keys.kept_for(node, token)) if node is not None else None
 
     def _produced(
         self, record: Optional[_NetRecord], produced: core_events.ArcToken, as_placed: Optional[_AsPlaced] = None,

@@ -9,11 +9,11 @@ from typing import Any
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Filters, Guards, Key, Net, NetOperations, Parameter, Place, Port, Query,
+    Arcs, Clock, ExecutionMode, Filters, Guards, Key, Net, NetOperations, Parameter, Place, Port, Query,
     QuantitativePlace, Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets, NetParams
-from scrapped_cars import GIVEN_UP, MINUTE, NINE, QUIESCENT, Counted, Gate, Yard, drain
+from scrapped_cars import GIVEN_UP, MINUTE, NINE, QUIESCENT, Counted, Gate, Yard, drain, external
 
 MODES = pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT], ids=lambda mode: mode.name.lower())
 
@@ -221,6 +221,18 @@ async def test_the_key_is_not_worked_out_where_nothing_reads_it():
     assert guard.asked() == 0
 
 
+@pytest.mark.counts_calls
+@pytest.mark.parametrize(("filter", "accepts"), [
+    (Filters.present("quiescent"), True), (Filters.absent("quiescent"), False), (Filters.one_of("quiescent", [True, False]), True),
+], ids=["present", "absent", "either"])
+def test_a_filter_that_takes_or_refuses_both_values_does_not_work_the_key_out(filter: Any, accepts: bool):
+    guard = Counted()
+    yard = Yard.yard(Yard.car(1, guard=Guards.function(guard, name="willing")), filter=filter)
+    assert enabled(yard) is accepts and guard.asked() == 0
+    shed = Yard.yard(Yard.car(1, guard=Guards.function(guard, name="willing")), filter=None)
+    assert len(Query.matches(shed, filter, places=["Cars"])) == accepts and guard.asked() == 0
+
+
 def test_a_query_reads_the_key_at_any_place_that_holds_nets():
     yard = Yard.yard(Yard.car(1), Yard.car(0), more=(
         Place("Shed", Net, [Yard.car(0)], nested=True), Place("Labels", int, [7]),
@@ -234,10 +246,6 @@ def test_a_query_reads_the_key_at_any_place_that_holds_nets():
     assert Query.distinct(yard, "quiescent", places=["Labels"]) == []
     assert [match.place for match in Query.matches(yard, Filters.present("quiescent"))] == ["Cars", "Cars", "Shed"]
     assert Query.matches(yard, Filters.absent("quiescent"), places=["Cars"]) == []
-
-
-def external(guard: Any, **declared: Any) -> dict[str, Any]:
-    return {"guard": Guards.function(guard, name="willing"), "reads_external_state": ExternalState(what="the valve", **declared)}
 
 
 @pytest.mark.counts_calls

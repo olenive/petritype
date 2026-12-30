@@ -35,7 +35,10 @@ def test_a_pairing_guard_cannot_read_the_key():
                        inputs=[Arcs.take("car", "Cars"), Arcs.take("order", "Orders")],
                        guard=Guards.same_key(("car", "quiescent"), ("order", "done"))),
         ))
-    assert "guard 'same_key' pairs by key 'quiescent' of place 'Cars', which only the filter of an arc or a query reads" in str(refused.value)
+    assert (
+        "the guard of transition 'Pair': guard 'same_key' pairs by key 'quiescent' of place 'Cars', which only the filter of an "
+        "arc or a query reads"
+    ) in str(refused.value)
 
 
 @pytest.mark.parametrize(("filter", "why"), [

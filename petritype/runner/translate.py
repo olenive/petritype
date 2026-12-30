@@ -10,6 +10,7 @@ decoding), minus what the protocol dropped: layout, ``id(token)`` ids and
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import re
@@ -31,11 +32,12 @@ from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
-from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, STANDARD, Filter, FilterJson, GuardJson, Parameter
+from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, QUIESCENT, STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
 from petritype.core.quantities import Quantity, QuantityKind, WrittenAmounts
 from petritype.core.timings import Timing
 from petritype.core.keys import Filtering, Keys, Query
+from petritype.core.quiescence import Quiescence
 from petritype.core.serialisation import JsonForm
 from petritype.core.type_names import TypeNames
 from petritype.runner import protocol as wire
@@ -252,16 +254,19 @@ class Tokens:
         )
 
     @staticmethod
-    def keys(place: Place, token: Any, kept: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
-        """The token's keys when its place declares some, else ``None``: ``kept``,
-        those its place keeps for it, when given (``Keys.of``); keys that cannot be
-        worked out are sent as none rather than failing the read."""
-        if not place.keys:
+    def keys(net: Net, place: Place, token: Any, kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None) -> Optional[dict]:
+        """The token's keys when its place declares some or the state of ``net`` shows ``quiescent``
+        there, else ``None``: ``kept``, those its place keeps for it, when given (``Keys.of``); keys that cannot be
+        worked out are sent as none rather than failing the read. ``piece`` is the piece of
+        work that reads them, the last of ``net`` where it is left out."""
+        shown = Quiescence.shown(net, place)
+        piece = net._piece if piece is None else piece
+        if not place.keys and not shown:
             return None
         try:
-            return Keys.of(place, token, kept)
+            return Keys.of(place, token, kept, piece, net)
         except Exception:
-            return {}
+            return {QUIESCENT: Quiescence.value(place, token, piece)} if shown else {}
 
     @staticmethod
     def nets(
@@ -491,17 +496,20 @@ class ConnectionFilter:
 
     def keeps(
         self, place: Place, token: Any, params: Mapping[str, Any], key: Optional[PlaceKey] = None,
-        kept: Optional[Mapping[str, Any]] = None,
+        kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None, was: Optional[bool] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, is kept, its keys ``kept`` when
-        given (``Filtering.keeps``); ``key`` is how the net names the place when that
-        is not its own name: a port, by its pair."""
+        given (``Filtering.keeps``), and ``quiescent`` read in the piece of work ``piece``, or
+        taken as what it ``was``; ``key`` is how the net names the place when that is not its own name: a port, by its pair."""
         if not self.covers(place.name if key is None else key):
             return False
         if self.filter is None:
             return True
-        return Filtering.parameters_serve(self.filter, place.key_kinds, params) \
-            and Filtering.keeps(self.filter, place, token, params, kept)
+        return Filtering.parameters_serve(self.filter, Filtering.kinds(place), params) and Filtering.keeps(
+            self.filter, place, token, params, kept,
+            quiescent=(lambda wanted: wanted == was) if was is not None
+            else None if piece is None else functools.partial(Quiescence.passes, place, token, piece),
+        )
 
 
 class WireFilters:
@@ -776,9 +784,10 @@ class Topologies:
         return "async" if AsyncFunctions.is_async(transition.function) else "thread"
 
     @staticmethod
-    def place(place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
-        """One place as the topology lists it, with its keys and their kinds in
-        declared order, ``optional`` on a key that may be absent; ``capacity`` where it
+    def place(net: Net, place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
+        """One place as the topology of ``net`` lists it, with its keys and their kinds in
+        declared order, ``quiescent`` last where that net shows it (``Quiescence.shown``),
+        ``optional`` on a key that may be absent; ``capacity`` where it
         declares one and ``minimum`` where it declares one above 0, a port listed in
         its subnet place's ``ports`` too; ``port`` for a port place in its own net's topology, and
         ``group`` the group it is in there. A port listed in its subnet place's
@@ -795,7 +804,7 @@ class Topologies:
             keys=[
                 wire.TopologyKey(name=name, kind=KEY_KIND_WORDS[key.kind], optional=True if key.optional else None)
                 for name, key in (place.keys or {}).items()
-            ] or None,
+            ] + ([wire.TopologyKey(name=QUIESCENT, kind=KEY_KIND_WORDS[bool])] if Quiescence.shown(net, place) else []) or None,
             group=group,
         )
 
@@ -1042,7 +1051,7 @@ class Topologies:
                     type_name=place.subnet.template or "",
                     subnet=True,
                     ports=[
-                        Topologies.quantitative_place(port) if isinstance(port, QuantitativePlace) else Topologies.place(port)
+                        Topologies.quantitative_place(port) if isinstance(port, QuantitativePlace) else Topologies.place(net, port)
                         for port in place.ports
                     ],
                     stepping=place.stepping,
@@ -1051,7 +1060,7 @@ class Topologies:
                 if isinstance(place, SubnetPlace)
                 else Topologies.quantitative_place(place, port=place.port, group=place.group)
                 if isinstance(place, QuantitativePlace)
-                else Topologies.place(place, port=place.port, group=place.group)
+                else Topologies.place(net, place, port=place.port, group=place.group)
                 for place in net.places
             ],
             transitions=[

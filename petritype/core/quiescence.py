@@ -15,9 +15,8 @@ to a token, a query, and a reader of a state at a place that shows it (``Quiesce
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
-from petritype.core.filters import QUIESCENT, KeyValue
 from petritype.core.net_components import (
     _NETS_BY_ID, _piece_numbers, Containment, HeldTokens, InputArc, KeptAnswerError, KeptAnswers, NestedNets, Net,
     NetOperations, Place, Port, QuantitativePlace,
@@ -49,36 +48,14 @@ class Verdict:
 @dataclass
 class Read:
     """One reading of the key in the working out of an answer (``Reads``): the token at
-    ``index`` of ``place``, and what was found of it."""
+    ``index`` of ``place``, what was found of it, and whether the filter ``refused`` the token
+    for that."""
 
     place: Place
     index: int
     token: Any
     verdict: Verdict
-
-
-class WithQuiescent(Mapping[str, KeyValue]):
-    """A token's ``keys`` with the key ``quiescent``, which ``read`` works out only when a
-    filter asks for its value."""
-
-    __slots__ = ("_declared", "_read")
-
-    def __init__(self, declared: Mapping[str, KeyValue], read: Callable[[], bool]) -> None:
-        self._declared = declared
-        self._read = read
-
-    def __getitem__(self, name: str) -> KeyValue:
-        return self._read() if name == QUIESCENT else self._declared[name]
-
-    def __contains__(self, name: object) -> bool:
-        return name == QUIESCENT or name in self._declared
-
-    def __iter__(self) -> Iterator[str]:
-        yield from self._declared
-        yield QUIESCENT
-
-    def __len__(self) -> int:
-        return len(self._declared) + 1
+    refused: bool
 
 
 class Quiescence:
@@ -94,11 +71,10 @@ class Quiescence:
         return next(_piece_numbers)
 
     @staticmethod
-    def shown(place: Place) -> bool:
-        """Whether a state shows the key at ``place``: an arc of the place's own net has a
-        filter there that names it."""
-        owner = None if not place.nested or place._net is None else _NETS_BY_ID.get(place._net)
-        return owner is not None and id(place) in KeptAnswers.index(owner).by_quiescent
+    def shown(net: Optional[Net], place: Place) -> bool:
+        """Whether the state of ``net`` shows the key at ``place``, a place of its own or a port of
+        one of its subnets: an arc of ``net`` itself has a filter there that names it."""
+        return place.nested and net is not None and id(place) in KeptAnswers.index(net).by_quiescent
 
     @staticmethod
     def of_token(place: Place, token: Any, piece: int) -> Verdict:
@@ -117,6 +93,11 @@ class Quiescence:
     def value(place: Place, token: Any, piece: int) -> bool:
         """The key itself (``of_token``)."""
         return Quiescence.of_token(place, token, piece).quiescent
+
+    @staticmethod
+    def passes(place: Place, token: Any, piece: int, wanted: bool) -> bool:
+        """Whether the key is ``wanted`` (``of_token``)."""
+        return Quiescence.of_token(place, token, piece).quiescent == wanted
 
     @staticmethod
     def _under_way(net: Net) -> bool:
@@ -211,14 +192,17 @@ class Reads:
         return KeptAnswers._around_the_port(owner) if owner is not None and isinstance(arc.place, Port) else owner
 
     @staticmethod
-    def read(notes: Optional[dict], arc: InputArc, place: Place, index: int) -> bool:
-        """The key of the token at ``index`` of ``place``, asked by the filter of ``arc`` in the
-        piece of work under way of its net, and noted in ``notes`` where given."""
+    def read(notes: Optional[dict], arc: InputArc, place: Place, index: int, wanted: bool) -> bool:
+        """Whether the key of the token at ``index`` of ``place`` is ``wanted``, asked by a part of
+        the filter of ``arc`` that refuses the token otherwise, in the piece of work under way of
+        its net, and noted in ``notes`` where given."""
         net, token = Reads.reader(arc, place), place._tokens[index]
         verdict = Quiescence.of_token(place, token, 0 if net is None else net._piece)
         if notes is not None:
-            notes.setdefault(Reads.NOTED, {})[(id(arc.filter), id(place), index)] = Read(place, index, token, verdict)
-        return verdict.quiescent
+            notes.setdefault(Reads.NOTED, {})[(id(arc.filter), id(place), index)] = Read(
+                place, index, token, verdict, verdict.quiescent != wanted,
+            )
+        return verdict.quiescent == wanted
 
     @staticmethod
     def pass_with_the_piece(notes: Mapping[Any, Any]) -> bool:

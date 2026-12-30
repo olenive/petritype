@@ -320,11 +320,15 @@ class Waits:
     def begin(net: Net, begun: Iterable[Net] = ()) -> None:
         """Begin a reading of ``net`` and of every net inside it, at any depth
         (``KeptAnswers._every``), but those in ``begun``, whose reading or choice a
-        caller began already, so that it asks them nothing again."""
-        skip = {id(each) for each in begun}
+        caller began already, and those that a look at the key ``quiescent`` asked in the
+        same piece of work (``Net._piece``), so that it asks them nothing again."""
+        started = list(begun)
+        first = started[0].__pydantic_private__ if started else None
+        piece = None if first is None else first["_piece"]
+        skip = {id(each) for each in started}
         for each in KeptAnswers._every(net):
-            if id(each) not in skip:
-                KeptAnswers.begin(each)
+            if id(each) not in skip and (piece is None or (each.__pydantic_private__ or {})["_piece"] != piece):
+                KeptAnswers.begin(each, piece=piece)
 
     @staticmethod
     def first(

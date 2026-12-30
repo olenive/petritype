@@ -22358,7 +22358,7 @@ class NetCheck:
         place = places.get(arc.place)
         if place is not None and place.nested and side.key == QUIESCENT:
             raise ValueError(
-                f"guard 'same_key' pairs by key {QUIESCENT!r} of {_place_words(arc.place)}, which only the filter of an "
+                f"{said}: guard 'same_key' pairs by key {QUIESCENT!r} of {_place_words(arc.place)}, which only the filter of an "
                 f"arc or a query reads"
             )
         if place is None or side.key not in place.key_kinds:
@@ -25046,11 +25046,12 @@ class _Accepted:
 
         return refused
 
-    def quiescent(self, index: int) -> Callable[[], bool]:
-        """What gives the key ``quiescent`` of the token at ``index``, where its place holds nets,
-        when the filter comes to it: it is noted in the working notes (``Reads``)."""
+    def quiescent(self, index: int) -> Callable[[bool], bool]:
+        """What says whether the key ``quiescent`` of the token at ``index``, where its place holds
+        nets, is the one wanted, when the filter comes to it: it is noted in the working notes
+        (``Reads``)."""
         from petritype.core.quiescence import Reads  # the module imports this one
-        return lambda: Reads.read(self.notes, self.arc, self.place, index)
+        return lambda wanted: Reads.read(self.notes, self.arc, self.place, index, wanted)
 
     def waits_inside(self, params: Mapping[str, Any]) -> Optional[int]:
         """The token whose work inside its arc waits for: ``busy``, where the filter has
