@@ -496,19 +496,18 @@ class ConnectionFilter:
 
     def keeps(
         self, place: Place, token: Any, params: Mapping[str, Any], key: Optional[PlaceKey] = None,
-        kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None, was: Optional[bool] = None,
+        kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, is kept, its keys ``kept`` when
-        given (``Filtering.keeps``), and ``quiescent`` read in the piece of work ``piece``, or
-        taken as what it ``was``; ``key`` is how the net names the place when that is not its own name: a port, by its pair."""
+        given (``Filtering.keeps``), and ``quiescent`` read in the piece of work ``piece``; ``key``
+        is how the net names the place when that is not its own name: a port, by its pair."""
         if not self.covers(place.name if key is None else key):
             return False
         if self.filter is None:
             return True
         return Filtering.parameters_serve(self.filter, Filtering.kinds(place), params) and Filtering.keeps(
             self.filter, place, token, params, kept,
-            quiescent=(lambda wanted: wanted == was) if was is not None
-            else None if piece is None else functools.partial(Quiescence.passes, place, token, piece),
+            quiescent=None if piece is None else functools.partial(Quiescence.passes, place, token, piece),
         )
 
 

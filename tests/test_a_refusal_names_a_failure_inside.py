@@ -1,0 +1,168 @@
+"""Why a transition is not enabled, where the key ``quiescent`` of a token is false on account of a
+function that failed in a net the token carries (``rules/nets-inside-nets.md`` 24): the status, a fire
+by name and the wire name the failure."""
+
+from typing import Any
+
+import pytest
+
+from petritype import (
+    Arcs, FailureInside, Filters, Guards, Net, NetOperations, PathStep, Place, Port, SubnetPlace, Transition,
+    TransitionStatuses, petri_net,
+)
+from petritype.core.net_components import NotEnabledError
+from scrapped_cars import QUIESCENT, Counted, Yard, drain, external
+from tests.test_runner_owner import Harness, result
+
+BROKEN = ValueError("the clock on the wall is broken")
+WORDS = (
+    "firing 'Crush' by name is refused: transition 'Crush' is not enabled: no binding; key 'quiescent' of token {token} at {place} "
+    "is false because transition 'Drain oil' in its net could not be judged: ValueError: the clock on the wall is broken"
+)
+
+
+def broken(*more: Any) -> Net:
+    return Yard.car(1, drain, *more, guard=Guards.function(Counted(BROKEN), name="looks at the clock"))
+
+
+def deeper(net: Net, depth: int) -> Net:
+    for _ in range(depth):
+        net = Yard.trailer_in(net)
+    return net
+
+
+def crush(car: Net) -> int:
+    return 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("depth", [0, 1, 2])
+async def test_why_a_transition_is_not_enabled_names_a_failure_inside(depth: int):
+    yard = Yard.yard(deeper(broken(), depth))
+    status = TransitionStatuses.of(yard, "Crush")
+    told = status.failure_inside
+    assert told == FailureInside(
+        place="Cars", token=1, path=(PathStep("Cars", 1, ""), *[PathStep("Hitch", 1, "")] * depth), transition="Drain oil", error=BROKEN,
+    )
+    assert TransitionStatuses.of_net(yard)["Crush"].failure_inside == told
+    assert not status.enabling_failed and status.waiting_for_work_inside is None and status.held_back is None
+    with pytest.raises(NotEnabledError) as refused:
+        await NetOperations.fire(yard, "Crush")
+    assert str(refused.value) == WORDS.format(token=1, place="place 'Cars'")
+    assert refused.value.failure_inside == told and refused.value.__cause__ is BROKEN
+
+
+@pytest.mark.asyncio
+async def test_a_failure_is_named_only_where_it_alone_keeps_the_key_false():
+    radio = (Place("Radio", int, [1]), Transition(
+        "Remove radio", drain, inline=True, inputs=[Arcs.take("oil", "Radio")], outputs=[Arcs.output("drained", "Drained")],
+    ))
+    enabled_beside = Yard.yard(broken(*radio))
+    at_work = Yard.yard(broken(Place("Spare", int, [1]), Transition(
+        "Mend", drain, inline=True, waits_for_launch=True, inputs=[Arcs.take("oil", "Spare")], outputs=[Arcs.output("drained", "Drained")],
+    )))
+    await NetOperations.fire(at_work.place("Cars").tokens[0], "Mend")
+    enabled_in_the_next = Yard.yard(Yard.trailer_in(broken(), Yard.car(1)))
+    for yard in (enabled_beside, at_work, enabled_in_the_next):
+        assert Yard.quiescent(yard) == [False]
+        assert TransitionStatuses.of(yard, "Crush").failure_inside is None
+        with pytest.raises(NotEnabledError) as refused:
+            await NetOperations.fire(yard, "Crush")
+        assert str(refused.value).endswith("is not enabled: no binding") and refused.value.__cause__ is None
+
+
+@pytest.mark.parametrize(("filter", "named"), [
+    (QUIESCENT, 2),
+    (Filters.all_of(Filters.function(lambda car: car.params["old"], name="old"), QUIESCENT), 3),
+    (Filters.all_of(QUIESCENT, Filters.function(lambda car: False, name="never")), 2),
+    (Filters.all_of(Filters.equal("quiescent", False), Filters.function(lambda car: False, name="never")), None),
+    (Filters.present("quiescent"), None),
+], ids=["the first token", "the first that comes to the key", "the key first", "another part refuses", "nothing reads it"])
+def test_the_failure_named_is_that_of_the_first_token_the_key_refused(filter: Any, named: Any):
+    """The oldest car has work and no failure. The next two are broken, and the last of them is old."""
+    cars = [Yard.car(1, params={"old": True}), *(
+        Yard.car(1, params={"old": old}, guard=Guards.function(Counted(BROKEN), name="looks at the clock")) for old in (False, True)
+    )]
+    yard = Yard.yard(*cars, filter=filter, guard=Guards.function(lambda car: False, name="refuses"))
+    failure = TransitionStatuses.of(yard, "Crush").failure_inside
+    assert (None if failure is None else failure.token) == named
+
+
+def test_the_failure_told_is_that_of_the_piece_of_work():
+    guard = Counted(BROKEN)
+    yard = Yard.yard(Yard.car(1, guard=Guards.function(guard, name="looks at the clock")))
+    assert TransitionStatuses.of(yard, "Crush").failure_inside.error is BROKEN
+    guard.says = other = ValueError("the clock has stopped")
+    assert TransitionStatuses.of(yard, "Crush").failure_inside.error is other
+    guard.says = True
+    status = TransitionStatuses.of(yard, "Crush")
+    assert status.failure_inside is None and not status.enabling.enabled
+
+
+@petri_net(name="broken yard")
+def broken_yard() -> Net:
+    lot = NetOperations.build([Place("Bay", Net, [broken()], nested=True, port=True, stepping="take_turns")], exposed=True)
+    return Yard.yard(Yard.trailer_in(broken()), crush=crush, more=(SubnetPlace("Garage", lot), Transition(
+        "Crush in the bay", lambda car: 1, inline=True, inputs=[Arcs.take("car", Port("Garage", "Bay"), filter=QUIESCENT)],
+        outputs=[Arcs.output("scrap", "Scrap")],
+    )))
+
+
+@pytest.mark.asyncio
+async def test_the_wire_names_a_failure_inside():
+    harness = Harness(broken_yard)
+    await harness.loaded("broken yard")
+    state = result(await harness.send("get_state"))
+    [hitched] = state["marking"]["places"]["Cars"]["tokens"][0]["nets"]
+    down = [{"place": "Cars", "token": "1", "net": ""}]
+    inside = result(await harness.send("get_state", {"path": down}))
+    [car] = inside["marking"]["places"]["Hitch"]["tokens"][0]["nets"]
+    assert hitched["nested_id"] != car["nested_id"]
+    error = {"transition": "Drain oil", "error_type": "ValueError", "message": "the clock on the wall is broken"}
+    assert state["transitions"]["Crush"]["failure_inside"] == {
+        "place": "Cars", "token": "1", "path": [*down, {"place": "Hitch", "token": "1", "net": ""}], "nested_id": car["nested_id"], **error,
+    }
+    [bay] = state["marking"]["places"]["Garage"]["ports"]["Bay"]["tokens"][0]["nets"]
+    told = state["transitions"]["Crush in the bay"]["failure_inside"]
+    assert told == {
+        "place": "Garage", "port": "Bay", "token": "1", "path": [{"place": "Garage"}, {"place": "Bay", "token": "1", "net": ""}],
+        "nested_id": bay["nested_id"], **error,
+    }
+    assert list(told) == ["place", "port", "token", "path", "nested_id", "transition", "error_type", "message"]
+    [refused] = await harness.send("fire", {"transition": "Crush"})
+    assert refused["error"]["code"] == "not_enabled"
+    assert refused["error"]["message"].endswith(WORDS.format(token=1, place="place 'Cars'").split("; ")[1])
+
+
+GUARD = Counted()
+
+
+@petri_net(name="clock yard")
+def clock_yard() -> Net:
+    """``Wind`` changes the yard, and nothing in the car."""
+    return Yard.yard(Yard.car(1, **external(GUARD)), crush=crush, stepping="passive", more=(
+        Place("Shed", Net, [Yard.car(1, **external(GUARD))], nested=True, stepping="outer_first"),
+        Place("Key", int, [1, 1]),
+        Transition("Wind", drain, inline=True, inputs=[Arcs.take("oil", "Key")], outputs=[Arcs.output("scrap", "Scrap")]),
+        Transition("Sell", lambda car: 1, inline=True, inputs=[Arcs.take("car", "Shed", filter=QUIESCENT)],
+                   outputs=[Arcs.output("scrap", "Scrap")]),
+    ))
+
+
+@pytest.mark.asyncio
+async def test_an_enabled_line_tells_that_a_failure_came_and_went():
+    GUARD.says = True
+    harness = Harness(clock_yard)
+    await harness.loaded("clock yard")
+    result(await harness.send("get_state"))
+
+    async def told() -> Any:
+        lines = await harness.send("fire", {"transition": "Wind"})
+        [entry] = [line["params"]["transitions"]["Sell"] for line in lines
+                   if line.get("method") == "enabled" and "Sell" in line["params"]["transitions"]]
+        return entry
+
+    GUARD.says = BROKEN
+    assert (await told())["failure_inside"]["message"] == "the clock on the wall is broken"
+    GUARD.says = True
+    assert "failure_inside" not in await told()

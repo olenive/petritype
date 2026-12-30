@@ -475,6 +475,7 @@ class _NetRecord:
     # Why a place's limit held each transition back when ``enabled`` last told it, by name.
     last_held_back: dict[str, wire.HeldBack] = field(default_factory=dict)
     last_inside: dict[str, wire.WorkInside] = field(default_factory=dict)
+    last_failures: dict[str, wire.FailureInside] = field(default_factory=dict)
     # The last path this inner net was found at, for a line about it once it is in no token any more.
     last_path: tuple[wire.PathStep, ...] = ()
     last_progress_at: Optional[datetime] = None
@@ -1522,6 +1523,7 @@ class Owner:
         outer.last_waiting = self._waiting_for_thread(outer, outer.last_enabled)
         outer.last_held_back = self._held_back(outer, outer.last_enabled)
         outer.last_inside = self._work_inside(outer, outer.last_enabled)
+        outer.last_failures = self._failures_inside(outer, outer.last_enabled)
         # What is in use as the net is built: a function abandoned in the net it replaced counts until its return is told.
         built = self._threads_told()
         self._loaded.last_in_use, self._loaded.last_refused = built.in_use, built.refused is True
@@ -1611,6 +1613,7 @@ class Owner:
             record.last_waiting = self._waiting_for_thread(record, record.last_enabled)
             record.last_held_back = self._held_back(record, record.last_enabled)
             record.last_inside = self._work_inside(record, record.last_enabled)
+            record.last_failures = self._failures_inside(record, record.last_enabled)
         if path:
             record.last_path = path
         return record
@@ -2142,6 +2145,22 @@ class Owner:
             for name, work in found.items() if work is not None
         }
 
+    def _failures_inside(self, record: _NetRecord, statuses: dict[str, TransitionStatus]) -> dict[str, wire.FailureInside]:
+        """The function that failed in a net inside, for which a filter of each transition of
+        ``record`` with no binding refused a token, by name (``TransitionStatus.failure_inside``)."""
+        found = {name: status.failure_inside for name, status in statuses.items() if status.failure_inside is not None}
+        if not found:
+            return {}
+        where = self._leads_to(record)
+        told: dict[str, wire.FailureInside] = {}
+        for name, failure in found.items():
+            path, nested_id = where(failure.path)
+            told[name] = wire.FailureInside(
+                **_where(failure.place), token=str(failure.token), path=path, nested_id=nested_id,
+                transition=failure.transition, error_type=type(failure.error).__name__, message=self._said(failure.error),
+            )
+        return told
+
     def _waiting_holder(
         self, holder: WaitingHolder, where: Callable[[Optional[tuple]], tuple[Optional[list[wire.PathStep]], Optional[str]]],
         around: Sequence[Net] = (),
@@ -2320,9 +2339,9 @@ class Owner:
         ``added`` for a token now kept that it did not have, ``removed`` for one
         it had that is kept no more. The token events of a batch keep ``visible``
         in step as they go, so what is left here is what no token event told of:
-        a net parameter a filter names has changed (§13.4). A token that comes or goes
-        only because its key ``quiescent`` has turned is not told of: no line tells of that
-        key. Only the net's own places, its ports among them: a subnet's ports are its subnet's to project."""
+        a net parameter a filter names has changed (§13.4). A token whose key ``quiescent``,
+        which the filter names, has turned is not told of: no line tells of that. Only the
+        net's own places, its ports among them: a subnet's ports are its subnet's to project."""
         if record.filter is None:
             record.visible, record.quiescent = set(), {}
             return
@@ -2342,10 +2361,7 @@ class Owner:
                 if reads_quiescent and place.nested and index < len(ids):
                     token_id = ids[index]
                     quiescent[token_id] = Quiescence.value(place, token, record.net._piece)
-                    was = record.quiescent.get(token_id, quiescent[token_id])
-                    if was != quiescent[token_id] and record.filter.keeps(
-                        place, token, record.net.params, kept=Keys.kept_at(place, index, token), was=was,
-                    ) == (token_id in record.visible):
+                    if record.quiescent.get(token_id, quiescent[token_id]) != quiescent[token_id]:
                         turned.add(token_id)
         if out is not None:
             stamp = {"marking_stamp": record.marking_stamp, **self._run_told()}
@@ -2463,6 +2479,7 @@ class Owner:
             ))
         held_back = self._held_back(record, statuses)
         inside = self._work_inside(record, statuses)
+        failures = self._failures_inside(record, statuses)
         return {
             transition.name: wire.TransitionState(
                 switched_on=transition.name not in net.switched_off,
@@ -2479,6 +2496,7 @@ class Owner:
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(transition.name),
                 waiting_for_work_inside=inside.get(transition.name),
+                failure_inside=failures.get(transition.name),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4349,7 +4367,8 @@ class Owner:
         """``enabled`` for ``record`` when a transition's entry, its enabling degree,
         its waiting for a free token, whether it is firable, whether it waits for a
         thread, what outranks it, why a place's limit holds it back, what work inside a
-        token it waits for, whether its guard
+        token it waits for, which function that failed in a net inside made its filter refuse a
+        token, whether its guard
         or a filter failed, whether its binding function failed, whether its priority
         function failed, since when it has been enabled, when it is due or whether its
         timing failed, changed since
@@ -4361,6 +4380,7 @@ class Owner:
         waiting = self._waiting_for_thread(record, now)
         held_back = self._held_back(record, now)
         inside = self._work_inside(record, now)
+        failures = self._failures_inside(record, now)
         changed = {
             name: wire.EnablingEntry(
                 enabling_degree=status.enabling.enabling_degree,
@@ -4370,6 +4390,7 @@ class Owner:
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(name),
                 waiting_for_work_inside=inside.get(name),
+                failure_inside=failures.get(name),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4378,14 +4399,14 @@ class Owner:
                 timing_failed=True if status.timing_failed else None,
             )
             for name, status in now.items()
-            if (_told(status, name in waiting), held_back.get(name), inside.get(name))
+            if (_told(status, name in waiting), held_back.get(name), inside.get(name), failures.get(name))
             != (
                 _told(record.last_enabled.get(name, TransitionStatus()), name in record.last_waiting),
-                record.last_held_back.get(name), record.last_inside.get(name),
+                record.last_held_back.get(name), record.last_inside.get(name), record.last_failures.get(name),
             )
         }
         record.last_enabled, record.last_waiting, record.last_held_back = now, waiting, held_back
-        record.last_inside = inside
+        record.last_inside, record.last_failures = inside, failures
         threads: Optional[wire.ThreadLimit] = None
         if record.is_outer:
             loaded = self._loaded

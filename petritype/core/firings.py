@@ -3023,27 +3023,30 @@ class Launching:
         """The refusal of ``act``, a firing of ``transition``, which has no binding:
         why a place's limit holds it back (``PlaceLimits.why_held_back``), a place of a
         net a token carries named as a caller names that net (``_Refusals.naming``), else the
-        work inside a token it waits for (``WorkInsideTokens``), or else ``no binding``."""
+        work inside a token it waits for (``WorkInsideTokens``), or else ``no binding``. The
+        function that failed in a net inside, for which a filter refused a token, is told after
+        any of these, and is the refusal's cause (``FailureInside``)."""
+        from petritype.core.quiescence import Reads  # the module is loaded after this one
         why = KeptAnswers.why(net, transition, maps)
-        if why is None:
-            work = WorkInsideTokens.waited_for(net, transition, KeptAnswers.answer(net, transition, maps))
-            if work is None:
-                return NotEnabledError(transition.name, act, "no binding")
+        answer = KeptAnswers.answer(net, transition, maps)
+        work = WorkInsideTokens.waited_for(net, transition, answer) if why is None else None
+        failure = WorkInsideTokens.failure(net, transition, answer)
 
-            def said(name: Callable[[Net], str]) -> str:
-                return WorkInsideTokens.words(net, transition, work, name)
+        def said(name: Callable[[Net], str]) -> str:
+            reason = "no binding"
+            if why is not None:
+                reason = PlaceLimits._words(why, name)
+            elif work is not None:
+                reason = WorkInsideTokens.words(net, transition, work, name)
+            return reason if failure is None else f"{reason}; {Reads.words(failure)}"
 
-            refused = NotEnabledError(
-                transition.name, act, said(_Refusals.library_name), waiting_for_work_inside=work,
-            )
+        refused = NotEnabledError(
+            transition.name, act, said(_Refusals.library_name),
+            held_back=None if why is None else PlaceLimits._told(why), waiting_for_work_inside=work, failure_inside=failure,
+        )
+        if work is not None or (why is not None and why.net is not None):
             _Refusals.naming(refused, lambda name: _Refusals.not_enabled_words(act, transition.name, said(name)))
-            return refused
-        refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why), held_back=PlaceLimits._told(why))
-        if why.net is not None:
-            _Refusals.naming(
-                refusal, lambda name: _Refusals.not_enabled_words(act, transition.name, PlaceLimits._words(why, name)),
-            )
-        return refusal
+        return refused
 
     @staticmethod
     def _ensure_free(net: Net, transition: Transition, binding: Stage1Binding, act: str) -> None:

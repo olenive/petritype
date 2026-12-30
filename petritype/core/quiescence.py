@@ -17,9 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
+from petritype.core.filters import QUIESCENT
 from petritype.core.net_components import (
-    _NETS_BY_ID, _piece_numbers, Containment, HeldTokens, InputArc, KeptAnswerError, KeptAnswers, NestedNets, Net,
-    NetOperations, Place, Port, QuantitativePlace,
+    _ArcLimits, _NETS_BY_ID, _piece_numbers, _place_words, Arcs, Containment, FailureInside, HeldTokens, InputArc,
+    KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, Transition,
 )
 
 
@@ -222,3 +223,46 @@ class Reads:
                 return False
             read.verdict = verdict
         return True
+
+    @staticmethod
+    def failure(net: Net, transition: Transition, notes: Mapping[Any, Any]) -> Optional[FailureInside]:
+        """The first token refused because its key is false on account of a function that failed,
+        of the first arc of ``transition``, in declaration order, that needs a token and refused
+        one so. Read from the ``notes`` of an answer with no binding: no function is asked."""
+        reads = notes.get(Reads.NOTED)
+        if not reads:
+            return None
+        places = NetOperations.maps(net)[0]
+        for arc in transition._token_inputs:
+            if arc.filter is None or not arc.filter.names_quiescent or arc.does == "inhibit":
+                continue
+            if Arcs.weight(arc) == "all" and _ArcLimits.least(arc, net.params) == 0:
+                continue  # it hands over none, and keeps its transition waiting for nothing
+            place = places[arc.place]
+            refused = [
+                index for (filter, at, index), read in reads.items()
+                if filter == id(arc.filter) and at == id(place) and read.refused and read.verdict.failed is not None
+            ]
+            if not refused:
+                continue
+            index = min(refused)
+            failed, token = reads[id(arc.filter), id(place), index].verdict.failed, place._tokens[index]
+            carried = next(
+                inner for inner in Containment.carried(token) if Containment.way(inner, failed.net) is not None
+            )
+            below = Containment.way(carried, failed.net) or ()
+            token_id = place._token_ids[index]
+            return FailureInside(
+                place=arc.place, token=token_id,
+                path=(*Containment.way_into(arc.place, token_id, Containment.name_in(token, carried)), *below),
+                transition=failed.transition, error=failed.error,
+            )
+        return None
+
+    @staticmethod
+    def words(failure: FailureInside) -> str:
+        """``failure`` in the words that end a refusal to fire the transition it holds back."""
+        return (
+            f"key {QUIESCENT!r} of token {failure.token} at {_place_words(failure.place)} is false because transition "
+            f"{failure.transition!r} in its net could not be judged: {type(failure.error).__name__}: {failure.error}"
+        )

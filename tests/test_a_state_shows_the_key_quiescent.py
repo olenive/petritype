@@ -93,10 +93,34 @@ async def test_a_connection_s_filter_reads_the_key_and_no_line_tells_that_it_has
     assert not [line for line in lines if line.get("method") in ("added", "removed", "mutated", "hidden")]
     assert await shown() == (2, 2, ["1", "2"])
 
+    lines = await harness.send("inject", {"path": [{"place": "Cars", "token": "2", "net": ""}], "place": "Oil", "token": 1})
+    result(lines)
+    assert not [line for line in lines if line.get("method") in ("added", "removed", "mutated", "hidden")]
+    assert await shown() == (2, 1, ["1"])
+
     held = json.loads('{"function": "equal", "key": "quiescent", "parameter": "finished"}')
     result(await harness.send("set_filter", {"filter": held}))
     lines = await harness.send("set_param", {"param": "finished", "value": False})
-    assert [line["params"]["id"] for line in lines if line.get("method") == "removed"] == ["1", "2", "3"], "a parameter is told of"
+    assert [line["params"]["id"] for line in lines if line.get("method") == "removed"] == ["1", "3"], "a parameter is told of"
+    assert [line["params"]["id"] for line in lines if line.get("method") == "added"] == ["2"]
+
+
+@petri_net(name="plated yard")
+def plated_yard() -> Net:
+    return Yard.yard(Yard.car(1, **external(VALVE)), crush=crush, stepping="outer_first", params={"wanted": 7},
+                     filter=Filters.equal("plate", 9), keys={"plate": Key(lambda car: 7, kind=int)})
+
+
+@pytest.mark.asyncio
+async def test_a_parameter_is_told_of_though_the_key_has_turned_meanwhile():
+    VALVE.says = False
+    harness = Harness(plated_yard)
+    await harness.loaded("plated yard")
+    plate = {"function": "equal", "key": "plate", "parameter": "wanted"}
+    result(await harness.send("set_filter", {"filter": {"function": "all_of", "filters": [FILTER, plate]}}))
+    VALVE.says = True
+    lines = await harness.send("set_param", {"param": "wanted", "value": 8})
+    assert [line["params"]["id"] for line in lines if line.get("method") == "removed"] == ["1"]
 
 
 @pytest.mark.asyncio

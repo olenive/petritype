@@ -1139,6 +1139,9 @@ class NotEnabledError(PetritypeError, ValueError):
             and every further reason, as ``TransitionStatus.held_back`` gives it; else ``None``.
         waiting_for_work_inside: The work inside a token that it waits for, as
             ``TransitionStatus.waiting_for_work_inside`` gives it; else ``None``.
+        failure_inside: The function that failed in a net inside, for which a filter refused a
+            token, as ``TransitionStatus.failure_inside`` gives it; else ``None``. Its error is
+            the refusal's cause, and ``why`` ends with it.
 
     With none of these, it has no binding.
     """
@@ -1146,7 +1149,7 @@ class NotEnabledError(PetritypeError, ValueError):
     def __init__(
         self, transition: str, act: str, why: Optional[str] = None, *, switched_on: bool = True,
         firing: Optional[int] = None, auto_concurrency: Optional[int] = None, held_back: Optional["HeldBack"] = None,
-        waiting_for_work_inside: Optional["WorkInside"] = None,
+        waiting_for_work_inside: Optional["WorkInside"] = None, failure_inside: Optional["FailureInside"] = None,
     ):
         self.transition = transition
         self.act = act
@@ -1156,6 +1159,9 @@ class NotEnabledError(PetritypeError, ValueError):
         self.auto_concurrency = auto_concurrency
         self.held_back = held_back
         self.waiting_for_work_inside = waiting_for_work_inside
+        self.failure_inside = failure_inside
+        if failure_inside is not None:
+            self.__cause__ = failure_inside.error
         super().__init__(_Refusals.not_enabled_words(act, transition, why))
 
 
@@ -12881,6 +12887,22 @@ class WorkInside(BaseModel):
     holder: WaitingHolder
 
 
+class FailureInside(BaseModel):
+    """A function that failed in a net inside, on account of which the key ``quiescent`` of a token
+    is false, and an arc's filter refused the token (``rules/nets-inside-nets.md`` 24): the
+    token, ``token`` by its id at ``place``; the ``transition`` that could not be judged; ``path``,
+    the way down to its net from the net of the transition that waits; and ``error``, what its
+    guard, filter or binding function raised. A frozen value."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    place: PlaceKey
+    token: int
+    path: tuple[PathStep, ...]
+    transition: str
+    error: Exception
+
+
 class TransitionStatus(BaseModel):
     """Where a transition stands now in its net with respect to firing
     (``TransitionStatuses``): its ``enabling`` (``EnablingDegrees``); its
@@ -12899,7 +12921,9 @@ class TransitionStatus(BaseModel):
     as ``enabling_failed`` does; ``held_back``, why a place's limit alone holds it back where it
     is not enabled (``HeldBack``), ``None`` otherwise; ``waiting_for_work_inside``, the
     firing in flight inside a token that a transition with no binding waits for
-    (``WorkInside``), ``None`` otherwise; and, for a timed transition
+    (``WorkInside``), ``None`` otherwise; ``failure_inside``, the function that failed in a net
+    inside, where a transition with no binding refused a token for it (``FailureInside``),
+    ``None`` otherwise; and, for a timed transition
     that is enabled (``TimedTransitions``), ``enabled_since``, its start, the
     reading of the net's clock when it was noted enabled, or last chosen to fire
     while it stayed enabled, and ``due``, the instant it is due, its timing's answer
@@ -12922,6 +12946,7 @@ class TransitionStatus(BaseModel):
     binding_failed: bool = False
     held_back: Optional[HeldBack] = None
     waiting_for_work_inside: Optional[WorkInside] = None
+    failure_inside: Optional[FailureInside] = None
     enabled_since: Optional[datetime.datetime] = None
     due: Optional[datetime.datetime] = None
     timing_failed: bool = False
@@ -12970,6 +12995,16 @@ class WorkInsideTokens:
                 ),
             )
         return None
+
+    @staticmethod
+    def failure(net: Net, transition: Transition, answer: "_Answer") -> Optional[FailureInside]:
+        """The function that failed in a net inside, on account of which a filter of
+        ``transition`` of ``net``, whose ``answer`` has no binding, refused a token
+        (``Reads.failure``); ``None`` where there is none."""
+        if answer.binding is not None or answer.notes.get("quiescent") is None:
+            return None
+        from petritype.core.quiescence import Reads  # the module imports this one
+        return Reads.failure(net, transition, answer.notes)
 
     @staticmethod
     def words(net: Net, transition: Transition, work: WorkInside, name: Callable[[Net], str]) -> str:
@@ -14030,6 +14065,7 @@ class TransitionStatuses:
             enabling=enabling, priority=priority, firable=firable, outranked_by=outranker,
             priority_failed=answer.binding is not None and answer.failure is not None, held_back=held_back,
             waiting_for_work_inside=WorkInsideTokens.waited_for(net, transition, answer),
+            failure_inside=WorkInsideTokens.failure(net, transition, answer),
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
@@ -14081,6 +14117,7 @@ class TransitionStatuses:
         counted: dict[str, Optional[float]] = {}
         held_back: dict[str, Optional[HeldBack]] = {}
         inside: dict[str, WorkInside] = {}
+        failures: dict[str, FailureInside] = {}
         for transition in net.transitions:
             name = transition.name
             worked = TransitionStatuses._enabling(net, transition, maps)
@@ -14091,6 +14128,8 @@ class TransitionStatuses:
             enabling, answer, held_back[name], stopped = worked
             if answer.binding is None and (work := WorkInsideTokens.waited_for(net, transition, answer)) is not None:
                 inside[name] = work
+            if answer.binding is None and (failure := WorkInsideTokens.failure(net, transition, answer)) is not None:
+                failures[name] = failure
             # What was last noted (``TimedTransitions.settled``): what holds now but in
             # the middle of a change.
             state = timed.get(name) if transition.timing is not None else None
@@ -14103,7 +14142,7 @@ class TransitionStatuses:
         level = Firable._level(net, counted.values())
         return {
             name: each if isinstance(each, TransitionStatus) else TransitionStatuses._status(
-                net, name, each, counted, level, held_back[name], inside.get(name),
+                net, name, each, counted, level, held_back[name], inside.get(name), failures.get(name),
             )
             for name, each in found.items()
         }
@@ -14112,7 +14151,7 @@ class TransitionStatuses:
     def _status(
         net: Net, name: str, found: tuple[Enabling, Optional[float], bool, Optional["_Due"], Optional[Exception]],
         counted: dict[str, Optional[float]], level: Optional[float], held_back: Optional[HeldBack],
-        inside: Optional[WorkInside],
+        inside: Optional[WorkInside], failure: Optional[FailureInside],
     ) -> TransitionStatus:
         """The status of the transition ``name`` of ``net`` in ``of_net``'s listing, its
         enabling worked out (``found``), with what each transition counts and the
@@ -14122,7 +14161,7 @@ class TransitionStatuses:
             enabling=enabling, priority=priority,
             firable=enabling.enabled and counted[name] is not None and counted[name] == level,
             outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
-            priority_failed=failed, held_back=held_back, waiting_for_work_inside=inside,
+            priority_failed=failed, held_back=held_back, waiting_for_work_inside=inside, failure_inside=failure,
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
