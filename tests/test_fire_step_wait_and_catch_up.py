@@ -710,7 +710,7 @@ class TestRefusals:
         gate = Gate()
         inner = lane(gate.function)
         outer = construct([
-            Place("Boxes", Net, [inner], nested=True, stepping="passive"), Place("Taken", Net, nested=True),
+            Place("Boxes", Net, [inner], nested=True, autonomous=False), Place("Taken", Net, nested=True),
             Transition("Grab", lambda box: box, inputs=[Arcs.take("box", "Boxes")], outputs=[Arcs.output("y", "Taken")]),
         ], exposed=True)
         inside = await NetOperations.fire(inner, "Work")
@@ -761,8 +761,8 @@ class TestTheHold:
             Transition("File", gate.function, inputs=[Arcs.take("x", "Inbox")], outputs=[Arcs.output("y", "Ledger")]),
         ], exposed=True)
         outer = construct([
-            Place("Posts", Net, [clerk], nested=True, stepping="passive"),
-            Place("Grabbed", Net, nested=True, stepping="passive"), Place("Notes", int, [7]), Place("Read", int),
+            Place("Posts", Net, [clerk], nested=True, autonomous=False),
+            Place("Grabbed", Net, nested=True, autonomous=False), Place("Notes", int, [7]), Place("Read", int),
             Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],
                        outputs=[Arcs.output("y", "Grabbed")]),
             Transition("Note", double, inline=True, inputs=[Arcs.take("x", "Notes")], outputs=[Arcs.output("y", "Read")]),
@@ -830,7 +830,7 @@ class TestObservation:
         deepest = construct([Place("Deep", int, [9])], exposed=True)
         cabin = construct([Place("Seats", str), Place("Trunk", Net, [deepest], nested=True)], exposed=True)
         NestedNets.put(cabin, "Seats", ["Iris"])  # changed unseen
-        outer = construct([Place("Depot", Net, nested=True, stepping="passive")], exposed=True)
+        outer = construct([Place("Depot", Net, nested=True, autonomous=False)], exposed=True)
         seen: list = []
         NetOperations.observe(outer, lambda event, path, _net: seen.append((event, path)))
         ctx = RunContext(net=outer, inbox=asyncio.Queue())

@@ -85,8 +85,8 @@ class Nets:
     def yard(bay: Net, lot: int, operators: list[int]) -> Net:
         """``Crush`` takes the net at ``Bay`` and an operator; ``lot`` more nets stand by."""
         return NetOperations.build([
-            Place("Lot", Net, [Nets.car() for _ in range(lot)], nested=True, stepping="passive"),
-            Place("Bay", Net, [bay], nested=True, stepping="passive"),
+            Place("Lot", Net, [Nets.car() for _ in range(lot)], nested=True, autonomous=False),
+            Place("Bay", Net, [bay], nested=True, autonomous=False),
             Place("Operators", int, operators), Place("Scrap", int),
             Transition("Crush", lambda car, operator: 1, inline=True,
                        inputs=[Arcs.take("car", "Bay"), Arcs.take("operator", "Operators")],
@@ -107,7 +107,7 @@ class Nets:
         gate = asyncio.Event()
         worker = carried = Nets.car(gate)
         for _ in range(DEPTH - 1 if case == "deep" else 0):
-            carried = NetOperations.build([Place("Hold", Net, [carried], nested=True, stepping="passive")], exposed=True)
+            carried = NetOperations.build([Place("Hold", Net, [carried], nested=True, autonomous=False)], exposed=True)
         net = Nets.yard(carried, 0 if case == "deep" else CARS - 1, [1])
         await NetOperations.fire(worker, "Work")
         return net, worker, gate.set

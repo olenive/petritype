@@ -48,7 +48,7 @@ def yard(
     }
     return NetOperations.build([
         Place("X", int, x),
-        Place("Carriers", Net, [bay(room, f"bay {at}") for at, room in enumerate(rooms)], nested=True, stepping="passive"),
+        Place("Carriers", Net, [bay(room, f"bay {at}") for at, room in enumerate(rooms)], nested=True, autonomous=False),
         Place("Xs", int, list(xs)),
         Transition(
             "T", work, inputs=[arcs[name] for name in order], outputs=[], waits_for_launch=True,

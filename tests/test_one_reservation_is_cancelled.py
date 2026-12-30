@@ -262,7 +262,7 @@ def test_a_cancel_in_a_net_a_firing_holds_is_refused_as_a_launch_there_is():
     gate = Gate()
     inner = kiln()
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", gate.move, inputs=[Arcs.take("crate", "Here")],
                    outputs=[Arcs.output("out", "There", passes_on="crate")]),
     ])
@@ -288,7 +288,7 @@ def test_what_keeps_a_transition_function_from_starting_refuses_a_launch_and_not
         Place("Jobs", str, ["j"]), Place("Done", str),
         Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
-    net = kiln(4, Place("Workers", Net, [worker], nested=True, stepping="passive"))
+    net = kiln(4, Place("Workers", Net, [worker], nested=True, autonomous=False))
 
     async def go():
         first = await NetOperations.fire(net, "Load")
@@ -313,7 +313,7 @@ def test_a_net_held_still_refuses_a_launch_there_and_not_a_cancel():
         "Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")],
     ))
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", lambda crate: crate, inputs=[Arcs.take("crate", "Here")], outputs=[Arcs.output("out", "There")]),
     ])
 

@@ -582,9 +582,9 @@ class ManyNets:
         return NetOperations.build([
             Place(
                 "Depot", Vehicle, [Vehicle(name=name, cabin=ManyNets.small()) for name in range(nets)],
-                nested=True, stepping="passive", port=True,
+                nested=True, autonomous=False, port=True,
             ),
-            Place("Yard", Vehicle, nested=True, stepping="passive", port=True),
+            Place("Yard", Vehicle, nested=True, autonomous=False, port=True),
             Place("Ready", int, [0]),
             Transition(
                 "Beat", shift, inline=True,

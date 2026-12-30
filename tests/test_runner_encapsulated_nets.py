@@ -275,7 +275,7 @@ def scribbler() -> Net:
     ], template="Scribbling Post")
     return construct([
         Place("Posts", Net, [post], nested=True),
-        Place("Others", Net, [other], nested=True, stepping="passive"),
+        Place("Others", Net, [other], nested=True, autonomous=False),
     ])
 
 
@@ -295,7 +295,7 @@ def peeker() -> Net:
     ], template="Peeking Post")
     return construct([
         Place("Posts", Net, [post], nested=True),
-        Place("Others", Net, [other], nested=True, stepping="passive"),
+        Place("Others", Net, [other], nested=True, autonomous=False),
     ])
 
 
@@ -308,7 +308,7 @@ async def drive(order: str, post: Net) -> PassOn[Net]:
 @petri_net(name="driver", description="A transition function that fires a post it took, which is refused")
 def driver() -> Net:
     return construct([
-        Place("Posts", Net, [filing()], nested=True, stepping="passive"),
+        Place("Posts", Net, [filing()], nested=True, autonomous=False),
         Place("Orders", str, ["Go"]),
         Transition(
             "Drive", drive,

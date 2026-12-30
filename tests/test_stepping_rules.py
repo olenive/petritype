@@ -201,7 +201,7 @@ def bands(exposed: bool = False):
         Place("Late", Net, [late], nested=True, stepping="outer_first"),
         Place("Ring", Net, [ring], nested=True, stepping="take_turns"),
         Place("Early", Net, [early], nested=True, stepping="inner_first"),
-        Place("Shelf", Net, [shelf], nested=True, stepping="passive"),
+        Place("Shelf", Net, [shelf], nested=True, autonomous=False),
         Place("Inbox", int, [0, 1, 2]),
         Place("Outbox", int),
         Transition("Forward", pass_on, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("outbox", "Outbox")]),
@@ -857,7 +857,7 @@ class TestTheSetting:
             ],
             exposed=True,
         )
-        outer = NetOperations.build([SubnetPlace("Sub", inner, stepping="passive")], exposed=True)
+        outer = NetOperations.build([SubnetPlace("Sub", inner, autonomous=False)], exposed=True)
         # First fire settles outer._quiet = True while Sub is passive.
         assert run(NetOperations.fire(outer)) is None
         outer.place_named("Sub").stepping = "inner_first"

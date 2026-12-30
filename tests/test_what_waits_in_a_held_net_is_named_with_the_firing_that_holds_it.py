@@ -154,7 +154,7 @@ def yard_beside(*more: Any, looks: int = 1, what: str = "a timed transition") ->
     reserve, reads the till, which has ``what`` due a minute on, with ``more`` beside it."""
     inner = till(what)
     return NetOperations.build([
-        Place("Bay", Net, [inner], nested=True, stepping="passive"), Place("Go", int, [1] * looks),
+        Place("Bay", Net, [inner], nested=True, autonomous=False), Place("Go", int, [1] * looks),
         Transition("Look", lambda **_handed: None, inputs=[Arcs.read("till", "Bay"), Arcs.take("go", "Go")],
                    waits_for_launch=True, auto_concurrency=2),
         *more,
@@ -213,7 +213,7 @@ def test_a_net_inside_the_held_net_says_it_too(what: str):
         inner = till(what)
         middle = NetOperations.build([SubnetPlace("Till", inner)], exposed=True)
         net = NetOperations.build([
-            Place("Bay", Net, [middle], nested=True, stepping="passive"), Place("Go", int, [1]),
+            Place("Bay", Net, [middle], nested=True, autonomous=False), Place("Go", int, [1]),
             Transition("Look", lambda **_handed: None, inputs=[Arcs.read("till", "Bay"), Arcs.take("go", "Go")],
                        waits_for_launch=True),
         ], exposed=True, clock=Clock.simulated(NINE))

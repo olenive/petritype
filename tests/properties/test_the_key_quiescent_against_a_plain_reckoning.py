@@ -85,7 +85,7 @@ class Story(RuleBasedStateMachine):
             self.nets += [works(Place("Hitch", Net, [trailer], nested=True, stepping="take_turns")), trailer]
         self.yard = NetOperations.build([
             Place("Cars", Net, self.nets[::2], nested=True, stepping="take_turns"),
-            Place("Road", Net, nested=True, stepping="passive"),
+            Place("Road", Net, nested=True, autonomous=False),
             Transition("Leave", lambda car: PassOn(car), inline=True, inputs=[Arcs.take("car", "Cars", filter=QUIESCENT)],
                        outputs=[Arcs.output("road", "Road", passes_on="car")]),
             Transition("Return", lambda car: PassOn(car), inline=True,

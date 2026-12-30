@@ -164,7 +164,7 @@ def cabin() -> Net:
 def house() -> Net:
     return NetOperations.build([
         Place("In", str, port=True), Place("Notes", Note, port=True), Place("Coloured", Coloured, port=True),
-        Place("Buses", Bus, port=True, nested=True, stepping="passive"),
+        Place("Buses", Bus, port=True, nested=True, autonomous=False),
     ])
 
 
@@ -393,7 +393,7 @@ async def test_so_does_one_while_a_firing_holds_the_token():
 def test_a_save_of_a_token_whose_net_holds_one_names_both():
     bus = Bus(cabin=cabin())
     [inside] = NestedNets.put(bus.cabin, "Seats", [HALF])
-    net = NetOperations.build([Place("Buses", Bus, [bus], nested=True, stepping="passive")])
+    net = NetOperations.build([Place("Buses", Bus, [bus], nested=True, autonomous=False)])
     [token_id] = net.place_named("Buses").token_ids
     with pytest.raises(ValueError) as failed:
         NetJson.save(net)
@@ -429,7 +429,7 @@ async def test_so_is_one_that_would_give_the_net_of_a_token_that_holds_one(metho
     def buses() -> Net:
         bus = Bus(cabin=cabin())
         NestedNets.put(bus.cabin, "Seats", [HALF])
-        return NetOperations.build([Place("Buses", Bus, [bus], nested=True, stepping="passive")])
+        return NetOperations.build([Place("Buses", Bus, [bus], nested=True, autonomous=False)])
 
     runner = Harness(buses)
     await runner.loaded("buses")

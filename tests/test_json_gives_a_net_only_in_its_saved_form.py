@@ -41,7 +41,7 @@ def the_template() -> Iterator[None]:
 
 def garage() -> Net:
     return NetOperations.build([
-        Place("Cabins", Net, nested=True, stepping="passive"), Place("Buses", Bus, nested=True, stepping="passive"),
+        Place("Cabins", Net, nested=True, autonomous=False), Place("Buses", Bus, nested=True, autonomous=False),
     ], exposed=True)
 
 

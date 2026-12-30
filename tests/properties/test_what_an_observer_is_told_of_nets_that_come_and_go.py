@@ -58,7 +58,7 @@ def tavern() -> Net:
     port = (Arcs.take("job", Port("Cellar", "Jobs")), Arcs.take("beer", Port("Cellar", "Keg"), amount=1))
     return NetOperations.build([
         Place("Till", int, [7]), SubnetPlace("Cellar", cellar()),
-        Place("Shelf", Net, [crate(), crate()], nested=True, stepping="passive"),
+        Place("Shelf", Net, [crate(), crate()], nested=True, autonomous=False),
         firing("Pour", *port), firing("Spill", *port, function=fails), firing("Order", *port, waits=True),
         firing("Uncork", Arcs.take("crate", "Shelf", reaches=[Reach(place="Bottles", removes=1)]), function=uncork,
                outputs=[Arcs.output("same", "Shelf", passes_on="crate")]),
@@ -160,7 +160,7 @@ def test_what_it_wrote_down_is_what_every_net_on_the_road_holds(story, by_firing
 
 async def lived(story: list[tuple[str, int]], by_firing: bool) -> None:
     town = NetOperations.build([
-        Place("Road", Net, nested=True, stepping="passive"), Place("Gone", int),
+        Place("Road", Net, nested=True, autonomous=False), Place("Gone", int),
         firing("Leave", Arcs.take("tavern", "Road"), function=lambda tavern: 1, outputs=[Arcs.output("one", "Gone")]),
     ], exposed=True)
     told: list[Told] = []
@@ -266,7 +266,7 @@ async def moved_about(story: list[tuple[str, str]], by_firing: bool) -> None:
     road and a town with an observer of its own, and changes at each stop. It is moved by hand, or
     ``by_firing``, by one of a world around them all that no one observes, which writes into it too."""
     def spot() -> Net:
-        return NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
+        return NetOperations.build([Place("Road", Net, nested=True, autonomous=False, port=True)], exposed=True)
 
     spots = {name: spot() for name in SPOTS}
     world = NetOperations.build([

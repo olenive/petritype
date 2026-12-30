@@ -730,7 +730,7 @@ def world() -> Net:
         Place("Heroes", str, ["Ada"]),
         Place("Home", str),
         SubnetPlace("Level 1", build_level()),
-        SubnetPlace(name="Level 2", subnet=build_level(), stepping="passive", group="Dungeon"),
+        SubnetPlace(name="Level 2", subnet=build_level(), autonomous=False, group="Dungeon"),
         Transition(
             "Enter", enter,
             inputs=[Arcs.take("hero", "Heroes")],

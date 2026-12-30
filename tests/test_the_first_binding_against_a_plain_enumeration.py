@@ -287,7 +287,7 @@ def net_of(shape: Shape) -> Net:
     ]
     net = NetOperations.build([
         *[Place(place, int, tokens, minimum=shape.minimum[place], capacity=capacity_of(shape, place), keys={"third": third}) for place, tokens in shape.numbers.items()],
-        Place("Nets", Net, nets, nested=True, stepping="passive"),
+        Place("Nets", Net, nets, nested=True, autonomous=False),
         Place("Out", int, capacity=shape.capacity),
         Transition(
             "T", named(never, tuple(shape.by_name), hints, "never"), inputs=[input_arc(arc) for arc in shape.arcs],

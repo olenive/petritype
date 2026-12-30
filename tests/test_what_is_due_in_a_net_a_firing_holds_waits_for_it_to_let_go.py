@@ -72,15 +72,15 @@ class Yard:
             return PassOn(_handed["till"]) if holds.startswith("takes") else None
 
         port = holds.endswith("through a port")
-        bay = Place("Bay", Net, [self.till], nested=True, stepping="passive", port=port)
+        bay = Place("Bay", Net, [self.till], nested=True, autonomous=False, port=port)
         at = Port("Desk", "Bay") if port else "Bay"
         if holds == "holds its port":
-            desk, arc = [SubnetPlace("Desk", self.till, stepping="passive")], Arcs.read("till", Port("Desk", "Door"))
+            desk, arc = [SubnetPlace("Desk", self.till, autonomous=False)], Arcs.read("till", Port("Desk", "Door"))
         else:
             desk = [SubnetPlace("Desk", NetOperations.build([bay], exposed=True)) if port else bay]
             arc = Arcs.take("till", at) if holds.startswith("takes") else Arcs.read("till", at)
         self.net = NetOperations.build([
-            *desk, Place("Moved", Net, nested=True, stepping="passive"), Place("Go", int, [1]),
+            *desk, Place("Moved", Net, nested=True, autonomous=False), Place("Go", int, [1]),
             Transition("Move", move, inputs=[arc, Arcs.take("go", "Go")], waits_for_launch=True,
                        real_time_limit=real_time_limit,
                        outputs=[Arcs.output("moved", "Moved", passes_on="till")] if holds.startswith("takes") else []),
@@ -243,8 +243,8 @@ def test_a_deadline_in_a_net_let_go_as_a_call_launches_the_tries_due_fails_in_th
             return PassOn(till)
 
         net = NetOperations.build([
-            Place("Bay", Net, [inner], nested=True, stepping="passive"),
-            Place("Moved", Net, nested=True, stepping="passive"), Place("Go", int, [1]),
+            Place("Bay", Net, [inner], nested=True, autonomous=False),
+            Place("Moved", Net, nested=True, autonomous=False), Place("Go", int, [1]),
             Transition("Move", move, inputs=[Arcs.take("till", "Bay"), Arcs.take("go", "Go")],
                        outputs=[Arcs.output("moved", "Moved", passes_on="till")], inline=True, tries=2,
                        wait_between_tries=Timings.after(MINUTE)),

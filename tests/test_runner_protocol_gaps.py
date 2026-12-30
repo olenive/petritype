@@ -122,8 +122,8 @@ def crates(seeded: bool = False, labels: Optional[list[str]] = None, exposed: bo
     it."""
     return NetOperations.build([
         Place("Labels", str, list(labels or []), port=True),
-        Place("Spare", Crate, [make("seed")] if seeded else [], nested=True, stepping="passive", port=True),
-        Place("Shelf", Crate, nested=True, stepping="passive"),
+        Place("Spare", Crate, [make("seed")] if seeded else [], nested=True, autonomous=False, port=True),
+        Place("Shelf", Crate, nested=True, autonomous=False),
         Transition("Make", make, inputs=[Arcs.take("label", "Labels")], outputs=[Arcs.output("spare", "Spare")]),
         Transition(
             "Fill", fill,

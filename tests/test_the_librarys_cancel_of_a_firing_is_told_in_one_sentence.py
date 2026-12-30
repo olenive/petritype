@@ -113,7 +113,7 @@ async def cancelled(way: str) -> tuple[Net, Firing]:
     # An arc that cancels what is reserved: ``Eat`` takes the token whose net has ``Dry`` reserved.
     inner = kiln(pot, waits_for_launch=True)
     outer = NetOperations.build([
-        Place("Dock", Net, [inner], nested=True, stepping="passive"), Place("Gone", int),
+        Place("Dock", Net, [inner], nested=True, autonomous=False), Place("Gone", int),
         Transition("Eat", lambda m: 1, inputs=[Arcs.take("m", "Dock", cancels_reserved=True)],
                    outputs=[Arcs.output("n", "Gone")], inline=True),
     ])

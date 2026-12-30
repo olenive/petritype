@@ -62,7 +62,7 @@ def stepping_rules() -> Net:
         Place("Late", Net, [worker(jobs=1)], nested=True, stepping="outer_first"),
         Place("Ring", Net, [worker(jobs=2)], nested=True, stepping="take_turns"),
         Place("Early", Net, [team()], nested=True, stepping="inner_first"),
-        Place("Shelf", Net, [worker(jobs=5)], nested=True, stepping="passive"),
+        Place("Shelf", Net, [worker(jobs=5)], nested=True, autonomous=False),
         Place("Inbox", int, [0, 1, 2]),
         Place("Outbox", int),
         Transition("Forward", pass_on, inputs=[Arcs.take("job", "Inbox")],

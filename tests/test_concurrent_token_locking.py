@@ -540,7 +540,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_transiti
 
     outer = NetOperations.build(
         [
-            Place("Nets", Net, tokens=[inner], nested=True, stepping="passive"),
+            Place("Nets", Net, tokens=[inner], nested=True, autonomous=False),
             Place("G1", int, tokens=[1]),
             Place("G2", int, tokens=[1]),
             Place("GoodOut", str),
@@ -1370,7 +1370,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
     inner = letter_post()
     arc = Arcs.read("post", "Posts") if does == "read" else Arcs.take("post", "Posts")
     outer = NetOperations.build([
-        Place("Posts", Net, [inner], nested=True, stepping="passive"), Place("G", int, tokens=[1]),
+        Place("Posts", Net, [inner], nested=True, autonomous=False), Place("G", int, tokens=[1]),
         Place("Out", int),
         Transition("Look", look, inputs=[arc, Arcs.take("_g", "G")], outputs=[Arcs.output("out", "Out")]),
     ], exposed=True)
@@ -1422,8 +1422,8 @@ def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyn
         return 1
 
     outer = NetOperations.build([
-        Place("Posts", Net, posts, nested=True, stepping="passive"), Place("G", int, tokens=[1]),
-        Place("Out", int), Place("Grabbed", Net, nested=True, stepping="passive"),
+        Place("Posts", Net, posts, nested=True, autonomous=False), Place("G", int, tokens=[1]),
+        Place("Out", int), Place("Grabbed", Net, nested=True, autonomous=False),
         Transition("Look", look, inputs=[Arcs.read("post", "Posts"), Arcs.take("_g", "G")],
                    outputs=[Arcs.output("out", "Out")]),
         Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],
@@ -1558,7 +1558,7 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_t
         ]) for jobs in (1, 3, 2)
     ]
     net = NetOperations.build([
-        Place("Yard", Net, workers, nested=True, stepping="passive"), Place("Swept", int),
+        Place("Yard", Net, workers, nested=True, autonomous=False), Place("Swept", int),
         Transition("Sweep", sweep, inputs=[Arcs.take("yard", "Yard", list_of="all", filter=Filters.over_all(two_to_do))],
                    outputs=[Arcs.output("n", "Swept")]),
     ], exposed=True)
@@ -1607,7 +1607,7 @@ def a_busy_post_and_others(
 
     posts = [letter_post(file), *(letter_post() for _ in range(count - 1))]
     outer = NetOperations.build([
-        Place("Posts", Net, posts, nested=True, stepping="passive"), Place("G", int, tokens=[1]), Place("Out", int),
+        Place("Posts", Net, posts, nested=True, autonomous=False), Place("G", int, tokens=[1]), Place("Out", int),
         Transition("Look", look, inputs=[Arcs.read("post", "Posts"), Arcs.take("_g", "G")],
                    outputs=[Arcs.output("out", "Out")]),
         *more,
@@ -1748,7 +1748,7 @@ async def test_a_fire_whose_guard_would_answer_otherwise_if_asked_again_is_not_e
         return answers.pop(0) if answers else True
 
     outer = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
@@ -1769,7 +1769,7 @@ def test_a_net_whose_guard_would_answer_otherwise_if_asked_again_waits_for_nothi
         return answers.pop(0) if answers else True
 
     outer = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)

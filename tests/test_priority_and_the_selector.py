@@ -672,12 +672,12 @@ class TestHoldingANetStill:
             Transition("File", file, inputs=[Arcs.take("letter", "Inbox")], outputs=[Arcs.output("ledger", "Ledger")]),
         ], exposed=True)
         holding = SubnetPlace("Desk", clerk) if inside == "subnet place" else Place(
-            "Clerks", Net, [clerk], nested=True, stepping="passive",
+            "Clerks", Net, [clerk], nested=True, autonomous=False,
         )
         post = construct([holding], exposed=True)
         outer = construct([
-            Place("Posts", Net, [post], nested=True, stepping="passive"),
-            Place("Grabbed", Net, nested=True, stepping="passive"),
+            Place("Posts", Net, [post], nested=True, autonomous=False),
+            Place("Grabbed", Net, nested=True, autonomous=False),
             Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],
                        outputs=[Arcs.output("grabbed", "Grabbed")]),
         ], exposed=True)
@@ -709,7 +709,7 @@ class TestHoldingANetStill:
         """``Grab``, once, with one arc of ``kind`` on ``Posts``, which holds ``posts``
         posts, each carrying a clerk as ``nets`` builds one; the clerks, in order."""
         clerks = [TestHoldingANetStill.nets("token", gate, filing)[2] for _ in range(posts)]
-        carried = [construct([Place("Clerks", Net, [clerk], nested=True, stepping="passive")], exposed=True)
+        carried = [construct([Place("Clerks", Net, [clerk], nested=True, autonomous=False)], exposed=True)
                    for clerk in clerks]
         arc, function = {
             "take": (Arcs.take("post", "Posts"), one_post),
@@ -718,7 +718,7 @@ class TestHoldingANetStill:
             "survey": (Arcs.read("post", "Posts", list_of="all", at_least=posts), every_post),
         }[kind]
         outer = construct([
-            Place("Posts", Net, carried, nested=True, stepping="passive"), Place("Calls", int, [1]),
+            Place("Posts", Net, carried, nested=True, autonomous=False), Place("Calls", int, [1]),
             Place("Seen", int),
             Transition("Grab", function, inputs=[Arcs.take("call", "Calls"), arc], outputs=[Arcs.output("seen", "Seen")]),
         ], exposed=True)
@@ -778,8 +778,8 @@ class TestHoldingANetStill:
             return chore
 
         outer = construct([
-            Place("Posts", Net, NestedNets.take(outer, "Posts"), nested=True, stepping="passive"),
-            Place("Grabbed", Net, nested=True, stepping="passive"),
+            Place("Posts", Net, NestedNets.take(outer, "Posts"), nested=True, autonomous=False),
+            Place("Grabbed", Net, nested=True, autonomous=False),
             Place("Chores", int, [1]), Place("Pokes", int), Place("Done", int),
             Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],
                        outputs=[Arcs.output("grabbed", "Grabbed")]),

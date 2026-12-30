@@ -112,7 +112,7 @@ async def test_a_carrier_that_is_busy_tells_the_firing_inside():
                                     function=lambda x: None),
     ], exposed=True)
     net = NetOperations.build([
-        Place("Bay", Net, [inner], nested=True, stepping="passive"),
+        Place("Bay", Net, [inner], nested=True, autonomous=False),
         work("Scrap", inputs=[Arcs.take("u", "Bay")], function=lambda u: None),
     ])
     reserved = await NetOperations.fire(inner, "Load")

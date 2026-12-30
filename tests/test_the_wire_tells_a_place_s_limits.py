@@ -679,8 +679,8 @@ class TestTheOrderOfTheRoomReserved:
         def pairs() -> Net:
             reach = [Arcs.reach("Seats", at_most=1), Arcs.reach("Notes", at_most=2)]
             return NetOperations.build([
-                Place("Pairs", Pair, [a_pair(), a_pair()], nested=True, stepping="passive"),
-                Place("Spares", Pair, [a_pair()], nested=True, stepping="passive"),
+                Place("Pairs", Pair, [a_pair(), a_pair()], nested=True, autonomous=False),
+                Place("Spares", Pair, [a_pair()], nested=True, autonomous=False),
                 Place("Log", int, capacity=1),
                 Transition(
                     "Visit", visit, inline=True, waits_for_launch=True,

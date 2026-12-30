@@ -135,7 +135,7 @@ class Scene:
         around = self.drawn["around"]
         if around == "carried":
             self.around: Optional[Net] = NetOperations.build([
-                Place("Nets", Net, [self.net], nested=True, stepping="passive"), Place("Days", int, [0] * 2),
+                Place("Nets", Net, [self.net], nested=True, autonomous=False), Place("Days", int, [0] * 2),
                 Transition("Hold", lambda net, day: None, inputs=[Arcs.read("net", "Nets"), Arcs.take("day", "Days")],
                            waits_for_launch=True, auto_concurrency=9),
             ], exposed=self.around_exposed)
@@ -157,7 +157,7 @@ class Scene:
             assert self.around is not None
             reserved(self.around, "Hold")
         self.ids = list(self.net.place("P").token_ids)
-        self.elsewhere = NetOperations.build([Place("Shed", Net, nested=True, stepping="passive")], exposed=True)
+        self.elsewhere = NetOperations.build([Place("Shed", Net, nested=True, autonomous=False)], exposed=True)
         self.values = [self.value(kind) for kind in self.given]
         self.tag.asked.clear()
 

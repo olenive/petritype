@@ -160,7 +160,7 @@ def lot_nodes(reserved: bool) -> Any:
             Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")],
                        inline=True, timing=Timings.every(4 * SECOND)),
         ], exposed=True)
-        return [Place("Lot", Net, [inner], nested=True, stepping="passive"), *(hold_nodes() if reserved else [])]
+        return [Place("Lot", Net, [inner], nested=True, autonomous=False), *(hold_nodes() if reserved else [])]
 
     return nodes
 
@@ -232,7 +232,7 @@ async def test_a_state_reads_what_the_net_waits_for_which_moves_no_stamp():
 def lot_with_a_till() -> list[Any]:
     """``Charge``, as in ``till_nodes``, in the net of a passive place, and ``Hold``."""
     return [
-        Place("Lot", Net, [NetOperations.build(till_nodes(), exposed=True)], nested=True, stepping="passive"),
+        Place("Lot", Net, [NetOperations.build(till_nodes(), exposed=True)], nested=True, autonomous=False),
         *hold_nodes(),
     ]
 

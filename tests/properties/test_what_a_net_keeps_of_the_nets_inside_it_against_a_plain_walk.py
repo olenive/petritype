@@ -41,8 +41,8 @@ def small() -> Net:
 
 def middle(nets: int) -> Net:
     return NetOperations.build([
-        Place("Shelf", Net, [small() for _ in range(nets)], nested=True, stepping="passive", port=True),
-        SubnetPlace("Desk", small(), stepping="passive"),
+        Place("Shelf", Net, [small() for _ in range(nets)], nested=True, autonomous=False, port=True),
+        SubnetPlace("Desk", small(), autonomous=False),
     ], exposed=True)
 
 
@@ -51,9 +51,9 @@ def outer() -> Net:
         "inputs": [Arcs.take("token", "Floor")], "outputs": [Arcs.output("same", "Yard")], "inline": True,
     }
     return NetOperations.build([
-        Place("Floor", Net, [middle(2), middle(0), middle(1)], nested=True, stepping="passive", port=True),
-        SubnetPlace("Desk", middle(1), stepping="passive"),
-        Place("Yard", Net, nested=True, stepping="passive", port=True),
+        Place("Floor", Net, [middle(2), middle(0), middle(1)], nested=True, autonomous=False, port=True),
+        SubnetPlace("Desk", middle(1), autonomous=False),
+        Place("Yard", Net, nested=True, autonomous=False, port=True),
         Transition("Move", same, **moving),
         Transition("Break", fails, **moving),
         Transition("Hold", same, waits_for_launch=True, **moving),

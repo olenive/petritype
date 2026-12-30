@@ -71,7 +71,7 @@ def lot() -> list[Any]:
         Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")], inline=True,
                    timing=Timings.after(4 * SECOND)),
     ], exposed=True)
-    return [Place("Lot", Net, [inner], nested=True, stepping="passive")]
+    return [Place("Lot", Net, [inner], nested=True, autonomous=False)]
 
 
 @pytest.mark.parametrize("until", [4, 9])

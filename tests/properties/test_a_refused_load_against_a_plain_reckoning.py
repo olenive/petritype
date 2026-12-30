@@ -138,12 +138,12 @@ class Scene:
         south = NetOperations.build(self.nodes(self.south), params={"rate": 1.0}, template="South")
         self.net = NetOperations.build([
             *self.nodes(self.yard), SubnetPlace("South", south),
-            Place("Bins", Net, [inner], nested=True, stepping="passive"),
+            Place("Bins", Net, [inner], nested=True, autonomous=False),
             Transition("Tip", lambda bin: None, inputs=[Arcs.take("bin", "Bins", reaches=("Slots",))]),
         ], params={"rate": 1.0}, template="Yard", exposed=True)
         if self.around_kind == "carried":
             self.around: Optional[Net] = NetOperations.build([
-                Place("Nets", Net, [self.net], nested=True, stepping="passive"), Place("Days", int, [0] * 2),
+                Place("Nets", Net, [self.net], nested=True, autonomous=False), Place("Days", int, [0] * 2),
                 Transition("Hold", lambda net, day: None, inputs=[Arcs.read("net", "Nets"), Arcs.take("day", "Days")],
                            waits_for_launch=True, auto_concurrency=9),
             ], exposed=self.around_exposed)

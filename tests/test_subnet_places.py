@@ -911,7 +911,7 @@ def test_a_port_may_hold_tokens_that_carry_nets():
     ])
     w = NetOperations.build([
         # The yard's worker waits for the hire: the yard is passive.
-        Place("Yard", Net, [worker], nested=True, stepping="passive"),
+        Place("Yard", Net, [worker], nested=True, autonomous=False),
         SubnetPlace("Workshop", workshop),
         Transition(
             "Hire", hire,

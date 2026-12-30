@@ -108,7 +108,7 @@ async def test_an_enabled_transition_in_a_driven_place_does_not_count(deeper: bo
 async def test_a_passive_place_further_out_does_not_change_the_key():
     """The key is judged from the place in which the token stands and the places deeper down."""
     yard = Yard.yard(Yard.car())
-    town = NetOperations.build([Place("Yards", Net, [yard], nested=True, stepping="passive")], exposed=True)
+    town = NetOperations.build([Place("Yards", Net, [yard], nested=True, autonomous=False)], exposed=True)
     assert Yard.quiescent(yard) == [False] and not enabled(yard)
     assert Yard.quiescent(town, "Yards") == [True], "the yard's own place is passive"
     await Runner.run_to_completion(RunContext(net=yard))

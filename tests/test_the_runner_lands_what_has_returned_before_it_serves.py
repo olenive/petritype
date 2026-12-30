@@ -72,7 +72,7 @@ class Yard:
         @petri_net(name="yard", controls={"ring": ControlSpec.fire("Ring", "Ring")})
         def yard(volume: int = 3) -> Net:
             return NetOperations.build([
-                Place("Bays", Net, [bay(gate) for gate in self.gates], nested=True, stepping="passive",
+                Place("Bays", Net, [bay(gate) for gate in self.gates], nested=True, autonomous=False,
                       keys={"crates": Key(held, kind=int)}),
                 Place("Bells", int, [1, 2, 3, 4]), bell("Ring"), bell("Wrap", waits_for_launch=True),
             ], params={"volume": volume}, exposed=True)

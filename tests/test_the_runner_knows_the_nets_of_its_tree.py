@@ -21,15 +21,15 @@ def small() -> Net:
 
 def crate(*nets: Net) -> Net:
     return NetOperations.build([
-        Place("Shelf", Net, list(nets), nested=True, stepping="passive", port=True),
+        Place("Shelf", Net, list(nets), nested=True, autonomous=False, port=True),
     ], exposed=True)
 
 
 @petri_net(name="hall")
 def hall() -> Net:
     return NetOperations.build([
-        Place("Floor", Net, [crate(small())], nested=True, stepping="passive", port=True),
-        Place("Yard", Net, nested=True, stepping="passive", port=True),
+        Place("Floor", Net, [crate(small())], nested=True, autonomous=False, port=True),
+        Place("Yard", Net, nested=True, autonomous=False, port=True),
         Place("Ready", int, [0]),
         Transition("Beat", lambda x: x + 1, inline=True,
                    inputs=[Arcs.take("x", "Ready")], outputs=[Arcs.output("y", "Ready")]),

@@ -602,7 +602,7 @@ class TestATransitionFunctionOnOtherNets:
         def outer_post(sack: Net, declared_exposed: bool = exposed) -> Net:
             return construct([
                 Place("Inbox", str, port=True),
-                Place("Sacks", Net, [sack], nested=True, stepping="passive"),
+                Place("Sacks", Net, [sack], nested=True, autonomous=False),
             ], exposed=declared_exposed)
 
         def into_the_sack(place: str):
@@ -637,7 +637,7 @@ class TestATransitionFunctionOnOtherNets:
         naming the sack's place."""
         sack = post(exposed=True)
         unit = construct(
-            [Place("Sacks", Net, [sack], nested=True, stepping="passive")],
+            [Place("Sacks", Net, [sack], nested=True, autonomous=False)],
             exposed=unit_exposed, template="Test Unit",
         )
         net = office_passing_on(lambda net: NestedNets.put(tokens(net, "Sacks")[0], "Ledger", ["Letter"]), unit)
@@ -821,7 +821,7 @@ def holding_nets_inside(exposed: bool = True) -> Net:
     """A net a transition function may hold, with a post carried by a token of its
     own and a post in a subnet place."""
     return construct([
-        Place("Sacks", Net, [post()], nested=True, stepping="passive"),
+        Place("Sacks", Net, [post()], nested=True, autonomous=False),
         SubnetPlace("Branch", post()),
     ], exposed=exposed)
 
@@ -956,7 +956,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             # so that the press of ``File`` fires once the firing has landed.
             unit = post(steps=True, inbox=("Waiting",))
             net = construct([
-                Place("Posts", Net, [unit], nested=True, stepping="passive"),
+                Place("Posts", Net, [unit], nested=True, autonomous=False),
                 Place("Orders", str, ["Letter"]), Place("Done", str),
                 Transition(
                     "Use", passing_on(wait, asynchronous=True),
@@ -1034,7 +1034,7 @@ def posting_two_then(action):
 def holding_posts_inside() -> Net:
     """``holding_nets_inside`` with posts that have ``File`` of their own."""
     return construct([
-        Place("Sacks", Net, [post(steps=True)], nested=True, stepping="passive"),
+        Place("Sacks", Net, [post(steps=True)], nested=True, autonomous=False),
         SubnetPlace("Branch", post(steps=True)),
     ], exposed=True)
 
@@ -1161,7 +1161,7 @@ def sorting_office(sacks: Optional[list] = None, branch: Optional[Net] = None, e
     a new post each by default. ``exposed`` declares the office exposed."""
     return construct([
         Place("Desk", str, port=True),
-        Place("Sacks", Net, [post()] if sacks is None else sacks, nested=True, stepping="passive",
+        Place("Sacks", Net, [post()] if sacks is None else sacks, nested=True, autonomous=False,
                       port=True),
         SubnetPlace("Branch", post() if branch is None else branch),
     ], exposed=exposed, template=template)
@@ -1270,7 +1270,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
         bottom = post()
         middle = construct([Place("Hall", str, port=True), SubnetPlace("Branch", bottom)],
                            exposed=middle_exposed, template="Test Middle")
-        top = construct([Place("Floors", Net, [middle], nested=True, stepping="passive")],
+        top = construct([Place("Floors", Net, [middle], nested=True, autonomous=False)],
                         exposed=top_exposed, template="Test Top")
         if around is None:
             NestedNets.put(bottom, "Inbox", ["Letter"])
@@ -1336,8 +1336,8 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
     def test_a_net_a_firing_moves_to_another_place_of_the_encapsulated_net_is_still_inside_it(self):
         sack = post()
         world = construct([
-            Place("Sacks", Net, [sack], nested=True, stepping="passive"),
-            Place("Sent", Net, nested=True, stepping="passive"),
+            Place("Sacks", Net, [sack], nested=True, autonomous=False),
+            Place("Sent", Net, nested=True, autonomous=False),
             Transition("Send", carry, inputs=[Arcs.take("sack", "Sacks")], outputs=[Arcs.output("sent", "Sent")]),
         ], template="Test Office")
         run(world)
@@ -1351,12 +1351,12 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
         takes it out again: the program writes the sack before and after, and not
         while it rests in the vault."""
         sack = post()
-        vault = construct([Place("Bay", Net, nested=True, stepping="passive", port=True)],
+        vault = construct([Place("Bay", Net, nested=True, autonomous=False, port=True)],
                           template="Test Vault")
         depot = construct([
-            Place("Sacks", Net, [sack], nested=True, stepping="passive"),
+            Place("Sacks", Net, [sack], nested=True, autonomous=False),
             SubnetPlace("Vault", vault),
-            Place("Out", Net, nested=True, stepping="passive"),
+            Place("Out", Net, nested=True, autonomous=False),
             Transition(
                 "Lock", carry,
                 inputs=[Arcs.take("sack", "Sacks")],
@@ -1519,7 +1519,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
     def builder(build) -> Net:
         return construct([
             Place("Orders", str, ["Letter"]),
-            Place("Built", Net, nested=True, stepping="passive"),
+            Place("Built", Net, nested=True, autonomous=False),
             Transition("Build", build, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("built", "Built")]),
         ])
 

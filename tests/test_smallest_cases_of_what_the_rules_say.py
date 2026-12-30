@@ -332,9 +332,9 @@ async def test_a_transition_function_may_not_remove_a_token_whose_net_has_a_firi
 
     clock = Clock.simulated(NINE)
     work = between_tries()
-    hall = NetOperations.build([Place("Seats", Net, [work], nested=True, port=True, stepping="passive")])
+    hall = NetOperations.build([Place("Seats", Net, [work], nested=True, port=True, autonomous=False)])
     net = NetOperations.build([
-        Place("Dock", Net, [hall], nested=True, stepping="passive"),
+        Place("Dock", Net, [hall], nested=True, autonomous=False),
         Transition("Drop", drop, inline=True, inputs=[Arcs.take("hall", "Dock", reaches=[Arcs.reach("Seats", removes=1)])],
                    outputs=[Arcs.output("hall", "Dock", passes_on="hall")]),
     ], clock=clock)
@@ -384,7 +384,7 @@ async def test_an_async_transition_function_on_an_arc_that_cancels_what_is_reser
                    waits_for_launch=True),
     ])
     net = NetOperations.build([
-        Place("Dock", Net, [ship], nested=True, stepping="passive"), Place("Sea", Net, nested=True, stepping="passive"),
+        Place("Dock", Net, [ship], nested=True, autonomous=False), Place("Sea", Net, nested=True, autonomous=False),
         Transition("Sail", loads, inputs=[Arcs.take("ship", "Dock", cancels_reserved=True, reaches=[Arcs.reach("Desk", count=1)])],
                    outputs=[Arcs.output("ship", "Sea", passes_on="ship")]),
     ])

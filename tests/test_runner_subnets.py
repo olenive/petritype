@@ -377,7 +377,7 @@ def worker() -> Net:
 def yard_world() -> Net:
     yard = construct([Place("Bench", Net, nested=True, port=True)], template="Runner Yard")
     return construct([
-        Place("Pool", Net, [worker()], nested=True, stepping="passive"),
+        Place("Pool", Net, [worker()], nested=True, autonomous=False),
         SubnetPlace("Yard", yard),
         Transition(
             "Hire", hire,

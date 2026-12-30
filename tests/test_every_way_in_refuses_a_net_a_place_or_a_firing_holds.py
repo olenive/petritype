@@ -80,9 +80,9 @@ def store(*racked: Net, shelved: tuple[Net, ...] = (), template: str = "Store", 
         waits_for_launch=hold == "reserved",
     )]
     return NetOperations.build([
-        Place("Racks", Net, list(racked), nested=True, stepping="passive"),
-        Place("Shelves", Net, list(shelved), nested=True, stepping="passive"),
-        Place("Pairs", Pair, nested=True, stepping="passive"),
+        Place("Racks", Net, list(racked), nested=True, autonomous=False),
+        Place("Shelves", Net, list(shelved), nested=True, autonomous=False),
+        Place("Pairs", Pair, nested=True, autonomous=False),
         *transitions,
     ], exposed=True, template=template)
 
@@ -264,7 +264,7 @@ def boxes(*held: Net, hold: str = "") -> Net:
         "Hold", lambda box: None, inputs=[arc("box", "Boxes")], waits_for_launch=True, inline=True,
     )]
     return NetOperations.build([
-        Place("Boxes", Box, [Box(label="old", net=net) for net in held], nested=True, stepping="passive"),
+        Place("Boxes", Box, [Box(label="old", net=net) for net in held], nested=True, autonomous=False),
         *transitions,
     ], exposed=True, template="Boxes", record_events=True)
 
@@ -425,10 +425,10 @@ def test_a_net_the_net_around_took_at_a_port_names_that_firing():
     """``Unload``, of the yard, takes the crate at the port ``Dock`` of its subnet."""
     held = crate(1)
     dock = NetOperations.build(
-        [Place("Dock", Net, [held], nested=True, port=True, stepping="passive")], exposed=True, template="Dock",
+        [Place("Dock", Net, [held], nested=True, port=True, autonomous=False)], exposed=True, template="Dock",
     )
     yard = NetOperations.build([
-        SubnetPlace("Bay", dock), Place("Shelves", Net, nested=True, stepping="passive"),
+        SubnetPlace("Bay", dock), Place("Shelves", Net, nested=True, autonomous=False),
         Transition("Unload", lambda crate: PassOn(crate), inputs=[Arcs.take("crate", Port("Bay", "Dock"))],
                    outputs=[Arcs.output("shelf", "Shelves", passes_on="crate")], waits_for_launch=True),
     ], exposed=True, template="Yard")
@@ -451,8 +451,8 @@ def test_an_observer_told_as_a_firing_lands_cannot_put_the_net_it_moves():
                    waits_for_launch=True, inline=True),
     ], exposed=True, template="Crate")
     home = NetOperations.build([
-        Place("Racks", Net, [held], nested=True, stepping="passive"),
-        Place("Shelves", Net, nested=True, stepping="passive"),
+        Place("Racks", Net, [held], nested=True, autonomous=False),
+        Place("Shelves", Net, nested=True, autonomous=False),
         Transition("Move", lambda crate: PassOn(crate), inputs=[Arcs.take("crate", "Racks", cancels_reserved=True)],
                    outputs=[Arcs.output("shelf", "Shelves", passes_on="crate")], inline=True),
     ], exposed=True, template="Home")
@@ -482,7 +482,7 @@ def test_a_net_a_firing_consumed_may_be_put():
     put it, though the store it left looks no different."""
     held = crate(1)
     home = NetOperations.build([
-        Place("Racks", Net, [held], nested=True, stepping="passive"),
+        Place("Racks", Net, [held], nested=True, autonomous=False),
         Transition("Scrap", lambda crate: None, inputs=[Arcs.take("crate", "Racks")], inline=True),
     ], exposed=True, template="Home")
     assert asyncio.run(NetOperations.fire(home, "Scrap", wait=True)) is not None
@@ -576,7 +576,7 @@ class TestALanding:
     def maker(held: Net) -> Net:
         """``Make`` takes a seed and gives a new token, ``held``."""
         return NetOperations.build([
-            Place("Seed", int, [1]), Place("Racks", Net, nested=True, stepping="passive"),
+            Place("Seed", int, [1]), Place("Racks", Net, nested=True, autonomous=False),
             Transition("Make", lambda seed: held, inputs=[Arcs.take("seed", "Seed")],
                        outputs=[Arcs.output("made", "Racks")], inline=True),
         ], exposed=True, template="Maker")
@@ -618,7 +618,7 @@ class TestAPutLooksAtNothingButItsTokens:
     def shelf(*tokens: Counted, observed: bool = False) -> Net:
         """``Racks`` holds the tokens; ``observed``, the net keeps its record of events."""
         return NetOperations.build(
-            [Place("Racks", Counted, list(tokens), nested=True, stepping="passive")], exposed=True, template="Shelf",
+            [Place("Racks", Counted, list(tokens), nested=True, autonomous=False)], exposed=True, template="Shelf",
             record_events=observed,
         )
 

@@ -52,7 +52,7 @@ class Kept:
             self.gate.wait()
 
         self.net = NetOperations.build([
-            Place("Depots", Net, [self.depot], nested=True, stepping="passive"), Place("Moves", int, [1]),
+            Place("Depots", Net, [self.depot], nested=True, autonomous=False), Place("Moves", int, [1]),
             Transition("Move", move,
                        inputs=[Arcs.read("depot", "Depots"), Arcs.take("move", "Moves")]),
         ], exposed=True)
@@ -131,7 +131,7 @@ def test_a_run_sleeps_for_it_no_more(where: str, mode: ExecutionMode, monkeypatc
             gate.wait()
 
         top = city.net if inside else NetOperations.build([
-            Place("Cities", Net, [city.net], nested=True, stepping="passive"), Place("Keeps", int, [1]),
+            Place("Cities", Net, [city.net], nested=True, autonomous=False), Place("Keeps", int, [1]),
             Transition("Keep", keep, switched_off_when_failed=True,
                        inputs=[Arcs.read("city", "Cities"), Arcs.take("keep", "Keeps")]),
         ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=city.source))

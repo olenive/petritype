@@ -153,7 +153,7 @@ def tow(story: list[str], which: str) -> list[Any]:
         story.append(f"Tow, {which}")
         return PassOn(towed)
 
-    return [Place("Road", Net, nested=True, stepping="passive"), Transition(
+    return [Place("Road", Net, nested=True, autonomous=False), Transition(
         "Tow", tows, inline=True,
         inputs=[Arcs.take("towed", "Cars", filter=Filters.function(lambda car: car.params["name"] == which, name=f"is {which}"))],
         outputs=[Arcs.output("road", "Road", passes_on="towed")],

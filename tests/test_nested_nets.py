@@ -240,7 +240,7 @@ class TestDeclaringNestedTokens:
 
     def test_a_stepping_rule_needs_a_place_that_holds_nets(self):
         with pytest.raises(ValueError, match="holds no nets, so it has no stepping rule"):
-            Place("Shelf", Box, stepping="passive")
+            Place("Shelf", Box, autonomous=False)
         assert Place("Shelf", Box).stepping is None
         assert Place("Shelf", Box, nested=True).stepping == "inner_first", "the default"
 
@@ -326,13 +326,13 @@ class TestRunningInnerNets:
             return open
 
         shelf = NetOperations.build([
-            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping="passive"),
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, autonomous=False),
             Transition(
                 "Open", open_box, guard=Guards.function(opening),
                 inputs=[Arcs.take("box", "Shelf")],
                 outputs=[Arcs.output("opened", "Opened")],
             ),
-            Place("Opened", Box, nested=True, stepping="passive"),
+            Place("Opened", Box, nested=True, autonomous=False),
         ], params={"open": False}, record_events=True)
         fired = run(fire_and_land(shelf, times=None))
         assert fired == 0

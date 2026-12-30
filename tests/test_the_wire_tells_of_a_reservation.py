@@ -536,7 +536,7 @@ async def test_a_launch_in_a_net_held_still_is_net_held_naming_the_net_around_as
             Transition("Work", work, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
         ], template="Desk")
         return NetOperations.build([
-            Place("Here", Net, [inside], nested=True, stepping="passive"), Place("There", Net, nested=True),
+            Place("Here", Net, [inside], nested=True, autonomous=False), Place("There", Net, nested=True),
             Transition("Move", lambda crate: crate, inputs=[Arcs.take("crate", "Here")],
                        outputs=[Arcs.output("out", "There")]),
         ])

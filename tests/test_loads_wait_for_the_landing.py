@@ -271,12 +271,12 @@ def waiting_worker(gate: Gate) -> Net:
 
 def seated(inner: Net) -> Net:
     """A net whose one token at ``Seats`` carries ``inner``."""
-    return construct([Place("Seats", Net, [inner], nested=True, stepping="passive")], template="Middle", exposed=True)
+    return construct([Place("Seats", Net, [inner], nested=True, autonomous=False)], template="Middle", exposed=True)
 
 
 def docked(inner: Net) -> Net:
     """A net whose one token at ``Dock`` carries ``inner``."""
-    return construct([Place("Dock", Net, [inner], nested=True, stepping="passive")], exposed=True)
+    return construct([Place("Dock", Net, [inner], nested=True, autonomous=False)], exposed=True)
 
 
 TREES = [

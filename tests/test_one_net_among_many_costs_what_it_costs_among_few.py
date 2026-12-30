@@ -61,9 +61,9 @@ def outer(vehicles: int, wait: Optional[threading.Event] = None) -> Net:
     return NetOperations.build([
         Place(
             "Depot", Vehicle, [Vehicle(name=i, cabin=small()) for i in range(vehicles)],
-            nested=True, stepping="passive", port=True,
+            nested=True, autonomous=False, port=True,
         ),
-        Place("Yard", Vehicle, nested=True, stepping="passive", port=True),
+        Place("Yard", Vehicle, nested=True, autonomous=False, port=True),
         Transition(
             "Drive", lambda vehicle: vehicle, inline=True,
             inputs=[Arcs.take("vehicle", "Depot")], outputs=[Arcs.output("same", "Yard")],

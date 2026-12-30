@@ -43,7 +43,7 @@ def the_library() -> Net:
 def town() -> Net:
     """``Visit`` reads the library's token on a thread."""
     return NetOperations.build([
-        Place("Libraries", Net, [library()], nested=True, stepping="passive"), Place("Days", int, [1, 2]),
+        Place("Libraries", Net, [library()], nested=True, autonomous=False), Place("Days", int, [1, 2]),
         Transition("Visit", lambda library, day: None, inputs=[Arcs.read("library", "Libraries"), Arcs.take("day", "Days")],
                    auto_concurrency=2),
     ])

@@ -229,7 +229,7 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
 
     depot = NetOperations.build(
         [
-            Place("Garages", Net, [garage], nested=True, stepping="passive"),
+            Place("Garages", Net, [garage], nested=True, autonomous=False),
             Place("Buses", int, list(extra_buses)),
             Place("Audit", int),
             Transition(
@@ -344,7 +344,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
         )
         self.outer = NetOperations.build(
             [
-                SubnetPlace("Sub", self.sub, stepping="passive"),
+                SubnetPlace("Sub", self.sub, autonomous=False),
                 Place("OuterIn", int, list(spec["init_outer_in"])),
                 Place("OuterOut", int),
                 Transition(
@@ -520,9 +520,9 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
         return PassOn(c) if pass_on_carrier else None
 
     outputs = [Arcs.output("out", "Out", passes_on="c")] if pass_on_carrier else []
-    places: list[Any] = [Place("Carriers", Net, [inner], nested=True, stepping="passive")]
+    places: list[Any] = [Place("Carriers", Net, [inner], nested=True, autonomous=False)]
     if pass_on_carrier:
-        places.append(Place("Out", Net, nested=True, stepping="passive"))
+        places.append(Place("Out", Net, nested=True, autonomous=False))
 
     # Build outer FIRST so inner shares outer's clock, then reserve inside inner (time.md 7).
     transitions: list[Transition] = [
@@ -616,8 +616,8 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
     )
     tree_a = NetOperations.build(
         [
-            Place("A", Net, [carried], nested=True, stepping="passive"),
-            Place("B", Net, nested=True, stepping="passive"),
+            Place("A", Net, [carried], nested=True, autonomous=False),
+            Place("B", Net, nested=True, autonomous=False),
             Transition(
                 "MoveWithin",
                 lambda c: PassOn(c),
@@ -630,7 +630,7 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
         exposed=True,
     )
     tree_b = NetOperations.build(
-        [Place("Drop", Net, nested=True, stepping="passive")],
+        [Place("Drop", Net, nested=True, autonomous=False)],
         clock=Clock.simulated(start_b, rate=0),
         exposed=True,
     )

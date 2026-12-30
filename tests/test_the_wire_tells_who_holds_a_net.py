@@ -124,7 +124,7 @@ def box() -> Net:
         Place("Deep", Net, [NetOperations.build([
             Place("Dot", str, ["x"]), Place("Dash", str),
             Transition("Tap", fill, inputs=[Arcs.take("s", "Dot")], outputs=[Arcs.output("s", "Dash", passes_on="s")]),
-        ], exposed=True)], nested=True, stepping="passive"),
+        ], exposed=True)], nested=True, autonomous=False),
         SubnetPlace("Sub", NetOperations.build([Place("Room", str, ["r"], port=True)], exposed=True)),
         Transition("Fill", fill, inputs=[Arcs.take("s", "Spare")], outputs=[Arcs.output("s", "In", passes_on="s")]),
     ], exposed=True)
@@ -147,7 +147,7 @@ def look(b: Net) -> None:
 def yard() -> Net:
     return NetOperations.build([
         Place("Orders", str, ["a"]),
-        Place("Field", Net, [box()], nested=True, stepping="passive"),
+        Place("Field", Net, [box()], nested=True, autonomous=False),
         Transition("Hold", hold, waits_for_launch=True,
                    inputs=[Arcs.take("b", "Field", reaches=(Arcs.reach("In", at_most=1),))],
                    outputs=[Arcs.output("b", "Field", passes_on="b")]),
@@ -271,7 +271,7 @@ async def test_a_net_gone_with_its_token_is_told_nothing_at_the_landing():
     @petri_net(name="eater")
     def eater() -> Net:
         return NetOperations.build([
-            Place("Field", Net, [box()], nested=True, stepping="passive"),
+            Place("Field", Net, [box()], nested=True, autonomous=False),
             Transition("Eat", eat, inputs=[Arcs.take("b", "Field")]),
         ], exposed=True)
 
@@ -313,7 +313,7 @@ def stall(b: Net) -> PassOn[Net]:
 @petri_net(name="stalled-yard")
 def stalled_yard() -> Net:
     return NetOperations.build([
-        Place("Field", Net, [box()], nested=True, stepping="passive"),
+        Place("Field", Net, [box()], nested=True, autonomous=False),
         Transition("Stall", stall, real_time_limit=LIMIT,
                    inputs=[Arcs.take("b", "Field", reaches=(Arcs.reach("In", at_most=1),))],
                    outputs=[Arcs.output("b", "Field", passes_on="b")]),
@@ -520,7 +520,7 @@ def workshop_and_clock() -> Net:
     ], exposed=True)
     return NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str),
-        Place("Clocks", Net, [clock], nested=True, stepping="passive"),
+        Place("Clocks", Net, [clock], nested=True, autonomous=False),
         Transition("Work", work, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("x", "Done")]),
     ], exposed=True)
 
@@ -575,7 +575,7 @@ def dock() -> Net:
         ),
     ], exposed=True)
     return NetOperations.build([
-        Place("Quay", Net, [ship], nested=True, stepping="passive"), Place("Sea", Net, nested=True, stepping="passive"),
+        Place("Quay", Net, [ship], nested=True, autonomous=False), Place("Sea", Net, nested=True, autonomous=False),
         Transition(
             "Sail", hold_ship, inputs=[Arcs.take("ship", "Quay")],
             outputs=[Arcs.output("ship", "Sea", passes_on="ship")], inline=True,

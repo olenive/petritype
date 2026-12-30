@@ -73,15 +73,15 @@ class Hall:
         self.pair = Pair(left=tills(self.gate), right=tills(self.gate))
         self.deep = tills(self.gate)
         self.room = NetOperations.build([
-            Place("Shelf", Net, [tills(self.gate), self.deep], nested=True, stepping="passive", port=True),
+            Place("Shelf", Net, [tills(self.gate), self.deep], nested=True, autonomous=False, port=True),
         ], exposed=True)
         self.desk = tills(self.gate)
         self.net = NetOperations.build([
-            Place("Floor", Net, self.floor, nested=True, stepping="passive", port=True),
-            SubnetPlace("Desk", self.desk, stepping="passive"),
-            Place("Pairs", Pair, [self.pair], nested=True, stepping="passive", port=True),
-            Place("Rooms", Net, [self.room], nested=True, stepping="passive", port=True),
-            Place("Yard", Net, nested=True, stepping="passive", port=True),
+            Place("Floor", Net, self.floor, nested=True, autonomous=False, port=True),
+            SubnetPlace("Desk", self.desk, autonomous=False),
+            Place("Pairs", Pair, [self.pair], nested=True, autonomous=False, port=True),
+            Place("Rooms", Net, [self.room], nested=True, autonomous=False, port=True),
+            Place("Yard", Net, nested=True, autonomous=False, port=True),
             Transition("Move", same, inputs=[Arcs.take("token", "Floor")], outputs=[Arcs.output("same", "Yard")],
                        inline=True),
             Transition("Carry", lambda token: self.gate.wait(60) and token,
@@ -306,7 +306,7 @@ def test_as_a_net_is_copied_and_pickled_and_a_token_duplicated():
             Place("Shelf", Net, [NetOperations.build([
                 Place("In", int, [1], port=True),
                 Transition("Wait", same, inputs=[Arcs.take("token", "In")], waits_for_launch=True, inline=True),
-            ], exposed=True) for _ in range(2)], nested=True, stepping="passive", port=True),
+            ], exposed=True) for _ in range(2)], nested=True, autonomous=False, port=True),
         ], exposed=True)}
         original = nets["deposit"]
         [first, second] = original.place("Shelf").tokens

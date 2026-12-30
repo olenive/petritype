@@ -170,7 +170,7 @@ def test_the_longest_firing_among_equal_instants_across_nets_is_the_first_the_tr
     inner_gate, outer_gate = Gate(), Gate()
     inner = work(inner_gate.function, Clock.real())
     outer = NetOperations.build([
-        Place("Shelf", Net, [inner], nested=True, stepping="passive"), Place("In", int, [1]), Place("Out", int),
+        Place("Shelf", Net, [inner], nested=True, autonomous=False), Place("In", int, [1]), Place("Out", int),
         Transition("Work", outer_gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], clock=Clock.simulated(NINE))
 

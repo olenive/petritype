@@ -184,7 +184,7 @@ def _net(seed: int) -> tuple[Net, dict[str, Spec]]:
             rng.random() < 0.4,
         )
     net = NetOperations.build([
-        Place("Garages", Net, garages, nested=True, stepping="passive"), Place("Buses", int, buses),
+        Place("Garages", Net, garages, nested=True, autonomous=False), Place("Buses", int, buses),
         *[_transition(spec) for spec in specs.values()],
     ], exposed=True)
     return net, specs

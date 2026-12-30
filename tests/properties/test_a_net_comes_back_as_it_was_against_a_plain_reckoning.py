@@ -52,7 +52,7 @@ def yard(pumps: int = 2, label: Optional[str] = None, rate: float = 1.0, pair: t
     """A yard that builds the rack in its subnet place with the parameters of its own."""
     given: dict[str, Any] = {"pumps": pumps, "label": label, "rate": rate, "pair": pair}
     return NetOperations.build([
-        Place("Racks", Net, nested=True, stepping="passive"), SubnetPlace("Rack", made("Rack", **given)),
+        Place("Racks", Net, nested=True, autonomous=False), SubnetPlace("Rack", made("Rack", **given)),
     ], params=given, template="Yard", exposed=True)
 
 

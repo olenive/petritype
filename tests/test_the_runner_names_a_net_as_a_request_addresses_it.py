@@ -78,7 +78,7 @@ def dock(carried: Net, depth: int) -> list[Any]:
     if depth:
         carried = NetOperations.build([Place("Seats", Net, [carried], nested=True, port=True)], template="Middle")
     return [
-        Place("Dock", Net, [carried], nested=True, stepping="passive"), Place("Gone", int),
+        Place("Dock", Net, [carried], nested=True, autonomous=False), Place("Gone", int),
         Transition("Eat", lambda m: 1, inputs=[Arcs.take("m", "Dock")], outputs=[Arcs.output("n", "Gone")]),
     ]
 
