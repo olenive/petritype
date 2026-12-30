@@ -2333,8 +2333,8 @@ class Flights:
         waited for until they have returned (``Retries.ensure_run_may_launch``).
 
         Each of ``flights`` may be of any net of the tree ``net`` is in, wherever there its
-        net now is; where that net leaves the tree meanwhile, the wait is refused
-        (``_ensure_reached``). While a firing, or its abandoned function, holds that net with
+        net now is: a net with a firing under way moves within its tree and does not leave
+        it. While a firing, or its abandoned function, holds that net with
         a token, one in flight there lands only once that has let go, which the wait waits
         for. On a clock that moves it waits so too for a try due in a net that firings in
         flight hold, with a token or at a port (``_let_go_in_time``). ``into`` is as for
@@ -2351,7 +2351,6 @@ class Flights:
             ]
             if not pending:
                 return
-            Flights._ensure_reached(net, pending)
             flying = [flight for flight in pending if not flight.reserved]
             held = [
                 flight for flight in pending

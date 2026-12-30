@@ -18,7 +18,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, ExecutionMode, Failed, Landed, Launched, ManualTime, NestedNets, Net, NetOperations, Place, RunContext,
-    PassOn, Runner, Timings, Transition, TryFailed, TryLaunched,
+    PassOn, Port, Runner, SubnetPlace, Timings, Transition, TryFailed, TryLaunched,
 )
 from petritype.core.firings import Firing
 from tests.scrapyard import Car, Scrapyard, lunch, tow
@@ -391,6 +391,29 @@ async def test_a_run_that_fires_one_firing_at_a_time_goes_on_while_a_firing_insi
     radio.gate.set()
     await asyncio.wait_for(running, 5)
     assert told[5:] == ["Remove radio landed", "Crush launched", "Crush landed"]
+
+
+async def test_a_run_that_fires_one_firing_at_a_time_goes_on_once_the_net_it_launched_in_has_left_it():
+    """The run is on the yard, a subnet, and the net around tows the car out of it."""
+    radio = Radio()
+    inside = car(radio)
+    held = NetOperations.build([
+        Place("Cars", Net, [inside], nested=True, port=True), Place("Operators", str, ["operator 1"]), *lunch([]),
+    ], exposed=True)
+    net = NetOperations.build([
+        SubnetPlace("Yard", held), Place("Road", Net, nested=True, stepping="passive"),
+        Transition("Tow", lambda towed: PassOn(towed), inline=True, inputs=[Arcs.take("towed", Port("Yard", "Cars"))],
+                   outputs=[Arcs.output("road", "Road", passes_on="towed")]),
+    ], exposed=True)
+    told = telling(held)
+    running = asyncio.ensure_future(Runner.run(RunContext(held, mode=ExecutionMode.SEQUENTIAL)))
+    await radio.at_the_gate()
+    assert told == ["Remove radio launched"]
+    assert landed(await fired(net, "Tow"))
+    await asyncio.wait_for(running, 5)
+    assert told == ["Remove radio launched", "Lunch launched", "Lunch landed"]
+    radio.gate.set()
+    await NetOperations.until_returned(net)
 
 
 async def test_a_failure_of_a_firing_inside_is_told_by_the_call_that_lands_it():
