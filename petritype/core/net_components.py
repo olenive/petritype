@@ -16216,7 +16216,8 @@ class TimedTransitions:
     @staticmethod
     def note(net: Net) -> None:
         """Note whether each timed transition of ``net`` an event reached is enabled,
-        and set, keep or clear its start and due instant (the class docstring). A
+        and set, keep or clear its start and due instant (the class docstring), its
+        priority left unasked, since no start depends on it. A
         guard or a filter that raises shows its transition not enabled; a timing that
         raises is kept as its failure."""
         marked, chosen, reasked = net._timed_marked, net._timed_chosen, net._timed_reasked
@@ -16235,7 +16236,7 @@ class TimedTransitions:
             if name not in touched or transition.timing is None:
                 continue
             try:
-                enabled = KeptAnswers.answer(net, transition, maps).binding is not None
+                enabled = KeptAnswers.answer(net, transition, maps, ranked=False).binding is not None
             except Exception:
                 enabled = False
             kept = timed.get(name)

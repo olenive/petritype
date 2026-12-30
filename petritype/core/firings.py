@@ -3315,9 +3315,10 @@ class Launching:
         never lets another transition into the same step. An inline transition function
         runs as it launches, and nothing lands here.
 
-        What a launch changes is all that is looked at again: each member's answer is
-        the one its net keeps (``KeptAnswers``), worked out again only where the launch
-        reached, a place it took from or read at, or the transition itself. A member
+        After a launch a designer's function is asked only of a member that could launch still
+        (``_offered_after``): a transition that waits, that is timed and has launched, or that
+        has no thread launches nothing more in the step, so that a function of it which fails
+        fails no step but the next. A member
         launches only while its transition function fits the thread limit
         (``ThreadLimits.fits``); one that does not, as the step starts or after a
         launch, waits for a thread and leaves the step. A thread the system refuses while
@@ -3339,7 +3340,6 @@ class Launching:
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)
-        transitions = net.transitions
         KeptAnswers.begin(net, begun)
         offer = Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by)
         index = net._index
@@ -3347,27 +3347,22 @@ class Launching:
         if holds_nets:
             Firable._hold(net, offer)
         level = offer.level
-        members = set(offer.bindings) | set(offer.due_later)
-        timed = any(transition.timing is not None for transition in transitions)
-        position_of = {transition.name: position for position, transition in enumerate(transitions)}
-        offered = [transition for transition in offer.offered if transition.name not in timed_chosen]
-        positions: list[int] = [position_of[transition.name] for transition in offered]
-        candidates: list[Transition] = offered
-        launchable: dict[str, tuple[int, Stage1Binding]] = {
-            transition.name: (position_of[transition.name], offer.bindings[transition.name])
-            for transition in offered
-        }
-        once = set(timed_chosen)
+        # What the step may launch still: what could launch as it began and has not had its turn.
+        members = [
+            transition for transition in net.transitions
+            if (transition.name in offer.bindings or transition.name in offer.due_later) and transition.name not in timed_chosen
+        ]
+        candidates = [transition for transition in offer.offered if transition.name not in timed_chosen]
+        bindings = offer.bindings
         launched: list[_Flight] = []
         try:
             while candidates and (goes_on is None or goes_on()):
                 last_pick = net._last_pick
-                chosen = Selection.pick(net, list(candidates))
+                chosen = Selection.pick(net, candidates)
                 if before_launch is not None:
                     before_launch(net, chosen)
-                position, binding = launchable[chosen.name]
                 try:
-                    flight = Flights._launch(net, chosen, maps, binding, level, thread_limit)
+                    flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, thread_limit)
                 except ThreadUnavailableError:
                     net._last_pick = last_pick
                     if not thread_limit.refused:
@@ -3375,34 +3370,15 @@ class Launching:
                             break
                         raise
                     ThreadLimits._refused(net, True)
-                    Launching._keep_fitting(positions, candidates, launchable, thread_limit)
+                    candidates = [each for each in candidates if ThreadLimits.fits(thread_limit, each)]
                     continue
                 launched.append(flight)
                 if chosen.timing is not None:
-                    once.add(chosen.name)
+                    members = [each for each in members if each is not chosen]
                 Flights.start(flight)
                 if after_launch is not None:
                     after_launch(flight)
-                # What the launch changed is marked (``KeptAnswers``): each member's answer
-                # is the one kept, worked out again only where the launch reached.
-                for at, transition in enumerate(transitions):
-                    if transition.name not in members:
-                        continue
-                    answer = KeptAnswers.answer(net, transition, maps)
-                    if answer.failure is not None:
-                        raise answer.failure
-                    found = answer.binding if answer.launchable else None
-                    if found is not None and not ThreadLimits.fits(thread_limit, transition):
-                        found = None
-                    if found is not None and answer.priority != level:
-                        found = None
-                    if found is not None and transition.timing is not None and (
-                        transition.name in once or not TimedTransitions.due_now(net, transition)
-                    ):
-                        found = None  # chosen once in the step, or not due
-                    Launching._keep_candidate(positions, candidates, launchable, at, transition, found)
-                if timed:
-                    Launching._keep_due_order(net, positions, candidates, launchable)
+                candidates, bindings = Launching._offered_after(net, members, maps, level, thread_limit, due_by)
             if holds_nets and launched:
                 Firable._hold_after(net, maps, thread_limit, due_by)
         finally:
@@ -3411,73 +3387,35 @@ class Launching:
         return launched
 
     @staticmethod
-    def _keep_candidate(
-        positions: list[int],
-        candidates: list[Transition],
-        launchable: dict[str, tuple[int, Stage1Binding]],
-        position: int,
-        transition: Transition,
-        found: Optional[Stage1Binding],
-    ) -> None:
-        """Put ``transition``, at ``position`` in declaration order, among a step's
-        candidates with the binding it launches with, or take it out when that is None."""
-        from bisect import bisect_left
-        at = bisect_left(positions, position)
-        present = at < len(positions) and positions[at] == position
-        if found is None:
-            if present:
-                del positions[at]
-                del candidates[at]
-                del launchable[transition.name]
-            return
-        if not present:
-            positions.insert(at, position)
-            candidates.insert(at, transition)
-        launchable[transition.name] = (position, found)
-
-    @staticmethod
-    def _keep_due_order(
-        net: Net,
-        positions: list[int],
-        candidates: list[Transition],
-        launchable: dict[str, tuple[int, Stage1Binding]],
-    ) -> None:
-        """Take out of a step's candidates each timed transition that came due later
-        than another timed candidate: it is offered once those have been chosen
-        (``TimedTransitions``)."""
-        dues = {}
-        for transition in candidates:
-            state = net._timed.get(transition.name) if transition.timing is not None else None
-            if state is not None and state.due is not None:
-                dues[transition.name] = state.due
-        if not dues:
-            return
-        earliest = min(dues.values())
-        for at in reversed(range(len(candidates))):
-            name = candidates[at].name
-            if name in dues and dues[name] != earliest:
-                del positions[at]
-                del candidates[at]
-                del launchable[name]
-
-    @staticmethod
-    def _keep_fitting(
-        positions: list[int],
-        candidates: list[Transition],
-        launchable: dict[str, tuple[int, Stage1Binding]],
-        thread_limit: ThreadLimit,
-    ) -> None:
-        """Take out of a step's candidates each whose transition function no
-        longer fits the thread limit (``ThreadLimits.fits``): it waits for a
-        thread."""
-        if not thread_limit.refused and thread_limit.limit - ThreadLimits.in_use(thread_limit) >= 1:
-            return  # a whole thread is free, and no transition function uses more
-        for at in reversed(range(len(candidates))):
-            transition = candidates[at]
+    def _offered_after(
+        net: Net, members: Sequence[Transition], maps: tuple[dict, dict, dict], level: Optional[float],
+        thread_limit: ThreadLimit, due_by: Optional[int],
+    ) -> tuple[list[Transition], dict[str, Stage1Binding]]:
+        """What a step offers after a launch: those of ``members`` that can launch now, in
+        declared order, each with the binding it launches with, by name. One that has no
+        thread is asked nothing; the others are searched for a binding, by the answer the net
+        keeps, worked out again only where the launch reached (``KeptAnswers``); and only one
+        that can launch is asked its priority, which must be ``level``, and whether it is due.
+        Of the timed ones those that came due first are offered (``TimedTransitions``)."""
+        able: list[tuple[Transition, Optional[int]]] = []
+        bindings: dict[str, Stage1Binding] = {}
+        for transition in members:
             if not ThreadLimits.fits(thread_limit, transition):
-                del positions[at]
-                del candidates[at]
-                del launchable[transition.name]
+                continue
+            answer = KeptAnswers.answer(net, transition, maps, ranked=False)
+            if not answer.launchable:
+                continue
+            assert answer.binding is not None
+            timed = transition.timing is not None
+            if timed or answer.priority is None:
+                if Firable._counted(net, transition, maps, raises=True, due_by=due_by) != level:
+                    continue
+            elif answer.priority != level:
+                continue
+            able.append((transition, net._timed[transition.name].due if timed else None))
+            bindings[transition.name] = answer.binding
+        earliest = min((due for _transition, due in able if due is not None), default=None)
+        return [transition for transition, due in able if due is None or due == earliest], bindings
 
     # --- the calls a program makes ---
 

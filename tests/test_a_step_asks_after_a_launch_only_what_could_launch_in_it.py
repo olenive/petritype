@@ -1,0 +1,203 @@
+"""After a launch a step asks a designer's function only of a transition that could launch as
+the step began, can launch now and has not had its turn (``rules/firing.md`` 1,
+``rules/enabling.md`` 13 and 15). Any other launches nothing more in the step, so that a
+function of it which fails does not fail the step. A timed transition that waits is asked
+where it is due before one that can launch, since it keeps that one off the offer
+(``rules/enabling.md`` 14).
+
+The net is a depot (``depot``). What the check for holds after the last launch asks is in
+``tests/test_a_step_checks_for_nets_to_hold_still_before_its_launches_and_after.py``.
+
+Each test names the functions asked, as a net that checks what it keeps would ask them again."""
+
+import datetime
+from typing import Any, Optional
+
+import pytest
+
+from petritype import (
+    Arcs, BindingFunctions, Clock, Filters, FiringCounts, Guards, ManualTime, Net, NetOperations, Place, Priorities, Timing, Timings,
+    Transition,
+)
+from petritype.core.binding_functions import Candidates
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.counts_calls]
+
+NINE = datetime.datetime(2026, 12, 30, 9, tzinfo=datetime.timezone.utc)
+MINUTE = datetime.timedelta(minutes=1)
+KINDS = ["guard", "filter", "binding function", "priority"]
+EACH = pytest.mark.parametrize("kind", KINDS)
+
+
+class NoAnswer(Exception):
+    """What a designer's function raises of any load but the first."""
+
+
+def failing(kind: Optional[str], asked: list[int], *before: Any) -> dict[str, Any]:
+    """What a transition declares that takes a load, after the arcs ``before``, and whose
+    function of ``kind`` notes the load it is asked of and fails of any but load 1. Its
+    priority is a function in any case, so that the net ranks its transitions at each choice."""
+    def judge(load: int) -> bool:
+        asked.append(load)
+        if load != 1:
+            raise NoAnswer(f"load {load}")
+        return True
+
+    def picks(load: Candidates[int]) -> dict[str, list[int]]:
+        judge(load[0])
+        return {"load": [load[0]]}
+
+    def rank(load: int) -> float:
+        return 0 * judge(load) if kind == "priority" else 0
+
+    declared: dict[str, Any] = {
+        "inputs": [*before, Arcs.take("load", "Loads", filter=Filters.function(judge) if kind == "filter" else None)],
+        "priority": Priorities.function(rank),
+    }
+    if kind == "guard":
+        declared["guard"] = Guards.function(judge)
+    if kind == "binding function":
+        declared["binding_function"] = BindingFunctions.function(picks)
+    return declared
+
+
+def depot(loads: list[int], *before: Any, after: tuple[Any, ...] = (), source: Optional[ManualTime] = None) -> Net:
+    """A depot with one van and ``loads``, in which ``Weigh`` takes a load. What is declared
+    ``before`` it stands first in the net, and so is chosen first. Its clock begins at 9:00."""
+    return NetOperations.build([
+        Place("Vans", int, [1]), Place("Loads", int, loads), Place("Cloths", int, [1]), *before,
+        Transition("Weigh", lambda load: None, inline=True, inputs=[Arcs.take("load", "Loads")]), *after,
+    ], clock=Clock.simulated(NINE, rate=1, source=source or ManualTime(NINE)))
+
+
+def look(*, reserved: bool) -> Transition:
+    """``Look`` reads the van, and waits for its launch where ``reserved``."""
+    return Transition("Look", lambda van: None, inline=True, waits_for_launch=reserved, inputs=[Arcs.read("van", "Vans")])
+
+
+def wash(kind: str, asked: list[int], timing: Optional[Timing] = None) -> Transition:
+    """``Wash`` takes the van and a load, and its function of ``kind`` fails."""
+    return Transition("Wash", lambda van, load: None, inline=True, timing=timing,
+                      **failing(kind, asked, Arcs.take("van", "Vans")))
+
+
+def ring(asked: list[int], after: datetime.timedelta) -> Transition:
+    """``Ring``, timed ``after`` a delay, takes a load, may have two firings in flight, and its
+    priority fails of any load but the first."""
+    return Transition("Ring", lambda load: None, inline=True, auto_concurrency=2, timing=Timings.after(after),
+                      **failing("priority", asked))
+
+
+def polish() -> Transition:
+    """``Polish``, due at 9:02, takes the one cloth."""
+    return Transition("Polish", lambda cloth: None, inline=True, timing=Timings.after(2 * MINUTE),
+                      inputs=[Arcs.take("cloth", "Cloths")])
+
+
+async def step(net: Net, **options: Any) -> list[str]:
+    """The transitions that a step of ``net`` launches, by name, each firing ended."""
+    return [firing.transition for firing in await NetOperations.step(net, wait=True, **options)]
+
+
+@EACH
+async def test_a_transition_that_waits_as_the_step_begins_is_not_asked_after_a_launch(kind: str):
+    """``Wash`` waits for the van that ``Look``, reserved, reads, and ``Weigh`` takes load 1.
+    The step ends without a failure, and the next one, which asks every transition as it
+    begins, meets the function that fails of load 2."""
+    asked: list[int] = []
+    net = depot([1, 2], look(reserved=True), after=(wash(kind, asked),))
+    await NetOperations.fire(net, "Look")
+    assert await step(net) == ["Weigh"]
+    assert set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+    assert FiringCounts.of_net(net).launched == 1
+
+
+async def test_a_transition_that_a_launch_leaves_waiting_is_not_asked_its_priority():
+    """``Wash`` can launch as the step begins, and waits for the van once ``Look`` reads it.
+    Its search is made again, and its priority is not asked of load 2."""
+    asked: list[int] = []
+    net = depot([1, 2], look(reserved=False), after=(wash("priority", asked),))
+    assert await step(net) == ["Look", "Weigh"]
+    assert set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+
+
+async def test_a_timed_transition_that_has_launched_is_not_asked_its_priority_again():
+    """``Ring`` is timed, and so launches once in a step: its priority is not asked of the
+    second load, and the next step meets it."""
+    asked: list[int] = []
+    net = depot([1, 2], ring(asked, 0 * MINUTE))
+    NetOperations.switch_off(net, "Weigh")
+    assert await step(net) == ["Ring"]
+    assert set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+
+
+async def test_a_timed_transition_that_has_launched_keeps_none_off_the_offer():
+    """``Ring``, due at 9:01, has launched, and ``Polish``, due at 9:02, launches after it in
+    the same step: whether ``Ring`` is due again is not asked, nor its priority."""
+    source = ManualTime(NINE)
+    asked: list[int] = []
+    net = depot([1, 2], ring(asked, MINUTE), after=(polish(),), source=source)
+    NetOperations.switch_off(net, "Weigh")
+    source.move_on(2 * MINUTE)
+    assert await step(net) == ["Ring", "Polish"]
+    assert set(asked) == {1}
+
+
+@EACH
+async def test_a_transition_that_waits_for_a_thread_is_asked_nothing(kind: str):
+    """``Haul`` has the one thread, so that it cannot launch again in the step, whichever of
+    its functions fails of the second load."""
+    asked: list[int] = []
+    net = depot([1, 2], Transition("Haul", lambda load: None, auto_concurrency=2, **failing(kind, asked)))
+    NetOperations.switch_off(net, "Weigh")
+    assert await step(net, threads=1) == ["Haul"]
+    assert set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+
+
+@pytest.mark.parametrize("chosen", ["Haul", "Weigh"])
+async def test_a_transition_that_can_launch_still_is_asked_its_priority(chosen: str):
+    """``Haul`` could launch as the step began, can launch still and has a thread: the step
+    asks its priority of the load that ``Weigh`` leaves, or that ``Haul`` leaves itself, and
+    fails with it."""
+    asked: list[int] = []
+    haul = Transition("Haul", lambda load: None, inline=True, auto_concurrency=2, **failing("priority", asked))
+    net = depot([1, 2], haul) if chosen == "Haul" else depot([1, 2], after=(haul,))
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+    assert set(asked) == {1, 2}
+    counts = FiringCounts.of_net(net)
+    assert (counts.launched, FiringCounts.of_transition(net, chosen).launched) == (1, 1)
+
+
+@pytest.mark.parametrize("by_function", [False, True], ids=["one number", "a function"])
+async def test_a_transition_that_waits_as_the_step_begins_is_no_part_of_it(by_function: bool):
+    """``Pack`` waits as the step begins: its guard accepts load 9, which ``Look``, reserved,
+    reads, and accepts load 5 once no crate is left. ``Open`` takes the last crate, after which
+    ``Pack`` can launch. It is no part of that step, whether the net ranks its transitions by
+    one number or by a function."""
+    def light_or_no_crate(load: int, crates: list[int]) -> bool:
+        return load == 9 or not crates
+
+    def packs(load: int, crates: list[int]) -> None:
+        pass
+
+    net = NetOperations.build([
+        Place("Crates", int, [1]), Place("Loads", int, [5, 9]),
+        Transition("Look", lambda load: None, inline=True, waits_for_launch=True,
+                   inputs=[Arcs.read("load", "Loads", filter=Filters.function(lambda load: load == 9, name="nine"))]),
+        Transition("Open", lambda crate: None, inline=True, inputs=[Arcs.take("crate", "Crates")]),
+        Transition("Pack", packs, inline=True, guard=Guards.function(light_or_no_crate),
+                   priority=Priorities.function(lambda load: 0, name="none") if by_function else 0,
+                   inputs=[Arcs.take("load", "Loads"), Arcs.read("crates", "Crates", list_of="all")]),
+    ])
+    await NetOperations.fire(net, "Look")
+    assert await step(net) == ["Open"]
+    assert await step(net) == ["Pack"]
