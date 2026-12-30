@@ -3083,10 +3083,22 @@ def _change_stepping(place: Any, holds_nets: bool, rule: Any, assign: Callable[[
         raise OutsideWrites.refusal(net, found)
     before = place.__dict__.get("stepping")
     assign()
+    if holds_nets:
+        BaseModel.__setattr__(place, "autonomous", rule != "passive")
     if net is not None:
         if (before == "passive") != (rule == "passive"):
             KeptAnswers.passive_changed(net, place)
         KeptAnswers.unsettle(net)
+
+
+def _with_autonomous(values: Any) -> Any:
+    """The fields ``values`` of a place, where ``autonomous`` is false exactly where the
+    stepping rule is ``"passive"``, whichever of the two is given."""
+    if isinstance(values, dict) and values.get("autonomous") is False:
+        return {**values, "stepping": "passive"}
+    if isinstance(values, dict) and values.get("stepping") == "passive":
+        return {**values, "autonomous": False}
+    return values
 
 
 def _no_stepping_words(name: Any) -> str:
@@ -3235,7 +3247,7 @@ class ReadOnlyTokens(Sequence[Any]):
 
 # The order in which the faults of a place are told: its limits, then its keys, and last the
 # tokens it is built with.
-_PLACE_ORDER = ("name", "type", "capacity", "minimum", "keys", "nested", "stepping", "port", "group", "tokens")
+_PLACE_ORDER = ("name", "type", "capacity", "minimum", "keys", "nested", "stepping", "autonomous", "port", "group", "tokens")
 
 
 class Place(PositionalArgsBaseModel):
@@ -3295,7 +3307,7 @@ class Place(PositionalArgsBaseModel):
     the place then only fills until it reaches it. A port declares its limits in
     the net that owns it.
     """
-    _keyword_only: ClassVar[frozenset[str]] = frozenset({"capacity", "minimum"})
+    _keyword_only: ClassVar[frozenset[str]] = frozenset({"capacity", "minimum", "autonomous"})
 
     name: PlaceNodeName
     type: Any  # Temporarily accept any value
@@ -3311,6 +3323,7 @@ class Place(PositionalArgsBaseModel):
     group: Optional[str] = None
     capacity: Optional[StrictInt] = None
     minimum: StrictInt = 0
+    autonomous: Optional[StrictBool] = None
 
     if TYPE_CHECKING:
         # The constructor as it is at runtime (PositionalArgsBaseModel); ``keys`` also
@@ -3329,6 +3342,7 @@ class Place(PositionalArgsBaseModel):
             *,
             capacity: Optional[StrictInt] = None,
             minimum: StrictInt = 0,
+            autonomous: Optional[StrictBool] = None,
         ) -> None: ...
 
     @model_validator(mode="wrap")
@@ -3338,6 +3352,7 @@ class Place(PositionalArgsBaseModel):
         (``_declared_keys``), and a place is refused with every fault it has at once: its
         name, its type, its limits, its keys, its other settings, and then its tokens."""
         found: list[Fault] = []
+        values = _with_autonomous(values)
         if isinstance(values, dict) and values.get("keys") is not None:
             declared, unfit = _declared_keys(values["keys"], values.get("type"), values.get("name"))
             values = {**values, "keys": declared}
@@ -3408,6 +3423,8 @@ class Place(PositionalArgsBaseModel):
             raise AttributeError(_tokens_words(self.__dict__.get("name"), "'tokens' cannot be assigned"))
         if name in _PLACE_FIXED:
             raise AttributeError(_place_fixed_words("place", self, name, "set on it"))
+        if name == "autonomous":
+            name, value = "stepping", "inner_first" if value is True else "passive" if value is False else value
         if name == "stepping":
             _change_stepping(self, self.nested, value, lambda: super(Place, self).__setattr__(name, value))
             return
@@ -3467,7 +3484,7 @@ class Place(PositionalArgsBaseModel):
             *Faults.met(_ensure_named, place.name, "a place", at=at["name"]), *Place._type_faults(place, at),
             *Place._limit_faults(place, at),
         ]
-        if place.stepping is not None and not place.nested:
+        if (place.stepping is not None or place.autonomous is not None) and not place.nested:
             found.append(Fault(ValueError(_no_stepping_words(place.name)), at["stepping"], of=frozenset(("nested",))))
         if place.nested and QUIESCENT in (place.keys or {}):
             found.append(Fault(ValueError(
@@ -3477,6 +3494,8 @@ class Place(PositionalArgsBaseModel):
         found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
         if place.nested and place.stepping is None:
             place.stepping = "inner_first"
+        if place.nested and place.autonomous is None:
+            BaseModel.__setattr__(place, "autonomous", True)
         place.tokens._place = place.name
         if not any(fault.about == "type" for fault in found):
             unfit = Place._token_faults(place, at["tokens"])
@@ -7169,6 +7188,7 @@ class SubnetPlace(PositionalArgsBaseModel):
     subnet: Net
     stepping: Stepping = "inner_first"
     group: Optional[str] = None
+    autonomous: StrictBool = True
     # The ``net_id`` of the net the subnet place belongs to (``Place._net``).
     _net: Optional[int] = PrivateAttr(default=None)
 
@@ -7180,6 +7200,7 @@ class SubnetPlace(PositionalArgsBaseModel):
             subnet: Net,
             stepping: Stepping = "inner_first",
             group: Optional[str] = None,
+            autonomous: StrictBool = True,
         ) -> None: ...
 
     @model_validator(mode="wrap")
@@ -7191,6 +7212,7 @@ class SubnetPlace(PositionalArgsBaseModel):
         borders: a net hands tokens to a subnet of its subnet by a transition of its
         own, through a port of its own. Every fault is told at once."""
         found: list[Fault] = []
+        values = _with_autonomous(values)
         if isinstance(values, dict):
             name, last = values.get("name"), len(cls.model_fields)
             if "port" in values:
@@ -7213,6 +7235,8 @@ class SubnetPlace(PositionalArgsBaseModel):
         built: assigning any of them raises ``AttributeError``."""
         if name in _SUBNET_PLACE_FIXED:
             raise AttributeError(_place_fixed_words("subnet place", self, name, "set on it"))
+        if name == "autonomous":
+            name, value = "stepping", "inner_first" if value is True else "passive" if value is False else value
         if name == "stepping":
             _change_stepping(self, True, value, lambda: super(SubnetPlace, self).__setattr__(name, value))
             return
@@ -18299,6 +18323,7 @@ class _Writers:
             if place.name in stepping:
                 before = getattr(place, "stepping", None)
                 BaseModel.__setattr__(place, "stepping", stepping[place.name])
+                BaseModel.__setattr__(place, "autonomous", stepping[place.name] != "passive")
                 if (before == "passive") != (stepping[place.name] == "passive"):
                     KeptAnswers.passive_changed(net, typing.cast(Union[Place, SubnetPlace], place))
         KeptAnswers.unsettle(net)
