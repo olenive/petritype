@@ -15929,11 +15929,13 @@ class _Due:
     """What a net notes of one of its timed transitions while it is enabled
     (``TimedTransitions``): its ``start``, on the net's clock in whole milliseconds
     since the Unix epoch, and ``due``, the instant its timing answered for that start,
-    or, where the timing failed, ``None`` and what it raised (``failure``)."""
+    or, where the timing failed, ``None``, what it raised (``failure``) and the choice or
+    reading it was raised in (``failed_in``, ``Net._epoch``)."""
 
     start: int
     due: Optional[int]
     failure: Optional[BaseException] = None
+    failed_in: Optional[int] = None
 
 
 class TimedTransitions:
@@ -15952,7 +15954,8 @@ class TimedTransitions:
     keeps its start, and a reading in the middle of one tells what was last noted. Its
     **due** instant is its timing's answer for its start (``Timings``), worked out
     when the start is set and again from the same start when a parameter the timing
-    asks for is set. A net that enters a tree whose clock is another, a net given a
+    asks for is set, and at the next choice or reading after it failed, since a failure
+    is no answer. A net that enters a tree whose clock is another, a net given a
     new clock, a copy and a restored net start every start over at the reading then.
 
     **What it costs.** A change marks the transitions it reaches (``KeptAnswers``);
@@ -16081,7 +16084,7 @@ class TimedTransitions:
         try:
             due = TimedTransitions.answer(net, transition.name, timing, start, "timing")
         except Exception as error:
-            return _Due(start, None, error)
+            return _Due(start, None, error, net._epoch)
         return _Due(start, due)
 
     @staticmethod
@@ -16104,7 +16107,9 @@ class TimedTransitions:
     @staticmethod
     def settled(net: Net, only: Optional[Iterable[str]] = None) -> None:
         """Before a choice or a reading of ``net``: a timed transition that reads
-        external state is noted again, of those named in ``only`` alone where given.
+        external state is noted again, and a timing that failed before this choice or
+        reading began (``KeptAnswers.begin``) is asked again for the same start, of those
+        named in ``only`` alone where given.
         In the middle of a change (``event``) nothing is noted: what the change
         reached is noted once it is whole, so a reading then, an observer's as it is
         told, tells what was last noted; a load is noted before it is told
@@ -16117,11 +16122,16 @@ class TimedTransitions:
             return
         external = index.timings & index.external
         left = frozenset()
-        if only is not None:
-            named = external & frozenset(only)
-            external, left = named, external - named
+        named = None if only is None else frozenset(only)
+        if named is not None:
+            external, left = external & named, external - named
         if external:
             net._timed_marked.update(external)
+        private = net.__pydantic_private__  # read once, since every choice comes here
+        assert private is not None
+        for name, state in private["_timed"].items():
+            if state.failure is not None and state.failed_in != private["_epoch"] and (named is None or name in named):
+                net._timed_reasked.add(name)
         TimedTransitions.note(net)
         if net._check:
             TimedTransitions._ensure_noted(net, left)
@@ -16268,7 +16278,8 @@ class TimedTransitions:
     def _ensure_noted(net: Net, left: AbstractSet[str] = frozenset()) -> None:
         """Raise ``KeptAnswerError`` unless what ``net`` notes of its timed transitions,
         but those named in ``left``, is what a fresh working out gives: noted enabled
-        exactly where enabled, each due instant its timing's answer for its start."""
+        exactly where enabled, each due instant its timing's answer for its start. A
+        designer's timing that failed is not compared: it may answer when asked again."""
         for transition in net.transitions:
             if transition.timing is None or transition.name in left:
                 continue
@@ -16280,7 +16291,7 @@ class TimedTransitions:
             if fresh != (kept is not None):
                 TimedTransitions._differs(net, transition, "noted enabled, and is not" if kept is not None
                                           else "noted not enabled, and is enabled")
-            if kept is None:
+            if kept is None or (kept.failure is not None and transition.timing.call is not None):
                 continue
             again = TimedTransitions._work_due(net, transition, kept.start)
             if again.due != kept.due or (again.failure is None) != (kept.failure is None):

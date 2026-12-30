@@ -1157,7 +1157,7 @@ async def test_a_function_that_no_hold_needs_fails_nothing_in_the_check_after_th
     assert story == [launched]
     with pytest.raises(Broken, match=f"^{fails}$"):
         await NetOperations.step(yard)
-    assert len(asked) == len(asks) + (not case.endswith("its timing")), "and asks it once"
+    assert len(asked) == len(asks) + 1, "and asks it once"
 
 
 @HOW
