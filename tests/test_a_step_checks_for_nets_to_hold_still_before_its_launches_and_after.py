@@ -649,11 +649,14 @@ async def test_a_transition_that_a_launch_leaves_outranked_holds_nothing(functio
     assert Scrapyard.held(car_2) == held
 
 
-@pytest.mark.parametrize("minutes, held", [(1, None), (2, "Crush"), (3, "Crush")])
-async def test_a_timed_transition_holds_nothing_while_one_due_earlier_is_firable(minutes: int, held: Optional[str]):
+@HOW
+@pytest.mark.parametrize("weighs", [True, False], ids=["Weigh launches", "nothing launches"])
+@pytest.mark.parametrize("minutes", [1, 2, 3])
+async def test_a_timed_transition_holds_a_net_still_though_one_due_earlier_is_firable(minutes: int, weighs: bool, how: str):
     """``Crush`` is due at 9:02, and the clock reads 9:02. ``Wash``, due at 9:01, 9:02 or
-    9:03, waits for a van that ``Look``, reserved, reads: due earlier, it is ahead of
-    ``Crush``, which holds nothing, as the step finds before ``Weigh`` launches and after."""
+    9:03, waits for a van that ``Look``, reserved, reads. Due earlier, it keeps ``Crush`` off
+    the offer, but ``Crush`` is firable, and holds the car it waits for, as the step finds
+    before ``Weigh`` launches and after."""
     minute = datetime.timedelta(minutes=1)
     source = ManualTime(NINE)
     car_2, story = one_car()
@@ -668,9 +671,43 @@ async def test_a_timed_transition_holds_nothing_while_one_due_earlier_is_firable
     await Scrapyard.busy(car_2)
     await NetOperations.fire(yard, "Look")
     source.move_on(2 * minute)
-    await NetOperations.step(yard)
+    if not weighs:
+        NetOperations.switch_off(yard, "Weigh")
+    await launches(yard, how)
+    assert story == (["Weigh, truck 1"] if weighs else [])
+    await Scrapyard.assert_held(car_2)
+
+
+async def test_a_timed_transition_that_waits_for_a_thread_holds_on_though_one_due_earlier_is_firable():
+    """``Crush``, due at 9:02, holds car 2. The car is idle now, and ``Press`` has the one
+    thread: ``Crush`` holds the car on, though ``Wash``, due at 9:01, came first and waits for
+    a van that ``Look``, reserved, reads."""
+    minute = datetime.timedelta(minutes=1)
+    source = ManualTime(NINE)
+    car_2, story = one_car()
+    pressed = threading.Event()
+    yard = Scrapyard.build(
+        [car_2], *weigh(story), Place("Vans", int, [1]), Place("Bales", int, [1]),
+        Transition("Wash", lambda van: None, inline=True, timing=Timings.after(minute), inputs=[Arcs.take("van", "Vans")]),
+        Transition("Look", lambda van: None, inline=True, waits_for_launch=True, inputs=[Arcs.read("van", "Vans")]),
+        Transition("Press", lambda bale: None if pressed.wait(5) else None, inputs=[Arcs.take("bale", "Bales")]),
+        declared={"inline": False, "timing": Timings.after(2 * minute)}, clock=Clock.simulated(NINE, rate=1, source=source),
+    )
+    removing = await Scrapyard.busy(car_2)
+    await NetOperations.fire(yard, "Look")
+    pressing = await NetOperations.fire(yard, "Press")
+    source.move_on(2 * minute)
+    NetOperations.switch_off(yard, "Weigh")
+    assert await NetOperations.step(yard, threads=1) == []
+    await Scrapyard.radio_removed(car_2, removing)
+    assert await NetOperations.step(yard, threads=1) == []
+    await Scrapyard.assert_held(car_2)
+    NetOperations.switch_on(yard, "Weigh")
+    await NetOperations.step(yard, threads=1)
     assert story == ["Weigh, truck 1"]
-    assert Scrapyard.held(car_2) == held
+    await Scrapyard.assert_held(car_2)
+    pressed.set()
+    await NetOperations.wait(yard, [pressing])
 
 
 # --- what the checks ask, and what they cost ------------------------------------------------------
@@ -1135,13 +1172,12 @@ async def test_the_check_after_the_last_launch_asks_for_a_waiting_transition_wha
     assert Scrapyard.held(car_2) == (None if fails is None else "Crush"), "let go where one outranks it, else as at first"
 
 
-@HOW
-async def test_today_a_failing_guard_of_a_timed_transition_due_earlier_fails_the_step_in_the_check_after_the_last_launch(how: str):
+@ACTS
+async def test_a_failing_guard_of_a_timed_transition_due_earlier_fails_nothing_in_the_check_after_the_last_launch(act: str):
     """``Crush``, timed and due at 9:02, waits for the busy car. ``Wash``, due at 9:01, of the
     same priority, waits for a van that ``Look``, reserved, reads, and takes a truck too:
-    once ``Weigh`` has the good one, its guard fails for the bad one. The check asks it,
-    since one due earlier holds ``Crush`` back from holding, as
-    ``test_a_timed_transition_holds_nothing_while_one_due_earlier_is_firable`` has it."""
+    once ``Weigh`` has the good one, its guard fails for the bad one. The check does not ask
+    it, since it ranks no higher than ``Crush``, which holds the car. The next step meets it."""
     minute = datetime.timedelta(minutes=1)
     car_2, story = one_car()
     source = ManualTime(NINE)
@@ -1159,9 +1195,17 @@ async def test_today_a_failing_guard_of_a_timed_transition_due_earlier_fails_the
     await Scrapyard.busy(car_2)
     await NetOperations.fire(yard, "Look")
     source.move_on(2 * minute)
+    if act in (ONE_AT_A_TIME, CONCURRENT):
+        mode = ExecutionMode.SEQUENTIAL if act == ONE_AT_A_TIME else ExecutionMode.CONCURRENT
+        ran = await run(yard, car_2, mode, stop_after_n_firings=1)
+        assert (ran.raised, ran.held) == (None, "Crush")
+    else:
+        await launches(yard, act)
+        assert Scrapyard.held(car_2) == "Crush"
+    assert story == ["Weigh, truck 1"]
     with pytest.raises(Broken, match="^Wash$"):
-        await launches(yard, how)
-    assert story == ["Weigh, truck 1"] and Scrapyard.held(car_2) is None
+        await NetOperations.step(yard)
+    assert Scrapyard.held(car_2) == "Crush"
 
 
 def where_crush_can_launch(car: Car, asked: list[str]) -> Net:

@@ -13426,13 +13426,14 @@ class Offer:
     the firable transitions share, ``None`` when none is firable; ``offered`` those of
     them that can launch now, in declared order, each with the binding it launches
     with in ``bindings``; ``waiting`` those that wait for a free token, each with its
-    oldest binding counting tokens in use; ``waiting_for_thread`` those that could
+    oldest binding counting tokens in use, a timed one whenever it came due; ``waiting_for_thread`` those that could
     launch but for the thread limit (``ThreadLimits.fits``), in declared order;
     ``priorities`` the priority of every enabled transition that holds others back,
     by name: a timed transition only once due. ``due_later`` holds each timed
     transition firable at ``level`` that can launch now but came due later than
     another firable there, with its binding, which is not offered until those that
-    came due earlier have been chosen (``TimedTransitions``)."""
+    came due earlier have been chosen (``TimedTransitions``), and
+    ``due_later_waiting_for_thread`` names those of them that the thread limit keeps back too."""
 
     level: Optional[float] = None
     offered: list["Transition"] = field(default_factory=list)
@@ -13441,6 +13442,7 @@ class Offer:
     waiting_for_thread: list["Transition"] = field(default_factory=list)
     priorities: dict[str, float] = field(default_factory=dict)
     due_later: dict[str, "Stage1Binding"] = field(default_factory=dict)
+    due_later_waiting_for_thread: list["Transition"] = field(default_factory=list)
 
 
 class Firable:
@@ -13654,12 +13656,12 @@ class Firable:
         for transition, binding, launchable, priority, due in found:
             if priority != level:
                 continue
-            if due is not None and due != earliest:
-                if launchable:
-                    offer.due_later[transition.name] = binding
-                continue
             if not launchable:
                 offer.waiting.append((transition, binding))
+            elif due is not None and due != earliest:
+                offer.due_later[transition.name] = binding
+                if not ThreadLimits.fits(thread_limit, transition):
+                    offer.due_later_waiting_for_thread.append(transition)
             elif held_still:
                 continue
             elif not ThreadLimits.fits(thread_limit, transition):
@@ -13790,7 +13792,9 @@ class Firable:
         flight; and, for a transition that held at the check before and still waits
         for a token a launched firing reads or an abandoned function keeps (``_read``),
         or for a thread, those same nets: the oldest binding counts the tokens in use, though
-        a launch would pass over them (``KeptAnswers.counting_tokens_in_use``). A wait that only the launch or the
+        a launch would pass over them (``KeptAnswers.counting_tokens_in_use``). A timed
+        transition that came due later than another is firable, only not on offer, and holds as
+        any other. A wait that only the launch or the
         cancel of a firing reserved can end holds nothing. Called as an unnamed ``fire``, a
         ``step`` or a step of a run makes its first offer, and as it ends
         (``_hold_after``), never at
@@ -13815,7 +13819,7 @@ class Firable:
             carried = Firable._to_hold(net, transition, binding)
             if carried is not None:
                 holding[transition.name] = carried
-        for transition in offer.waiting_for_thread:
+        for transition in (*offer.waiting_for_thread, *offer.due_later_waiting_for_thread):
             if transition.name in net._holding:
                 counting = KeptAnswers.counting_tokens_in_use(net, transition)
                 if counting is not None:
@@ -13868,10 +13872,9 @@ class Firable:
         that wait for a free token so that they would hold a net still (``_to_hold``), or,
         for one that holds one, for a thread. Its priority is asked only of one that waits
         so, and the others only where one does and they could outrank it
-        (``_outranking``) or, timed as it is, came due before it. Raises the first failure:
+        (``_outranking``). Raises the first failure:
         those of ``on_nets`` are gone through in declared order, each one's search for a
-        binding first, then, where it waits so, its priority, its timing and the other timed
-        transitions in declared order until one came due before it (``_first_due``), then
+        binding first, then, where it waits so, its priority and its timing, then
         those that could outrank it (``_counted_above``)."""
         found = Offer()
         index = KeptAnswers.index(net)
@@ -13892,8 +13895,8 @@ class Firable:
             assert answer.binding is not None
             priority = answer.priority
             assert priority is not None
-            if transition.timing is not None and not Firable._first_due(net, transition, priority, maps, due_by):
-                continue
+            if transition.timing is not None and Firable._counted(net, transition, maps, raises=True, due_by=due_by) is None:
+                continue  # not yet due
             if index.ranked and Firable._outranking(net, transition, priority, maps, due_by) is not None:
                 continue
             if answer.launchable:
@@ -13901,23 +13904,6 @@ class Firable:
             else:
                 found.waiting.append((transition, answer.binding))
         return found
-
-    @staticmethod
-    def _first_due(
-        net: Net, transition: Transition, priority: float, maps: tuple[dict, dict, dict], due_by: Optional[int],
-    ) -> bool:
-        """Whether ``transition``, timed, enabled and of ``priority``, is due, and no other
-        timed transition of that priority, enabled and due, came due before it."""
-        if Firable._counted(net, transition, maps, raises=True, due_by=due_by) is None:
-            return False
-        due = net._timed[transition.name].due
-        assert due is not None
-        return not any(
-            other is not transition
-            and Firable._counted(net, other, maps, raises=True, due_by=due_by) == priority
-            and (net._timed[other.name].due or 0) < due
-            for other in KeptAnswers.index(net).clocked
-        )
 
     @staticmethod
     def _to_hold(net: Net, transition: Transition, binding: "Stage1Binding") -> Optional[frozenset[int]]:
@@ -14243,9 +14229,8 @@ class _Index:
 
     What a check for nets to hold still goes by (``Firable._hold_after``): ``on_nets``,
     the transitions with an input arc, other than an inhibitor arc, on a place that holds
-    nets, in declared order, which alone can hold a net still; ``ranked``, whether two
-    transitions of the net may differ in priority, without which none outranks another; and
-    ``clocked``, those that declare a timing. What a search for one that outranks another
+    nets, in declared order, which alone can hold a net still; and ``ranked``, whether two
+    transitions of the net may differ in priority, without which none outranks another. What a search for one that outranks another
     goes by (``Firable._counted_above``): ``by_function``, the transitions whose priority is
     a function, in declared order; ``by_number``, the others, highest priority first and in
     declared order among equals; and ``position``, each one's position among all, by name.
@@ -14267,7 +14252,6 @@ class _Index:
     ends: dict[str, tuple["Place", ...]] = field(default_factory=dict)
     on_nets: tuple["Transition", ...] = ()
     ranked: bool = True
-    clocked: tuple["Transition", ...] = ()
     by_function: tuple["Transition", ...] = ()
     by_number: tuple["Transition", ...] = ()
     position: dict[str, int] = field(default_factory=dict)
@@ -14499,7 +14483,6 @@ class KeptAnswers:
                 ends=ends,
                 on_nets=tuple([t for t in net.transitions if KeptAnswers._on_nets(net, t, place_nodes)]),
                 ranked=bool(by_function) or len({priority for priority, _t in numbered}) > 1,
-                clocked=tuple([t for t in net.transitions if t.timing is not None]),
                 by_function=by_function,
                 by_number=tuple([t for _priority, t in numbered]),
                 position={t.name: position for position, t in enumerate(net.transitions)},

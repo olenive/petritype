@@ -318,6 +318,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A transition that holds a busy net still and waits for a thread keeps its hold on that net** (`rules/nets-inside-nets.md` 21). `Crush` held car 2, which was busy, and another function had the one thread. When the idle car 3 came, the next check let car 2 go and held car 3, the car that a launch would take. `Crush` now holds car 2 until it is offered: the car of its oldest binding, tokens in use counted. A guard or a filter that fails for car 2 there fails the step or the fire, before anything launches or after the last launch.
 
+- **A timed transition holds a busy net still though another timed one of its priority came due before it** (`rules/nets-inside-nets.md` 21, `rules/enabling.md` 14). `Crush`, due at 9:02, waits for a busy car, and `Wash`, due at 9:01, waits for a van. `Wash` keeps `Crush` off the offer, but `Crush` is firable, and holds the car; it held nothing. The check for holds no longer asks `Wash`, so a guard of `Wash` that fails there fails neither the step, the fire nor the run, and the next choice meets it.
+
 - **A request that holds a whole number of more digits than Python reads, 4,300, is refused as that**, `invalid_params` under the request's `id`. It was refused as no JSON, under no `id` (PROTOCOL.md §3).
 
 - **A cancelled run no longer fails a firing a second time** that another run lands as the first gives its async function, out of time, a turn to stop: its `Failed` was told and counted twice, and its tokens came back twice.
