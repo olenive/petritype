@@ -3057,7 +3057,9 @@ class Launching:
         ``None`` when it offers nothing. A net held still makes no choice. ``net`` is
         noted in ``begun`` as its choice begins (``KeptAnswers.begin``); one noted there
         already, whose reading a run's fuse check began just before, goes on with that
-        reading, one piece of work, asking nothing again. ``due_by`` is as for ``choice``."""
+        reading, one piece of work, asking nothing again. ``due_by`` is as for ``choice``.
+        What the net holds still is brought up to date at the offer and once the firing is
+        launched or reserved (``Firable._hold``, ``_hold_after``), but where the call fails."""
         if Firable.holding_it(net) is not None:
             return None
         maps = NetOperations.maps(net)
@@ -3065,7 +3067,10 @@ class Launching:
             KeptAnswers.begin(net, begun)
         while True:
             offer = Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by)
-            Firable._hold(net, offer)
+            index = net._index
+            holds_nets = index is None or index.holds_nets  # else it can hold none still, and does no work for it
+            if holds_nets:
+                Firable._hold(net, offer)
             if not offer.offered:
                 return None
             cursors = (net._last_pick, net._ring_cursor)
@@ -3085,6 +3090,8 @@ class Launching:
                 ThreadLimits._refused(net, True)
                 continue
             Flights.start(flight)
+            if holds_nets and flight.observer_error is None:  # else the call raises it
+                Firable._hold_after(net, maps, thread_limit, due_by)
             return flight
 
     @staticmethod
@@ -3236,14 +3243,22 @@ class Launching:
         asked before each launch, and the step ends once it says no; ``due_by`` is as for
         ``choice``. A step of a run's round, ``in_a_run``, that launches or reserves something
         is the net's own turn in its ring, however it ends; one the program asks for takes no
-        turn (``NestedNets``)."""
+        turn (``NestedNets``).
+
+        What the net holds still is brought up to date as the step makes its first offer
+        (``Firable._hold``) and as it ends, if it launched something, before anything lands
+        (``Firable._hold_after``), one that ``goes_on`` or a refused thread ends among them. A
+        step that fails leaves the holds as they were at its first offer."""
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)
         transitions = net.transitions
         KeptAnswers.begin(net, begun)
         offer = Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by)
-        Firable._hold(net, offer)
+        index = net._index
+        holds_nets = index is None or index.holds_nets  # else it can hold none still, and does no work for it
+        if holds_nets:
+            Firable._hold(net, offer)
         level = offer.level
         members = set(offer.bindings) | set(offer.due_later)
         timed = any(transition.timing is not None for transition in transitions)
@@ -3301,6 +3316,8 @@ class Launching:
                     Launching._keep_candidate(positions, candidates, launchable, at, transition, found)
                 if timed:
                     Launching._keep_due_order(net, positions, candidates, launchable)
+            if holds_nets and launched:
+                Firable._hold_after(net, maps, thread_limit, due_by)
         finally:
             if in_a_run and launched:
                 NestedNets.took_own_turn(net)

@@ -112,6 +112,8 @@ def _reference_sweep(
         Flights.start(flight)  # an inline transition function runs as it launches
         if after_launch is not None:
             after_launch(flight)
+    if launched:
+        Firable._hold(net, Firable.offer(net, maps, HeldTokens.by_place(net, place_nodes), thread_limit))
     if launched and in_a_run:
         NestedNets.took_own_turn(net)
     return launched
