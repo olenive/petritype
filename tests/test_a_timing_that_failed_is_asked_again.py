@@ -284,3 +284,43 @@ async def test_a_timing_given_to_two_transitions_is_asked_once_for_both(piece: s
         NINE + 10 * MINUTE, later + 10 * MINUTE,
     ]
     assert schedule.starts == [NINE, later] * 2, "once for each start"
+
+
+@pytest.mark.counts_calls
+async def test_a_parameter_that_a_shared_timing_reads_asks_it_once_when_it_is_set():
+    asked: list[int] = []
+
+    def after(start: datetime.datetime, minutes: int) -> datetime.datetime:
+        asked.append(minutes)
+        return start + minutes * MINUTE
+
+    timing = Timings.function(after, name="after some minutes")
+    net = NetOperations.build([
+        Place("Orders", str, ["order"]), Place("Bills", str, ["bill"]),
+        *[Transition(name, lambda paper: None, inline=True, timing=timing, inputs=[Arcs.take("paper", place)])
+          for name, place in (("Ship", "Orders"), ("Bill", "Bills"))],
+    ], params={"minutes": 10}, clock=Clock.simulated(NINE))
+    assert asked == [10]
+    NetParams.set(net, "minutes", 20)
+    assert [TransitionStatuses.of(net, name).due for name in ("Ship", "Bill")] == [NINE + 20 * MINUTE] * 2
+    assert asked == [10, 20]
+
+
+@pytest.mark.counts_calls
+async def test_a_shared_timing_is_asked_again_for_a_later_start():
+    schedule = Schedule()
+    schedule.closed = False
+    timing, later = Timings.function(schedule.answer, name="schedule"), NINE + MINUTE
+    net = NetOperations.build([
+        Place("Orders", str, ["order"]), Place("Bills", str), Place("Vans", str),
+        *[Transition(name, lambda taken: None, inline=True, timing=each, inputs=[Arcs.take("taken", place)])
+          for name, place, each in (("Ship", "Orders", timing), ("Bill", "Bills", timing),
+                                    ("Wash", "Vans", Timings.after(MINUTE)))],
+    ], clock=Clock.simulated(NINE), exposed=True)
+    NetOperations.advance(net, by=MINUTE)
+    NestedNets.put(net, "Vans", ["van"])
+    NestedNets.put(net, "Bills", ["bill"])
+    assert schedule.starts == [NINE, later]
+    assert [TransitionStatuses.of(net, name).due for name in ("Ship", "Bill")] == [
+        NINE + 10 * MINUTE, later + 10 * MINUTE,
+    ]

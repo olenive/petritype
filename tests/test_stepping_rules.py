@@ -22,7 +22,7 @@ from typing import Optional
 
 import pytest
 
-from petritype import Clock, ClockWaiting, Counts, FiringCounts, PassOn, Results, RunSummary, Timings
+from petritype import Clock, ClockWaiting, Counts, Filters, FiringCounts, PassOn, Results, RunSummary, Timings
 from petritype.core.events import Failed, InnerFiring, Landed, Launched, Nested, PathStep, TryFailed, TryLaunched
 from petritype.core.net_components import (
     Arcs,
@@ -463,6 +463,35 @@ class TestANetThatIsHeld:
             gate.set()
             await NetOperations.wait(net, [holding])
             assert holding.outcome is not None and holding.outcome.landed
+
+        run(main())
+
+    def test_after_a_held_net_the_turns_go_on_with_the_net_after_it(self):
+        async def main() -> None:
+            told: list[str] = []
+            gate = asyncio.Event()
+
+            async def waits(car: Net) -> None:
+                await asyncio.wait_for(gate.wait(), 5)
+
+            cars = [NetOperations.build(jobs_of(name, told)) for name in ("car 1", "car 2", "car 3")]
+            net = NetOperations.build([
+                Place("Cars", Net, cars, nested=True, stepping="take_turns"),
+                Place("Loads", int, list(range(5))),
+                Transition("Weigh", lambda load: told.append("Weigh"), inline=True, inputs=[Arcs.take("load", "Loads")]),
+                Transition("Inspect", waits, inputs=[
+                    Arcs.read("car", "Cars", filter=Filters.function(lambda car: car is cars[1], name="is car 2")),
+                ]),
+            ])
+            for _ in range(3):
+                await NetOperations.fire(net)
+            assert told == ["Weigh", "car 1", "car 2"]
+            holding = await NetOperations.fire(net, "Inspect")
+            assert holding is not None and holding.outcome is None
+            await NetOperations.fire(net)
+            assert told == ["Weigh", "car 1", "car 2", "car 3"]
+            gate.set()
+            await NetOperations.wait(net, [holding])
 
         run(main())
 
