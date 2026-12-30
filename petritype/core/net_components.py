@@ -12449,17 +12449,35 @@ class _AmountArcs:
 
     @staticmethod
     def _waiting_for(net: Net, transition: Transition) -> Optional[tuple[_AmountAt, _Why]]:
-        """The first amount ``transition`` would take that fits but for what other firings
-        read there, and why it does not; ``None`` where there is none. Of a batch transition its
-        least times are asked for."""
+        """The first of ``_all_waited_for``, ``None`` where there is none."""
+        return next(_AmountArcs._all_waited_for(net, transition), None)
+
+    @staticmethod
+    def _all_waited_for(net: Net, transition: Transition) -> Iterator[tuple[_AmountAt, _Why]]:
+        """Each amount ``transition`` would take that fits but for what other firings
+        read there, and why it does not. Of a batch transition its least times are asked for."""
         plan = PlaceLimits._plan(net, transition)
         if plan is None or plan.amounts is None:
-            return None
+            return
         for each in _AmountArcs.of_times(plan.amounts, Batches.least(transition)).places:
             why = _AmountArcs._short_take(each, _AmountArcs._standing(each))
             if why is not None and why.limit == "read":
-                return each, why
-        return None
+                yield each, why
+
+    @staticmethod
+    def read_by_a_launched_firing(net: Net, transition: Transition) -> bool:
+        """Whether a firing that is not reserved reads an amount where ``transition`` waits for
+        one (``_all_waited_for``), as ``HeldTokens.reader`` finds it of a token without ``reserved``."""
+        for each, _why in _AmountArcs._all_waited_for(net, transition):
+            own = None if each.place._net is None else _NETS_BY_ID.get(each.place._net)
+            for (side, firing), hold in each.place._holds.items():
+                owner = KeptAnswers._around_the_port(own) if side and own is not None else own
+                flight = None if owner is None else owner._live.get(firing)
+                if hold.read is not None and (flight is None or owner is None or not HeldTokens.holder(
+                    owner, flight.transition.name, flight.firing_ids,
+                ).reserved):
+                    return True
+        return False
 
     @staticmethod
     def waits(net: Net, transition: Transition) -> bool:
@@ -13433,9 +13451,8 @@ class Offer:
     by name: a timed transition only once due. ``due_later`` holds each timed
     transition firable at ``level`` that can launch now but came due later than
     another firable there, with its binding, which is not offered until those that
-    came due earlier have been chosen (``TimedTransitions``), ``due_at`` the instant
-    each timed transition firable at ``level`` came due, by name, and
-    ``due_later_waiting_for_thread`` names those of them that the thread limit keeps back too."""
+    came due earlier have been chosen (``TimedTransitions``), and ``due_at`` the instant
+    each timed transition firable at ``level`` came due, by name."""
 
     level: Optional[float] = None
     offered: list["Transition"] = field(default_factory=list)
@@ -13445,7 +13462,6 @@ class Offer:
     priorities: dict[str, float] = field(default_factory=dict)
     due_at: dict[str, int] = field(default_factory=dict)
     due_later: dict[str, "Stage1Binding"] = field(default_factory=dict)
-    due_later_waiting_for_thread: list["Transition"] = field(default_factory=list)
 
 
 class Firable:
@@ -13477,8 +13493,8 @@ class Firable:
     launch nothing new, at any depth, until the transition has been offered to
     the selector, stops being firable or waits only for firings reserved (``hold``,
     ``holder``), so that a net which never rests cannot keep its token for good. The
-    hold lasts while the transition, its tokens come free, waits for a thread in a
-    concurrent run. This holds for every input arc that needs its token free: a
+    hold lasts while the transition, its tokens come free, is not offered: while it waits for
+    a thread, or for a timed transition that came due earlier. This holds for every input arc that needs its token free: a
     take, a take of all, a read and a survey, which holds the nets of every token it would
     read, but not one that moves its tokens with the work inside (``PassingOn.moves``). A step
     of the net around them, or a fire of it with no transition named, works it out as it
@@ -13665,8 +13681,6 @@ class Firable:
                 offer.waiting.append((transition, binding))
             elif due is not None and due != earliest:
                 offer.due_later[transition.name] = binding
-                if not ThreadLimits.fits(thread_limit, transition):
-                    offer.due_later_waiting_for_thread.append(transition)
             elif held_still:
                 continue
             elif not ThreadLimits.fits(thread_limit, transition):
@@ -13788,18 +13802,23 @@ class Firable:
         return found
 
     @staticmethod
-    def _hold(net: Net, offer: Offer, record: bool = True) -> dict[str, frozenset[int]]:
+    def _hold(
+        net: Net, offer: Offer, offered: Optional[AbstractSet[str]] = None, record: bool = True,
+    ) -> dict[str, frozenset[int]]:
         """Record which nets ``net`` holds still (``Net._holding``), ``offer`` being what
         it could launch now: those the
         tokens of the oldest binding of each firable transition that waits carry, and
         those of every token a filter over all of an arc that takes all would be handed
         (``_carried``), where one of those tokens' nets, at any depth, has a firing in
-        flight; and, for a transition that held at the check before and still waits
-        for a token a launched firing reads or an abandoned function keeps (``_read``),
-        or for a thread, those same nets: the oldest binding counts the tokens in use, though
-        a launch would pass over them (``KeptAnswers.counting_tokens_in_use``). A timed
-        transition that came due later than another is firable, only not on offer, and holds as
-        any other. A wait that only the launch or the
+        flight; and, for a transition that held at the check before, those same nets while it
+        still waits for a token or an amount that a launched firing reads, or a token that an
+        abandoned function keeps (``_read``), and while it could launch and is not ``offered``
+        to the selector: for want of a thread, because another timed transition came due
+        earlier, because it had its turn in the round, or because the step's own launches left
+        it free to launch. The oldest binding counts the tokens in use, though
+        a launch would pass over them (``KeptAnswers.counting_tokens_in_use``); with none
+        so counted nothing is held. ``offered`` are by name those the selector is
+        handed at this check or was since the last, all that ``offer`` offers where not given. A wait that only the launch or the
         cancel of a firing reserved can end holds nothing. Called as an unnamed ``fire``, a
         ``step`` or a step of a run makes its first offer, and as it ends
         (``_hold_after``), never at
@@ -13819,13 +13838,16 @@ class Firable:
             inside = Within.tree(net)
             if inside is not None and not inside.in_flight:
                 return {}  # a hold begins only for a firing in flight inside
+        if offered is None:
+            offered = {transition.name for transition in offer.offered}
         holding: dict[str, frozenset[int]] = {}
         for transition, binding in offer.waiting:
-            carried = Firable._to_hold(net, transition, binding)
+            carried = Firable._to_hold(net, transition, binding, offered)
             if carried is not None:
                 holding[transition.name] = carried
-        for transition in (*offer.waiting_for_thread, *offer.due_later_waiting_for_thread):
-            if transition.name in net._holding:
+        due_later = [each for each in net.transitions if each.name in offer.due_later] if offer.due_later else ()
+        for transition in (*offer.offered, *offer.waiting_for_thread, *due_later):
+            if Firable._holds_on(net, transition, offered):
                 counting = KeptAnswers.counting_tokens_in_use(net, transition)
                 if counting is not None:
                     holding[transition.name] = frozenset(Firable._carried(net, transition, counting)[0])
@@ -13835,13 +13857,21 @@ class Firable:
         return holding
 
     @staticmethod
+    def _holds_on(net: Net, transition: Transition, offered: AbstractSet[str]) -> bool:
+        """Whether ``transition`` held a net still at the check before and has not been
+        ``offered`` to the selector since."""
+        return transition.name in net._holding and transition.name not in offered
+
+    @staticmethod
     def _hold_after(
         net: Net, maps: tuple[dict, dict, dict], thread_limit: Optional["ThreadLimit"], due_by: Optional[int],
+        offered: AbstractSet[str] = frozenset(),
     ) -> None:
         """Bring the nets ``net`` holds still up to date as a step or an unnamed fire of it
         ends, having launched something (``rules/nets-inside-nets.md`` 21): the holds
         ``_hold`` would record of a whole offer worked out now, by what alone bears on them
-        (``_waiting_for_nets``), within the step's piece of work. A net with no place that
+        (``_waiting_for_nets``), within the step's piece of work. ``offered`` are by name those
+        its selector was handed since the first check, which hold on no more. A net with no place that
         holds nets does nothing, and neither does one that holds none still while no net
         inside it has a firing in flight, as it keeps (``Within.tree``).
 
@@ -13856,30 +13886,33 @@ class Firable:
         inside = None if net._holding else Within.tree(net)
         if inside is not None and not inside.in_flight:
             return
-        waiting = Firable._waiting_for_nets(net, maps, thread_limit, due_by)
+        waiting = Firable._waiting_for_nets(net, maps, due_by, offered)
         if net._check:
-            holding = Firable._hold(net, waiting, record=False)
+            holding = Firable._hold(net, waiting, offered, record=False)
             try:
-                full = Firable._hold(net, Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by), record=False)
+                full = Firable._hold(
+                    net, Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by), offered, record=False,
+                )
             except KeptAnswerError:
                 raise
             except Exception:
                 full = holding  # a function that does not bear on the holds failed
             KeptAnswers.agrees(net, "what it holds still", holding, full)
-        Firable._hold(net, waiting)
+        Firable._hold(net, waiting, offered)
 
     @staticmethod
     def _waiting_for_nets(
-        net: Net, maps: tuple[dict, dict, dict], thread_limit: Optional["ThreadLimit"], due_by: Optional[int],
+        net: Net, maps: tuple[dict, dict, dict], due_by: Optional[int], offered: AbstractSet[str],
     ) -> Offer:
         """Of what ``net`` could launch now (``_offer``), the part ``_hold`` goes by: the
         firable transitions with an arc on a place that holds nets (``_Index.on_nets``)
-        that wait for a free token so that they would hold a net still (``_to_hold``), or,
-        for one that holds one, for a thread. Its priority is asked only of one that waits
-        so, and the others only where one does and they could outrank it
+        that wait for a free token so that they would hold a net still (``_to_hold``), its
+        ``waiting``, and those that could launch and hold one on (``_holds_on``), its
+        ``offered``, whatever keeps them off the offer. Its priority is asked only of one of
+        these, and the others only where there is one and they could outrank it
         (``_outranking``). Raises the first failure:
         those of ``on_nets`` are gone through in declared order, each one's search for a
-        binding first, then, where it waits so, its priority and its timing, then
+        binding first, then, where it is one of these, its priority and its timing, then
         those that could outrank it (``_counted_above``)."""
         found = Offer()
         index = KeptAnswers.index(net)
@@ -13888,10 +13921,10 @@ class Firable:
             if search.binding is None:
                 continue
             if search.launchable:
-                if transition.name not in net._holding or ThreadLimits.fits(thread_limit, transition):
+                if not Firable._holds_on(net, transition, offered):
                     continue
             elif (index.ranked or transition.timing is not None) and (
-                Firable._to_hold(net, transition, search.binding) is None
+                Firable._to_hold(net, transition, search.binding, offered) is None
             ):
                 continue  # else nothing more is asked of it, and ``_hold`` finds the same
             answer = KeptAnswers.answer(net, transition, maps)
@@ -13905,18 +13938,20 @@ class Firable:
             if index.ranked and Firable._outranking(net, transition, priority, maps, due_by) is not None:
                 continue
             if answer.launchable:
-                found.waiting_for_thread.append(transition)
+                found.offered.append(transition)
             else:
                 found.waiting.append((transition, answer.binding))
         return found
 
     @staticmethod
-    def _to_hold(net: Net, transition: Transition, binding: "Stage1Binding") -> Optional[frozenset[int]]:
+    def _to_hold(
+        net: Net, transition: Transition, binding: "Stage1Binding", offered: AbstractSet[str],
+    ) -> Optional[frozenset[int]]:
         """The ``net_id`` of every net that ``transition``, which waits for a free token of
         ``binding``, holds still if it is firable (``_hold``), or ``None`` where what it
         waits for ends without that."""
         carried, busy = Firable._carried(net, transition, binding)
-        if busy or (transition.name in net._holding and Firable._read(net, binding)):
+        if busy or (Firable._holds_on(net, transition, offered) and Firable._read(net, transition, binding)):
             return frozenset(carried)
         return None
 
@@ -13939,10 +13974,11 @@ class Firable:
         return carried, busy
 
     @staticmethod
-    def _read(net: Net, binding: "Stage1Binding") -> bool:
+    def _read(net: Net, transition: Transition, binding: "Stage1Binding") -> bool:
         """Whether a launched firing reads, or an abandoned function keeps, a token an
         arc of ``binding`` that takes would take, or its filter over all would be
-        handed (``HeldTokens.reader``, ``looked_at``): a wait that the launch or the
+        handed (``HeldTokens.reader``, ``looked_at``), or a launched firing reads an amount
+        that ``transition`` waits for (``_AmountArcs.read_by_a_launched_firing``): a wait that the launch or the
         cancel of a firing reserved cannot end alone."""
         for item in binding.incoming:
             if item.arc.does != "take":
@@ -13951,7 +13987,7 @@ class Firable:
             wanted = [ids[index] for index in HeldTokens.looked_at(item, binding) if index < len(ids)]
             if HeldTokens.reader(net, item.arc.place, wanted, reserved=False) is not None:
                 return True
-        return False
+        return _AmountArcs.read_by_a_launched_firing(net, transition)
 
     @staticmethod
     def holder(net: Net) -> Optional[str]:

@@ -3167,7 +3167,7 @@ class Launching:
             offer = Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by)
             index = net._index
             holds_nets = index is None or index.holds_nets  # else it can hold none still, and does no work for it
-            if holds_nets:
+            if holds_nets:  # what it offers holds nothing from here on, so its end need not know of it
                 Firable._hold(net, offer)
             if not offer.offered:
                 return None
@@ -3345,8 +3345,9 @@ class Launching:
         offer = Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by)
         index = net._index
         holds_nets = index is None or index.holds_nets  # else it can hold none still, and does no work for it
+        candidates = [transition for transition in offer.offered if transition.name not in timed_chosen]
         if holds_nets:
-            Firable._hold(net, offer)
+            Firable._hold(net, offer, {transition.name for transition in candidates})
         level = offer.level
         # What the step may launch still: what could launch as it began and has not had its turn.
         members = [
@@ -3354,12 +3355,14 @@ class Launching:
             if (transition.name in offer.bindings or transition.name in offer.due_later) and transition.name not in timed_chosen
         ]
         timed = [(each, offer.due_at[each.name]) for each in net.transitions if each.name in offer.due_at] if offer.due_at else []
-        candidates = [transition for transition in offer.offered if transition.name not in timed_chosen]
         bindings = offer.bindings
+        offered: set[str] = set()  # to the selector, by name
         launched: list[_Flight] = []
         try:
             while candidates and (goes_on is None or goes_on()):
                 last_pick = net._last_pick
+                if holds_nets:
+                    offered.update([each.name for each in candidates])
                 chosen = Selection.pick(net, candidates)
                 if before_launch is not None:
                     before_launch(net, chosen)
@@ -3383,7 +3386,7 @@ class Launching:
                     after_launch(flight)
                 candidates, bindings = Launching._offered_after(net, members, timed, maps, level, thread_limit, due_by)
             if holds_nets and launched:
-                Firable._hold_after(net, maps, thread_limit, due_by)
+                Firable._hold_after(net, maps, thread_limit, due_by, offered)
         finally:
             if in_a_run and launched:
                 NestedNets.took_own_turn(net)

@@ -26,19 +26,21 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Clock, ExecutionMode, Filters, FiringCounts, Guards, Launched, ManualTime, NestedNets, Net, NetOperations, Place,
-    Priorities, Results, RunContext, Runner, Selectors, SubnetPlace, ThreadUnavailableError, Timings, TooManyFiringsError, Transition,
+    AmountArc, Arcs, BindingFunctions, Clock, ExecutionMode, Filters, FiringCounts, Guards, Launched, ManualTime, NestedNets, Net, NetOperations, Place,
+    Priorities, QuantitativePlace, Results, RunContext, Runner, Selectors, SubnetPlace, ThreadUnavailableError, Timings, TooManyFiringsError, Transition,
     TransitionStatuses,
 )
 from petritype.core.binding_functions import Candidates
 from petritype.core.firings import Launching
-from petritype.core.net_components import Firable, NetParams
+from petritype.core.net_components import Firable, NetParams, ThreadLimits
 from tests.scrapyard import Car, Scrapyard, lunch, tow, weigh
 
 pytestmark = pytest.mark.asyncio
 
 MODES = pytest.mark.parametrize("mode", list(ExecutionMode), ids=[mode.value for mode in ExecutionMode])
 HOW = pytest.mark.parametrize("how", ["step", "fire"])
+ONE_AT_A_TIME, CONCURRENT = "a run, one firing at a time", "a concurrent run"
+ACTS = pytest.mark.parametrize("act", ["step", "fire", ONE_AT_A_TIME, CONCURRENT])
 NINE = datetime.datetime(2026, 12, 30, 9, tzinfo=datetime.timezone.utc)
 
 
@@ -717,6 +719,193 @@ async def test_a_timed_transition_that_waits_for_a_thread_holds_on_though_one_du
     await NetOperations.wait(yard, [pressing])
 
 
+# --- a hold ends once its transition is offered, is firable no more or waits for a reservation ------
+
+
+def behind_wash(cars: list[Car], *more: Any, **options: Any) -> tuple[Net, ManualTime]:
+    """The yard in which ``Crush`` is due at 9:02 and ``Wash`` at 9:01, and the clock reads
+    9:00. ``Wash`` needs a van, which ``Look`` reads once it is reserved."""
+    minute = datetime.timedelta(minutes=1)
+    source = ManualTime(NINE)
+    story = cars[0].story
+    return Scrapyard.build(
+        cars, Place("Vans", int, [1]),
+        Transition("Wash", lambda van: story.append("Wash"), inline=True, timing=Timings.after(minute), inputs=[Arcs.take("van", "Vans")]),
+        Transition("Look", lambda van: None, inline=True, waits_for_launch=True, inputs=[Arcs.read("van", "Vans")]),
+        *more, declared={"timing": Timings.after(2 * minute), **options.pop("declared", {})},
+        clock=Clock.simulated(NINE, rate=1, source=source), **options,
+    ), source
+
+
+async def held_behind_wash(car: Car, *more: Any, **options: Any) -> Net:
+    """That yard at 9:02, where ``Crush`` holds ``car``, which was busy and is idle now, and
+    ``Wash`` waits for its van."""
+    yard, source = behind_wash([car], *more, **options)
+    removing = await Scrapyard.busy(car)
+    await NetOperations.fire(yard, "Look")
+    source.move_on(datetime.timedelta(minutes=2))
+    NetOperations.switch_off(yard, "Weigh")
+    assert await NetOperations.step(yard) == []
+    await Scrapyard.radio_removed(car, removing)
+    await Scrapyard.assert_held(car)
+    NetOperations.switch_on(yard, "Weigh")
+    return yard
+
+
+@ACTS
+@pytest.mark.parametrize("weighs", [True, False], ids=["Weigh launches", "nothing launches"])
+async def test_a_timed_transition_kept_off_the_offer_by_one_due_earlier_holds_its_net_on(weighs: bool, act: str):
+    """Car 2 is idle, and there is a thread: ``Crush`` waits only for ``Wash`` to go first.
+    ``Drain oil`` does not start in car 2 meanwhile, whatever asks."""
+    car_2, story = one_car()
+    yard = await held_behind_wash(car_2, *weigh(story, ("truck 1",) if weighs else ()))
+    if act in (ONE_AT_A_TIME, CONCURRENT):
+        await Runner.run(RunContext(
+            net=yard, mode=ExecutionMode.SEQUENTIAL if act == ONE_AT_A_TIME else ExecutionMode.CONCURRENT,
+        ), until=NINE + datetime.timedelta(minutes=2))
+    else:
+        for _ in range(3):
+            await launches(yard, act)
+    assert story == (["Weigh, truck 1"] if weighs else [])
+    await Scrapyard.assert_held(car_2)
+    await NetOperations.launch(yard, "Look")
+    for _ in range(2):  # a fire launches ``Wash`` and then ``Crush``, and a step both
+        await NetOperations.fire(yard)
+    assert story[-2:] == ["Wash", "Crush, car 2"]
+
+
+def scales_first(names: list[str]) -> str:
+    return next((name for name in ("Wash", "Weigh") if name in names), names[0])
+
+
+@ACTS
+async def test_a_hold_ends_as_the_timed_transition_is_offered(act: str):
+    """The selector prefers ``Weigh``. Once ``Wash`` has its van, ``Crush`` is offered beside
+    ``Weigh`` and is not chosen. A step offers it after ``Wash`` launches, so there a limit of two
+    launches ends the step once it was offered, and a limit of one before."""
+    car_2, story = one_car()
+    yard = await held_behind_wash(car_2, *weigh(story), transition_selector=Selectors.function(scales_first))
+    await NetOperations.launch(yard, "Look")
+    if act in (ONE_AT_A_TIME, CONCURRENT):
+        mode = ExecutionMode.SEQUENTIAL if act == ONE_AT_A_TIME else ExecutionMode.CONCURRENT
+        await Runner.run(RunContext(net=yard, mode=mode), stop_after_n_firings=1)
+        assert story == ["Wash"]
+        await Scrapyard.assert_held(car_2)
+        await Runner.run(RunContext(net=yard, mode=mode), stop_after_n_firings=1)
+    elif act == "step":
+        counted = iter([True, True, False])
+        [_, _] = Launching.maximal_step(yard, ThreadLimits.of_net(yard), goes_on=lambda: next(counted))
+    else:
+        await NetOperations.fire(yard)
+        await Scrapyard.assert_held(car_2)
+        await NetOperations.fire(yard)
+    assert story == ["Wash", "Weigh, truck 1"]
+    await Scrapyard.assert_not_held(car_2)
+
+
+@HOW
+@pytest.mark.parametrize("weighs", [True, False], ids=["Weigh launches", "nothing launches"])
+async def test_a_timed_transition_kept_off_the_offer_takes_no_new_hold(weighs: bool, how: str):
+    """``Crush`` held nothing, and the first car it would take is idle, so it waits for no
+    token in use, though a job is under way in car 3 beside it."""
+    story: list[str] = []
+    car_2, car_3 = Scrapyard.car("car 2", story), Scrapyard.car("car 3", story)
+    yard, source = behind_wash([car_2, car_3], *weigh(story, ("truck 1",) if weighs else ()))
+    await Scrapyard.busy(car_3)
+    await NetOperations.fire(yard, "Look")
+    source.move_on(datetime.timedelta(minutes=2))
+    for _ in range(2):
+        await launches(yard, how)
+        assert (Scrapyard.held(car_2), Scrapyard.held(car_3)) == (None, None)
+    assert "Crush, car 2" not in story and ("Weigh, truck 1" in story) is weighs
+
+
+async def test_a_timed_transition_that_had_its_turn_in_the_round_holds_on_until_it_is_offered():
+    """Once ``Wash`` is switched off nothing keeps ``Crush`` off the offer but the round of a
+    run, in which it had its turn: a step of that round passes over it, and the next offers it."""
+    car_2, story = one_car()
+    yard = await held_behind_wash(car_2, *weigh(story, ()))
+    NetOperations.switch_off(yard, "Wash")
+    limit = ThreadLimits.of_net(yard)
+    assert Launching.maximal_step(yard, limit, timed_chosen=frozenset({"Crush"})) == []
+    await Scrapyard.assert_held(car_2)
+    [_] = Launching.maximal_step(yard, limit)
+    assert story == ["Crush, car 2"]
+
+
+@HOW
+async def test_a_transition_that_a_launch_leaves_free_to_launch_holds_on_until_it_is_offered(how: str):
+    """``Crush`` takes every car, and waits for the busy car 2. ``Tow`` moves car 2 to the
+    road, so that ``Crush`` could launch as the step ends, but no step has offered it: it holds
+    car 3 on, and the next step crushes that."""
+    story: list[str] = []
+    car_2, car_3 = Scrapyard.car("car 2", story), Scrapyard.car("car 3", story)
+
+    def crushes(cars: list[Net], operator: str) -> Results:
+        story.append(f"Crush, {[car.params['name'] for car in cars]}")
+        return Results(scrap="scrap", operator=operator)
+
+    yard = Scrapyard.build(
+        [car_2, car_3], *tow(story, "car 2"), crush=crushes,
+        declared={"inputs": [Arcs.take("cars", "Cars", list_of="all", at_least=1), Arcs.take("operator", "Operators")]},
+    )
+    await Scrapyard.busy(car_2)
+    await launches(yard, how)
+    assert story == ["Tow, car 2"]
+    await Scrapyard.assert_held(car_3)
+    await launches(yard, how)
+    assert story == ["Tow, car 2", "Crush, ['car 3']"]
+
+
+@HOW
+@pytest.mark.parametrize("gauge", ["reserved", "in flight", "between tries"])
+async def test_a_transition_that_waits_for_an_amount_a_launched_firing_reads_holds_on(gauge: str, how: str):
+    """``Crush`` takes 3 of the water beside a car. It holds car 2, which was busy and is idle
+    now, on while ``Gauge``, launched, reads the water, and not while ``Gauge`` is only reserved."""
+    car_2, story = one_car()
+    gate = asyncio.Event()
+
+    async def gauges(water: AmountArc[int]) -> None:
+        if gauge == "between tries":
+            raise ValueError("the gauge is stuck")
+        await asyncio.wait_for(gate.wait(), 5)
+
+    def crushes(car: Net, operator: str, water: AmountArc[int]) -> Results:
+        return Results(scrap=car.params["name"], operator=operator)
+
+    yard = Scrapyard.build(
+        [car_2], *weigh(story), QuantitativePlace("Tank", "whole", 3),
+        Transition("Gauge", gauges, waits_for_launch=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(hours=1)), inputs=[Arcs.read("water", "Tank", amount=1)]),
+        crush=crushes,
+        declared={"inputs": [Arcs.take("car", "Cars"), Arcs.take("operator", "Operators"), Arcs.take("water", "Tank", amount=3)]},
+    )
+    NetOperations.switch_off(yard, "Weigh")
+    removing = await Scrapyard.busy(car_2)
+    gauging = await NetOperations.fire(yard, "Gauge")
+    if gauge != "reserved":
+        await NetOperations.launch(yard, "Gauge")
+        for _ in range(5):  # its task begins, and fails where it does
+            await asyncio.sleep(0)
+    assert await NetOperations.step(yard) == []
+    await Scrapyard.radio_removed(car_2, removing)
+    await Scrapyard.assert_held(car_2)
+    NetOperations.switch_on(yard, "Weigh")
+    await launches(yard, how)
+    if gauge == "reserved":
+        await Scrapyard.assert_not_held(car_2)
+        return
+    assert story == ["Weigh, truck 1"]
+    await Scrapyard.assert_held(car_2)
+    gate.set()
+    if gauge == "between tries":
+        await NetOperations.cancel(yard, firing=gauging.id)
+    else:
+        await NetOperations.wait(yard, [gauging])
+    NetOperations.switch_off(yard, "Weigh")
+    crushing = await NetOperations.fire(yard)
+    assert crushing.transition == "Crush"
+
+
 # --- what the checks ask, and what they cost ------------------------------------------------------
 
 
@@ -850,8 +1039,6 @@ def paint(asked: list[str]) -> list[Any]:
 
 # --- a function that fails in the check after the last launch -------------------------------------
 
-ONE_AT_A_TIME, CONCURRENT = "a run, one firing at a time", "a concurrent run"
-ACTS = pytest.mark.parametrize("act", ["step", "fire", ONE_AT_A_TIME, CONCURRENT])
 FUNCTIONS = ["guard", "filter", "binding function", "priority", "priority that is no number"]
 
 
