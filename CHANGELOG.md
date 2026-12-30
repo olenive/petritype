@@ -322,6 +322,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A step asks nothing after a launch that it does not need** (`rules/firing.md` 1, `rules/enabling.md` 13 to 15), and so does each net's step in a round of a concurrent run. It asks only the transitions that could launch as it began, can launch still and have not had their turn. It asked also the priority of one that a launch had left waiting for a token, the priority of a timed one that had launched, and the guard, the filter, the binding function and the priority of one that had no thread. Where one of these failed, the step failed; it now succeeds, and the next step meets the failure. To note since when a timed transition is enabled, a net no longer asks its priority either.
 
+- **A timed transition that waits keeps one of its priority that is due later off the offer for the whole step** (`rules/enabling.md` 14), for as long as it is firable. `Wash`, due at 9:01, waits for a van, and `Polish`, due at 9:02, can launch: a step launches `Weigh` alone. It launched `Polish` after it, since `Wash` counted only as the step began. A step asks `Wash` again after a launch only where one due later could launch, and fails where a function of `Wash` fails then.
+
 - **A request that holds a whole number of more digits than Python reads, 4,300, is refused as that**, `invalid_params` under the request's `id`. It was refused as no JSON, under no `id` (PROTOCOL.md §3).
 
 - **A cancelled run no longer fails a firing a second time** that another run lands as the first gives its async function, out of time, a turn to stop: its `Failed` was told and counted twice, and its tokens came back twice.

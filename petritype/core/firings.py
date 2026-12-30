@@ -3302,7 +3302,8 @@ class Launching:
 
         The step is judged on the marking before it: only the transitions firable when it
         starts that can launch then (``Firable.offer``), at the priority level fixed then,
-        may launch in it. Timed ones launch in the order they came due, each once in the
+        may launch in it. Timed ones launch in the order they came due, one that waits keeping
+        those due later off the offer while it is firable, each once in the
         step, though a timing that answers its own start, a delay of 0, is due again at
         once (``TimedTransitions``); ``timed_chosen`` names those a run's round chose in
         an earlier step, which this one passes over. They are handed to the net's
@@ -3352,6 +3353,7 @@ class Launching:
             transition for transition in net.transitions
             if (transition.name in offer.bindings or transition.name in offer.due_later) and transition.name not in timed_chosen
         ]
+        timed = [(each, offer.due_at[each.name]) for each in net.transitions if each.name in offer.due_at] if offer.due_at else []
         candidates = [transition for transition in offer.offered if transition.name not in timed_chosen]
         bindings = offer.bindings
         launched: list[_Flight] = []
@@ -3375,10 +3377,11 @@ class Launching:
                 launched.append(flight)
                 if chosen.timing is not None:
                     members = [each for each in members if each is not chosen]
+                    timed = [(each, due) for each, due in timed if each is not chosen]
                 Flights.start(flight)
                 if after_launch is not None:
                     after_launch(flight)
-                candidates, bindings = Launching._offered_after(net, members, maps, level, thread_limit, due_by)
+                candidates, bindings = Launching._offered_after(net, members, timed, maps, level, thread_limit, due_by)
             if holds_nets and launched:
                 Firable._hold_after(net, maps, thread_limit, due_by)
         finally:
@@ -3388,15 +3391,18 @@ class Launching:
 
     @staticmethod
     def _offered_after(
-        net: Net, members: Sequence[Transition], maps: tuple[dict, dict, dict], level: Optional[float],
-        thread_limit: ThreadLimit, due_by: Optional[int],
+        net: Net, members: Sequence[Transition], timed: Sequence[tuple[Transition, int]], maps: tuple[dict, dict, dict],
+        level: Optional[float], thread_limit: ThreadLimit, due_by: Optional[int],
     ) -> tuple[list[Transition], dict[str, Stage1Binding]]:
         """What a step offers after a launch: those of ``members`` that can launch now, in
         declared order, each with the binding it launches with, by name. One that has no
         thread is asked nothing; the others are searched for a binding, by the answer the net
         keeps, worked out again only where the launch reached (``KeptAnswers``); and only one
         that can launch is asked its priority, which must be ``level``, and whether it is due.
-        Of the timed ones those that came due first are offered (``TimedTransitions``)."""
+        Of the timed ones those that came due first are offered (``TimedTransitions``), unless
+        one of ``timed``, which were firable as the step began, each with the instant it came
+        due then, and have not launched in it, came due before them and is firable still: it
+        waits, and is asked that it is only where it would keep one off the offer so."""
         able: list[tuple[Transition, Optional[int]]] = []
         bindings: dict[str, Stage1Binding] = {}
         for transition in members:
@@ -3406,15 +3412,23 @@ class Launching:
             if not answer.launchable:
                 continue
             assert answer.binding is not None
-            timed = transition.timing is not None
-            if timed or answer.priority is None:
+            clocked = transition.timing is not None
+            if clocked or answer.priority is None:
                 if Firable._counted(net, transition, maps, raises=True, due_by=due_by) != level:
                     continue
             elif answer.priority != level:
                 continue
-            able.append((transition, net._timed[transition.name].due if timed else None))
+            able.append((transition, net._timed[transition.name].due if clocked else None))
             bindings[transition.name] = answer.binding
         earliest = min((due for _transition, due in able if due is not None), default=None)
+        for transition, due in timed:
+            # One due no earlier as the step began is passed over: its start can only have been set later since.
+            if earliest is None:
+                break
+            if due < earliest and Firable._counted(net, transition, maps, raises=True, due_by=due_by) == level:
+                noted = net._timed[transition.name].due
+                assert noted is not None
+                earliest = min(earliest, noted)
         return [transition for transition, due in able if due is None or due == earliest], bindings
 
     # --- the calls a program makes ---

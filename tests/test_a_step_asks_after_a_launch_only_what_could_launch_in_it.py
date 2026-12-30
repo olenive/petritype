@@ -11,6 +11,7 @@ The net is a depot (``depot``). What the check for holds after the last launch a
 Each test names the functions asked, as a net that checks what it keeps would ask them again."""
 
 import datetime
+import threading
 from typing import Any, Optional
 
 import pytest
@@ -201,3 +202,78 @@ async def test_a_transition_that_waits_as_the_step_begins_is_no_part_of_it(by_fu
     await NetOperations.fire(net, "Look")
     assert await step(net) == ["Open"]
     assert await step(net) == ["Pack"]
+
+
+# --- a timed transition that waits, and one due later ---------------------------------------------
+
+
+async def two_timed(loads: list[int], washes: Transition) -> Net:
+    """A depot at 9:02, where ``washes``, ``Wash`` due at 9:01, waits for the van that ``Look``,
+    reserved, reads, and ``Polish``, due at 9:02, can launch."""
+    source = ManualTime(NINE)
+    net = depot(loads, look(reserved=True), after=(washes, polish()), source=source)
+    await NetOperations.fire(net, "Look")
+    source.move_on(2 * MINUTE)
+    return net
+
+
+@pytest.mark.parametrize("loads, launched", [([1, 1], ["Weigh"]), ([1], ["Weigh", "Polish"])], ids=["a load is left", "none is"])
+async def test_a_timed_transition_that_waits_keeps_one_due_later_off_the_offer_after_a_launch(loads: list[int], launched: list[str]):
+    """``Wash``, which waits, keeps ``Polish`` off the offer after a launch as before it, for as
+    long as it is firable: ``Polish`` launches in the same step once ``Weigh`` has taken the
+    last load that ``Wash`` could take."""
+    net = await two_timed(loads, wash("guard", [], Timings.after(MINUTE)))
+    assert await step(net) == launched
+
+
+@EACH
+async def test_a_timed_transition_that_waits_is_asked_where_one_due_later_can_launch(kind: str):
+    """The step needs to know whether ``Wash`` is still firable, since ``Polish`` can launch: a
+    function of ``Wash`` that fails of load 2 fails the step."""
+    asked: list[int] = []
+    net = await two_timed([1, 2], wash(kind, asked, Timings.after(MINUTE)))
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+    assert set(asked) == {1, 2}
+    assert FiringCounts.of_net(net).launched == 1, "Weigh"
+
+
+@EACH
+async def test_a_timed_transition_that_waits_is_not_asked_where_none_due_later_can_launch(kind: str):
+    """``Polish`` is switched off, so that nothing in the step rests on whether ``Wash`` is
+    still firable."""
+    asked: list[int] = []
+    net = await two_timed([1, 2], wash(kind, asked, Timings.after(MINUTE)))
+    NetOperations.switch_off(net, "Polish")
+    assert await step(net) == ["Weigh"]
+    assert kind != "priority" or set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+
+
+async def test_a_timed_transition_that_waits_at_a_lower_priority_keeps_none_off_the_offer():
+    """``Wash`` waits, and is firable no more once its priority has fallen for the load that
+    ``Weigh`` leaves: ``Polish`` launches in the same step."""
+    washes = Transition(
+        "Wash", lambda van, load: None, inline=True, timing=Timings.after(MINUTE),
+        priority=Priorities.function(lambda load: 1 - load, name="light first"),
+        inputs=[Arcs.take("van", "Vans"), Arcs.take("load", "Loads")],
+    )
+    assert await step(await two_timed([1, 2], washes)) == ["Weigh", "Polish"]
+
+
+@pytest.mark.parametrize("in_the_step", [False, True], ids=["Haul runs as the step begins", "the step launches Haul"])
+async def test_a_timed_transition_that_waits_for_a_thread_keeps_one_due_later_off_the_offer_after_a_launch(in_the_step: bool):
+    """``Wash``, due at 9:01, needs the one thread, which ``Haul`` has or takes in this very
+    step. It keeps ``Polish``, due at 9:02, off the offer after ``Weigh`` has launched too."""
+    source = ManualTime(NINE)
+    gate = threading.Event()
+    haul = Transition("Haul", lambda van: None if gate.wait(5) else None, inputs=[Arcs.take("van", "Vans")])
+    washes = Transition("Wash", lambda car: None, timing=Timings.after(MINUTE), inputs=[Arcs.take("car", "Cars")])
+    net = depot([1], haul, after=(Place("Cars", int, [1]), washes, polish()), source=source)
+    running = [] if in_the_step else [await NetOperations.fire(net, "Haul", threads=1)]
+    source.move_on(2 * MINUTE)
+    launched = await NetOperations.step(net, threads=1)
+    assert [firing.transition for firing in launched] == (["Haul", "Weigh"] if in_the_step else ["Weigh"])
+    gate.set()
+    await NetOperations.wait(net, running or launched[:1])

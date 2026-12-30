@@ -13432,7 +13432,8 @@ class Offer:
     by name: a timed transition only once due. ``due_later`` holds each timed
     transition firable at ``level`` that can launch now but came due later than
     another firable there, with its binding, which is not offered until those that
-    came due earlier have been chosen (``TimedTransitions``), and
+    came due earlier have been chosen (``TimedTransitions``), ``due_at`` the instant
+    each timed transition firable at ``level`` came due, by name, and
     ``due_later_waiting_for_thread`` names those of them that the thread limit keeps back too."""
 
     level: Optional[float] = None
@@ -13441,6 +13442,7 @@ class Offer:
     waiting: list[tuple["Transition", "Stage1Binding"]] = field(default_factory=list)
     waiting_for_thread: list["Transition"] = field(default_factory=list)
     priorities: dict[str, float] = field(default_factory=dict)
+    due_at: dict[str, int] = field(default_factory=dict)
     due_later: dict[str, "Stage1Binding"] = field(default_factory=dict)
     due_later_waiting_for_thread: list["Transition"] = field(default_factory=list)
 
@@ -13656,6 +13658,8 @@ class Firable:
         for transition, binding, launchable, priority, due in found:
             if priority != level:
                 continue
+            if due is not None:
+                offer.due_at[transition.name] = due
             if not launchable:
                 offer.waiting.append((transition, binding))
             elif due is not None and due != earliest:
