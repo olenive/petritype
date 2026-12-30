@@ -12,12 +12,10 @@ library records both moments of every firing, ``Launched`` and ``Landed`` or
 ``Failed``, each with the firing's id, a reserved firing's ``Reserved`` before its
 ``Launched``, and the owner tells what it recorded.
 
-The owner launches with the library's calls: ``fire`` naming a transition, ``step``
-and ``launch``, which launches a firing reserved (``NetOperations``), and, for
-``fire`` naming none and each turn of a run, the net's choice with a turn inside a
-net within handed back in flight (``Launching.fire`` with ``run_inside`` off), so
-that no request waits while a transition function inside runs. Each states no
-thread limit and is judged by the one in force in the net's tree, which ``load``
+The owner launches with the library's calls: ``fire``, ``step`` and ``launch``,
+which launches a firing reserved (``NetOperations``). Each answers at launch, in
+whichever net its firing is, so that no request waits while a transition function
+runs. Each states no thread limit and is judged by the one in force in the net's tree, which ``load``
 states as it builds the net (``ThreadLimits.set``). It holds any number of firings
 in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
 ``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
@@ -34,8 +32,8 @@ firing out of time or the try of one that is due, it tells itself. A ``reset`` o
 then cancels what is in flight (``NetOperations.cancel_in_flight``).
 
 A started net fires one transition at a time, each turn the net's choice, the next
-launched once the run's own last firing has ended, and no later try of a firing of the net
-is in flight: at its landing, or through the
+launched once the run's own last firing has ended, and no later try of a firing of the net,
+or of one the run launched in a net inside, is in flight: at its landing, or through the
 caller's queue (a ``Landing`` with no firing) when it ended within the turn, so that
 requests are served between turns. It stops for its own firing's failure, a failing
 choice or a refusal of the whole net, and at rest with nothing in flight, as the
@@ -677,6 +675,8 @@ class _Loaded:
     tries_held: bool = False
     # The run's own last firing, and whether its next turn has been handed out.
     run_firing: Optional[Firing] = None
+    # Those the run launched in the nets inside, until each has ended: a later try of one holds the run too.
+    run_inside: list[Firing] = field(default_factory=list)
     turn_due: bool = False
     # Whether the run's last turn fired nothing and went on to a turn more (``_a_turn_more``).
     went_on: bool = False
@@ -2704,16 +2704,14 @@ class Owner:
 
     async def _fire(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``fire {transition?, wait?}`` (§6.3): the transition named, or the net's
-        choice, one deep step, whose turn inside a net within is not waited for here
-        (``Launching.fire`` with ``run_inside`` off), answered at launch
-        (``_answer``)."""
+        choice, one deep step, answered at launch (``_answer``)."""
         name = _optional_string(params, "transition")
         wait = _flag(params, "wait")
         net = self._loaded.outer.net
         if name is not None:
             handle = await self._launching(f"firing {name!r} by name", lambda own: Launching.fire(net, name, own=own), out)
         else:
-            handle = await self._launching("a firing", lambda own: Launching.fire(net, None, run_inside=False, own=own), out)
+            handle = await self._launching("a firing", lambda own: Launching.fire(net, None, own=own), out)
         self._flush(out)
         self._answer(request_id, [handle] if handle is not None else [], wait, out)
 
@@ -3029,6 +3027,7 @@ class Owner:
             raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(refusal))
         self._set_running(True)
         loaded.idle = False
+        loaded.run_inside = []
         loaded.until = int(until) if until is not None else None
         loaded.until_turn = None
         loaded.over = False
@@ -3115,8 +3114,8 @@ class Owner:
     async def _drive(self, out: Outgoing) -> None:
         """Keep a running net going, one transition at a time: once the run's own last
         firing has ended, its next turn, an unnamed ``fire``, which launches the tries due and
-        chooses nothing while a later try of a firing of the net, whoever launched it, is in
-        flight (``Flights.tries_again``), after what has returned
+        chooses nothing while a later try of a firing of the net, whoever launched it, or of
+        one the run launched in a net inside, is in flight (``Launching.fire``), after what has returned
         lands: a failure told in the tree then launches nothing, and the run stops as
         the call settles (``_settle``), as it does for a failure of its own inline
         firing. While a function abandoned in the tree runs, the run stops with
@@ -3183,9 +3182,10 @@ class Owner:
             with _KeptKeys.collected() as turn:
                 changes.append(turn)
                 handle = await Launching.fire(
-                    net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until),
+                    net, None, begun=begun, goes_on=self._goes_on(at_until),
                     chooses=lambda: not self._met_a_failure(),  # one it lands ends the run
                     due_by=loaded.until if at_until else None,  # what came due since is not the run's
+                    launched_inside=loaded.run_inside,
                 )
         except Exception as error:
             events = self._flush(out)
@@ -3221,6 +3221,7 @@ class Owner:
                 self._at_rest(out, begun, read)
             return
         loaded.idle = False
+        loaded.run_inside = [each for each in (*loaded.run_inside, handle) if each.path and not each.ended]
         loaded.until_turn = begun if at_until else None
         if handle.reserved or handle.between_tries:
             loaded.over = handle.between_tries and not at_until and self._until_passed()

@@ -28,7 +28,7 @@ def member(name: str, *, inline: bool, exits: bool) -> Net:
 
 
 CALLS: dict[str, Callable[[Net], Any]] = {
-    "fire": lambda net: NetOperations.fire(net),
+    "fire": lambda net: NetOperations.fire(net, wait=True),
     "sequential run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.SEQUENTIAL)),
     "concurrent run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
 }
@@ -48,7 +48,7 @@ def test_the_next_turn_is_the_next_members_after_one_left_by_what_no_firing_catc
         except BaseException as error:  # SystemExit inline, the firing's failure on a thread
             assert isinstance(error, SystemExit) == inline
         assert list(first.place("In").tokens) == [1], "A's firing failed, its token back"
-        fired = await NetOperations.fire(outer)
+        fired = await NetOperations.fire(outer, wait=True)
         assert fired is not None and fired.outcome is not None and fired.outcome.landed
         assert list(second.place("Out").tokens) == [1], "B had the next turn"
         assert list(first.place("In").tokens) == [1] and list(first.place("Out").tokens) == []

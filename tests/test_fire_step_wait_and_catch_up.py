@@ -300,7 +300,7 @@ class TestTheCalls:
         net, other = lane(gate.function), lane(double)
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
-        with pytest.raises(ValueError, match="another net"):
+        with pytest.raises(ValueError, match="its net is in another tree"):
             await NetOperations.wait(other, [firing])
         gate.open.set()
         await NetOperations.wait(net, [firing])

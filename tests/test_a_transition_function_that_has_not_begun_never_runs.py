@@ -605,8 +605,8 @@ def test_a_transition_function_that_had_begun_is_abandoned_as_before(monkeypatch
 
 
 def test_an_async_transition_function_whose_firing_ended_before_its_task_began_never_runs():
-    """A step of the outer net waits for the firing it launched in the net inside; the
-    step is cancelled while the transition function's task is held at a gate, which
+    """A fire of the outer net launches a firing in the net inside; it is
+    cancelled while the transition function's task is held at a gate, which
     lets the cancel through to the transition function rather than stop there. The
     firing ended first, so the transition function still never runs."""
     called: list[int] = []
@@ -621,22 +621,20 @@ def test_an_async_transition_function_whose_firing_ended_before_its_task_began_n
     async def go() -> None:
         loop = asyncio.get_running_loop()
         gated: list[asyncio.Task] = []
-        stepping = asyncio.ensure_future(NetOperations.fire(outer))
+        firing = asyncio.ensure_future(NetOperations.fire(outer))
         loop.set_task_factory(hold_the_first_task(asyncio.Event(), gated, lets_a_cancel_through=True))
         try:
             await in_flight(inner)
         finally:
             loop.set_task_factory(None)
         assert len(gated) == 1 and not gated[0].done()
-        stepping.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await stepping
+        assert await NetOperations.cancel_in_flight(outer) == [await firing]
         await asyncio.wait(gated, timeout=5)
         [failed] = [event for event in inner.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("cancelled", False)
         assert called == [], "the transition function was never called"
         assert AbandonedFunctions.in_tree(outer) == [] and inner.place("Jobs").tokens == [1]
-        again = await NetOperations.fire(outer)
+        again = await NetOperations.fire(outer, wait=True)
         assert again is not None and again.outcome is not None and again.outcome.landed
         assert len(called) == 1 and failed.firing not in called, "the first firing's transition function never ran"
         assert not [event for event in inner.drain_events() if isinstance(event, FunctionReturned)]

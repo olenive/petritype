@@ -234,6 +234,11 @@ class TestTheBands:
         assert story(net, 4, names) == ["early", "outer", "late", "-"]
 
     def test_the_turns_without_the_net_s_own_take_the_bands_alone(self):
+        async def landed(net: Net) -> None:
+            """The firing a turn launched has ended: a turn answers at launch."""
+            await NetOperations.until_returned(net)
+            await NetOperations.catch_up(net)
+
         net, names = bands()
         order = []
         while True:
@@ -241,6 +246,7 @@ class TestTheBands:
             if fired is None:
                 break
             order.append(names[NestedNets.resolve(net, fired.path).net_id])
+            run(landed(net))
         assert order == ["early", "early", "ring", "ring", "late"]
         assert len(net.place_named("Inbox").tokens) == 3, "Forward never fired"
 
@@ -728,16 +734,17 @@ class TestTheRuntime:
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
 class TestAFiringTheRunLaunchedInside:
-    """A sequential run waits for the first try of a firing it launched in an inner-first
-    place, so the net around fires once it has ended: by landing or, where another try
-    follows, by failing. A concurrent run waits for no function that runs
+    """A sequential run waits for every try of a firing it launched in an inner-first
+    place, so the net around fires once the firing has ended, or while it is between tries
+    and none is due. A concurrent run waits for no function that runs
     (rules/nets-inside-nets.md 23): the net around fires in its next round."""
 
     @staticmethod
-    def office(declines: int, wait: int = 0) -> tuple[Net, list[tuple[str, str]]]:
+    def office(declines: int, wait: int = 0, *, held: bool = True) -> tuple[Net, list[tuple[str, str]]]:
         """``Work``, in the box, ends a try only some turns after its launch, the first
-        ``declines`` of its tries failing, the next ``wait`` seconds after; a later one ends
-        once ``Release``, in the net around, has fired. And what the net tells, in order."""
+        ``declines`` of its tries failing, the next ``wait`` seconds after; a later one ends,
+        where ``held``, once ``Release``, in the net around, has fired. And what the net
+        tells, in order."""
         tried, released, told = [], asyncio.Event(), []
 
         async def work(job: int) -> None:
@@ -746,7 +753,7 @@ class TestAFiringTheRunLaunchedInside:
                 await asyncio.sleep(0)
             if len(tried) <= declines:
                 raise ValueError("declined")
-            if len(tried) > 1:
+            if held and len(tried) > 1:
                 await released.wait()
 
         box = NetOperations.build([
@@ -769,7 +776,8 @@ class TestAFiringTheRunLaunchedInside:
 
     @staticmethod
     def ran(net: Net, mode: ExecutionMode) -> RunSummary:
-        """A run that held ``Release`` back until ``Work``'s later try landed would never end."""
+        """Where the later try is held, a run that held ``Release`` back until it landed would
+        never end."""
         return run(asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5))
 
     def test_one_with_no_other_try(self, mode):
@@ -779,13 +787,12 @@ class TestAFiringTheRunLaunchedInside:
         assert told == [("Launched", "Work"), *(release + work if mode is ExecutionMode.CONCURRENT else work + release)]
 
     def test_one_whose_next_try_is_due_at_once(self, mode):
-        net, told = self.office(declines=1)
+        concurrent = mode is ExecutionMode.CONCURRENT
+        net, told = self.office(declines=1, held=concurrent)
         assert self.ran(net, mode).quiesced
-        tries, release = [("TryFailed", "Work"), ("TryLaunched", "Work")], [("Launched", "Release"), ("Landed", "Release")]
-        assert told == [
-            ("Launched", "Work"), *(release + tries if mode is ExecutionMode.CONCURRENT else tries + release),
-            ("Landed", "Work"),
-        ]
+        tries = [("TryFailed", "Work"), ("TryLaunched", "Work"), ("Landed", "Work")]
+        release = [("Launched", "Release"), ("Landed", "Release")]
+        assert told == [("Launched", "Work"), *(release + tries if concurrent else tries + release)]
 
     def test_one_that_waits_for_its_next_try(self, mode):
         net, told = self.office(declines=1, wait=5)

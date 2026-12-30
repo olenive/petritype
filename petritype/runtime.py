@@ -3085,15 +3085,15 @@ class Runner:
         launches before the next command (``_take_input``); then launches the tries due in every net of that tree, the
         earliest due first, and those that come due as an inline one of them runs, until
         none is due (``_launch_due``); then, when
-        nothing of the net is in flight and the limit is not reached
+        nothing of the net is in flight, nor anything the run launched inside it, and the limit is not reached
         (``_launches_left``, the input's launches counted; once it is, the run carries on
         what is under way and ends, ``_at_its_limit``) and no firing around the net
         holds it (``_net_held``), makes one deep step
-        (``NetOperations.fire`` naming none: a firing inside a net within it is
-        launched, run and landed there); then lands what has returned in the net and
+        (``NetOperations.fire`` naming none); then lands what has returned in the net and
         the nets inside it, whoever launched it, and then launches the tries due
         (``_land_returned``), and waits for every firing of the net in flight, its own
-        and those the program or a ``Fire`` launched, landing what returns meanwhile
+        and those the program or a ``Fire`` launched, and for each one in flight that the run
+        launched in a net inside, a later try included, landing what returns meanwhile
         there and inside, and launching each try as it comes due.
 
         A round that took input, launched or landed anything is followed by the next at
@@ -3121,6 +3121,7 @@ class Runner:
         not_past = None if until is None else _goes_on(ctx)
         went_on = False  # the round before went on for what a round more would launch (``_a_round_more``)
         begins = True
+        inside: list[Firing] = []  # the firings the run launched in the nets inside, until each has ended
         try:
             while True:
                 _ends_on_a_failure(ctx)
@@ -3152,7 +3153,9 @@ class Runner:
                     took += _launch_due(ctx, may_try, until_none_due=True)
                 fired = chose = False
                 net_held = ctx._inside and _net_held(net)
-                if not waiting_on and not net_held and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
+                inside = [each for each in inside if not each.ended]
+                if not waiting_on and not net_held and not Flights.in_flight(net) \
+                        and not (inside and Flights.flying_inside(net, inside)) and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
                     found = await Launching.choice(
@@ -3162,17 +3165,17 @@ class Runner:
                     if found is not None:
                         fired = True
                         if isinstance(found, Firing):
-                            # A firing inside a net within it, landed within the call
-                            # unless it is reserved, counted as it moved (``_counted``).
-                            assert found.outcome is not None or found.reserved or found.between_tries
-                            if until is not None and not found.reserved:
-                                _held_past(ctx)
+                            # A firing inside a net within it, counted as it moved (``_counted``).
+                            if not found.ended:
+                                inside.append(found)
+                            if until is not None and (found.ended or found.between_tries):
+                                _held_past(ctx)  # its inline function ran
                             _ends_on_a_failure(ctx)
                         elif found.observer_error is not None:
                             raise found.observer_error
                 after = await _land_returned(ctx)
                 landed += after
-                while _started(net):
+                while _started(net) or inside and Flights.flying_inside(net, inside):
                     _ends_on_a_failure(ctx)
                     index = net._index
                     if ctx._inside or index is None or index.holds_nets or index.tries_again:  # else no try can come due

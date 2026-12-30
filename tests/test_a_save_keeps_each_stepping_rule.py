@@ -163,7 +163,7 @@ def test_a_loaded_rule_is_the_one_the_next_fire_goes_by():
     fires, keeps_still = NetJson.save(waking), NetJson.save(net)
     assert asyncio.run(NetOperations.fire(net)) is None and bows(net.subnet("Stage")) == 0
     NetJson.load_into(net, fires)
-    assert asyncio.run(NetOperations.fire(net)) is not None and bows(net.subnet("Stage")) == 1
+    assert asyncio.run(NetOperations.fire(net, wait=True)) is not None and bows(net.subnet("Stage")) == 1
     NetJson.load_into(net, keeps_still)
     assert asyncio.run(NetOperations.fire(net)) is None and bows(net.subnet("Stage")) == 0
 

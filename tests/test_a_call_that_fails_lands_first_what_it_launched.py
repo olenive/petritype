@@ -272,8 +272,8 @@ class TestAFiringThatFailsAsItLands:
 
     @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
     def test_in_a_net_inside_that_the_deep_step_entered_is_noted_too(self, inline: bool, on_the_caller_s_thread: None):
-        """The unnamed fire launches ``Ship`` in the subnet ``Bay`` and lands it, failed,
-        and an observer raises as that is told."""
+        """The unnamed fire, asked to wait, launches ``Ship`` in the subnet ``Bay`` and lands
+        it, failed, and an observer raises as that is told."""
         bay = shipping(None, [], inline=inline, parcels=(1,), breaks=(1,))
         net = NetOperations.build([SubnetPlace("Bay", bay)], exposed=True)
 
@@ -283,7 +283,7 @@ class TestAFiringThatFailsAsItLands:
 
         NetOperations.observe(net, at_the_failure, inside=True, stop_on_failure=True)
         with pytest.raises(KeyError, match="seen Failed") as raised:
-            asyncio.run(NetOperations.fire(net))
+            asyncio.run(NetOperations.fire(net, wait=True))
         assert raised.value.__notes__ == [broke("Ship", "parcel", "ValueError: parcel 1 broke")]
 
 

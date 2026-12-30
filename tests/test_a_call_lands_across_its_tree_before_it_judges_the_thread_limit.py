@@ -328,18 +328,17 @@ async def ten_times(x: int) -> int:
 @pytest.mark.parametrize("lands", ["outermost", "inside"])
 @pytest.mark.asyncio
 async def test_a_firing_inside_that_another_call_landed_meanwhile_lands_no_more(by, lands, monkeypatch):
-    """A turn that falls to the subnet, a sequential run's or a fire's that names nothing,
-    waits for its firing's transition function to end, and a concurrent run whose round
+    """A sequential run waits for the firing it launched in the subnet to end, and so does a
+    fire that names nothing and is asked to wait, and a concurrent run whose round
     changed nothing for any in its tree. Meanwhile the program's catch-up, on the
     net around or on the subnet, lands it, as every call that lands may anywhere in its
-    tree. The turn, or the run, lands it no more: it lands once, its result placed once."""
+    tree. The fire, or the run, lands it no more: it lands once, its result placed once."""
     inner = construct([
         Place("In", int, [1]), Place("Out", int),
         Transition("Work", ten_times, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], exposed=True, record_events=True)
     outer = construct([SubnetPlace("Room", inner)], exposed=True)
-    waits = "until_any_returns_or_starts" if by == "concurrent run" else "function_ended"
-    original = getattr(Flights, waits)
+    original = Flights.until_any_returns_or_starts
     meanwhile: list[Firing] = []
 
     async def ended(*args, **kwargs) -> None:
@@ -349,9 +348,9 @@ async def test_a_firing_inside_that_another_call_landed_meanwhile_lands_no_more(
             meanwhile.extend(flight.handle for flight in flights)
             await NetOperations.catch_up(outer if lands == "outermost" else inner)  # the program's call
 
-    monkeypatch.setattr(Flights, waits, staticmethod(ended))
+    monkeypatch.setattr(Flights, "until_any_returns_or_starts", staticmethod(ended))
     if by == "fire":
-        fired = await NetOperations.fire(outer)
+        fired = await NetOperations.fire(outer, wait=True)
         assert fired is not None and fired.outcome is not None and fired.outcome.landed
     else:
         mode = ExecutionMode.SEQUENTIAL if by == "sequential run" else ExecutionMode.CONCURRENT

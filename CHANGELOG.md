@@ -6,6 +6,24 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 
 ### Changes that can break a program or a reader of the wire
 
+- **A firing in a net inside is in flight like any other** (`rules/nets-inside-nets.md` 22, `rules/firing.md` 2, 4 and 27). `NetOperations.fire` naming no transition answers at launch whichever net its firing is in, where it waited until a firing inside had ended. A yard holds a car, whose net has `Remove radio`, on a thread, and `Drain oil`; `Crush` takes a car and an operator, who comes back, and `Lunch`, declared after it, takes an operator who does not. With two operators, five fires of the yard, one after another:
+
+| Fire | Was | Now |
+|---|---|---|
+| 1 | `Remove radio`, answered once the radio is out | `Remove radio`, answered while its function runs |
+| 2 | `Drain oil` | `Drain oil` |
+| 3 | `Crush` | `Lunch`: the radio is still being removed, so the car cannot be crushed |
+| 4 | `Lunch` | `Lunch`: no operator is left |
+| 5 | `Lunch` | `None`; the car is never crushed |
+
+  A program that relied on the wait asks for it: `await NetOperations.fire(net, wait=True)`. `None` says that nothing can launch now, not that the nets inside have finished: a function may still run there, so a loop that fires until it gets `None` waits for each firing. The firing handed back may be in flight, and the later call that lands it tells its failure. Cancelling the task of a fire that waits leaves the firing in flight, as it does for one of the net itself, where it cancelled a firing inside; `cancel_in_flight` cancels it. `NestedNets.take_turn` answers at launch in the same way, and raises only a failure met by then.
+
+- **A wait asked of a net serves a firing of any net of its tree**, through its tries, wherever in the tree that net now is, and answers at once for a firing that has ended, whether or not its net has left the tree. It was refused for a firing of any net but the one asked. For a firing that has not ended in a net of another tree it is refused with `ValueError`: `a wait on net '#4' cannot reach firing 7 of transition 'Remove radio': its net is in another tree; wait for it on a net of that tree`.
+
+- **A run that fires one firing at a time waits for each later try of a firing it launched in a net inside**, as for one of its own net. It waited for the first try alone. A net started on a runner does the same.
+
+- **A `fire`, `step` or `launch` that fails while it waits for the end lands what it launched and notes each of those firings that failed on its error**, as one that fails before it waits does (`rules/firing.md` 2).
+
 - **A topology's transition says how its function runs**: `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`, so that a reader can tell an async transition function, which uses no thread. In `petritype.runner.protocol`, `TopologyTransition.runs` replaces `inline`, and `PROTOCOL_VERSION` is 4 (PROTOCOL.md §5.1, §10).
 
 - **The limit on threads is the thread limit.** Capacity is a place's alone, as in the literature. Renamed, with no alias kept:

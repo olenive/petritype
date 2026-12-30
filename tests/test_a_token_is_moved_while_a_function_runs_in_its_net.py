@@ -475,17 +475,18 @@ async def test_an_inline_firing_of_a_round_whose_net_is_moved_in_that_round_land
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked", ["a wait", "a fire in the net around that names no transition"])
+@pytest.mark.parametrize("asked", ["a wait", "a wait asked of the net around", "a fire in the net around that names no transition"])
 async def test_a_call_that_waits_for_the_work_waits_for_the_move_too(asked):
     load, move = Work(), Work(pass_on)
     work = player(load)
     net = hall(work, assign(move), stepping="inner_first")
-    if asked == "a wait":
-        calling = asyncio.ensure_future(NetOperations.wait(work, [await NetOperations.fire(work, "Load")]))
+    if asked.startswith("a wait"):
+        on = work if asked == "a wait" else net
+        calling = asyncio.ensure_future(NetOperations.wait(on, [await NetOperations.fire(work, "Load")]))
     else:
-        calling = asyncio.ensure_future(NetOperations.fire(net))
+        calling = asyncio.ensure_future(NetOperations.fire(net, wait=True))
     await load.has_begun()
-    while asked == "a wait" and not work._wakes:
+    while asked.startswith("a wait") and not (work._wakes or net._wakes):
         await asyncio.sleep(0)  # it waits, before the move begins
     [loading] = [flight.handle for flight in work._live.values()]
     await moving(net, move)

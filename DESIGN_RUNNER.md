@@ -45,10 +45,7 @@ behind it whose reasons the code does not hold.
   protocol.
 - **Private calls into the library.** The owner launches and lands through the
   library's calls, as any program does, and takes privately what the public
-  interface does not give, above all: the net's
-  choice with a turn inside a net within handed back in flight (`Launching.fire` with
-  `run_inside` off), since the public `fire` runs that firing within the call and
-  would hold every request meanwhile; a wait for something to land without the
+  interface does not give, above all: a wait for something to land without the
   recheck of a kept answer (`Flights.until_returned(net, recheck=False)`), since the
   owner wakes for a recheck at its own timer; the nets of the tree with a firing in
   flight (`Flights.tree`), through whose firings it finds the nets a firing took,

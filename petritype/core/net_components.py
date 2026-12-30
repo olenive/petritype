@@ -20784,12 +20784,16 @@ class NestedNets:
     async def take_turn(net: Net, part: Literal["ahead", "behind"]) -> Optional[InnerFiring]:
         """One firing among the turns of one part of this net's round (``turns``),
         never one of this net's own transitions: the first member whose deep step
-        launches, its transition function run and the firing landed within the call
-        (``NetOperations.fire``). Its events are drained into this net's log, the
-        ring's cursor moves as ``took_turn`` says, and the firing is returned as an
-        ``InnerFiring``; it is counted, and named in ``last_landed``, by the net it
-        happened in alone (``FiringCounts``). A failed firing raises its
-        ``TransitionFailedError``. What an observer attached with
+        launches. It returns at launch, as ``NetOperations.fire`` does, with the
+        firing as an ``InnerFiring``. An inline transition function has run by then, and a
+        firing that has failed by then raises its ``TransitionFailedError``. Any other
+        firing is in flight: the next call that lands on a net of the tree lands it, and
+        its failure is told to the observers and the log. A firing of a transition that
+        waits for its launch is reserved. ``NetOperations.fire`` hands back a ``Firing``,
+        which a program can wait for. The events of the launch are drained into this net's
+        log, the ring's cursor moves as ``took_turn`` says, and the firing is counted, and
+        named in ``last_landed``, by the net it happens in alone (``FiringCounts``). What
+        an observer attached with
         ``stop_on_failure`` raised goes on out of the call, as out of
         ``NetOperations.fire``. ``None`` when no member of that part has
         anything to fire. Refused as a ``step`` is
@@ -29940,7 +29944,9 @@ class NetOperations:
         transition function runs within the launch and lands before this returns, and one
         that fails with its next try due at once, no wait between its tries, is tried again
         first; any other try that comes due meanwhile waits for the next call. With
-        ``wait`` it returns once the firing has ended, its outcome on the handle.
+        ``wait`` it returns once the firing has ended, its outcome on the handle, or, on a
+        clock that stands still, while the firing is between tries, as ``wait`` does.
+        All this is the same in whichever net of the tree the firing is.
 
         Naming ``transition``, it launches that transition, chosen by no selector, or
         refuses with the first reason that applies, and nothing changes:
@@ -29953,10 +29959,11 @@ class NetOperations:
         Naming none, it launches the net's choice, one deep step: the turns ahead of
         its own (inner-first places, then the ring after its cursor), its selector's
         choice, then the turns behind, by the stepping rules of its places
-        (``NestedNets``). Where the turn falls to a net inside, that firing is launched,
-        run and landed within the call, its handle's ``path`` the way down. ``None``
-        when nothing could fire, which is no error; refused only while a function the
-        engine abandoned has not returned or the net is held still.
+        (``NestedNets``). Where the turn falls to a net inside, that firing is launched
+        there, its handle's ``path`` the way down. ``None``
+        when nothing can launch now, which is no error, and does not say that the nets
+        inside have finished: a transition function may still run there. Refused only while
+        a function the engine abandoned has not returned or the net is held still.
 
         ``threads`` is the thread limit the call states (``ThreadLimits``), in force
         in the whole tree from then on until another call states one; left out, the call
@@ -30080,8 +30087,12 @@ class NetOperations:
         it, another call's cancel included, landing whatever returns meanwhile anywhere
         in the tree ``net`` is in and failing what runs out of time, and hand back each
         one's ``FiringOutcome`` in the order given, one for each firing handed. A firing
-        that has ended already answers at once. Each must be one ``fire`` or ``step`` of
-        ``net`` handed back. A firing reserved is not waited for: it stays reserved and
+        that has ended already answers at once, also once its net has left the tree. One
+        that has not may be of any net of the tree ``net`` is in, wherever there its net now
+        is, whichever net's call launched it; where its net is in another tree the wait is
+        refused with ``ValueError``. While another firing holds the net of one in flight,
+        with the token that carries it, the wait goes on until that lets go. A firing
+        reserved is not waited for: it stays reserved and
         its place in the list holds ``None``, its outcome as its handle says it
         (``Firing.outcome``). A firing between tries is waited for through its tries,
         but its place holds ``None`` where nothing the wait waits for can end: on a

@@ -615,6 +615,20 @@ class Flights:
         return any(flight.firing_ids.try_number > 1 for flight in net._live.values() if not flight.reserved)
 
     @staticmethod
+    def flying_inside(net: Net, firings: Iterable[Firing]) -> list[_Flight]:
+        """Of ``firings``, those in flight in a net that is inside ``net`` now: neither one
+        that has ended or is between tries, nor one whose net has left."""
+        flights = [flight for each in firings if (flight := each._flight) is not None and flight.started]
+        found = []
+        for flight in flights:
+            around = Containment.around(flight.net)
+            while around is not None and around is not net:
+                around = Containment.around(around)
+            if around is net:
+                found.append(flight)
+        return found
+
+    @staticmethod
     def returned_after(net: Net, instant: int) -> bool:
         """Whether a firing in flight in ``net`` or a net inside it, not landed yet, has a
         transition function that returned once the net's clock read later than
@@ -2316,9 +2330,15 @@ class Flights:
         (``_told_failed``). A try due that a function
         abandoned in the tree holds up ends the wait with ``FunctionStillRunningError``,
         or, where each such function's transition is switched off when it fails, is
-        waited for until they have returned (``Retries.ensure_run_may_launch``). While a
-        firing, or its abandoned function, holds the net with a token, one in flight lands
-        only once that has let go (``until_let_go``). ``into`` is as for ``launch_due``."""
+        waited for until they have returned (``Retries.ensure_run_may_launch``).
+
+        Each of ``flights`` may be of any net of the tree ``net`` is in, wherever there its
+        net now is; where that net leaves the tree meanwhile, the wait is refused
+        (``_ensure_reached``). While a firing, or its abandoned function, holds that net with
+        a token, one in flight there lands only once that has let go, which the wait waits
+        for. On a clock that moves it waits so too for a try due in a net that firings in
+        flight hold, with a token or at a port (``_let_go_in_time``). ``into`` is as for
+        ``launch_due``."""
         while True:
             EncapsulatedNets.ensure_not_told(net, "a wait")
             await Flights.land_tree(net)
@@ -2331,43 +2351,80 @@ class Flights:
             ]
             if not pending:
                 return
+            Flights._ensure_reached(net, pending)
             flying = [flight for flight in pending if not flight.reserved]
-            if flying and net._inside is not None and HeldTokens.lands_nothing(net):
-                await Flights.until_let_go(net)
-                continue
             held = [
                 flight for flight in pending
-                if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
+                if flight.reserved and (at := Retries.due_at(flight.net, flight)) is not None and at <= reading
             ]
             # A try due that an abandoned function holds: the wait ends with the error, or waits for the return of
             # functions whose transitions are switched off when they fail, as a run does. Nothing is started yet.
             waited = Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}") \
                 if held and AbandonedFunctions.in_tree(net) else []
+            stands_still = ClockStates.stands_still(net._clock)
+            # The nets in which a firing waited for goes on only once a firing, or its abandoned function, lets go.
+            kept = {id(flight.net): flight.net for flight in flying if HeldTokens.lands_nothing(flight.net)}
+            if not stands_still:
+                kept.update((id(flight.net), flight.net) for flight in held if Flights._let_go_in_time(flight.net))
             timers: list[asyncio.Future] = []
-            if not ClockStates.stands_still(net._clock):
+            if not stands_still:
                 ahead = [
                     at for flight in pending if flight.reserved
-                    for at in (Retries.due_at(net, flight), NetTimeDeadlines.due_at(flight))
+                    for at in (Retries.due_at(flight.net, flight), NetTimeDeadlines.due_at(flight))
                     if at is not None and at > reading
                 ]
                 if ahead:
                     timers.append(asyncio.ensure_future(ClockStates.until_reading(net._clock, min(ahead))))
+            waited = [*waited, *(
+                record for each in kept.values() for record in HeldTokens.keeping(each)
+                if all(record is not other for other in waited)
+            )]
             also = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(waited))] if waited else []
-            watched = list(net._live.values())
+            nets = {id(each): each for each in (net, *(flight.net for flight in pending))}
+            watched = [
+                flight for each in nets.values() if not HeldTokens.lands_nothing(each) for flight in each._live.values()
+            ]
+            watched += [flight for each in kept.values() for flight in Flights._letting_go(each)]
             # A try due that waits for a thread waits for what holds one, anywhere in the tree: a firing in
             # flight, since an abandoned function is ``waited``. With none, nothing could give a thread back.
-            thread = not waited and any(Flights._waits_for_thread(net, flight) for flight in held)
+            thread = not waited and any(Flights._waits_for_thread(flight.net, flight) for flight in held)
             if thread:
-                watched = [flight for each in Flights.tree(Containment.outermost(net)) for flight in each._live.values()]
+                watched = [
+                    flight for each in Flights.tree(Containment.outermost(net)) if not HeldTokens.lands_nothing(each)
+                    for flight in each._live.values()
+                ]
                 thread = any(flight.started for flight in watched)
-            if not flying and not timers and not also and not thread:
+            if not flying and not timers and not also and not thread and not kept:
                 return
             try:
-                # Woken too as a firing of the net fails, another call's cancel say (``_told_failed``).
-                await Flights.until_any_returns_or_starts(net, watched, [*timers, *also])
+                # Woken too as a firing of these nets fails, another call's cancel say (``_told_failed``).
+                await Flights.until_any_returns_or_starts(
+                    net if len(nets) == 1 and not kept else Containment.outermost(net), watched, [*timers, *also],
+                    let_go=bool(kept),
+                )
             finally:
                 for each in (*timers, *also):
                     each.cancel()
+
+    @staticmethod
+    def _ensure_reached(net: Net, flights: Sequence[_Flight]) -> None:
+        """Refuse a wait asked of ``net`` for one of ``flights``, none of which has ended,
+        whose net is not in the tree ``net`` is in: no call on ``net`` lands it."""
+        for flight in flights:
+            if flight.net is net or Containment.outermost(flight.net) is Containment.outermost(net):
+                continue
+            raise ValueError(
+                f"a wait on {_Refusals.library_name(net)} cannot reach firing {flight.handle.id} of transition "
+                f"{flight.transition.name!r}: its net is in another tree; wait for it on a net of that tree"
+            )
+
+    @staticmethod
+    def _let_go_in_time(net: Net) -> bool:
+        """Whether something holds ``net``, with a token or at a port, and lets go of it by
+        itself: every firing that does is in flight, or its abandoned function has still to
+        return. One that is reserved or between tries need not."""
+        holding = Flights.holding(net)
+        return bool(holding or HeldTokens.lands_nothing(net)) and all(flight.started for flight in holding)
 
     @staticmethod
     def _waits_for_thread(net: Net, flight: _Flight) -> bool:
@@ -3024,7 +3081,6 @@ class Launching:
         thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Net, Transition], None]] = None,
-        run_inside: bool = True,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
@@ -3037,13 +3093,10 @@ class Launching:
         of the ring, then its outer-first places), each net by its own rules. What a fire
         that names no transition does, and a sequential run each round; a concurrent run
         launches otherwise (``petritype.runtime``). A turn
-        inside launches there, runs its transition function within the call, lands it and
-        hands back its handle, its path the way down.
-        Without ``run_inside`` (the protocol runner, which serves other requests while a
-        transition function runs) a turn inside hands back the handle of a firing whose
-        function is started and not waited for, landed within the call only when its
-        function is inline. The net's own choice is launched and its function started,
-        the flight handed back. A transition whose transition function does not fit the
+        inside launches there and hands back the firing's handle, its path the way down: its
+        function is started and not waited for, and it has landed or failed, or is between
+        tries, only when its function is inline. The net's own choice is launched and its
+        function started, the flight handed back. A transition whose transition function does not fit the
         thread limit waits for a thread, not offered; a thread the system refuses with a
         transition function of the net on a thread is the same, the choice made again
         with the cursors put back. ``None`` when nothing could launch. Each net whose
@@ -3068,16 +3121,16 @@ class Launching:
         since = net._gen
         deep = NestedNets.any_nested(net)
         if deep:
-            found = await Launching.turn(net, "ahead", thread_limit, before_launch=before_launch, run_inside=run_inside,
-                                         begun=begun, into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
+            found = await Launching.turn(net, "ahead", thread_limit, before_launch=before_launch, begun=begun,
+                                         into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
         own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun, due_by=due_by, into=into)
         if own is not None:
             return own
         if deep:
-            found = await Launching.turn(net, "behind", thread_limit, before_launch=before_launch, run_inside=run_inside,
-                                         begun=begun, into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
+            found = await Launching.turn(net, "behind", thread_limit, before_launch=before_launch, begun=begun,
+                                         into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
         KeptAnswers.settle(net, since)
@@ -3149,7 +3202,6 @@ class Launching:
         thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Net, Transition], None]] = None,
-        run_inside: bool = True,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
@@ -3158,15 +3210,13 @@ class Launching:
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
         (``NestedNets.turns``): the first member whose deep step launches. Its
-        transition function runs, and it lands, within the call; without ``run_inside`` it
-        is not waited for (``choice``). The ring's
+        transition function is not waited for (``choice``). The ring's
         cursor moves to the member, a failed firing as well, and the member's events are
         gathered into ``net``'s log. Its handle is handed back, its path the way down from
-        ``net``. A cancellation while the function runs drops the firing as cancelled and
-        goes on. So does what no firing catches, which an inline function raises once its
-        firing has failed (``Flights._end_and_raise``): the cursor moves and the events
-        are gathered as for a function on a thread that raised the same; and so does what
-        an observer raised as it was told of the firing (``choice``). Each net whose
+        ``net``. What no firing catches, which an inline function raises once its firing has
+        failed (``Flights._end_and_raise``), goes on out of the call, the cursor moved and
+        the events gathered; and so does what an observer raised as it was told of the firing
+        (``choice``). Each net whose
         choice it begins is noted in ``begun`` where given, and ``into``, ``goes_on``,
         ``due_by`` and ``in_a_run`` are as for ``choice``."""
         launched: list[_Flight] = [] if into is None else into
@@ -3175,14 +3225,14 @@ class Launching:
                 continue
             before = len(launched)
             try:
-                found = await Launching._member(member, thread_limit, before_launch=before_launch,
-                                                run_inside=run_inside, begun=begun, into=launched, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
+                found = await Launching._member(member, thread_limit, before_launch=before_launch, begun=begun,
+                                                into=launched, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             except BaseException as error:
                 if isinstance(error, Exception) and len(launched) == before:
                     raise
                 # It launched a firing, as whose telling an observer raised, after which the check for nets
-                # to hold still failed, or whose function was cancelled as it ran or raised what no firing
-                # catches: it was the member's turn.
+                # to hold still failed, or whose inline function raised what no firing catches: it was the
+                # member's turn.
                 NestedNets.took_turn(net, member)
                 NestedNets.drain(net)
                 raise
@@ -3199,7 +3249,6 @@ class Launching:
         thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Net, Transition], None]],
-        run_inside: bool,
         begun: Optional[list[Net]],
         into: list[_Flight],
         goes_on: Optional[Callable[[int], bool]],
@@ -3208,8 +3257,8 @@ class Launching:
     ) -> Optional[Firing]:
         inner = member.net
         found = await Launching.choice(
-            inner, thread_limit, before_launch=before_launch, run_inside=run_inside, begun=begun,
-            into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run,
+            inner, thread_limit, before_launch=before_launch, begun=begun, into=into, goes_on=goes_on, due_by=due_by,
+            in_a_run=in_a_run,
         )
         if found is None or isinstance(found, Firing):
             return found
@@ -3223,22 +3272,8 @@ class Launching:
                     Flights.land(flight)
                     Flights.try_again(flight, thread_limit, into, goes_on)
             raise observer_error
-        if flight.reserved:
-            return flight.handle
-        if not run_inside:
-            if Flights._at_once(flight):
-                Flights.land(flight)
-                Flights.try_again(flight, thread_limit, into, goes_on)
-            return flight.handle
-        try:
-            await Flights.function_ended(flight)
-        except asyncio.CancelledError:
-            NestedNets.drain(inner)
-            raise
-        at_once = Flights._at_once(flight)
-        if Flights._still_to_land(flight):
+        if Flights._at_once(flight) and not flight.reserved:
             Flights.land(flight)
-        if at_once:
             Flights.try_again(flight, thread_limit, into, goes_on)
         return flight.handle
 
@@ -3521,18 +3556,18 @@ class Launching:
     @staticmethod
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
-        run_inside: bool = True, begun: Optional[list[Net]] = None, goes_on: Optional[Callable[[int], bool]] = None,
+        begun: Optional[list[Net]] = None, goes_on: Optional[Callable[[int], bool]] = None,
         chooses: Optional[Callable[[], bool]] = None, due_by: Optional[int] = None, own: Optional[_OwnChange] = None,
+        launched_inside: Sequence[Firing] = (),
     ) -> Optional[Firing]:
-        """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
-        that falls to a net inside is handed back in flight unless its transition
-        function is inline (``choice``). An unnamed fire notes in ``begun`` each net
+        """``NetOperations.fire``. An unnamed fire notes in ``begun`` each net
         whose choice it begins, where given. ``goes_on``, given, is asked before each
         try launches (``Flights.launch_due_in``), and
         ``chooses``, given, once what has returned has landed, before a due try launches
         and before an unnamed fire chooses: nothing launches once it says no; such a fire is a
         started net's turn, and so launches every try that comes due before it chooses, and
-        chooses nothing while a later try of a firing of ``net`` is in flight (``Flights.tries_again``). ``due_by``
+        chooses nothing while a later try of a firing of ``net`` is in flight (``Flights.tries_again``), or one of
+        ``launched_inside``, the firings the run itself launched in the nets inside. ``due_by``
         is as for ``choice``. ``own``, given, gathers what the call changes itself."""
         def may_try(due: int) -> bool:
             return (chooses is None or chooses()) and (goes_on is None or goes_on(due))
@@ -3542,40 +3577,63 @@ class Launching:
         await Flights.land_tree(net, act=act)
         tried: list[_Flight] = []
         launched: list[_Flight] = [] if own is None else own.flights
+        handle: Optional[Firing] = None
         try:
             thread_limit = Launching.thread_limit(net, threads)
             Flights.launch_due(net, thread_limit, into=tried, goes_on=may_try, until_none_due=chooses is not None)
             if own is not None:
                 Launching._own_begins(own)
+            flight: Optional[_Flight] = None
             if transition is not None:
                 flight = Launching.named(net, transition, thread_limit, act)
             else:
-                if chooses is not None and (Flights.tries_again(net) or not chooses()):
+                if chooses is not None and (
+                    Flights.tries_again(net) or (launched_inside and Flights.flying_inside(net, launched_inside))
+                    or not chooses()
+                ):
                     return None
                 Launching.none_abandoned(net, act, thread_limit)
                 Launching.held(net, act)
                 found = await Launching.choice(
-                    net, thread_limit, run_inside=run_inside, begun=begun, into=launched, goes_on=goes_on, due_by=due_by,
+                    net, thread_limit, begun=begun, into=launched, goes_on=goes_on, due_by=due_by,
                 )
                 if found is None:
                     return None
                 if isinstance(found, Firing):
-                    return found
-                flight = found
-            launched.append(flight)
-            observer_error = flight.observer_error
-            if Flights._at_once(flight) and not flight.reserved:
-                with NetEvents.after_launch(observer_error):
-                    Flights.land(flight)
-                    Flights.try_again(flight, thread_limit, launched, goes_on)
-            if observer_error is not None:
-                raise observer_error
+                    handle = found  # in a net inside, landed already where its function is inline (``_member``)
+                else:
+                    flight = found
+            if flight is not None:
+                handle = flight.handle
+                launched.append(flight)
+                observer_error = flight.observer_error
+                if Flights._at_once(flight) and not flight.reserved:
+                    with NetEvents.after_launch(observer_error):
+                        Flights.land(flight)
+                        Flights.try_again(flight, thread_limit, launched, goes_on)
+                if observer_error is not None:
+                    raise observer_error
         except Exception as error:
             Launching._land_launched(net, [*tried, *launched], error)
             raise
-        if wait:
-            await Flights.until_ended(net, [flight])
-        return flight.handle
+        if wait and handle is not None and handle._flight is not None:
+            await Launching._until_launched_ended(net, [handle._flight], tried, launched)
+        return handle
+
+    @staticmethod
+    async def _until_launched_ended(
+        net: Net, flights: Sequence[_Flight], tried: list[_Flight], launched: Sequence[_Flight],
+    ) -> None:
+        """What a call on ``net`` that launched ``flights`` waits for where it was asked to
+        (``Flights.until_ended``). Where that fails, an observer raising as it is told say,
+        the call fails as it does before it waits: what it ``launched``, and the firings
+        whose tries it launched, ``tried``, land where their functions have returned, and
+        those that failed are noted on its error (``_land_launched``)."""
+        try:
+            await Flights.until_ended(net, flights, tried)
+        except Exception as error:
+            Launching._land_launched(net, [*tried, *(each for each in launched if each not in tried)], error)
+            raise
 
     @staticmethod
     async def launch(
@@ -3616,7 +3674,7 @@ class Launching:
             Launching._land_launched(net, [*tried, *launched], error)
             raise
         if wait:
-            await Flights.until_ended(net, [flight])
+            await Launching._until_launched_ended(net, [flight], tried, launched)
         return flight.handle
 
     @staticmethod
@@ -3663,7 +3721,7 @@ class Launching:
             Launching._land_launched(net, [*tried, *so_far], error)
             raise
         if wait:
-            await Flights.until_ended(net, launched)
+            await Launching._until_launched_ended(net, launched, tried, so_far)
         return [flight.handle for flight in launched]
 
     @staticmethod
@@ -3676,9 +3734,8 @@ class Launching:
             flight = handle._flight
             if flight is None:
                 continue
-            if flight.net is not net:
-                raise ValueError(f"{handle!r} is in flight in another net; wait for it on that net")
             flights.append(flight)
+        Flights._ensure_reached(net, flights)
         if any(not flight.reserved or flight.firing_ids.next_try_ms is not None for flight in flights):
             EncapsulatedNets.ensure_not_driven(net, "a wait", landing=True)
             launched: list[_Flight] = []
