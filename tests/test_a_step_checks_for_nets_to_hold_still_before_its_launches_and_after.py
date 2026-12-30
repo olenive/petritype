@@ -32,7 +32,7 @@ from petritype import (
 )
 from petritype.core.binding_functions import Candidates
 from petritype.core.firings import Launching
-from petritype.core.net_components import Firable
+from petritype.core.net_components import Firable, NetParams
 from tests.scrapyard import Car, Scrapyard, lunch, tow, weigh
 
 pytestmark = pytest.mark.asyncio
@@ -531,6 +531,97 @@ async def test_case_f_a_hold_stays_after_a_launch_while_crush_waits_for_a_thread
     await NetOperations.wait(yard, [pressing])
     crushing = await NetOperations.fire(yard, "Crush", wait=True)
     assert crushing.outcome.landed
+
+
+async def with_an_idle_car_come(
+    car_2: Car, car_3: Car, *, crush: Optional[Callable] = None, params: Optional[dict[str, Any]] = None, **declared: Any,
+) -> tuple[Net, Callable[[], Any]]:
+    """The yard in which ``Crush`` holds the busy car 2 and needs the one thread, which
+    ``Press`` has, as the idle car 3 comes; and what lets ``Press`` end."""
+    pressed = threading.Event()
+    yard = Scrapyard.build(
+        [car_2], *weigh(car_2.story), Place("Bales", int, [1]), Place("Pressed", int),
+        Transition("Press", lambda bale: bale if pressed.wait(5) else 0, inputs=[Arcs.take("bale", "Bales")],
+                   outputs=[Arcs.output("pressed", "Pressed")]),
+        declared={"inline": False, **declared}, crush=crush, params=params or {},
+    )
+    await Scrapyard.busy(car_2)
+    pressing = await NetOperations.fire(yard, "Press")
+    NetOperations.switch_off(yard, "Weigh")
+    assert await NetOperations.step(yard, threads=1) == []
+    await Scrapyard.assert_held(car_2)
+    NestedNets.put(yard, "Cars", [car_3.net])
+
+    async def press_ends() -> None:
+        pressed.set()
+        await NetOperations.wait(yard, [pressing])
+
+    return yard, press_ends
+
+
+@HOW
+async def test_case_f_crush_holds_the_busy_car_on_while_it_waits_for_a_thread_though_an_idle_car_comes(how: str):
+    """Car 2 is still the car of its oldest binding, tokens in use counted: ``Crush`` holds
+    it, and not car 3, which a launch would take, before a launch and after one, until it
+    has a thread."""
+    story: list[str] = []
+    car_2, car_3 = Scrapyard.car("car 2", story), Scrapyard.car("car 3", story)
+    yard, press_ends = await with_an_idle_car_come(car_2, car_3)
+    assert await NetOperations.step(yard, threads=1) == []
+    assert (Scrapyard.held(car_2), Scrapyard.held(car_3)) == ("Crush", None)
+    NetOperations.switch_on(yard, "Weigh")
+    await getattr(NetOperations, how)(yard, threads=1)
+    assert story == ["Weigh, truck 1"]
+    await Scrapyard.assert_held(car_2)
+    await Scrapyard.assert_not_held(car_3)
+    NetOperations.switch_off(yard, "Weigh")
+    await press_ends()
+    [crushing] = await NetOperations.step(yard, threads=1, wait=True)
+    assert (crushing.transition, story) == ("Crush", ["Weigh, truck 1", "Crush, car 3"])
+    await Scrapyard.assert_not_held(car_2)
+
+
+@pytest.mark.counts_calls
+async def test_case_f_a_guard_that_fails_for_the_busy_car_alone_fails_the_step_and_keeps_the_hold():
+    """A launch would take car 3, for which the guard passes; which car is held on is for
+    car 2 to say, for which it fails, once, before anything launches."""
+    story: list[str] = []
+    asked: list[str] = []
+    car_2, car_3 = Scrapyard.car("car 2", story), Scrapyard.car("car 3", story)
+
+    def judge(car: Net, broken: str) -> bool:
+        asked.append(car.params["name"])
+        if car.params["name"] == broken:
+            raise Broken(broken)
+        return True
+
+    yard, press_ends = await with_an_idle_car_come(car_2, car_3, guard=Guards.function(judge), params={"broken": ""})
+    NetOperations.switch_on(yard, "Weigh")
+    NetParams.set(yard, "broken", "car 2")
+    asked.clear()
+    with pytest.raises(Broken, match="^car 2$"):
+        await NetOperations.step(yard, threads=1)
+    assert (story, asked) == ([], ["car 3", "car 2"])
+    await Scrapyard.assert_held(car_2)
+    await press_ends()
+
+
+async def test_case_f_a_transition_with_no_binding_but_the_one_a_launch_would_take_holds_nothing():
+    """``Crush`` accepts a car that stands alone in the yard. Car 3 stands alone for a launch,
+    whose arcs pass over the busy car 2; with car 2 counted, neither car does."""
+    story: list[str] = []
+    car_2, car_3 = Scrapyard.car("car 2", story), Scrapyard.car("car 3", story)
+
+    def crushes(car: Net, others: list[Net], operator: str) -> Results:
+        raise AssertionError("nobody crushes")
+
+    yard, press_ends = await with_an_idle_car_come(
+        car_2, car_3, crush=crushes, guard=Guards.function(lambda others: not others, name="alone"),
+        inputs=[Arcs.take("car", "Cars"), Arcs.read("others", "Cars", list_of="all"), Arcs.take("operator", "Operators")],
+    )
+    assert await NetOperations.step(yard, threads=1) == []
+    assert (Scrapyard.held(car_2), Scrapyard.held(car_3)) == (None, None)
+    await press_ends()
 
 
 # --- which transition holds: priority and due order -----------------------------------------------

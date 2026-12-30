@@ -316,6 +316,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Fixes
 
+- **A transition that holds a busy net still and waits for a thread keeps its hold on that net** (`rules/nets-inside-nets.md` 21). `Crush` held car 2, which was busy, and another function had the one thread. When the idle car 3 came, the next check let car 2 go and held car 3, the car that a launch would take. `Crush` now holds car 2 until it is offered: the car of its oldest binding, tokens in use counted. A guard or a filter that fails for car 2 there fails the step or the fire, before anything launches or after the last launch.
+
 - **A request that holds a whole number of more digits than Python reads, 4,300, is refused as that**, `invalid_params` under the request's `id`. It was refused as no JSON, under no `id` (PROTOCOL.md §3).
 
 - **A cancelled run no longer fails a firing a second time** that another run lands as the first gives its async function, out of time, a turn to stop: its `Failed` was told and counted twice, and its tokens came back twice.

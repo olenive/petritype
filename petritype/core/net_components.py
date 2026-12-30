@@ -13127,12 +13127,12 @@ class EnablingDegrees:
 
     @staticmethod
     def _counting(
-        net: Net, transition: Transition, maps: tuple[dict, dict, dict], held: Mapping[int, AbstractSet[int]],
-        notes: dict, counting: AbstractSet[str],
+        net: Net, transition: Transition, maps: tuple[dict, dict, dict], held: Optional[Mapping[int, AbstractSet[int]]],
+        notes: dict, counting: Optional[AbstractSet[str]],
     ) -> Optional["Stage1Binding"]:
         """The oldest binding of ``transition``, or batch firing at its least at the fewest,
         in which only the arcs ``counting`` names may have a token in use (``held``) and an
-        amount fits but for what other firings read."""
+        amount fits but for what other firings read; with neither given, every arc may."""
         place_nodes, incoming, read = maps
         found = NetOperations.bind_stage_1(
             transition, incoming, place_nodes, read, net.params, held, net=net, answers=notes, counting=counting,
@@ -13427,8 +13427,7 @@ class Offer:
     them that can launch now, in declared order, each with the binding it launches
     with in ``bindings``; ``waiting`` those that wait for a free token, each with its
     oldest binding counting tokens in use; ``waiting_for_thread`` those that could
-    launch but for the thread limit (``ThreadLimits.fits``), in declared order, each
-    with the binding it would launch with in ``waiting_for_thread_bindings``;
+    launch but for the thread limit (``ThreadLimits.fits``), in declared order;
     ``priorities`` the priority of every enabled transition that holds others back,
     by name: a timed transition only once due. ``due_later`` holds each timed
     transition firable at ``level`` that can launch now but came due later than
@@ -13440,7 +13439,6 @@ class Offer:
     bindings: dict[str, "Stage1Binding"] = field(default_factory=dict)
     waiting: list[tuple["Transition", "Stage1Binding"]] = field(default_factory=list)
     waiting_for_thread: list["Transition"] = field(default_factory=list)
-    waiting_for_thread_bindings: dict[str, "Stage1Binding"] = field(default_factory=dict)
     priorities: dict[str, float] = field(default_factory=dict)
     due_later: dict[str, "Stage1Binding"] = field(default_factory=dict)
 
@@ -13666,7 +13664,6 @@ class Firable:
                 continue
             elif not ThreadLimits.fits(thread_limit, transition):
                 offer.waiting_for_thread.append(transition)
-                offer.waiting_for_thread_bindings[transition.name] = binding
             else:
                 offer.offered.append(transition)
                 offer.bindings[transition.name] = binding
@@ -13792,7 +13789,8 @@ class Firable:
         (``_carried``), where one of those tokens' nets, at any depth, has a firing in
         flight; and, for a transition that held at the check before and still waits
         for a token a launched firing reads or an abandoned function keeps (``_read``),
-        or for a thread, those same nets. A wait that only the launch or the
+        or for a thread, those same nets: the oldest binding counts the tokens in use, though
+        a launch would pass over them (``KeptAnswers.counting_tokens_in_use``). A wait that only the launch or the
         cancel of a firing reserved can end holds nothing. Called as an unnamed ``fire``, a
         ``step`` or a step of a run makes its first offer, and as it ends
         (``_hold_after``), never at
@@ -13819,8 +13817,9 @@ class Firable:
                 holding[transition.name] = carried
         for transition in offer.waiting_for_thread:
             if transition.name in net._holding:
-                carried, _busy = Firable._carried(net, transition, offer.waiting_for_thread_bindings[transition.name])
-                holding[transition.name] = frozenset(carried)
+                counting = KeptAnswers.counting_tokens_in_use(net, transition)
+                if counting is not None:
+                    holding[transition.name] = frozenset(Firable._carried(net, transition, counting)[0])
         if record and holding != net._holding:
             net._holding = holding
             KeptAnswers.unsettle(net)
@@ -13899,7 +13898,6 @@ class Firable:
                 continue
             if answer.launchable:
                 found.waiting_for_thread.append(transition)
-                found.waiting_for_thread_bindings[transition.name] = answer.binding
             else:
                 found.waiting.append((transition, answer.binding))
         return found
@@ -14936,6 +14934,22 @@ class KeptAnswers:
         if again and net._check and found.failure is None and not found.unranked:
             KeptAnswers._compare(net, transition, found, maps)
         return found
+
+    @staticmethod
+    def counting_tokens_in_use(net: Net, transition: Transition) -> Optional["Stage1Binding"]:
+        """The oldest binding of ``transition``, which is enabled, counting the tokens in use:
+        its answer's where it waits for a free token, and where it can launch, whose answer has
+        the binding a launch would take, worked out here with the notes of that answer. ``None``
+        where a filter over all, or a guard handed every token of a place, accepts the tokens
+        without those in use alone. A guard or a filter that raises raises here."""
+        maps = NetOperations.maps(net)
+        answer = KeptAnswers.answer(net, transition, maps, ranked=False)
+        if not answer.launchable:
+            return answer.binding
+        try:
+            return EnablingDegrees._counting(net, transition, maps, None, answer.notes, None)
+        finally:
+            KeptAnswers._looked_further(net, transition)
 
     @staticmethod
     def _priority_again(
