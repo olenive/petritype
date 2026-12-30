@@ -9144,7 +9144,7 @@ class AbandonedFunctions:
                 AbandonedFunctions._sweep(current, began)
             found.extend(current._abandoned)
             found.extend(current._elsewhere)
-            stack.extend(KeptAnswers.busy_inside(current))
+            stack.extend(reversed(tuple(KeptAnswers.busy_inside(current))))
         return found
 
     @staticmethod
