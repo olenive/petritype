@@ -2776,11 +2776,13 @@ the list counted from 0.
 - **A net held still.** While a transition that is firable waits for a token
   whose net has a firing in flight, that net launches nothing new, and a
   `launch` addressed to it is `net_held`. A `step`, a `fire` naming no
-  transition and a turn of a running net find which nets are so held as they
-  make their first offer and again after their last launch, but where they
-  fail. A function that fails in the second fails them, `after 1 launch`
-  say (§6.3), and the holds stay as at the first. A `fire` by name changes
-  no hold.
+  transition and a turn of a running net find which nets are so held twice:
+  as they make their first offer, and again after their last launch. If a
+  designer's function fails in the second finding, the step, fire or turn
+  fails as any other does (§6.3), and its message says how much it had
+  launched, for example `after 1 launch`. The holds then stay as they were
+  at the first offer, as they do after any step, fire or turn that fails.
+  A `fire` by name changes no hold.
 - **Baselines.** An inner net's `enabled` baseline (§7.2) is taken when the
   runtime first knows of the net: at `load` for the inner nets the factory
   seeded and for every subnet of the loaded net, at the `inject` that
