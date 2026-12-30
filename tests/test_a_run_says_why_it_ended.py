@@ -333,6 +333,72 @@ def test_p14_an_abandoned_function_is_named_and_what_it_holds_back(more: Optiona
     )
 
 
+async def stopped_at_once(net: Net, mode: ExecutionMode) -> RunSummary:
+    """What a run that goes on until stopped gives, the stop set before its first round."""
+    stop = asyncio.Event()
+    stop.set()
+    summary: Any = await asyncio.wait_for(Runner.run_indefinitely(RunContext(net=net, mode=mode, stop=stop)), 5)
+    return summary
+
+
+@MODES
+def test_p15_a_run_that_is_stopped_gives_a_summary(mode: ExecutionMode):
+    """It counts what it landed as it ended, and does not say that the net is at rest."""
+    stop = asyncio.Event()
+
+    def work(x: int) -> None:
+        stop.set()
+
+    net = net_of(Place("In", int, [1]), Transition("Work", work, inputs=[Arcs.take("x", "In")], inline=True))
+    ctx = RunContext(net=net, mode=mode, stop=stop)
+    summary: Any = asyncio.run(asyncio.wait_for(Runner.run_indefinitely(ctx), 5))
+    assert told(summary) == (("stopped",), [])
+    assert (summary.counts.launched, summary.counts.landed, summary.waiting) == (1, 1, None)
+    assert summary.transition_counts["Work"].landed == 1
+
+
+@MODES
+def test_p15_a_stopped_run_names_what_it_knows_without_asking(mode: ExecutionMode):
+    """Not ``Grind``, which waits for the tool in use: that rests on what is enabled."""
+    net = net_of(*fire("Late", timing=Timings.after(20 * MINUTE)), *shared_tool(), *declining("Charge", 5))
+
+    async def go() -> RunSummary:
+        await fired(net, "Inspect")
+        await fired(net, "Charge")
+        NetOperations.switch_off(net, "Charge")
+        return await stopped_at_once(net, mode)
+
+    assert told(asyncio.run(go())) == (("stopped", "waiting"), [
+        ("fire", "Late", None, 20, [], []), ("launch", "Inspect", 1, None, [], []), ("switch", "Charge", 2, None, [], []),
+    ])
+
+
+@MODES
+@pytest.mark.parametrize("ends", ["at its instant", "stopped"])
+def test_a_firing_in_flight_in_a_net_that_an_abandoned_function_keeps_is_named(ends: str, mode: ExecutionMode):
+    """``Wash`` is in flight in the car that ``Tow``'s abandoned function keeps, and cannot land:
+    the nets are not at rest."""
+    async def go() -> RunSummary:
+        yard = Kept()
+        try:
+            await yard.begins(yard.car, "Wash")
+            await yard.begins(yard.net, "Tow")
+            yard.source.move_on(MINUTE)
+            await NetOperations.catch_up(yard.net)
+            if ends == "stopped":
+                return await stopped_at_once(yard.net, mode)
+            return await asyncio.wait_for(Runner.run(RunContext(net=yard.net, mode=mode), until=at(1)), 5)
+        finally:
+            await yard.returns()
+
+    summary = asyncio.run(go())
+    assert told(summary) == (("stopped" if ends == "stopped" else "instant_reached", "waiting"), [
+        ("abandoned_function", "Tow", 1, None, [], []), ("in_flight", "Wash", 1, None, ["Cars"], ["held_net"]),
+    ])
+    holder = summary.waits_for[1].held_back_by[0].holder
+    assert holder is not None and (holder.transition, holder.firing, holder.path, holder.state) == ("Tow", 1, (), "keeps")
+
+
 @MODES
 def test_p16_a_run_that_ends_by_itself_takes_no_notice_of_a_stop(mode: ExecutionMode):
     async def go() -> RunSummary:
@@ -695,7 +761,7 @@ def test_the_order_a_net_whose_token_a_firing_took_comes_after_the_tokens_still_
 
 @pytest.mark.counts_calls
 @MODES
-@pytest.mark.parametrize("ends", ["at its limit"])
+@pytest.mark.parametrize("ends", ["at its limit", "stopped"])
 def test_a_run_that_ends_at_its_limit_or_stopped_asks_nothing_to_say_why(ends: str, mode: ExecutionMode):
     """``Pack``'s guard raises when asked about what ``Work`` left: the run ends cleanly, and
     the next run meets the error."""

@@ -43,6 +43,7 @@ from petritype import (
     Enabling,
     EnablingDegrees,
     EncapsulatedNetError,
+    EndReason,
     ExternalState,
     FiringCounts,
     FiringInfo,
@@ -54,6 +55,7 @@ from petritype import (
     FreeTokenWaiting,
     Guard,
     Guards,
+    HeldBackBy,
     HeldByFiringError,
     Holder,
     HorizonForRunsInside,
@@ -98,6 +100,7 @@ from petritype import (
     Timing,
     Timings,
     Transition,
+    WaitedFor,
     Place,
     PlaceFullError,
     PlaceStyle,
@@ -1233,6 +1236,16 @@ async def land_by_a_deadline() -> None:
         print(late.transition_name, late.firing, late.deadline_at, late.abandoned)
 
 
+def why_it_ended(summary: RunSummary) -> list[str]:
+    ended: Optional[EndReason] = summary.ended_because
+    if ended == "at_rest" or "waiting" not in summary.reasons:
+        return [str(ended)]
+    waits: tuple[WaitedFor, ...] = summary.waits_for
+    said = [each.words for each in waits if each.at is None or each.at.year > 2000]
+    by: list[HeldBackBy] = [by for each in waits for by in each.held_back_by]
+    return said + [f"{each.kind}: {each.holder.transition}" for each in by if each.holder is not None]
+
+
 async def drive() -> RunSummary:
     inbox: asyncio.Queue = asyncio.Queue()
     ctx = RunContext(net=scaler(), mode=ExecutionMode.CONCURRENT, inbox=inbox, error_after_n_firings=100, threads=4)
@@ -1284,8 +1297,8 @@ async def drive() -> RunSummary:
     net: Net = await Runner.run_to_completion(sequential)
     assert sequential.stop is not None
     sequential.stop.set()
-    await Runner.run_indefinitely(sequential, pace=0.01)
-    print(fired_now, tokens_of(net, "Output"))
+    stopped: RunSummary = await Runner.run_indefinitely(sequential, pace=0.01)
+    print(fired_now, tokens_of(net, "Output"), why_it_ended(stopped))
     return summary
 
 

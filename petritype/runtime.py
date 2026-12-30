@@ -35,7 +35,8 @@ Layers built so far:
   owns) and **taken at the start of each round** — the runner is the only thing that mutates
   the net. A control/UI produces commands; it never touches the net.
 - **Real-time:** `run_indefinitely` drives the net by rounds until `stop` is set,
-  waiting for input when nothing can fire (it never stops just because nothing is enabled);
+  waiting for input when nothing can fire (it never stops just because nothing is enabled),
+  and then gives a `RunSummary`;
   its `pace` is the least time between the starts of two rounds.
 - **Transition functions on threads:** a synchronous transition function runs on a thread
   unless its transition declares it `inline`, so blocking user code can't stall the runner,
@@ -188,7 +189,7 @@ _log = logging.getLogger(__name__)
 
 
 class RunSummary(BaseModel):
-    """What one ``Runner.run`` call executed and why it ended. Constructed by the Runner — treat it as
+    """What one ``Runner.run`` or ``Runner.run_indefinitely`` call executed and why it ended. Constructed by the Runner — treat it as
     read-only output. New fields may be added in any release: reading attributes is
     forward-compatible; don't construct one yourself or match its fields exhaustively.
 
@@ -3014,9 +3015,12 @@ class Runner:
         return ctx.net
 
     @staticmethod
-    async def run_indefinitely(ctx: RunContext, *, pace: Optional[float] = None) -> None:
+    async def run_indefinitely(ctx: RunContext, *, pace: Optional[float] = None) -> RunSummary:
         """Drive the net by rounds, forever, until ``ctx.stop`` is set (or the task is
-        cancelled), taking input from ``ctx.inbox`` each round.
+        cancelled), taking input from ``ctx.inbox`` each round. Once stopped, hands back
+        what the call did and why it ended, ``"stopped"``, with what it knows that it waits
+        for: it asks no function to say why, and does not say that the nets are at rest
+        (``RunSummary``).
 
         Unlike ``run_to_completion`` it does **not** stop when nothing can fire: it waits,
         blocked, with no polling, until a transition function returns, input arrives in
@@ -3065,6 +3069,8 @@ class Runner:
         if change.carriers or change.failures:
             _KeptKeys.ended(change, None)
         change.whole = True
+        reasons, waits_for = _without_asking(ctx.net, "stopped")
+        return _summarise(ctx, previous, tallied, False, None, reasons, waits_for)
 
     @staticmethod
     async def _sequential_rounds(
