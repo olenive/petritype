@@ -229,7 +229,9 @@ class Reads:
         """The token whose key is false on account of a function that failed, where that holds
         ``transition`` back: the first of the first of its arcs, in declaration order, that is short
         of tokens for it (``_keeps_short``) or, an inhibitor arc, closed by it (``_closes``). Read
-        from the ``notes`` of an answer with no binding."""
+        from the ``notes`` of an answer with no binding, and a filter is asked only of tokens that
+        no search came to. Where it fails of one, nothing says whether the key is the reason:
+        ``None``."""
         reads = notes.get(Reads.NOTED)
         if not reads:
             return None
@@ -239,7 +241,12 @@ class Reads:
                 continue
             place = places[arc.place]
             holds_back = Reads._closes if arc.does == "inhibit" else Reads._keeps_short
-            index = holds_back(net, transition, arc, place, notes)
+            try:
+                index = holds_back(net, transition, arc, place, notes)
+            except KeptAnswerError:
+                raise
+            except Exception:
+                return None
             if index is None:
                 continue
             failed, token = reads[id(arc.filter), id(place), index].verdict.failed, place._tokens[index]
@@ -266,32 +273,41 @@ class Reads:
 
     @staticmethod
     def _keeps_short(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:
-        """The first token ``arc``, which takes or reads, refused for such a key, where its filter
-        accepted fewer tokens than it needs (``_needs``). No function is asked."""
+        """The first token ``arc``, which takes or reads, refused for such a key as the search came
+        to it, where its filter accepts fewer tokens than it needs (``_needs``), of those with one
+        key where ``same_key`` pairs the arc. A search may end before it has come to each token, so
+        the filter is asked of the rest, until it has accepted enough."""
         refused = Reads._failed(arc, place, notes, True)
-        if not refused or _Asks.accepted(notes, arc, place, net.params).count() >= Reads._needs(net, transition, arc):
+        if not refused:
             return None
-        return min(refused)
+        first, needs = min(refused), Reads._needs(net, transition, arc)
+        accepted = _Asks.accepted(notes, arc, place, net.params)
+        offered: list[Any] = [
+            each for key, found in notes.items() if isinstance(key, tuple) and key[:3] == ("looked up", id(arc.filter), id(place))
+            for each in found.offered.values()
+        ]
+        if accepted.scanned or not offered:
+            offered.append(accepted)
+        return first if needs and all(each.at(needs - 1) is None for each in offered) else None
 
     @staticmethod
     def _closes(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:
         """The first token the inhibitor arc ``arc`` counts for such a key, where the arc is closed
         and would be met were each such key true. The search left off at the token that closed it, so
-        a filter that asks no designer's function is asked of the rest now; one that does is not, and
-        each token it was not asked of may be one it counts."""
-        assert arc.filter is not None
-        threshold = Arcs.weight(arc)
-        assert threshold != "all", "an inhibitor arc's count is a number"
+        the filter is asked of the rest, until enough others close it."""
         if not Reads._failed(arc, place, notes, False):
             return None
+        threshold = Arcs.weight(arc)
+        assert threshold != "all", "an inhibitor arc's count is a number"
         accepted = _Asks.accepted(notes, arc, place, net.params)
-        if len(accepted.found) < threshold:
-            return None
-        if arc.filter.is_standard:
-            accepted.every()
-        counted = Reads._failed(arc, place, notes, False).intersection(accepted.found)
-        others = len(accepted.found) - len(counted) + len(place._tokens) - accepted.scanned
-        return min(counted) if counted and others < threshold else None
+        counted: list[int] = []
+        others = 0
+        while others < threshold and (index := accepted.at(len(counted) + others)) is not None:
+            if notes[Reads.NOTED][id(arc.filter), id(place), index].verdict.failed is None:
+                others += 1
+            else:
+                counted.append(index)
+        return counted[0] if counted and others < threshold <= others + len(counted) else None
 
     @staticmethod
     def _needs(net: Net, transition: Transition, arc: InputArc) -> int:

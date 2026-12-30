@@ -25163,11 +25163,6 @@ class _Accepted:
             return position < len(self.found) and self.found[position] == index
         return self.apart.get(index)
 
-    def count(self) -> int:
-        """How many tokens the filter has accepted, as far as it has been asked."""
-        assert self.filter is not None
-        return len({*self.found, *(index for index, accepts in self.apart.items() if accepts)})
-
     def complete(self) -> bool:
         """Whether every token has been asked of the filter, or there is none to ask."""
         return self.filter is None or self.scanned >= len(self.place._tokens)

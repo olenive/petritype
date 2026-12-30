@@ -987,14 +987,14 @@ once per generation and lays it out.
 - `failure_inside?` (since 2026-12-30): present exactly when it has no binding,
   and an arc of it is not met because the key `quiescent` (§13.1) of a token is
   false only because a guard, a filter or a binding function failed in a net the
-  token carries. Its filter refused the token, and accepted fewer tokens than
+  token carries. Its filter refused the token, and accepts fewer tokens than
   the arc needs; or it is an inhibitor arc that counts the token, and would be
-  met if each such key were true. Where the filter of an inhibitor arc has a
-  part of the designer's, a token that the search for a binding did not ask it
-  of is taken as one it counts. `{place, port?, token, path,
-  nested_id, transition, error_type, message}`: `place`, `port` and `token` are
-  the first token so refused or counted, of the first such arc; `path` and `nested_id` the
-  net in which the function failed, `transition` its transition there, and
+  met if each such key were true. To tell this, the filter is also asked of
+  tokens that the search for a binding did not come to, and where it fails of
+  one, this is absent. `{place, port?, token, path, nested_id, transition,
+  error_type, message}`: `place`, `port` and `token` are the first token so
+  refused or counted, of the first such arc; `path` and `nested_id` the net in
+  which the function failed, `transition` its transition there, and
   `error_type` and `message` its error. Where the net has another transition
   enabled or a firing under way, the key is false whatever the function says,
   and this is absent. In a filter that joins several, the part that refused the

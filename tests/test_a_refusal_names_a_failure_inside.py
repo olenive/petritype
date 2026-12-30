@@ -139,13 +139,14 @@ def look_in_batches(car: Net, permit: list[int]) -> list[int]:
 ], ids=["one", "two", "all, one at least", "all, two at least", "one, twice in a batch", "one read, twice in a batch"])
 async def test_an_arc_that_found_its_tokens_names_no_failure_inside(needs: int, function: Any, arc: dict, declared: dict, failing: str):
     """The missing permit keeps ``Shred`` waiting where enough cars are quiescent, and the failure
-    in the broken car as well where one is wanting."""
+    in the broken car as well where one is wanting. The search for a batch asks for the first
+    time's car alone, and the filter is asked of the rest to name the failure."""
     for quiescent, named in ((needs, False), (needs - 1, True)):
         cars = [Yard.car(0) for _ in range(quiescent)]
         cars.insert(0 if failing == "first" else quiescent, broken())
         arcs = {key: value for key, value in arc.items() if key != "does"}
         yard = shredder(cars, arc.get("does", Arcs.take)("car", "Cars", filter=QUIESCENT, **arcs), function=function, **declared)
-        if declared:  # the search for a second time needs a permit for the first
+        if named and "batch" in declared:  # so that the search comes to the last car
             NestedNets.put(yard, "Permits", [1])
         told = TransitionStatuses.of(yard, "Shred").failure_inside
         assert (None if told is None else told.token) == ((1 if failing == "first" else quiescent + 1) if named else None)
@@ -174,6 +175,59 @@ def test_an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside(acc
     ))
     told = TransitionStatuses.of(yard, "Crush for").failure_inside
     assert (None if told is None else told.token) == (None if accepted else 1)
+
+
+@pytest.mark.parametrize("first", ["the other owner's", "the slip's owner's"])
+def test_an_arc_paired_by_a_key_names_the_failure_of_a_token_of_that_key(first: str):
+    """The slip names owner 1, whose car is broken. Owner 2 has a quiescent car, which is of no use
+    to ``Crush for``, and a broken one, of which nothing is said."""
+    looks = Guards.function(Counted(BROKEN), name="looks at the clock")
+    ours, theirs = Yard.car(1, params={"owner": 1}, guard=looks), [Yard.car(1, params={"owner": 2}, guard=looks), Yard.car(0, params={"owner": 2})]
+    cars = [*theirs, ours] if first == "the other owner's" else [ours, *theirs]
+    yard = Yard.yard(*cars, keys={"owner": Key(lambda car: car.params["owner"], kind=int)}, more=(
+        Place("Slips", int, [1], keys={"owner": Key(lambda slip: slip, kind=int)}),
+        Transition(
+            "Crush for", lambda slip, car: slip, inline=True, guard=Guards.same_key(("slip", "owner"), ("car", "owner")),
+            inputs=[Arcs.take("slip", "Slips"), Arcs.take("car", "Cars", filter=QUIESCENT)], outputs=[Arcs.output("scrap", "Scrap")],
+        ),
+    ))
+    told = TransitionStatuses.of(yard, "Crush for").failure_inside
+    assert told is not None and told.token == cars.index(ours) + 1
+
+
+class NoAnswer(Exception):
+    """What a designer's filter raises."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.counts_calls
+@pytest.mark.parametrize("fails", [True, False])
+@pytest.mark.parametrize("batch", [True, False], ids=["a batch short of cars", "a closed inhibitor arc"])
+async def test_a_filter_that_fails_of_a_further_car_names_no_failure_inside(batch: bool, fails: bool):
+    """No search came to the last car, and whether the broken car 1 is the reason turns on it. The
+    filter is asked of it once, and where it fails, nothing is named and nothing is raised."""
+    cars = [broken(), *([Yard.car(0)] if batch else []), Yard.car(0, params={"last": True})]
+    asked: list[bool] = []
+
+    def has_a_tank(car: Net) -> bool:
+        asked.append(car.params.get("last", False))
+        if asked[-1] and fails:
+            raise NoAnswer()
+        return not asked[-1]
+
+    filters = [Filters.function(has_a_tank, name="has a tank"), QUIESCENT if batch else WORK_LEFT]
+    if batch:
+        yard = shredder(cars, Arcs.take("car", "Cars", list_of=1, filter=Filters.all_of(*filters)), function=shred_in_batches,
+                        batch=True, batch_at_least=2)
+    else:
+        yard = closing(*cars, filter=Filters.all_of(*filters))
+    name = "Shred" if batch else "Close yard"
+    status = TransitionStatuses.of(yard, name)
+    assert not status.enabling.enabled and not status.enabling_failed and (status.failure_inside is None) is fails
+    assert asked == [False, *([False] if batch else []), True]
+    with pytest.raises(NotEnabledError) as refused:
+        await NetOperations.fire(yard, name)
+    assert (refused.value.failure_inside is None) is fails
 
 
 WORK_LEFT = Filters.equal("quiescent", False)
@@ -231,33 +285,28 @@ def test_an_inhibitor_arc_that_is_met_names_no_failure_inside():
 
 
 @pytest.mark.counts_calls
-@pytest.mark.parametrize(("count", "cars", "named", "asked"), [
-    (1, ["broken"], 1, 1),
-    (1, ["broken", "idle"], None, 1),
-    (3, ["broken", "broken", "broken", "idle"], 1, 3),
+@pytest.mark.parametrize(("cars", "named", "asks"), [
+    ([broken, "old"], None, 2), ([broken, "old broken"], 2, 2), (["old broken", broken], 1, 2), (["old broken", "old"], None, 2),
+    (["old broken", CARS["at work"]], 1, 2), (["old broken", "old", "old"], None, 2),
 ])
-def test_an_inhibitor_arc_asks_a_designer_s_filter_of_no_token_more_to_name_a_failure_inside(
-    count: int, cars: list[str], named: Any, asked: int,
-):
-    """The search asks it until the arc is closed. What it would say of the cars after that is not
-    known, and the failure is named only where that makes no difference."""
-    seen: list[Net] = []
+def test_an_inhibitor_arc_with_a_further_filter_names_the_failure_of_a_car_that_it_counts(cars: list, named: Any, asks: int):
+    """The filter counts old cars with work left. The designer's part is asked of the cars after
+    the one that closed the arc too, once each, until one with real work closes it."""
+    asked: list[Net] = []
 
-    def ours(car: Net) -> bool:
-        seen.append(car)
-        return True
+    def is_old(car: Net) -> bool:
+        asked.append(car)
+        return car.params.get("old", False)
 
-    yard = closing(*[CARS[each]() for each in cars], count=count, filter=Filters.all_of(Filters.function(ours, name="ours"), WORK_LEFT))
-    told = TransitionStatuses.of(yard, "Close yard").failure_inside
-    assert ((None if told is None else told.token), len(seen)) == (named, asked)
-
-
-def test_an_inhibitor_arc_names_no_failure_inside_of_a_car_that_another_part_of_its_filter_refuses():
-    """The broken car is no old one, so the old car with work left closes the arc alone."""
-    old = Yard.car(1, params={"old": True})
-    yard = closing(broken(), old, filter=Filters.all_of(WORK_LEFT, Filters.function(lambda car: car.params.get("old", False), name="old")))
+    old = {
+        "old": lambda: Yard.car(1, params={"old": True}),
+        "old broken": lambda: Yard.car(1, params={"old": True}, guard=Guards.function(Counted(BROKEN), name="looks at the clock")),
+    }
+    yard = closing(*[old[each]() if isinstance(each, str) else each() for each in cars], filter=Filters.all_of(Filters.function(is_old, name="old"), WORK_LEFT))
     status = TransitionStatuses.of(yard, "Close yard")
-    assert not status.enabling.enabled and status.failure_inside is None
+    told = status.failure_inside
+    assert not status.enabling.enabled and (None if told is None else told.token) == named
+    assert len(asked) == asks
 
 
 @petri_net(name="open yard")
