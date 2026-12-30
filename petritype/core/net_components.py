@@ -40,7 +40,9 @@ import weakref
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import AmountArc, BindingFunction, BindingFunctions, Candidates, Level
 from petritype.core.characters import Characters, JsonWords
-from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
+from petritype.core.clock import (
+    EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, HorizonForRunsInside, RealTime, _LAST_MS, _instant, _length,
+)
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
     Added, AmountAdded, AmountRemoved, ArcToken, CarriedPlace, Event, Failed, FiringAmount, FunctionReturned, InnerFiring, Landed,
@@ -6446,6 +6448,11 @@ class Net(BaseModel):
     # neither. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
+    # How far a run of a net inside this one, the outermost, may move the tree's clock
+    # (``NetClocks.limit_of_a_run``), ``None`` where none was chosen, to any instant. The net's, not its
+    # clock's: a new clock leaves it, and it is cleared as the net comes to rest in a place of another net
+    # (``Containment._note``). A save does not write it; a copy and a pickle have it.
+    _horizon: Optional[HorizonForRunsInside] = PrivateAttr(default=None)
     # This net's version, raised at every change of its own or of a net inside it, at any
     # depth (``NetEvents.changed``), and of each net around that was told of it, by its
     # ``net_id``, the version up to which (``NetEvents._told_of``):
@@ -16382,6 +16389,11 @@ class NetClocks:
         ``ValueError``, since a tree's clock is moved and given through its
         outermost net."""
         EncapsulatedNets.ensure_controls(net, act)
+        NetClocks._ensure_none_around(net, act)
+
+    @staticmethod
+    def _ensure_none_around(net: Net, act: str) -> None:
+        """Refuse ``act`` on a net inside another, as ``ensure_outermost`` says."""
         if Containment.around(net) is not None:
             def words(name: Callable[[Net], str]) -> str:
                 return (
@@ -16390,6 +16402,16 @@ class NetClocks:
                 )
 
             raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
+
+    @staticmethod
+    def checked_horizon(value: Any) -> HorizonForRunsInside:
+        """``value``, given as a net's horizon, or ``TypeError``."""
+        if not isinstance(value, HorizonForRunsInside):
+            raise TypeError(
+                f"a net's horizon for runs inside is a HorizonForRunsInside (HorizonForRunsInside.to_any_instant(), "
+                f"HorizonForRunsInside.up_to(...), HorizonForRunsInside.not_at_all()), not {type(value).__name__}"
+            )
+        return value
 
     @staticmethod
     def ensure_between_firings(net: Net, act: str) -> None:
@@ -16637,6 +16659,7 @@ class Containment:
                 # The tree's limit and refusal are in force: none is carried in, and so none out.
                 inner._threads = None
                 inner._thread_refused = False
+                inner._horizon = None
                 NetClocks._give(inner, net._clock)
                 if net._check and not inner._check:
                     KeptAnswers.check(inner, True)
@@ -16655,6 +16678,7 @@ class Containment:
                 place.subnet._inside = (net.net_id, place.name)
                 place.subnet._threads = None
                 place.subnet._thread_refused = False
+                place.subnet._horizon = None
                 NetClocks._give(place.subnet, net._clock)
             elif isinstance(place, Place) and place.nested:
                 Containment._note(net, place, place.tokens)
@@ -28454,6 +28478,32 @@ class NetOperations:
         NetClocks.choose(net, clock)
 
     @staticmethod
+    def set_horizon_for_runs_inside(net: Net, horizon: HorizonForRunsInside) -> None:
+        """Set how far a run asked of a net inside ``net``, an outermost net, may move the
+        clock of the tree (``HorizonForRunsInside``), whatever that clock is. A run reads it
+        each time it is about to move the clock, so it counts from then on for one that
+        goes. ``net`` keeps it when it is given another clock; a save does not hold it, and
+        a net that leaves its tree has none of the tree's.
+
+        Refused, with nothing changed: ``TypeError`` for anything else; ``ReadOnlyError`` to
+        a question and to a transition function of the net's tree; and ``ValueError`` for a
+        net inside another, as ``set_clock_rate`` is."""
+        horizon = NetClocks.checked_horizon(horizon)
+        NetClocks.ensure_outermost(net, "setting how far a run of a net inside may move the clock")
+        net._horizon = horizon
+
+    @staticmethod
+    def horizon_for_runs_inside(net: Net) -> HorizonForRunsInside:
+        """How far a run asked of a net inside ``net``, an outermost net, may move the clock
+        of the tree (``set_horizon_for_runs_inside``): to any instant unless another was
+        chosen. ``ValueError`` for a net inside another, as setting it there is. A reading,
+        refused to a transition function of the net's tree as ``now`` is."""
+        act = "reading how far a run of a net inside may move the clock"
+        EncapsulatedNets.ensure_may_read(net, act)
+        NetClocks._ensure_none_around(net, act)
+        return net._horizon or HorizonForRunsInside()
+
+    @staticmethod
     def build(
         nodes: Iterable[Union[Place, SubnetPlace, QuantitativePlace, Transition]],
         *,
@@ -28466,6 +28516,7 @@ class NetOperations:
         exposed: bool = False,
         real_time_limit: float = DEFAULT_REAL_TIME_LIMIT,
         clock: Optional[Clock] = None,
+        horizon_for_runs_inside: Optional[HorizonForRunsInside] = None,
         tries: int = 1,
         wait_between_tries: Optional[Timing] = None,
         switched_off_when_failed: bool = False,
@@ -28483,6 +28534,8 @@ class NetOperations:
         the net's one selector (``Selectors``), and ``tie_break`` chooses without one.
         ``clock`` is the clock the net and every net inside it go by (``Clock``), the
         real clock unless given; a net built inside another goes by that net's.
+        ``horizon_for_runs_inside`` is how far a run asked of a net inside it may move that
+        clock (``HorizonForRunsInside``), to any instant unless given.
         A parameter that is no data a save can hold is refused with
         ``ParamNotSerializableError``."""
         places, transitions, own = [], [], []
@@ -28501,6 +28554,8 @@ class NetOperations:
                 TypeError(f"a net's clock is a Clock (Clock.real(), Clock.simulated(...)), not {type(clock).__name__}"),
                 (0, len(_NET_ORDER)),
             ))
+        if horizon_for_runs_inside is not None:
+            own.extend(Faults.met(NetClocks.checked_horizon, horizon_for_runs_inside, at=(0, len(_NET_ORDER))))
         fields = dict(
             places=places, transitions=transitions, tie_break=tie_break, transition_selector=transition_selector,
             record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
@@ -28518,6 +28573,7 @@ class NetOperations:
                 raise
             if clock is not None:
                 NetClocks.choose(net, clock)
+            net._horizon = horizon_for_runs_inside
         # Declares "this net is a DAG" at build time; an accidental cycle then
         # fails here with its path named instead of hanging at run time.
         if expect_acyclic:

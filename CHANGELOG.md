@@ -193,6 +193,8 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Other changes
 
+- **The outermost net sets how far a run of a net inside it may move the clock**, its horizon, `HorizonForRunsInside`: `to_any_instant()`, which it is unless given, `up_to(instant)` or `not_at_all()`. `NetOperations.build` takes it as `horizon_for_runs_inside`, `NetOperations.set_horizon_for_runs_inside` changes it and `NetOperations.horizon_for_runs_inside` reads it. It is the net's, not its clock's: the net keeps it when it is given another clock, a save does not hold it, and a net that leaves its tree has the setting "to any instant" (`rules/time.md` 25).
+
 - **A part with a fault of its own is checked against the other parts too.** A place, an arc or a transition made without its check, by pydantic's `model_construct`, told the build its own faults alone. Now the build tells both: a place with a capacity of 0 and a name that another place has is told for its name and its capacity, in the order of the declaration. What rests on a value found faulty is still left out.
 
 - **A token may be a real that is not a number.** A NaN or an infinity at a place of `float`, or in a field of a model, is written as `"NaN"`, `"Infinity"` or `"-Infinity"` in a save and on the wire, and read back as the number; such a token was refused (PROTOCOL.md §2, §6.5). A NaN equals nothing, itself included, so no comparison finds a token by it: ask with `math.isnan`. In a field of `float | str` the text would be read back as a text, so there the number is still refused. Amounts, limits, keys and parameters are finite as before.

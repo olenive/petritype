@@ -25,7 +25,7 @@ from petritype.core.events import (
     TryFailed,
     TryLaunched,
 )
-from petritype.core.clock import Clock, ManualTime, RealTime
+from petritype.core.clock import Clock, HorizonForRunsInside, ManualTime, RealTime
 from petritype.core.firings import Firing, FiringOutcome
 from petritype.core.net_components import (
     AbandonedFunction,
@@ -234,6 +234,7 @@ __all__ = [
     "HeldWaiting",
     "Holder",
     "Holding",
+    "HorizonForRunsInside",
     "InFlightError",
     "InFlightSummary",
     "IncompleteSaveError",

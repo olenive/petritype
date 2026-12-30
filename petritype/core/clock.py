@@ -236,6 +236,57 @@ class Clock(BaseModel):
         return Clock(kind="simulated", start=start, rate=rate, source=source)
 
 
+class HorizonForRunsInside(BaseModel):
+    """How far a run until an instant that is asked of a net inside another may move a
+    clock that stands still, the horizon, which the outermost net sets (``rules/time.md``
+    25): as the net is built (``NetOperations.build(..., horizon_for_runs_inside=...)``)
+    or later (``NetOperations.set_horizon_for_runs_inside``).
+
+    - ``HorizonForRunsInside.to_any_instant()``: as far as the run was asked to go. It is
+      every net's unless another is chosen.
+    - ``HorizonForRunsInside.up_to(instant)``: no further than ``instant``, an aware
+      datetime, one between two milliseconds taken down to the one before.
+    - ``HorizonForRunsInside.not_at_all()``: such a run does what is due at the clock's
+      reading, and moves nothing. A horizon at or before the reading means the same.
+
+    It bears on no advance and on no run of the outermost net. A frozen value."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["to_any_instant", "up_to", "not_at_all"] = "to_any_instant"
+    instant: Optional[datetime.datetime] = None
+
+    @field_validator("instant", mode="before")
+    @classmethod
+    def _an_instant(cls, value: Any) -> Optional[datetime.datetime]:
+        if value is not None and not isinstance(value, datetime.datetime):
+            raise ValueError(f"the instant of a horizon is an aware datetime, not {type(value).__name__}")
+        return None if value is None else _instant(value, "the instant of a horizon")
+
+    @model_validator(mode="after")
+    def _whole(self) -> "HorizonForRunsInside":
+        if self.kind == "up_to" and self.instant is None:
+            raise ValueError("a horizon up to an instant names one: give it the instant")
+        if self.kind != "up_to" and self.instant is not None:
+            raise ValueError(f"a horizon {self.kind.replace('_', ' ')} has no instant")
+        return self
+
+    @staticmethod
+    def to_any_instant() -> "HorizonForRunsInside":
+        """The run's own instant is its only limit."""
+        return HorizonForRunsInside(kind="to_any_instant")
+
+    @staticmethod
+    def up_to(instant: datetime.datetime) -> "HorizonForRunsInside":
+        """No further than ``instant``."""
+        return HorizonForRunsInside(kind="up_to", instant=instant)
+
+    @staticmethod
+    def not_at_all() -> "HorizonForRunsInside":
+        """Such a run moves no clock."""
+        return HorizonForRunsInside(kind="not_at_all")
+
+
 @dataclass(eq=False)
 class ClockState:
     """The clock of a tree of nets as it stands, held by the outermost net and shared
