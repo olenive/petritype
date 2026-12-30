@@ -161,7 +161,7 @@ def test_one_that_waits_for_a_thread_launches_once_a_firing_around_gives_one_bac
     """``Move``, between tries, holds the shop; ``Mix``, beside it, has the one thread as its try
     comes due. No other call lands."""
     async def go() -> None:
-        gate, moves = threading.Event(), []
+        gate, moves, source = threading.Event(), [], ManualTime(NINE)
 
         def move(shop: Net) -> None:
             moves.append(1)
@@ -173,7 +173,7 @@ def test_one_that_waits_for_a_thread_launches_once_a_firing_around_gives_one_bac
             Place("Shops", Net, [shop], nested=True, stepping="passive"), Place("Bowls", int, [1]),
             Transition("Move", move, inputs=[Arcs.read("shop", "Shops")], tries=2, wait_between_tries=Timings.after(MINUTE)),
             Transition("Mix", lambda x: gate.wait(5) and None, inputs=[Arcs.take("x", "Bowls")]),
-        ], exposed=True, clock=Clock.simulated(NINE))
+        ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=source))
         reached = asyncio.Event()
         NetOperations.observe(shop, lambda *_event: reached.set())
         run = asyncio.ensure_future(Runner.run(RunContext(net=shop, mode=mode, threads=1)))
@@ -184,7 +184,7 @@ def test_one_that_waits_for_a_thread_launches_once_a_firing_around_gives_one_bac
             await NetOperations.catch_up(net)
             assert moving.between_tries
             mix = await fired(net, "Mix")
-            NetOperations.advance(net, by=MINUTE)
+            source.move_on(MINUTE)
             await looks()
             assert moving.between_tries and len(moves) == 1 and not run.done(), "due, with no thread to be had"
         finally:

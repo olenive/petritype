@@ -17,7 +17,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, ClockWaiting, ExecutionMode, FiringInfo, HeldWaiting, HorizonForRunsInside, LaunchWaiting, ManualTime,
-    NestedNets, Net, NetOperations, Place, RunContext, Runner, RunSummary, SubnetPlace, Timings, Transition, TryLaunched,
+    NestedNets, Net, NetOperations, Place, RunContext, Runner, RunSummary, SubnetPlace, Timings, Transition, TryFailed, TryLaunched,
 )
 from petritype import runtime
 from tests import test_a_run_launches_nothing_while_a_firing_holds_its_net as held_nets
@@ -423,7 +423,9 @@ def test_c1_the_program_may_move_the_clock_while_the_run_waits(mode: ExecutionMo
             await looks()
             NetOperations.advance(yard.net, to=at(4))
             await looks()
-            assert yard.story[1:] == [("Strip", 4)] and not run.done() and yard.minute == 4
+            # ``Weigh``'s thread may have yet to begin, and so to tell its story.
+            assert [each for each in yard.story if each[0] == "Strip"] == [("Strip", 4)]
+            assert not run.done() and yard.minute == 4
         finally:
             yard.gate.set()
         await asyncio.wait_for(run, 5)
@@ -498,6 +500,49 @@ def test_c_a_reservation_that_holds_its_net_too_is_waited_for_as_ever(mode: Exec
         await NetOperations.cancel(yard.net, "Move")
         assert (await asyncio.wait_for(run, 5)).quiesced and yard.done() == JOBS
         assert NetOperations.now(yard.net) == held_nets.NINE + 10 * MINUTE
+
+    asyncio.run(go())
+
+
+@MODES
+def test_c_a_try_that_holds_its_net_is_due_and_waits_for_a_thread_is_waited_for(mode: ExecutionMode):
+    """``Tow`` holds the car and is declined, its next try due at once; ``Weigh`` has the one
+    thread by then. The run was given no instant."""
+    yard, tries, refuse = Yard(), [], threading.Event()
+
+    def tow(car: Net) -> None:
+        tries.append(car)
+        if len(tries) == 1:
+            assert refuse.wait(5), "the test never let it go"
+            raise ValueError("declined")
+
+    yard.park(jobs(), more=(
+        Transition("Tow", tow, inputs=[Arcs.read("car", "Cars")], tries=2, wait_between_tries=Timings.after(0 * MINUTE)),
+        *yard.timer("Weigh", 0, waits=True),
+    ))
+
+    async def go() -> None:
+        started, declined = asyncio.Event(), asyncio.Event()
+        NetOperations.observe(yard.car, lambda *_told: started.set())
+        NetOperations.observe(yard.net, lambda event, *_where: declined.set() if isinstance(event, TryFailed) else None)
+        run = yard.running(yard.car, None, mode, threads=1)
+        try:
+            await started.wait()
+            towing = await NetOperations.fire(yard.net, "Tow", threads=2)
+            weighing = await NetOperations.fire(yard.net, "Weigh", threads=2)
+            assert towing is not None and weighing is not None
+            await looks()
+            assert not run.done()
+            refuse.set()
+            await asyncio.wait_for(declined.wait(), 5)
+            await looks()
+            assert towing.between_tries and not run.done() and len(tries) == 1 and weighing.outcome is None
+        finally:
+            refuse.set()
+            yard.gate.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert towing.outcome is not None and towing.outcome.landed and len(tries) == 2
+        assert summary.quiesced and len(yard.car.place("Done").tokens) == JOBS
 
     asyncio.run(go())
 
