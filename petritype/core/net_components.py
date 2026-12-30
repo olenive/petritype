@@ -1139,8 +1139,8 @@ class NotEnabledError(PetritypeError, ValueError):
             and every further reason, as ``TransitionStatus.held_back`` gives it; else ``None``.
         waiting_for_work_inside: The work inside a token that it waits for, as
             ``TransitionStatus.waiting_for_work_inside`` gives it; else ``None``.
-        failure_inside: The function that failed in a net inside, for which a filter refused a
-            token, as ``TransitionStatus.failure_inside`` gives it; else ``None``. Its error is
+        failure_inside: The function that failed in a net inside, on account of which it has no
+            binding, as ``TransitionStatus.failure_inside`` gives it; else ``None``. Its error is
             the refusal's cause, and ``why`` ends with it.
 
     With none of these, it has no binding.
@@ -12907,7 +12907,8 @@ class WorkInside(BaseModel):
 
 class FailureInside(BaseModel):
     """A function that failed in a net inside, on account of which the key ``quiescent`` of a token
-    is false, and the filter of an arc that is short of tokens refused the token
+    is false, where the filter of an arc that is short of tokens refused the token for it, or an
+    inhibitor arc that would be met otherwise counts the token
     (``rules/nets-inside-nets.md`` 24): the token, ``token`` by its id at ``place``; the ``transition`` that could not be judged; ``path``,
     the way down to its net from the net of the transition that waits; and ``error``, what its
     guard, filter or binding function raised. A frozen value."""
@@ -12940,7 +12941,7 @@ class TransitionStatus(BaseModel):
     is not enabled (``HeldBack``), ``None`` otherwise; ``waiting_for_work_inside``, the
     firing in flight inside a token that a transition with no binding waits for
     (``WorkInside``), ``None`` otherwise; ``failure_inside``, the function that failed in a net
-    inside, where a transition with no binding refused a token for it (``FailureInside``),
+    inside, where that keeps a transition with no binding from one (``FailureInside``),
     ``None`` otherwise; and, for a timed transition
     that is enabled (``TimedTransitions``), ``enabled_since``, its start, the
     reading of the net's clock when it was noted enabled, or last chosen to fire
@@ -13016,9 +13017,9 @@ class WorkInsideTokens:
 
     @staticmethod
     def failure(net: Net, transition: Transition, answer: "_Answer") -> Optional[FailureInside]:
-        """The function that failed in a net inside, on account of which a filter of
-        ``transition`` of ``net``, whose ``answer`` has no binding, refused a token that its arc
-        needed (``Reads.failure``); ``None`` where there is none."""
+        """The function that failed in a net inside, on account of which an arc of
+        ``transition`` of ``net``, whose ``answer`` has no binding, is short of a token or, an
+        inhibitor arc, closed (``Reads.failure``); ``None`` where there is none."""
         if answer.binding is not None or answer.notes.get("quiescent") is None:
             return None
         from petritype.core.quiescence import Reads  # the module imports this one

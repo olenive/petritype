@@ -3024,7 +3024,7 @@ class Launching:
         why a place's limit holds it back (``PlaceLimits.why_held_back``), a place of a
         net a token carries named as a caller names that net (``_Refusals.naming``), else the
         work inside a token it waits for (``WorkInsideTokens``), or else ``no binding``. The
-        function that failed in a net inside, for which a filter refused a token, is told after
+        function that failed in a net inside, on account of which it has none, is told after
         any of these, and is the refusal's cause (``FailureInside``)."""
         from petritype.core.quiescence import Reads  # the module is loaded after this one
         why = KeptAnswers.why(net, transition, maps)

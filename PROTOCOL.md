@@ -985,11 +985,15 @@ once per generation and lays it out.
   "in_flight"}}`. Where another part of the filter is a designer's and the
   search for a binding did not come to the arc, it is absent.
 - `failure_inside?` (since 2026-12-30): present exactly when it has no binding,
-  and the filter of an arc of it that accepted fewer tokens than the arc needs
-  refused one whose key `quiescent` (§13.1) is false only because a guard, a filter or a binding
-  function failed in a net the token carries: `{place, port?, token, path,
-  nested_id, transition, error_type, message}`. `place`, `port` and `token` are
-  the first token so refused, of the first such arc; `path` and `nested_id` the
+  and an arc of it is not met because the key `quiescent` (§13.1) of a token is
+  false only because a guard, a filter or a binding function failed in a net the
+  token carries. Its filter refused the token, and accepted fewer tokens than
+  the arc needs; or it is an inhibitor arc that counts the token, and would be
+  met if each such key were true. Where the filter of an inhibitor arc has a
+  part of the designer's, a token that the search for a binding did not ask it
+  of is taken as one it counts. `{place, port?, token, path,
+  nested_id, transition, error_type, message}`: `place`, `port` and `token` are
+  the first token so refused or counted, of the first such arc; `path` and `nested_id` the
   net in which the function failed, `transition` its transition there, and
   `error_type` and `message` its error. Where the net has another transition
   enabled or a firing under way, the key is false whatever the function says,

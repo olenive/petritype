@@ -176,6 +176,110 @@ def test_an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside(acc
     assert (None if told is None else told.token) == (None if accepted else 1)
 
 
+WORK_LEFT = Filters.equal("quiescent", False)
+
+
+def closing(*cars: Net, count: int = 1, filter: Any = WORK_LEFT, keys: int = 1) -> Net:
+    """A yard in which ``Close yard`` waits until fewer than ``count`` cars have work left."""
+    return Yard.yard(*cars, more=(Place("Keys", int, [1] * keys), Transition(
+        "Close yard", lambda key: key, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+        inputs=[Arcs.take("key", "Keys"), Arcs.inhibit("work left", "Cars", count=count, filter=filter)],
+    )))
+
+
+CARS = {"broken": broken, "idle": lambda: Yard.car(0), "at work": lambda: Yard.car(1)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "cars", "named"), [
+    (1, ["broken"], 1),
+    (1, ["idle", "broken", "broken"], 2),
+    (1, ["broken", "at work"], None),
+    (1, ["at work", "broken"], None),
+    (2, ["broken", "broken"], 1),
+    (2, ["at work", "broken"], 2),
+    (2, ["broken", "idle", "at work"], 1),
+    (2, ["broken", "at work", "at work"], None),
+    (2, ["at work", "broken", "at work"], None),
+])
+async def test_an_inhibitor_arc_that_a_failure_inside_closes_names_it(count: int, cars: list[str], named: Any):
+    """Each car whose key is false counts. ``None``: the cars with real work close the arc anyway."""
+    yard = closing(*[CARS[each]() for each in cars], count=count)
+    status = TransitionStatuses.of(yard, "Close yard")
+    told = status.failure_inside
+    assert not status.enabling.enabled and not status.enabling_failed
+    assert told == (None if named is None else FailureInside(
+        place="Cars", token=named, path=(PathStep("Cars", named, ""),), transition="Drain oil", error=BROKEN,
+    ))
+    assert TransitionStatuses.of_net(yard)["Close yard"].failure_inside == told
+    with pytest.raises(NotEnabledError) as refused:
+        await NetOperations.fire(yard, "Close yard")
+    assert refused.value.failure_inside == told and refused.value.__cause__ is (None if named is None else BROKEN)
+    assert str(refused.value) == (
+        "firing 'Close yard' by name is refused: transition 'Close yard' is not enabled: no binding" if named is None
+        else WORDS.format(token=named, place="place 'Cars'").replace("Crush", "Close yard")
+    )
+
+
+def test_an_inhibitor_arc_that_is_met_names_no_failure_inside():
+    """One broken car is fewer than two: the arc is met, and only a token at ``Keys`` is wanting."""
+    yard = closing(broken(), count=2)
+    assert TransitionStatuses.of(yard, "Close yard").enabling.enabled
+    yard = closing(broken(), count=2, keys=0)
+    status = TransitionStatuses.of(yard, "Close yard")
+    assert not status.enabling.enabled and status.failure_inside is None
+
+
+@pytest.mark.counts_calls
+@pytest.mark.parametrize(("count", "cars", "named", "asked"), [
+    (1, ["broken"], 1, 1),
+    (1, ["broken", "idle"], None, 1),
+    (3, ["broken", "broken", "broken", "idle"], 1, 3),
+])
+def test_an_inhibitor_arc_asks_a_designer_s_filter_of_no_token_more_to_name_a_failure_inside(
+    count: int, cars: list[str], named: Any, asked: int,
+):
+    """The search asks it until the arc is closed. What it would say of the cars after that is not
+    known, and the failure is named only where that makes no difference."""
+    seen: list[Net] = []
+
+    def ours(car: Net) -> bool:
+        seen.append(car)
+        return True
+
+    yard = closing(*[CARS[each]() for each in cars], count=count, filter=Filters.all_of(Filters.function(ours, name="ours"), WORK_LEFT))
+    told = TransitionStatuses.of(yard, "Close yard").failure_inside
+    assert ((None if told is None else told.token), len(seen)) == (named, asked)
+
+
+def test_an_inhibitor_arc_names_no_failure_inside_of_a_car_that_another_part_of_its_filter_refuses():
+    """The broken car is no old one, so the old car with work left closes the arc alone."""
+    old = Yard.car(1, params={"old": True})
+    yard = closing(broken(), old, filter=Filters.all_of(WORK_LEFT, Filters.function(lambda car: car.params.get("old", False), name="old")))
+    status = TransitionStatuses.of(yard, "Close yard")
+    assert not status.enabling.enabled and status.failure_inside is None
+
+
+@petri_net(name="open yard")
+def open_yard() -> Net:
+    return closing(broken())
+
+
+@pytest.mark.asyncio
+async def test_the_wire_names_a_failure_inside_that_closes_an_inhibitor_arc():
+    harness = Harness(open_yard)
+    await harness.loaded("open yard")
+    state = result(await harness.send("get_state"))
+    [car] = state["marking"]["places"]["Cars"]["tokens"][0]["nets"]
+    assert state["transitions"]["Close yard"]["failure_inside"] == {
+        "place": "Cars", "token": "1", "path": [{"place": "Cars", "token": "1", "net": ""}], "nested_id": car["nested_id"],
+        "transition": "Drain oil", "error_type": "ValueError", "message": "the clock on the wall is broken",
+    }
+    [refused] = await harness.send("fire", {"transition": "Close yard"})
+    assert refused["error"]["code"] == "not_enabled"
+    assert refused["error"]["message"].endswith(WORDS.format(token=1, place="place 'Cars'").split("; ")[1])
+
+
 def test_the_failure_told_is_that_of_the_piece_of_work():
     guard = Counted(BROKEN)
     yard = Yard.yard(Yard.car(1, guard=Guards.function(guard, name="looks at the clock")))
