@@ -3,7 +3,10 @@
 that names no transition, a round of a run or a report of the net's state. ``Ship`` takes
 an order from ``Orders`` and has a timing. The net asks the timing once as it is built,
 before any piece of work, since ``Ship`` is enabled then; each test counts from there. The
-clock stands still, and only ``advance`` moves it."""
+clock stands still, and only ``advance`` moves it.
+
+The depot's place ``Vans`` holds one van, a net with ``Ship`` in it. The depot has no
+transition of its own."""
 
 import datetime
 from typing import Any, Optional
@@ -11,8 +14,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, Net, NetOperations, Parameter, Place, RunContext, Runner, Timing, Timings, Transition,
-    TransitionStatuses,
+    Arcs, Clock, ExecutionMode, NestedNets, Net, NetOperations, Parameter, Place, RunContext, Runner, Timing, Timings,
+    Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NetParams
 
@@ -48,7 +51,7 @@ def shipping(timing: Timing, params: Optional[dict[str, Any]] = None) -> Net:
             "Ship", lambda order: order, inline=True, timing=timing,
             inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("shipped", "Shipped")],
         ),
-    ], params=params or {}, clock=Clock.simulated(NINE))
+    ], params=params or {}, clock=Clock.simulated(NINE), exposed=True)
 
 
 def scheduled() -> tuple[Net, Schedule]:
@@ -57,6 +60,34 @@ def scheduled() -> tuple[Net, Schedule]:
     net = shipping(Timings.function(schedule.answer, name="schedule"))
     assert schedule.starts == [NINE], "asked once as the net is built"
     schedule.starts.clear()
+    return net, schedule
+
+
+def depot() -> tuple[Net, Net, Schedule]:
+    """The depot, its van and the van's timing, which failed as the van came to stand in
+    the depot, and no call counted yet."""
+    van, schedule = scheduled()
+    net = NetOperations.build([Place("Vans", Net, [van], nested=True)], clock=Clock.simulated(NINE), exposed=True)
+    schedule.starts.clear()
+    return net, van, schedule
+
+
+def packing() -> tuple[Net, Schedule]:
+    """``Pack``, which is due, and ``Ship``, of lower priority, take from ``Orders``, which
+    holds two orders. No call of ``Ship``'s timing, which fails, is counted yet."""
+    schedule = Schedule()
+    net = NetOperations.build([
+        Place("Orders", str, ["order 1", "order 2"]), Place("Packed", str), Place("Shipped", str),
+        Transition(
+            "Pack", lambda order: order, inline=True, timing=Timings.after(MINUTE), priority=2,
+            inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("packed", "Packed")],
+        ),
+        Transition(
+            "Ship", lambda order: order, inline=True, timing=Timings.function(schedule.answer, name="schedule"),
+            priority=1, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("shipped", "Shipped")],
+        ),
+    ], clock=Clock.simulated(NINE))
+    NetOperations.advance(net, by=MINUTE)
     return net, schedule
 
 
@@ -141,3 +172,74 @@ async def test_a_timing_that_cannot_use_its_parameter_is_asked_again_when_the_pa
     NetOperations.advance(net, by=4 * MINUTE)
     await NetOperations.step(net)
     assert net.place("Shipped").tokens == ["order"]
+
+
+@pytest.mark.counts_calls
+@pytest.mark.parametrize("piece", [FIRE, *RUNS])
+async def test_a_net_inside_whose_timing_failed_is_asked_again_in_a_new_piece_of_work(piece: str):
+    net, _van, schedule = depot()
+    for _ in range(3):
+        await fails(net, piece)
+    assert schedule.starts == [NINE] * 3, "each piece of work asks once"
+
+    net, van, schedule = depot()
+    await fails(net, piece)
+    schedule.starts.clear()
+    schedule.closed = False
+    await work(net, piece)
+    assert schedule.starts == [NINE], "the second piece of work"
+    assert TransitionStatuses.of(van, "Ship").due == NINE + 10 * MINUTE
+    summary = await Runner.run(RunContext(net=net))
+    assert summary.reasons == ("waiting",)
+    assert [(each.kind, each.at) for each in summary.waits_for] == [("clock", NINE + 10 * MINUTE)]
+    for _ in range(3):
+        await work(net, piece)
+    assert schedule.starts == [NINE], "an answer stands"
+
+
+@pytest.mark.counts_calls
+@pytest.mark.parametrize("pieces", [1, 2, 3, 4])
+async def test_a_net_taken_out_of_its_tree_after_its_timing_failed_is_asked_again(pieces: int):
+    """The timing fails in each of so many pieces of work of the depot, since each net
+    numbers its own pieces of work."""
+    net, van, schedule = depot()
+    for _ in range(pieces):
+        await fails(net, FIRE)
+    assert NestedNets.take(net, "Vans") == [van]
+    schedule.starts.clear()
+    schedule.closed = False
+    NetOperations.advance(van, by=MINUTE)
+    assert await NetOperations.step(van) == []
+    assert schedule.starts == [NINE], "asked once, with the start it had"
+    assert TransitionStatuses.of(van, "Ship").due == NINE + 10 * MINUTE
+
+
+async def test_a_fire_by_name_asks_no_failed_timing_that_it_does_not_need():
+    net, schedule = packing()
+    await fails(net, REPORT_OF_ONE)
+    schedule.starts.clear()
+    fired = await NetOperations.fire(net, "Pack", wait=True)
+    assert fired is not None and fired.transition == "Pack"
+    assert net.place("Packed").tokens == ["order 1"]
+    assert schedule.starts == []
+
+
+async def test_the_check_of_what_a_net_keeps_passes_over_a_timing_that_failed_and_would_answer_now():
+    net, schedule = scheduled()
+    NetOperations.check_kept_answers(net)
+    await fails(net, REPORT)
+    schedule.starts.clear()
+    schedule.closed = False
+    assert NetOperations.next_due(net) is None
+    assert schedule.starts == []
+
+
+async def test_a_fire_by_name_with_the_check_of_what_a_net_keeps_on_asks_no_failed_timing_that_it_does_not_need():
+    net, schedule = packing()
+    NetOperations.check_kept_answers(net)
+    await fails(net, REPORT_OF_ONE)
+    schedule.starts.clear()
+    fired = await NetOperations.fire(net, "Pack", wait=True)
+    assert fired is not None and fired.transition == "Pack"
+    assert net.place("Packed").tokens == ["order 1"]
+    assert schedule.starts == []

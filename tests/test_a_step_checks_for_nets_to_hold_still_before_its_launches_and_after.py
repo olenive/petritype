@@ -818,7 +818,7 @@ def raised_in(error: BaseException) -> str:
     return traceback.extract_tb(error.__traceback__)[-1].name
 
 
-async def fails_there(kind: str, act: str, asks_again: bool, stands: bool) -> None:
+async def fails_there(kind: str, act: str, stands: bool) -> None:
     car_2, _story = one_car()
     asked: list[str] = []
     yard = where_lunch_leaves_the_bad_operator(kind, car_2, asked)
@@ -835,7 +835,7 @@ async def fails_there(kind: str, act: str, asks_again: bool, stands: bool) -> No
     with fails_with(kind, "Crush"):
         await NetOperations.step(yard)
     assert yard._holding == stood and car_2.story == ["Lunch"]
-    assert asked == ["Crush", "Crush"] or yard._check or not asks_again, "asked again, once"
+    assert asked == ["Crush", "Crush"] or yard._check, "asked again, once"
 
 
 @ACTS
@@ -843,14 +843,14 @@ async def fails_there(kind: str, act: str, asks_again: bool, stands: bool) -> No
 async def test_a_function_that_fails_in_the_check_after_the_last_launch_fails_the_step_there(kind: str, act: str):
     """``Lunch`` has launched and lands, and nothing more launches, the office's ``Answer``
     neither. The holds are those of the first offer, and the next step fails again."""
-    await fails_there(kind, act, asks_again=True, stands=True)
+    await fails_there(kind, act, stands=True)
 
 
 @ACTS
 async def test_a_timing_that_fails_in_the_check_after_the_last_launch_fails_the_step_there(act: str):
     """``Crush`` is enabled, and so its timing asked, only as ``Lunch`` launches: it held
     nothing at the first offer."""
-    await fails_there("timing", act, asks_again=False, stands=False)
+    await fails_there("timing", act, stands=False)
 
 
 @MODES

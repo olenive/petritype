@@ -23,7 +23,7 @@ from firing_helpers import HeldStarts
 from petritype import (
     Arcs, BindingFunctions, Candidates, Clock, Counts, ExecutionMode, Failed, Filters, FiringCounts, Guards, Key, Landed, Launched,
     ManualTime, NestedNets, Net, NetOperations, NotReservedError, Place, Priorities, RunContext, Runner, Selectors, SubnetPlace,
-    ThreadLimits, Timings, Transition, TryLaunched,
+    ThreadLimits, Timings, Transition, TransitionFailedError, TryLaunched,
 )
 from tests.scrapyard import Scrapyard
 
@@ -285,6 +285,30 @@ class TestAFiringThatFailsAsItLands:
         with pytest.raises(KeyError, match="seen Failed") as raised:
             asyncio.run(NetOperations.fire(net))
         assert raised.value.__notes__ == [broke("Ship", "parcel", "ValueError: parcel 1 broke")]
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+def test_a_run_that_fails_tells_each_other_firing_that_failed_while_it_went(
+    mode: ExecutionMode, monkeypatch: pytest.MonkeyPatch,
+):
+    """Four firings have failed as the run begins, two of the net and two of its subnet
+    ``Harbour``. The run ends with the first, and each other is noted on its error."""
+    async def main() -> None:
+        gate = HeldStarts(monkeypatch)
+        harbour = shipping(None, [], inline=False, parcels=(3, 4), breaks=(3, 4))
+        net = shipping(None, [], inline=False, breaks=(1, 2), others=[SubnetPlace("Harbour", harbour)])
+        assert len(await NetOperations.step(net)) == 2 and len(await NetOperations.step(harbour)) == 2
+        await gate.let_through(4)
+        with pytest.raises(TransitionFailedError) as raised:
+            await Runner.run(RunContext(net=net, mode=mode))
+        assert str(raised.value.__cause__) == "parcel 1 broke"
+        notes = raised.value.__notes__
+        assert ["'Ship', in flight as the run ended, failed as it landed" in note for note in notes] == [True] * 3, notes
+        assert [note[note.index("(ValueError"):] for note in notes] == [
+            f"(ValueError: parcel {parcel} broke)" for parcel in (2, 3, 4)
+        ]
+
+    asyncio.run(main())
 
 
 def charging(declines: int = 1, *, inline: bool = False, after: int = 0) -> list[Any]:
