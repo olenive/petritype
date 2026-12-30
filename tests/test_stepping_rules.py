@@ -28,6 +28,8 @@ from petritype.core.net_components import (
     Arcs,
     Net,
     NetOperations,
+    Port,
+    SubnetPlace,
     Transition,
     Place,
     NestedNets,
@@ -400,6 +402,63 @@ class TestTheRing:
         assert run(deep_step(net)) == "Forward"
         with pytest.raises(TransitionFailedError):
             run(deep_step(net))
+
+
+def jobs_of(name: str, told: list[str]) -> list:
+    """Two jobs that are done at once, each telling ``name``."""
+    return [Place("Jobs", int, [1, 2]), Transition("Work", lambda job: told.append(name), inline=True,
+                                                   inputs=[Arcs.take("job", "Jobs")])]
+
+
+class TestANetThatIsHeld:
+    """The first fire fires in the net itself and the second in the first net inside,
+    which a transition whose function waits at a gate then holds: the third fire goes on
+    after the held net (``rules/nets-inside-nets.md`` 23)."""
+
+    @pytest.mark.parametrize("held", ["a carried net that is being read", "a subnet that is held at its port"])
+    def test_a_net_that_is_held_keeps_its_place_in_the_turns(self, held: str):
+        async def main() -> None:
+            told: list[str] = []
+            gate = asyncio.Event()
+
+            async def waits(thing):
+                await asyncio.wait_for(gate.wait(), 5)
+
+            async def delivers(parcel: str) -> str:
+                await asyncio.wait_for(gate.wait(), 5)
+                return parcel
+
+            weigh = [Place("Loads", int, list(range(5))), Transition(
+                "Weigh", lambda load: told.append("Weigh"), inline=True, inputs=[Arcs.take("load", "Loads")],
+            )]
+            if held == "a carried net that is being read":
+                holds, first, second = "Inspect", "car 1", "car 2"
+                net = NetOperations.build([
+                    Place("Cars", Net, [NetOperations.build(jobs_of(name, told)) for name in (first, second)],
+                          nested=True, stepping="take_turns"),
+                    *weigh, Transition("Inspect", waits, inputs=[Arcs.read("thing", "Cars")]),
+                ])
+            else:
+                holds, first, second = "Deliver", "A", "B"
+                net = NetOperations.build([
+                    *[SubnetPlace(name, NetOperations.build([Place("Door", str, port=True), *jobs_of(name, told)]),
+                                  stepping="take_turns") for name in (first, second)],
+                    Place("Parcels", str, ["parcel"]), *weigh,
+                    Transition("Deliver", delivers, inputs=[Arcs.take("parcel", "Parcels")],
+                               outputs=[Arcs.output("parcel", Port("A", "Door"))]),
+                ])
+            await NetOperations.fire(net, wait=True)
+            await NetOperations.fire(net, wait=True)
+            assert told == ["Weigh", first]
+            holding = await NetOperations.fire(net, holds)
+            assert holding is not None and holding.outcome is None
+            await NetOperations.fire(net, wait=True)
+            assert told == ["Weigh", first, second]
+            gate.set()
+            await NetOperations.wait(net, [holding])
+            assert holding.outcome is not None and holding.outcome.landed
+
+        run(main())
 
 
 @Templates.template("Stepping Rules Worker")

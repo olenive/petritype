@@ -20619,17 +20619,36 @@ class NestedNets:
         """The three groups this net gives the turn to, in that order, of its ``members``:
         the inner-first ones, its ring and the outer-first ones. The ring is this net
         itself, ``None``, and its take-turns members in walk order, from the one after the
-        cursor; with no cursor, or one that names no member, from this net itself."""
+        cursor; with no cursor, from this net itself. A cursor that names no member names a
+        net that is held, whose place in the ring it still marks, or one that has left
+        (``_after_a_held_net``)."""
         ring: list[Optional[Member]] = [None, *(member for member in members if member.stepping == "take_turns")]
         cursor = net._ring_cursor
         start = 0 if cursor is None else next((
             at + 1 for at, member in enumerate(ring) if (net if member is None else member.net).net_id == cursor
-        ), 0)
+        ), None)
+        if start is None:
+            start = NestedNets._after_a_held_net(net, ring, cursor)
         return (
             [member for member in members if member.stepping == "inner_first"],
             ring[start:] + ring[:start],
             [member for member in members if member.stepping == "outer_first"],
         )
+
+    @staticmethod
+    def _after_a_held_net(net: Net, ring: Sequence[Optional[Member]], cursor: int) -> int:
+        """Where in ``ring`` the turns of ``net`` go on after the net ``cursor`` names, which
+        is not in it: after the members that come before that net in walk order, where it
+        still rests in a take-turns place and so is held, or from ``net`` itself, at 0,
+        where it has left."""
+        before: set[int] = set()
+        for _step, inner in NestedNets._walk_places([
+            place for place in net.places if NestedNets.holds_nets_in(place) and place.stepping == "take_turns"
+        ]):
+            if inner.net_id == cursor:
+                return 1 + sum([member is not None and member.net.net_id in before for member in ring])
+            before.add(inner.net_id)
+        return 0
 
     @staticmethod
     def turns(
@@ -20644,7 +20663,7 @@ class NestedNets:
         The ring is as ``_groups`` gives it: after this net's own turn, every
         take-turns member comes before its next; after the member at ``k``, those
         after ``k`` come before it and those up to ``k`` after it; with no cursor, or
-        one that names no member, all of them come after it."""
+        one that names a net that has left, all of them come after it."""
         EncapsulatedNets.ensure_may_read(net, "reading the turns of its round")
         inner_first, ring, outer_first = NestedNets._groups(net, NestedNets.members(net))
         own = ring.index(None)

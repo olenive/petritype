@@ -314,6 +314,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - The runner answers `invalid_params`, with the `id` `""`, to a request line nested too deep to be read, which left it answering nothing more, and to an `id` that holds half a character, which ended it.
 - An observer that stops on failure no longer leaves a try unstarted, and an observer's error at an inline launch is not lost to one at its landing.
 - A take-turns member left by what no firing catches has had its turn.
+- A net that fired last in its turn and is now held keeps its place in the turns: the next fire goes on with the net after it. It began again with the net around, as if the held net had left (`rules/nets-inside-nets.md` 23).
 - A call, the runner's wake and a told return launch on the thread a landing or a return gave back.
 - An abandoned function's return is recorded before its waiters wake; a task left pending on a closed loop counts as returned; a run held by a function abandoned under another loop wakes at its return.
 - `NetOperations.advance` by nothing is allowed on a clock that stands still, and `catch_up` hands back every firing of its net that ends during the call.
