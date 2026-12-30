@@ -153,6 +153,12 @@ def test_a_net_that_was_a_subnet_or_deep_inside_has_none_of_its_own_left():
     assert horizon(deep) == ANY and horizon(outermost) == NOT_AT_ALL
 
 
+def test_a_duplicate_of_a_subnet_has_nothing_of_the_horizon_that_was_built_into_it():
+    subnet = a_car(horizon_for_runs_inside=UP_TO)
+    outermost = NetOperations.build([SubnetPlace("Car", subnet)], horizon_for_runs_inside=NOT_AT_ALL)
+    assert horizon(NestedNets.duplicate(subnet)) == ANY and horizon(outermost) == NOT_AT_ALL
+
+
 def test_a_transition_function_does_not_set_it():
     refused: list[type] = []
 

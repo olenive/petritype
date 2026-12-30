@@ -141,9 +141,9 @@ def test_a_run_sleeps_for_it_no_more(where: str, mode: ExecutionMode, monkeypatc
             NetOperations.switch_off(city.ran, "Charge")  # so that the run fires it no more
         slept, until = [], ClockStates.until_reading
 
-        async def noted(clock: Any, at: int) -> None:
+        async def noted(clock: Any, at: int, **named: bool) -> None:
             slept.append(ClockStates.instant(at))
-            await until(clock, at)
+            await until(clock, at, **named)
 
         monkeypatch.setattr(ClockStates, "until_reading", staticmethod(noted))
         run = running(city.ran, mode)

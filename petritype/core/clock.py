@@ -179,7 +179,7 @@ class Clock(BaseModel):
       clock unless another is chosen.
     - ``Clock.simulated(start, rate=0)`` starts at ``start``, an aware datetime, and
       runs at ``rate``, a finite number, 0 or more: at 0 it stands still and moves
-      only by ``NetOperations.advance``, at 1 it runs at the speed of real time, at
+      only by ``NetOperations.advance`` and a run given an instant, at 1 it runs at the speed of real time, at
       60 an hour a minute. ``NetOperations.set_clock_rate`` changes the rate.
 
     A simulated clock starts no earlier than 1970-01-01T00:00:00Z and no later than
@@ -566,19 +566,20 @@ class ClockStates:
         return max(0.0, left / state.rate)
 
     @staticmethod
-    async def until_reading(state: ClockState, at: int) -> None:
+    async def until_reading(state: ClockState, at: int, while_it_moves: bool = False) -> None:
         """Wait until the clock reads ``at`` or later, or until it is replaced by a new
         clock (``replace``): for the real time that takes as the clock moves now,
         looking again whenever it is moved, its rate set or its source moved by hand.
         A clock that stands still is waited on with no timer and no polling, and a
-        source moved by hand with no real sleep."""
+        source moved by hand with no real sleep. With ``while_it_moves`` the wait ends too
+        as the clock is brought to a stand."""
         loop = asyncio.get_running_loop()
         while True:
             woken: asyncio.Future = loop.create_future()
             wake = ClockStates._waker(loop, woken)
             ClockStates.listen(state, wake)
             try:
-                if state.replaced or ClockStates.reading(state) >= at:
+                if state.replaced or ClockStates.reading(state) >= at or while_it_moves and ClockStates.stands_still(state):
                     return
                 seconds = ClockStates.real_seconds_to(state, at)
                 if seconds is not None and state.source._moves_by_itself():

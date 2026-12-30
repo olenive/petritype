@@ -43,7 +43,8 @@ class ClockWaiting(BaseModel):
     external state is asked again, where that comes sooner; ``"try"``, a firing's next
     try; ``"deadline"``, a firing's net-time deadline. ``transition``, whose it is;
     ``firing``, the firing's id for a try or a deadline; ``path``, the way from the net
-    asked down to its net; ``switched_off``, true for the deadline of a firing between
+    asked down to its net, empty too where a run of a net inside another ended at something
+    due outside that net, whose net ``words`` name; ``switched_off``, true for the deadline of a firing between
     tries whose transition is switched off. ``at`` at or before the clock's reading
     marks a run given an instant, on either clock, that ended at something due it
     could not bring about, or something that waits in a net a firing holds, whatever is
@@ -512,7 +513,8 @@ class Waits:
         instant later than the clock's reading, and what has been due since one at or
         before it, and, where its net is held, the firing that holds it (``holder``), its
         net named by ``name`` and appended to ``around`` where that is a net around ``net``,
-        which no path from ``net`` leads to."""
+        which no path from ``net`` leads to. ``stuck`` may be in a net around ``net``, or beside
+        it, for a run of ``net``, which goes by the whole tree: the words then name its net."""
         due = stuck
         reading = ClockStates.reading(net._clock)
         if due is None:
@@ -523,7 +525,9 @@ class Waits:
                 return None
             recheck = KeptAnswers.recheck_first(net, after=reading)
             due = recheck if recheck is not None and recheck.at < found.at else found
-        path = Waits.path(net, due.net)
+        path, of = Waits.path(net, due.net), ""
+        if net._inside is not None and Waits.way_down(net, due.net) is None:
+            path, of = (), f" of {name(due.net)}"
         transition = due.transition
         when = ClockStates.words(ClockStates.instant(due.at))
         past = due.at <= reading
@@ -533,20 +537,20 @@ class Waits:
 
         switched_off = False
         if due.kind == "due":
-            words = f"transition {transition!r} {said('due to fire')}"
+            words = f"transition {transition!r}{of} {said('due to fire')}"
         elif due.kind == "recheck":
-            words = f"transition {transition!r} {said('due to be asked again')}"
+            words = f"transition {transition!r}{of} {said('due to be asked again')}"
         elif due.kind == "try":
-            words = f"the next try of firing {due.firing} of transition {transition!r} {said('due')}"
+            words = f"the next try of firing {due.firing} of transition {transition!r}{of} {said('due')}"
         else:
             flight = due.net._live.get(due.firing) if due.firing is not None else None
             switched_off = flight is not None and flight.firing_ids.next_try_ms is not None \
                 and transition in due.net.switched_off
             reaches = f"{'reached' if past else 'reaches'} its net_time_deadline at {when}"
             if switched_off:
-                words = f"{Waits.switch_words(due.firing, transition)}, and {reaches}"
+                words = f"{Waits.switch_words(due.firing, transition, of)}, and {reaches}"
             else:
-                words = f"firing {due.firing} of transition {transition!r} {reaches}"
+                words = f"firing {due.firing} of transition {transition!r}{of} {reaches}"
         holder = None
         if past and due.kind in Waits.held_kinds(due.net):
             holder, who = Waits.holder(net, due.net, name, around)
@@ -641,9 +645,10 @@ class Waits:
         return None
 
     @staticmethod
-    def switch_words(firing: Optional[int], transition: str) -> str:
-        """A firing between tries whose transition is switched off, in words."""
-        return f"firing {firing} of transition {transition!r} waits between tries for its transition to be switched on"
+    def switch_words(firing: Optional[int], transition: str, of: str = "") -> str:
+        """A firing between tries whose transition, ``of`` the net the words name, is switched
+        off, in words."""
+        return f"firing {firing} of transition {transition!r}{of} waits between tries for its transition to be switched on"
 
     @staticmethod
     def tokens(

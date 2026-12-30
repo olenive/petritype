@@ -16281,7 +16281,9 @@ class NetClocks:
     (``_settle``), or when it is itself asked to move its clock (``_own``); until
     then the tree's clock and its copy read alike. Only the outermost net's clock is
     moved or given: a net inside is refused, and a transition function of the tree
-    is refused as any change is (``ensure_outermost``)."""
+    is refused as any change is (``ensure_outermost``). A run until an instant that is asked
+    of a net inside moves it through the outermost net, as far as that net lets such a run
+    (``limit_of_a_run``)."""
 
     @staticmethod
     def choose(net: Net, setting: Clock) -> None:
@@ -16389,19 +16391,19 @@ class NetClocks:
         ``ValueError``, since a tree's clock is moved and given through its
         outermost net."""
         EncapsulatedNets.ensure_controls(net, act)
-        NetClocks._ensure_none_around(net, act)
+        if Containment.around(net) is not None:
+            raise NetClocks._of_a_net_inside(net, act)
 
     @staticmethod
-    def _ensure_none_around(net: Net, act: str) -> None:
-        """Refuse ``act`` on a net inside another, as ``ensure_outermost`` says."""
-        if Containment.around(net) is not None:
-            def words(name: Callable[[Net], str]) -> str:
-                return (
-                    f"{act} of {name(net)} is refused: the net is inside another and goes by the clock of the outermost "
-                    f"net, which is moved through that net"
-                )
+    def _of_a_net_inside(net: Net, act: str) -> ValueError:
+        """The refusal of ``act`` on ``net``, a net inside another (``ensure_outermost``)."""
+        def words(name: Callable[[Net], str]) -> str:
+            return (
+                f"{act} of {name(net)} is refused: the net is inside another and goes by the clock of the outermost "
+                f"net, which is moved through that net"
+            )
 
-            raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
+        return _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def checked_horizon(value: Any) -> HorizonForRunsInside:
@@ -16412,6 +16414,19 @@ class NetClocks:
                 f"HorizonForRunsInside.up_to(...), HorizonForRunsInside.not_at_all()), not {type(value).__name__}"
             )
         return value
+
+    @staticmethod
+    def limit_of_a_run(outermost: Net, until: Fraction, reading: int) -> Fraction:
+        """How far a run until ``until`` that is asked of a net inside ``outermost`` may move
+        the tree's clock, which reads ``reading`` and stands still: to the earlier of ``until``
+        and the horizon of ``outermost`` as it is now (``HorizonForRunsInside``), and never
+        back. Exact milliseconds, as ``until`` is; a horizon between two is taken down."""
+        horizon = outermost._horizon
+        if horizon is None or horizon.kind == "to_any_instant":
+            return until
+        if horizon.instant is None:
+            return Fraction(reading)
+        return max(Fraction(reading), min(until, Fraction(math.floor(ClockStates.exact_ms(horizon.instant)))))
 
     @staticmethod
     def ensure_between_firings(net: Net, act: str) -> None:
@@ -28500,7 +28515,8 @@ class NetOperations:
         refused to a transition function of the net's tree as ``now`` is."""
         act = "reading how far a run of a net inside may move the clock"
         EncapsulatedNets.ensure_may_read(net, act)
-        NetClocks._ensure_none_around(net, act)
+        if Containment.around(net) is not None:
+            raise NetClocks._of_a_net_inside(net, act)
         return net._horizon or HorizonForRunsInside()
 
     @staticmethod

@@ -19,19 +19,25 @@ make. It is handed every free token too, so its firing costs more the more token
 its budget for a firing is the mean over the 100 firings, and so its run's is less than
 the others'.
 
+A last case runs a timed transition until an instant on a clock that stands still. The net
+is inside none and holds none, so the run looks in no net around and reads no horizon
+(``rules/time.md`` 25, 26).
+
 A function on a thread is left out: whether the thread has ended when the engine
 looks depends on the machine, so its count can change from run to run. The check of
 what a net keeps (``--check-kept-answers``) asks every function again, so it excuses
 this test (``counts_calls``)."""
 
 import asyncio
+import datetime
 from typing import Optional
 
 import pytest
 
 from counting_calls import library_calls
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Counts, Net, NetOperations, Place, RunContext, Runner, RunSummary, Transition,
+    Arcs, BindingFunctions, Candidates, Clock, Counts, Net, NetOperations, Place, RunContext, Runner, RunSummary, Timings,
+    Transition,
 )
 
 pytestmark = pytest.mark.counts_calls
@@ -42,8 +48,11 @@ BUDGETS = {
     "inline": {"firing": 459, "run": 410},
     "async": {"firing": 543, "run": 410},
     "binding": {"firing": 826, "run": 120},
+    "until": {"firing": 823, "run": 452},
 }
 FEW, MANY = 1, 101
+NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
+MINUTE = datetime.timedelta(minutes=1)
 
 
 def echo(value: int) -> list[int]:
@@ -67,15 +76,16 @@ def echo_net(case: str, tokens: int) -> Net:
             inputs=[Arcs.take("value", "Inputs")],
             outputs=[Arcs.output("result", "Outputs", at_most="any")],
             binding_function=BindingFunctions.function(oldest) if case == "binding" else None,
+            timing=Timings.after(MINUTE) if case == "until" else None,
         ),
-    ], expect_acyclic=True)
+    ], expect_acyclic=True, clock=Clock.simulated(NINE) if case == "until" else None)
 
 
-async def counted_run(net: Net) -> tuple[int, RunSummary]:
+async def counted_run(net: Net, until: Optional[datetime.datetime]) -> tuple[int, RunSummary]:
     """The calls in the library's code a run of ``net`` to rest makes on this thread,
     and its summary."""
     with library_calls() as count:
-        summary = await Runner.run(RunContext(net=net))
+        summary = await Runner.run(RunContext(net=net), until=until)
     return count.calls, summary
 
 
@@ -83,7 +93,7 @@ def calls_of_a_run(case: str, tokens: int) -> int:
     """The calls of a run of the echo net from ``tokens`` tokens, which fires once for
     each and ends with them all in Outputs, in order."""
     net = echo_net(case, tokens)
-    calls, summary = asyncio.run(counted_run(net), debug=False)
+    calls, summary = asyncio.run(counted_run(net, NINE + (tokens + 1) * MINUTE if case == "until" else None), debug=False)
     assert summary.quiesced
     assert summary.counts == Counts(reserved=tokens, launched=tokens, landed=tokens, failed=0)
     assert list(net.place("Outputs").tokens) == list(range(tokens))
@@ -91,7 +101,7 @@ def calls_of_a_run(case: str, tokens: int) -> int:
     return calls
 
 
-@pytest.mark.parametrize("case", ["inline", "async", "binding"])
+@pytest.mark.parametrize("case", ["inline", "async", "binding", "until"])
 def test_a_firing_and_a_run_of_the_echo_net_make_no_more_python_calls_than_their_budget(case):
     calls_of_a_run(case, FEW)  # what a first run works out and keeps is not counted
     few, many = calls_of_a_run(case, FEW), calls_of_a_run(case, MANY)

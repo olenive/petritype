@@ -8,13 +8,13 @@ deadline, fails it, and goes on (rules/nets-inside-nets.md 20).
 No test waits by time: the clocks stand still or read a source moved by hand."""
 
 import asyncio
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 from petritype import runtime
 from petritype import (
-    Arcs, Clock, DeadlinePassedError, ExecutionMode, Failed, Firing, Net, NetOperations, Place, RunContext, Runner, Timings,
+    Arcs, Clock, DeadlinePassedError, ExecutionMode, Failed, Firing, ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings,
     Transition, TransitionFailedError,
 )
 from petritype.core.net_components import NetParams
@@ -29,23 +29,22 @@ def tries_made(net: Net) -> list[int]:
 
 
 @MODES
-@pytest.mark.parametrize("rate", [0, 1], ids=["advanced", "moving"])
+@pytest.mark.parametrize("rate", [0, 1], ids=["standing still", "moving"])
 @pytest.mark.parametrize("deep", [False, True], ids=["the net held", "a net inside it"])
 @pytest.mark.parametrize("holds", HOLDS)
 def test_one_that_holds_the_runs_net_is_failed_at_its_deadline_and_the_run_goes_on(
     holds: str, deep: bool, rate: float, mode: ExecutionMode,
 ):
-    """``Move``'s next try is due an hour on, its deadline a minute on. No other call lands."""
+    """``Move``'s next try is due an hour on, its deadline a minute on. No other call lands. A
+    clock that stands still is moved there by the run, given an instant."""
     async def go() -> None:
         city = City(holds, deep=deep, rate=rate, inline=True, declines=True, tries=2,
                     wait_between_tries=Timings.after(60 * MINUTE), net_time_deadline=Timings.after(MINUTE))
-        run = running(city.ran, mode)
+        run = running(city.ran, mode, None if rate else NINE + MINUTE)
         [move] = await city.held(run)
-        assert move.between_tries and city.done() == BEFORE and not run.done()
         if rate:
+            assert move.between_tries and city.done() == BEFORE and not run.done()
             city.source.move_on(MINUTE)
-        else:
-            NetOperations.advance(city.net, by=MINUTE)
         summary = await asyncio.wait_for(run, 5)
         assert move.outcome is not None and move.outcome.kind == "deadline_passed"
         assert summary.quiesced and city.done() == JOBS
@@ -54,7 +53,7 @@ def test_one_that_holds_the_runs_net_is_failed_at_its_deadline_and_the_run_goes_
     asyncio.run(go())
 
 
-def around(inner: Net, **charge: Any) -> Net:
+def around(inner: Net, clock: Optional[Clock] = None, **charge: Any) -> Net:
     """The ``till`` of ``Charge``, declined, which waits a minute between its tries, with
     ``inner``, exposed, in its ``Bay``, and ``Lock``, which reads that token and is declined
     likewise, in time a second longer."""
@@ -69,7 +68,7 @@ def around(inner: Net, **charge: Any) -> Net:
     return NetOperations.build([
         Place("Orders", int, [7]), Place("Boards", int, [1]), *transitions,
         Place("Bay", Net, [inner], nested=True, stepping="passive"),
-    ], params={"pause": 60.0}, clock=Clock.simulated(NINE), record_events=True, exposed=True)
+    ], params={"pause": 60.0}, clock=clock or Clock.simulated(NINE), record_events=True, exposed=True)
 
 
 async def ran(inner: Net, mode: ExecutionMode) -> None:
@@ -140,19 +139,19 @@ def test_what_waits_in_a_net_that_one_held_ends_in_the_same_round(mode: Executio
 
 
 @MODES
-def test_a_run_in_a_net_held_by_one_in_time_waits_on(mode: ExecutionMode):
+def test_a_run_in_a_net_held_by_one_in_time_waits_on_a_clock_that_moves(mode: ExecutionMode):
     async def go() -> None:
-        inner = NetOperations.build(jobs())
-        net = around(inner)
+        inner, source = NetOperations.build(jobs()), ManualTime(NINE)
+        net = around(inner, Clock.simulated(NINE, rate=1, source=source))
         lock_later = asyncio.ensure_future(Runner.run(RunContext(net=inner, mode=mode)))
         await asyncio.sleep(0)
         lock = await fired(net, "Lock")
         await looks()
         assert not lock_later.done()
-        NetOperations.advance(net, by=MINUTE / 2)
+        source.move_on(MINUTE / 2)
         await looks()
         assert not lock_later.done() and lock.between_tries
-        NetOperations.advance(net, by=MINUTE / 2)
+        source.move_on(MINUTE / 2)
         assert (await asyncio.wait_for(lock_later, 5)).quiesced
         assert lock.outcome is not None and lock.outcome.kind == "deadline_passed"
 

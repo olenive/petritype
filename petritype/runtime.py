@@ -127,6 +127,7 @@ from petritype.core.net_components import (
     CarrierBusyError,
     ControlValueError,
     Containment,
+    NetClocks,
     Counts,
     EncapsulatedNetError,
     FiringCounts,
@@ -1754,6 +1755,25 @@ def _kept_back(ctx: RunContext) -> bool:
     return Waits.due_and_held(ctx.net) is not None or Waits.would_launch(ctx.net)
 
 
+def _rests_though_held(ctx: RunContext) -> bool:
+    """Whether a run whose net firings around hold, on a clock that stands still, goes on as
+    one at rest does (``_at_rest``), moving the clock to their next try or ending, rather
+    than wait to be let go of (``rules/time.md`` 26): where each of those firings is between
+    tries, so that nothing but the clock brings them on. A try of theirs due by now, which
+    the last round did not launch, is waited for where a function that runs in the tree may
+    hold it up, or where it came due since that round looked."""
+    net = ctx.net
+    clock = net._clock
+    if not ClockStates.stands_still(clock):
+        return False
+    holding = Flights.holding(net)
+    if not holding or any(Retries.state(flight) != "between_tries" for flight in holding):
+        return False
+    reading = ClockStates.reading(clock)
+    due = [at for flight in holding if (at := Retries.due_at(flight.net, flight)) is not None and at <= reading]
+    return not due or max(due) <= ctx._looked_at and not _started_in_tree(Containment.outermost(net))
+
+
 def _lands_first(ending_with: Optional[BaseException]) -> bool:
     """Whether a run ending with ``ending_with`` lands its firings in flight before it
     ends: for every way of ending but a cancellation, a stop and an error
@@ -2208,7 +2228,16 @@ async def _at_rest(
     ends, unless it goes ``until`` an instant, when it advances the clock to the next
     instant anything is due at or before it and goes on, and, with nothing more due
     by then, to ``until`` itself and ends. Something due that the run cannot bring
-    about, in a net no step of it enters, ends it there, waiting for the clock.
+    about, in a net no step of it enters, or that its round left due, ends it there,
+    waiting for the clock.
+
+    A run of a net inside another goes by the whole tree (``rules/time.md`` 26): it moves
+    the outermost net's clock, to what is due anywhere in the tree, and no further than
+    that net's horizon, read as it is about to move it (``NetClocks.limit_of_a_run``). What
+    is due around its net is found to be something it cannot do as anything is: the round
+    at that instant, which fails and launches there what a round does, left it due. While a
+    transition function runs anywhere in the tree it moves nothing, and waits for that
+    (``_waits_around_to_move``).
 
     On a clock that moves, a net that waits for the clock is not at rest. Without
     ``until`` the run sleeps until the next due instant of a timed transition in a
@@ -2228,15 +2257,29 @@ async def _at_rest(
     clock = net._clock
     reading = ClockStates.reading(clock)
     if ClockStates.stands_still(clock):
-        found = KeptAnswers.due(net) if until is not None else None
-        if until is not None and found is not None and reading < found.at <= until \
-                and (found.kind != "deadline" or Retries.waits_between(found)):
-            NetOperations.advance(net, to=ClockStates.instant(found.at))
+        if until is None:
+            return _ends(ctx, maps, begun, read=read)
+        outermost, limit = net, until
+        private = net.__pydantic_private__  # read so, a run of a net inside none makes no further call
+        assert private is not None
+        if private["_inside"] is not None:
+            outermost = Containment.outermost(net)
+            if outermost is not net:
+                if reading > ctx._looked_at:
+                    return None  # moved by the program since the round looked: the next round does what is due
+                limit = NetClocks.limit_of_a_run(outermost, until, reading)
+        found = KeptAnswers.due(outermost)
+        if outermost is not net and _waits_around_to_move(net, outermost, found, limit):
+            await _wait_for_a_change(ctx, held, stoppable=False, at=math.ceil(until), around=outermost)
             return None
-        # Due by ``until`` and not brought about by the run: it ends where the clock got to.
-        stuck = found if until is not None and found is not None and found.at <= until else None
-        if until is not None and stuck is None and until > ClockStates.exact(clock):
-            NetOperations.advance(net, to=ClockStates.instant(math.ceil(until)))
+        if found is not None and reading < found.at <= limit \
+                and (found.kind != "deadline" or Retries.waits_between(found)):
+            NetOperations.advance(outermost, to=ClockStates.instant(found.at))
+            return None
+        # Due by then and not brought about by the run: it ends where the clock got to.
+        stuck = found if found is not None and found.at <= limit else None
+        if stuck is None and limit > ClockStates.exact(clock):
+            NetOperations.advance(outermost, to=ClockStates.instant(math.ceil(limit)))
         return _ends(ctx, maps, begun, stuck, read)
     if until is not None and reading >= until:
         return None  # the next round, at ``until``, is the run's last (``_until_reached``)
@@ -2251,6 +2294,23 @@ async def _at_rest(
         await _wait_for_a_change(ctx, held, stoppable=False, at=wake)
         return None
     return _ends(ctx, maps, begun, read=read)
+
+
+def _waits_around_to_move(net: Net, outermost: Net, found: Optional[_Next], limit: Fraction) -> bool:
+    """Whether a run of ``net``, inside ``outermost``, with nothing in flight in its own nets,
+    waits for a transition function that runs elsewhere in the tree before it moves the clock
+    or ends (``rules/time.md`` 26): where it would move the clock, ``found`` being the first
+    thing due in the tree and ``limit`` how far it may go, since nothing moves it while a
+    firing is in flight; and where ``found``, due by now, is a try or a deadline between
+    tries in a net around, which the next round launches or fails once that function has given
+    back its thread or let go of a net."""
+    clock = net._clock
+    if found is not None and found.at <= ClockStates.reading(clock):
+        if found.kind not in ("try", "deadline") or Waits.way_down(net, found.net) is not None:
+            return False
+    elif limit <= ClockStates.exact(clock):
+        return False
+    return bool(_started_in_tree(outermost))
 
 
 def _ends(
@@ -2495,6 +2555,7 @@ def _land_input(ctx: RunContext, goes_on: Optional[Callable[[int], bool]]) -> No
 async def _wait_for_a_change(
     ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
     returns: Sequence[AbandonedFunction] = (), net_held: bool = False, chooses: bool = True,
+    around: Optional[Net] = None,
 ) -> None:
     """Block a run whose round changed nothing until one of these: a transition function
     running in the net or a net inside it returns, whoever launched it
@@ -2527,14 +2588,19 @@ async def _wait_for_a_change(
     first (``_give_back``). A run that chooses nothing new until then, ``chooses`` false,
     its limit on launches spent or a firing of a sequential run's own net in flight, only
     carries on what is under way: no command, change or timed transition wakes it, and
-    a try and the deadline of a firing between tries do."""
+    a try and the deadline of a firing between tries do. With ``around``, the outermost net
+    of the tree, a transition function that returns, or a firing that starts, fails or lets
+    go of a net, anywhere in it ends the wait, for a run of a net inside that is about to
+    move the clock (``_at_rest``). A run that ends, not ``stoppable``, asleep to an instant on a clock that
+    moves, looks again as the clock is brought to a stand, since it is then at rest."""
     inbox, stop = ctx.inbox if chooses else None, ctx.stop if stoppable else None
     if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
         return
     if any(record.returned.is_set() for record in returns):
         return  # one returned already: the next round tells it
-    flying = _can_land(ctx.net)
-    returns = [*returns, *(each for each in _keeping(ctx.net) if all(each is not other for other in returns))]
+    flying = _can_land(ctx.net if around is None else around)
+    keeping = _keeping(ctx.net if around is None else around)
+    returns = [*returns, *(each for each in keeping if all(each is not other for other in returns))]
     if any(record.returned.is_set() for record in returns):
         return
     watched = ctx.net
@@ -2558,6 +2624,8 @@ async def _wait_for_a_change(
                 flying = _can_land(watched)  # what may give a thread back, anywhere in the tree
         elif net_held:
             return  # let go of since the round looked
+        elif around is not None:
+            watched = around
     if any(flight.done is not None for flight in flying):
         return
     recheck = KeptAnswers.earliest(ctx.net, after=ctx._rechecked_at) if stoppable else None
@@ -2574,7 +2642,9 @@ async def _wait_for_a_change(
     # Started only once no way out is left but the wait, which cancels them as it ends.
     getter = asyncio.ensure_future(inbox.get()) if inbox is not None else None
     stopper = asyncio.ensure_future(stop.wait()) if stop is not None else None
-    timer = asyncio.ensure_future(ClockStates.until_reading(clock, wake)) if wake is not None else None
+    timer = None if wake is None else asyncio.ensure_future(
+        ClockStates.until_reading(clock, wake, while_it_moves=not stoppable and not ClockStates.stands_still(clock)),
+    )
     returned = asyncio.ensure_future(AbandonedFunctions._until_one_returns(returns)) if returns else None
     try:
         await Flights.until_any_returns_or_starts(
@@ -2743,7 +2813,10 @@ class Runner:
         there holds, with its token or at a port. One that a firing comes to hold as the
         call goes is not: the call launches nothing there until that firing lets go, then
         goes on, and ends meanwhile only where it would launch nothing in any case, at
-        ``until``, cancelled, or for an abandoned function it waits for no return of.
+        ``until``, cancelled, or for an abandoned function it waits for no return of; or, on
+        a clock that stands still, where each firing that holds the net is between tries and
+        the call may not move the clock to the next try, or was given no ``until``
+        (``HeldWaiting``).
         Input the net refuses while held is dropped and logged, or raises under
         ``ctx.strict``.
 
@@ -2769,7 +2842,12 @@ class Runner:
         advances the clock to that instant (``NetOperations.advance``) and goes on,
         and, with nothing more due by then, advances it to ``until`` and ends; what
         is due there in a net no step enters, which the run cannot bring about, ends
-        it there, waiting for the clock. On a clock that moves the call launches nothing
+        it there, waiting for the clock. Asked of a net inside another, the call moves the
+        clock of the outermost net so, by what is due in the whole tree: no further than the
+        horizon that net sets (``NetOperations.set_horizon_for_runs_inside``), not while a
+        transition function runs anywhere in the tree, which it waits for, and no further than
+        something due in a net around or beside its own, where it launches nothing but tries.
+        On a clock that moves the call launches nothing
         once ``until`` has passed: the round that begins once the clock reads it, a firing
         in flight or not, is the call's last, and does what a round does at any wake,
         landing, launching the tries due, failing what is out of time and firing what
@@ -3015,7 +3093,9 @@ class Runner:
                     )
                 going_on = False
                 if not took and not fired and not landed:
-                    if ends and not _started_in_tree(net) and not waiting_on and not (net_held and _kept_back(ctx)):
+                    if ends and not _started_in_tree(net) and not waiting_on and not (
+                        net_held and _kept_back(ctx) and not _rests_though_held(ctx)
+                    ):
                         index = net._index
                         read = chose and not went_on and (
                             (not KeptAnswers.quiet(net)
@@ -3162,6 +3242,7 @@ class Runner:
                 if not took and not chosen and not landed:
                     if ends and not _started_in_tree(net) and not waiting_on and not (
                         net_held and _launches_left(ctx, stop_after_n_firings, at_start) != 0 and _kept_back(ctx)
+                        and not _rests_though_held(ctx)
                     ):
                         # The firing limit stopped the launches (work may remain), or
                         # nothing can launch: the net quiesced, unless a transition is

@@ -28,14 +28,15 @@ def declined(x: Any) -> None:
 
 
 @MODES
-@pytest.mark.parametrize("rate", [0, 1], ids=["advanced", "moving"])
+@pytest.mark.parametrize("rate", [0, 1], ids=["standing still", "moving"])
 @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
 @pytest.mark.parametrize("deep", [False, True], ids=["the net held", "a net inside it"])
 @pytest.mark.parametrize("holds", HOLDS)
 def test_one_that_holds_the_runs_net_is_tried_again_and_the_run_goes_on(
     holds: str, deep: bool, inline: bool, rate: float, mode: ExecutionMode,
 ):
-    """``Move`` is declined three times, a minute between, and then fails. No other call lands."""
+    """``Move`` is declined three times, a minute between, and then fails. No other call lands. A
+    clock that stands still is moved to each try by the run, given an instant."""
     async def go() -> None:
         city = City(holds, deep=deep, rate=rate, inline=inline, declines=True, tries=3,
                     wait_between_tries=Timings.after(MINUTE))
@@ -43,16 +44,14 @@ def test_one_that_holds_the_runs_net_is_tried_again_and_the_run_goes_on(
         NetOperations.observe(
             city.net, lambda event, *_where: failed.put_nowait(event.try_number) if isinstance(event, TryFailed) else None,
         )
-        run = running(city.ran, mode)
+        run = running(city.ran, mode, None if rate else NINE + 2 * MINUTE)
         [move] = await city.held(run)
         for tries in (1, 2):
             assert await asyncio.wait_for(failed.get(), 5) == tries, "a try on a thread is landed by the run"
-            assert move.between_tries and city.done() == BEFORE and not run.done()
-            await looks()
             if rate:
+                assert move.between_tries and city.done() == BEFORE and not run.done()
+                await looks()
                 city.source.move_on(MINUTE)
-            else:
-                NetOperations.advance(city.net, by=MINUTE)
         summary = await asyncio.wait_for(run, 5)
         assert move.outcome is not None and move.outcome.kind == "transition_function"
         assert summary.quiesced and city.done() == JOBS
