@@ -8338,6 +8338,9 @@ class AbandonedFunction:
     kind: Literal["timed_out", "deadline_passed", "cancelled"] = "cancelled"
     launched_at: Optional[datetime.datetime] = None
     _future: Optional[asyncio.Future] = None
+    # Its return's number among those of its tree (``ClockState.returns``), 0 where it has none: it has not
+    # returned, its loop has closed, or its thread let go of it uncalled before it was abandoned.
+    _nth_return: int = 0
     # The function's own running state: its task, whose loop a call looks at (``AbandonedFunctions._has_returned``),
     # and what a wait under any loop arms on (``AbandonedFunctions._until_one_returns``).
     _running: Optional["_Running"] = None
@@ -8362,6 +8365,7 @@ class _Running:
 
     __slots__ = (
         "lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread", "per_thread", "ended", "cancellation",
+        "nth_return",
     )
 
     def __init__(self, on_thread: bool = True, per_thread: int = 1) -> None:
@@ -8387,6 +8391,9 @@ class _Running:
         # For an async function, the cancellation that went out of it, in its own words: the task keeps it only
         # until it is first read.
         self.cancellation: Optional[asyncio.CancelledError] = None
+        # For an async function, its return's number among those of its tree (``ClockState.returns``), taken in its
+        # task as it ended; 0 for one on a thread, whose number is kept with what it came to.
+        self.nth_return = 0
 
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
         """The transition function of the firing ``firing_ids`` is about to be called,
@@ -8423,7 +8430,7 @@ class _Running:
             self.wakers.append((loop, future))
             return True
 
-    def finish(self) -> None:
+    def finish(self, counted: bool = True) -> None:
         """The function returned, or raised, or its thread let go of it uncalled
         (``begin``): called on its own thread, on the loop for a
         task, or by a call that finds its task pending on a loop that has closed
@@ -8434,17 +8441,37 @@ class _Running:
         one that finds it returned as it arms (``wake_on``), finds it recorded; then
         whoever waits for it is woken, each on its own loop, and for an abandoned one,
         whoever waits on the loop it ran under (``AbandonedFunctions.returned``). Its
-        return is told by the next call on its net, never from here."""
+        return is told by the next call on its net, never from here, and by no landing under
+        way (``AbandonedFunctions._sweep``), since it is counted (``ClockState.returns``),
+        unless not ``counted``, for a loop found closed."""
         with self.lock:
             self.returned = True
             record = self.abandoned
-            if record is not None:
-                record.returned.set()
+            if record is not None and not record.returned.is_set():
+                if counted:
+                    _Running._count_abandoned(record)
+                else:
+                    record.returned.set()
             wakers, self.wakers = self.wakers, []
         for loop, future in wakers:
             _Running.wake(loop, future)
         if record is not None and record.loop is not None and record._future is not None:
             _Running.wake(record.loop, record._future)
+
+    @staticmethod
+    def _count_abandoned(record: AbandonedFunction) -> None:
+        """Record the return of an abandoned function, counted on the clock its net goes by
+        (``ClockState.returns``): the one it goes by once the count is made, since a net
+        with no firing under way may be given another clock at any moment (``NetClocks._give``)."""
+        while True:
+            clock = record.net._clock
+            with clock.lock:
+                if record.net._clock is not clock:
+                    continue
+                record._nth_return = clock.returns + 1
+                record.returned.set()
+                clock.returns += 1
+                return
 
     @staticmethod
     def wake(loop: asyncio.AbstractEventLoop, future: asyncio.Future) -> None:
@@ -8962,20 +8989,21 @@ class AbandonedFunctions:
         return f"the abandoned transition function of firing {firing_ids.firing} of transition {firing_ids.transition!r}"
 
     @staticmethod
-    def notice(net: "Net") -> None:
+    def notice(net: "Net", began: Optional[int] = None) -> None:
         """What every call on ``net`` that launches or lands does first: record
         ``FunctionReturned`` for each function abandoned in its tree that has returned
-        (``in_tree``)."""
-        AbandonedFunctions.in_tree(net)
+        (``in_tree``), or, in a landing, had as the landing began (``began``, ``_sweep``)."""
+        AbandonedFunctions.in_tree(net, began=began)
 
     @staticmethod
-    def _sweep(net: "Net") -> None:
+    def _sweep(net: "Net", began: Optional[int] = None) -> None:
         """Record ``FunctionReturned`` for each of the net's abandoned functions that has
         returned (``_has_returned``), in the order they were abandoned, and forget them:
         the tokens its firing was handed are free (``HeldTokens._let_go_abandoned``), and
         so is its share of the thread limit (``ThreadLimits.in_flight_of``). One
         carried over from a net inside the net this one replaced (``_carry_over``) is
-        forgotten untold."""
+        forgotten untold. ``began``, given, is the count of returns a landing read as it began
+        (``ClockState.returns``): what returned since is left for the next look."""
         if net._elsewhere and any(AbandonedFunctions._has_returned(record) for record in net._elsewhere):
             for record in net._elsewhere:
                 if AbandonedFunctions._has_returned(record):
@@ -8984,11 +9012,15 @@ class AbandonedFunctions:
             net._elsewhere = [record for record in net._elsewhere if not record.told]
             KeptAnswers.changed(net)
         records = net._abandoned
-        if not records or not any(AbandonedFunctions._has_returned(record) for record in records):
+        returned = [
+            record for record in records
+            if AbandonedFunctions._has_returned(record) and (began is None or record._nth_return <= began)
+        ]
+        if not returned:
             return
         kept, told = [], []
         for record in records:
-            if not record.told and AbandonedFunctions._has_returned(record):
+            if not record.told and any(record is each for each in returned):
                 record.told = True
                 HeldTokens._let_go_abandoned(net, record)
                 told.append(record)
@@ -9039,7 +9071,7 @@ class AbandonedFunctions:
         task = None if running is None else running.task
         if running is None or task is None or task.done() or not task.get_loop().is_closed():
             return False
-        running.finish()
+        running.finish(counted=False)
         return True
 
     @staticmethod
@@ -9071,12 +9103,13 @@ class AbandonedFunctions:
                 woken.cancel()
 
     @staticmethod
-    def in_tree(net: "Net", sweep: bool = True) -> list[AbandonedFunction]:
+    def in_tree(net: "Net", sweep: bool = True, began: Optional[int] = None) -> list[AbandonedFunction]:
         """The abandoned functions of every net in the tree ``net`` is in: from the
         outermost net around it (``Containment.outermost``), every net inside, at any
         depth, in walk order, each net's own then those carried over to it from the
         nets inside the net it replaced (``_carry_over``). With ``sweep``, those that
-        returned are told first and left out. A net alone in its tree
+        returned are told first and left out, in a landing those that had returned as it
+        ``began`` (``_sweep``). A net alone in its tree
         (``Containment.alone``) with none of its own is not walked."""
         EncapsulatedNets.ensure_may_read(net, "reading the abandoned functions of its tree")
         if not net._abandoned and not net._elsewhere and Containment.alone(net):
@@ -9085,10 +9118,10 @@ class AbandonedFunctions:
                     net, "the abandoned functions of its tree", 0, len(AbandonedFunctions._walked(net, sweep)),
                 )
             return []
-        return AbandonedFunctions._walked(net, sweep)
+        return AbandonedFunctions._walked(net, sweep, began)
 
     @staticmethod
-    def _walked(net: "Net", sweep: bool) -> list[AbandonedFunction]:
+    def _walked(net: "Net", sweep: bool, began: Optional[int] = None) -> list[AbandonedFunction]:
         """``in_tree``, walking the tree from its outermost net."""
         found: list[AbandonedFunction] = []
         stack = [Containment.outermost(net)]
@@ -9101,7 +9134,7 @@ class AbandonedFunctions:
             if not KeptAnswers.tree(current).abandoned:
                 continue  # none here nor below: what the net around keeps of it says so
             if sweep:
-                AbandonedFunctions._sweep(current)
+                AbandonedFunctions._sweep(current, began)
             found.extend(current._abandoned)
             found.extend(current._elsewhere)
             stack.extend(KeptAnswers.busy_inside(current))
@@ -16272,6 +16305,11 @@ class NetClocks:
                     continue
                 old.members.pop(current.net_id, None)
                 current._clock = state
+                # A return counted on the old clock comes before each landing that begins from now on.
+                with old.lock:
+                    returns = old.returns
+                with state.lock:
+                    state.returns = max(state.returns, returns)
                 for waiter in current._wakes:
                     _Running.wake(waiter.loop, waiter.relook)
                 owner = None if state.owner is None else state.owner()
@@ -29687,8 +29725,8 @@ class NetOperations:
         It returns at launch: the transition function runs on, and its result is landed by
         the next call that lands on any net of its tree, ``wait``, ``catch_up``, another
         ``fire``, ``step``, ``launch`` or ``cancel``, or a run, each of which first lands
-        what has returned and fails what is out of time in every net of the tree, from
-        the outermost down, before it judges its thread limit, then launches the tries
+        what had returned as it began and fails what is out of time in every net of the tree,
+        from the outermost down, before it judges its thread limit, then launches the tries
         due there, the earliest due first, before anything new is chosen. An inline
         transition function runs within the launch and lands before this returns, and one
         that fails with its next try due at once, no wait between its tries, is tried again
@@ -29850,8 +29888,9 @@ class NetOperations:
 
     @staticmethod
     async def catch_up(net: Net) -> list["Firing"]:
-        """Land whatever has returned and fail whatever is out of time, without
-        blocking, in every net of the tree ``net`` is in, from the outermost down, then
+        """Land whatever has returned as this begins and fail whatever is out of time, without
+        blocking, in every net of the tree ``net`` is in, from the outermost down, a function
+        that returns meanwhile left for the next landing, then
         launch the tries due there, the earliest due first, within the thread limit in
         force in the tree (``ThreadLimits``), and hand back the firings of ``net`` it
         ended, in that order; the others are told to their nets' observers and logs. For
@@ -29896,8 +29935,8 @@ class NetOperations:
         inside a net are looked for once its own firings are cancelled, so a firing in
         a net a token one of them held carries is cancelled too, after them. As every
         call that lands, it first
-        lands what has returned, in every net of the tree ``net`` is in, from the
-        outermost down, tells the returns of abandoned functions there, also where nothing
+        lands what had returned as it began, in every net of the tree ``net`` is in, from the
+        outermost down, a function that returns meanwhile among those it cancels, tells the returns of abandoned functions there, also where nothing
         is under way, and fails what is out of time, a firing between tries past its
         deadline or whose wait failed among it: both, in a net a firing holds with a token,
         once the cancel has ended that one, or, where its abandoned function keeps the net,

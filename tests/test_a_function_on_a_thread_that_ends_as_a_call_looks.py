@@ -129,13 +129,18 @@ def test_a_function_that_ends_in_time_as_a_call_looks_is_in_time(
     limit: str, raises: bool, call: str, monkeypatch: pytest.MonkeyPatch,
 ):
     """The call finds the function running; it ends at 4 s; the time passes 5 s; the
-    call then reads the time."""
+    call then reads the time. The function returned while that landing went on, so the next
+    one lands it (``rules/firing.md`` 2): the next catch-up, or the next look of the wait or
+    the run."""
     kiln = Kiln(limit, raises, monkeypatch)
 
     async def go() -> None:
         firing = await kiln.fired()
         kiln.in_the_look = kiln.end_in_time
         await look(kiln, firing, call)
+        if call == "a catch-up":
+            assert kiln.told() == [] and not firing.ended, "in time, and left for the next landing"
+            await NetOperations.catch_up(kiln.net)
 
     asyncio.run(go())
     assert kiln.in_the_look is None, "the function ended within the look"

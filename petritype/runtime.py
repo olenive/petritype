@@ -10,7 +10,8 @@ Layers built so far:
   launches in the net and in every net inside it where the run fires, step after step
   (``NetOperations.step``'s maximal step), and lands every firing in them whose transition
   function has returned, net by net, a net before the nets inside it, each net's in the
-  order launched. Nothing lands and nothing fails while it launches, so a net that can
+  order launched. Each landing judges once, as it begins, which functions have returned.
+  Nothing lands and nothing fails while it launches, so a net that can
   always fire makes one move a round. A round that changed anything is followed by the next
   at once; otherwise the run waits, blocked, for a transition function to return, input, a
   stop, a real-time limit or a deadline, never on a fixed time. In sequential mode a round
@@ -1514,7 +1515,8 @@ async def _land_returned(
     ctx: RunContext, raised: Optional[Callable[[str, Exception], None]] = None, *, first: bool = False, begins: bool = False,
 ) -> int:
     """Land every firing in flight in the net and every net inside it, at any depth,
-    whoever launched it, whose transition function has returned, those out of time
+    whoever launched it, whose transition function had returned as the landing began, one
+    moment for every net of it (``ClockState.returns``), those out of time
     failed first (``Flights.notice``): net by net in walk order, a net before the nets
     inside it, each net's in the order launched (``_started_in_tree``). Each is tallied
     (``_land``). After each landing a failure told
@@ -1548,15 +1550,20 @@ async def _land_walked(
 ) -> int:
     """``_land_returned``, walking the tree."""
     count = 0
+    private = ctx.net.__pydantic_private__  # read once, since every landing of a run comes here
+    assert private is not None
+    began = private["_clock"].returns
     landed: list[_Flight] = []
     turns: list[_Flight] = []
     # What is in flight in a net a firing holds with a token lands once that firing has: the run lands it too.
-    around = first or ctx.net._inside is not None and KeptAnswers.tree(ctx.net).in_flight \
+    around = first or private["_inside"] is not None and KeptAnswers.tree(ctx.net).in_flight \
         and HeldTokens.lands_nothing(ctx.net)
     for each in Flights.to_land(Containment.outermost(ctx.net) if around else ctx.net):
-        await Flights.notice(each, turns=turns)
+        await Flights.notice(each, began, turns=turns)
         for flight in _started(each):
             if flight.done is None:
+                continue
+            if flight.nth_return > began and Flights._returned_since(flight, began):
                 continue
             if each._inside is not None and HeldTokens.lands_nothing(each):
                 break
@@ -1852,9 +1859,11 @@ async def _end_run(ctx: RunContext, ending_with: Optional[BaseException]) -> Non
 
 def _land_what_has_returned(ctx: RunContext, ending_with: BaseException) -> None:
     """A run that ends with what no firing catches, no cancellation, lands before the
-    error leaves every firing in its tree whose transition function has returned, as a step lands the inline firings it launched
-    before one that raised it (``Launching.step``): what has returned loses nothing.
-    It waits for nothing still running, which is cancelled after. What a landing tells
+    error leaves every firing in its tree whose transition function had returned as this
+    landing began, as a step lands the inline firings it launched
+    before one that raised it (``Launching.step``).
+    It waits for nothing still running, which is cancelled after, one that returns
+    while it lands among them. What a landing tells
     failed, and what an observer raises as one is told, is noted on ``ending_with``, as
     a run that ends on an error notes them (``_land_in_flight``)."""
     failures = ctx._failures if ctx._failures is not None else []
@@ -1864,9 +1873,11 @@ def _land_what_has_returned(ctx: RunContext, ending_with: BaseException) -> None
     def observer_raised(name: str, error: Exception) -> None:
         raised.append((name, error))
 
+    began = ctx.net._clock.returns
     for each in Flights.to_land(ctx.net):
         for flight in _started(each):
-            if flight.done is not None and not HeldTokens.lands_nothing(each):
+            if flight.done is not None and not Flights._returned_since(flight, began) \
+                    and not HeldTokens.lands_nothing(each):
                 _land_one(ctx, flight, observer_raised)
     for handle in failures[before:]:
         ending_with.add_note(
@@ -2398,10 +2409,12 @@ async def _land_all(ctx: RunContext) -> None:
     net = ctx.net
     while True:
         around = KeptAnswers.tree(net).in_flight and HeldTokens.lands_nothing(net)
+        began = net._clock.returns
         for each in Flights.to_land(Containment.outermost(net) if around else net):
-            await Flights.notice(each)
+            await Flights.notice(each, began)
             for flight in _started(each):
-                if flight.done is not None and not HeldTokens.lands_nothing(each):
+                if flight.done is not None and not Flights._returned_since(flight, began) \
+                        and not HeldTokens.lands_nothing(each):
                     _land_one(ctx, flight, None)
         _ends_on_a_failure(ctx)
         if not await _until_one_can_land(net):

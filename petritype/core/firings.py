@@ -7,7 +7,9 @@ return at launch and hand back each firing as a ``Firing``. The net changes only
 inside a call the program makes on it: a transition function's result, once it returns,
 waits with the net and is landed by the next call on that net that lands (``wait``,
 ``catch_up``, another ``fire`` or ``step``, ``cancel_in_flight``, or a run), which lands
-what has returned before it does anything else. No thread of the library's own lands
+what has returned before it does anything else. A landing judges once, as it begins, which
+functions have returned, in every net of its tree: one that returns while it goes on is
+landed by the next (``Flights._returned_since``). No thread of the library's own lands
 anything; ``until_returned`` only wakes the program. A transition function on a thread
 hands its result to the net, not to an event loop, so a program may ``fire`` under one
 ``asyncio.run`` and ``wait`` under another; an async one is a task on the loop that was
@@ -300,7 +302,10 @@ class _Flight:
     function is handed, the net's places, the thread the function runs on until it is
     handed it, its ``Firing``, the task of an async function and the loop that runs it,
     whether the function has started, what it came to (``done``, set by whoever sees it
-    end) and the reading of its net's clock as it ended (``returned_at``), whether it
+    end), the reading of its net's clock as it ended (``returned_at``) and its return's
+    number among those of its tree (``nth_return``, ``ClockState.returns``), by which a
+    landing leaves what returns while it goes on for the next, 0 for what no function on a
+    thread or async returned, such as an inline one's or a limit's error; whether it
     counts against the thread limit, what an observer raised when told of
     its reservation or launch, whether it is reserved, waiting for its launch
     (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
@@ -333,6 +338,7 @@ class _Flight:
     started_at: float = 0.0
     done: Optional[_Done] = None
     returned_at: Optional[int] = None
+    nth_return: int = 0
     counted: bool = False
     observer_error: Optional[Exception] = None
     reserved: bool = False
@@ -744,9 +750,14 @@ class Flights:
             raise
         finally:
             net = firing_ids.net
+            clock = None if net is None else net._clock  # the same while the firing is in flight (``NetClocks``)
             running.ended = (
-                RealTimeLimits.elapsed(firing_ids), None if net is None else ClockStates.reading(net._clock),
+                RealTimeLimits.elapsed(firing_ids), None if clock is None else ClockStates.reading(clock),
             )
+            if clock is not None:
+                with clock.lock:
+                    clock.returns += 1
+                    running.nth_return = clock.returns
 
     @staticmethod
     def _look_again(net: Net) -> None:
@@ -831,7 +842,9 @@ class Flights:
     ) -> None:
         """A transition function on a thread, or an async one, ended with ``outcome``:
         kept on the flight with the reading of its net's clock (``returned_at``),
-        ``reading`` where its task took it as it ended, else taken now, unless
+        ``reading`` where its task took it as it ended, else taken now, and its return's
+        number (``nth_return``), its task's too for an async one, which has none where its
+        task never called it or its loop has closed, unless
         the firing already ended (out of time or past its deadline, cancelled), the
         function was never called (``_Running.begin``) or was abandoned, its try over,
         then whoever waits is woken. Kept, it is marked returned under the same lock,
@@ -851,8 +864,17 @@ class Flights:
             first = not running.returned
             if flight.done is None and running.begun is not False and running.abandoned is None \
                     and flight.firing_ids.running is running:
-                flight.done = outcome
                 flight.returned_at = reading
+                if running.on_thread:
+                    clock = flight.net._clock  # the same while the firing is in flight
+                    with clock.lock:
+                        # Kept before the count says so: a landing that reads the count finds all it counts.
+                        flight.nth_return = clock.returns + 1
+                        flight.done = outcome
+                        clock.returns += 1
+                else:
+                    flight.nth_return = running.nth_return
+                    flight.done = outcome
                 running.returned = True  # with what it came to; ``finish`` wakes whoever waits
             elif first and running.abandoned is not None and not outcome[0]:
                 record = running.abandoned
@@ -974,10 +996,10 @@ class Flights:
 
     @staticmethod
     async def notice(
-        net: Net, handed: Optional[list[Firing]] = None, turns: Optional[list[_Flight]] = None,
+        net: Net, began: int, handed: Optional[list[Firing]] = None, turns: Optional[list[_Flight]] = None,
     ) -> list[Firing]:
-        """Tell each function abandoned in ``net``'s tree that has returned
-        (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
+        """Tell each function abandoned in ``net``'s tree that had returned as the landing
+        began (``AbandonedFunctions.notice``; ``began`` is as for ``land_net``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
         deadline the clock reads, as past it (``NetTimeDeadlines``), where both have the
         one first found (``_overdue``): a transition function on a thread that has not
@@ -992,7 +1014,7 @@ class Flights:
         token none fails until that lets go (``HeldTokens.lands_nothing``). ``turns``, given, has each firing appended whose async
         function was stopped, which may give another call its turn."""
         ended: list[Firing] = []
-        AbandonedFunctions.notice(net)
+        AbandonedFunctions.notice(net, began)
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
             if flight.left and Flights._ended_waiting(flight):
@@ -1015,14 +1037,15 @@ class Flights:
 
     @staticmethod
     async def land_net(
-        net: Net, handed: Optional[list[Firing]] = None, turns: Optional[list[_Flight]] = None,
+        net: Net, began: int, handed: Optional[list[Firing]] = None, turns: Optional[list[_Flight]] = None,
     ) -> list[Firing]:
-        """Fail what is out of time in ``net`` and land what has come to something
-        (``notice``, ``_land_returned``): every firing that ended, one whose cancel another
+        """Fail what is out of time in ``net`` and land what had come to something as the
+        landing began (``notice``, ``_land_returned``), ``began`` the count of returns its
+        tree's clock read then (``ClockState.returns``), one for every net of the landing: every firing that ended, one whose cancel another
         call asked among them, in the order launched. A call that hands them back gives
         ``handed``, where it gathers them (``hand_back``); ``turns`` is as for ``notice``."""
-        cancelled = await Flights.notice(net, handed, turns)
-        ended = Flights._land_returned(net)
+        cancelled = await Flights.notice(net, began, handed, turns)
+        ended = Flights._land_returned(net, began)
         Flights.hand_back(ended, handed)
         return sorted([*cancelled, *ended], key=lambda firing: firing.id) if cancelled else ended
 
@@ -1060,7 +1083,7 @@ class Flights:
         if task is None and running is not None:
             with running.lock:
                 if flight.done is not None:
-                    return  # it ended first, in time or late: the caller lands what it came to
+                    return  # it ended first: late, the caller lands it; in time, the next landing does
         if task is not None and task.done() and flight.done is None:
             Flights._task_ended(flight, task)
             if flight.done is not None:
@@ -1116,6 +1139,7 @@ class Flights:
             if flight.later is not None and not cancelled:
                 error = NetOperations._failed_late(error, firing_ids)  # it raised before the call could abandon it
             flight.done = (False, error, ended, duration_ms)
+            flight.nth_return = 0  # the limit's now, for the landing under way to fail it by
         if flight.later is not None:
             error.__cause__ = flight.later.error  # as for a function that ended past its limit (``_land``)
         if task is not None and task.done() and not task.cancelled():
@@ -1153,11 +1177,12 @@ class Flights:
         net: Net, handed: Optional[list[Firing]] = None, act: Optional[str] = None,
     ) -> list[Firing]:
         """What a call on ``net`` that can launch does first, before it judges its
-        thread limit and launches the tries due (``launch_due``): in the tree ``net`` is
-        in, tell every return of an abandoned
+        thread limit and launches the tries due (``launch_due``): judge which functions have
+        returned, once for the whole landing, and, in the tree ``net`` is in, tell every return of an abandoned
         function (``AbandonedFunctions.notice``), then, from the outermost net down, a
         net before the nets inside it (``to_land``), in each net with a firing fail what is
-        out of time and land what has come to something (``land_net``). So no result that has come back holds a thread when the
+        out of time and land what had come to something as the landing began
+        (``land_net``); what returns while it goes on is the next landing's. So no result that has come back holds a thread when the
         call judges. The events of the nets inside are gathered into the outermost
         net's log (``NestedNets.drain``). The firings of ``net`` that ended, in order;
         ``handed`` is as for ``land_net``. ``act``, given, is what the call then does in
@@ -1165,17 +1190,28 @@ class Flights:
         come to hold ``net``, it is refused as before the landing
         (``EncapsulatedNets.ensure_not_driven``)."""
         outermost = Containment.outermost(net)
-        AbandonedFunctions.notice(outermost)
+        private = outermost.__pydantic_private__  # read so, since every call that lands comes here
+        assert private is not None
+        began = private["_clock"].returns
+        AbandonedFunctions.notice(outermost, began)
         ended: list[Firing] = []
         turns: list[_Flight] = []
         for each in Flights.to_land(outermost):
-            landed = await Flights.land_net(each, handed if each is net else None, turns)
+            landed = await Flights.land_net(each, began, handed if each is net else None, turns)
             if each is net:
                 ended = landed
         NestedNets.drain(outermost)
         if act is not None and turns:
             EncapsulatedNets.ensure_not_driven(net, act)
         return ended
+
+    @staticmethod
+    def _returned_since(flight: _Flight, began: int) -> bool:
+        """Whether the function of ``flight``, which has come to something, returned while the
+        landing that read ``began`` returns as it began goes on, so that the next one lands
+        it (``rules/firing.md`` 2). Not where its firing is out of time, which the landing
+        fails whether or not its function has returned meanwhile."""
+        return flight.nth_return > began and not NetTimeDeadlines._out_of_time(flight)
 
     @staticmethod
     def _still_to_land(flight: _Flight) -> bool:
@@ -1188,15 +1224,17 @@ class Flights:
             and (flight.net._inside is None or not HeldTokens.lands_nothing(flight.net))
 
     @staticmethod
-    def _land_returned(net: Net) -> list[Firing]:
-        """Land every firing of ``net`` whose transition function has come to
-        something, in the order launched (``land``), and hand back the handles of
+    def _land_returned(net: Net, began: int) -> list[Firing]:
+        """Land every firing of ``net`` whose transition function had come to
+        something as the landing ``began`` (``land_net``), or which is out of time, in the order launched (``land``), and hand back the handles of
         those that ended. None in a net a firing, or its abandoned function, holds with a
         token (``HeldTokens.lands_nothing``)."""
         ended: list[Firing] = []
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
             if not flight.started or flight.done is None:
+                continue
+            if flight.nth_return > began and Flights._returned_since(flight, began):
                 continue
             if net._inside is not None and HeldTokens.lands_nothing(net):
                 break
@@ -1388,6 +1426,7 @@ class Flights:
         flight.later = None
         flight.tried = Flights._the_try(kind, failure, later)
         flight.returned_at = None
+        flight.nth_return = 0
         flight.stopped = False
         flight.task = None
         flight.loop = None
@@ -3437,7 +3476,7 @@ class Launching:
         """Before ``error`` goes on out of a call on ``net`` that launches, land
         each firing in ``launched``, those the call launched or tried again, in launch
         order, whose
-        transition function has returned and that no call has landed
+        transition function had returned as this began and that no call has landed
         (``Flights._still_to_land``): an inline one, and one on a thread or async that
         has. It waits for no function still running and launches nothing more, as a
         run's round that meets a failure. Each firing the call launched that failed, as
@@ -3449,8 +3488,9 @@ class Launching:
         (``_KeptKeys.change``). The events of the nets inside are gathered into the
         outermost net's log."""
         observers_raised: list[Exception] = []
+        began = net._clock.returns
         for flight in launched:
-            if not Flights._still_to_land(flight) or EncapsulatedNets.told(net):
+            if not Flights._still_to_land(flight) or Flights._returned_since(flight, began) or EncapsulatedNets.told(net):
                 continue  # refused within a call to an observer, it lands nothing there
             try:
                 Flights.land(flight)
@@ -3670,7 +3710,7 @@ class Launching:
     @staticmethod
     async def cancel_in_flight(net: Net, handed: list[Firing]) -> list[Firing]:
         """``NetOperations.cancel_in_flight``: refused as a fire of ``net`` is where a firing or
-        an abandoned function holds it. What has returned in each net of the tree
+        an abandoned function holds it. What had returned as the cancel began in each net of the tree
         ``net`` is in lands first, from the outermost down, and what is out of time
         fails, and what failed between tries, or a cancel left, ends (``_end_waiting``), but in a
         net a firing holds with a token, where it lands or fails once the cancel, or a later
@@ -3710,12 +3750,13 @@ class Launching:
         ended: list[Firing] = []
         cancelled: list[_Flight] = []
         with NetEvents.one_change():
+            began = outermost._clock.returns
             # A net is looked for once the net around it has landed, which may let go of it.
             for each in KeptAnswers.depth_first_afresh(outermost, Flights._entered):
                 # Handed back where it ended in ``net`` or a net inside it.
                 mine = handed if each is net or any(around is net for around in Containment.noted_around(each)) else None
                 before = len(handed)
-                await Flights.land_net(each, mine)
+                await Flights.land_net(each, began, mine)
                 Flights._end_waiting(each, mine)
                 ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(outermost)

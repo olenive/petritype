@@ -250,6 +250,9 @@ class ClockState:
     ``net_id`` (``members``); the wakes of the waits on it, each called when it is
     moved, its rate set or it is replaced; the runs asleep in a net that goes by it
     (``asleep``, ``firings._Waiter``), found there by a firing that comes to hold the net and by a change in its tree;
+    how many transition functions of its nets, on a thread or async, have returned so far (``returns``): each
+    return is counted under ``lock``, its number kept with what the function came to, and a landing reads the
+    count as it begins, so that a higher number is a return while it goes on (``firings.Flights._returned_since``);
     and whether a new clock has replaced it
     (``replaced``), which ends every wait on it. A deep copy is a clock of its own
     that starts as a copy of this one (``ClockStates.copy``); a pickle keeps the
@@ -266,6 +269,7 @@ class ClockState:
     members: weakref.WeakValueDictionary = field(default_factory=weakref.WeakValueDictionary)
     wakes: list[Wake] = field(default_factory=list)
     asleep: list[Any] = field(default_factory=list)
+    returns: int = 0
     replaced: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
