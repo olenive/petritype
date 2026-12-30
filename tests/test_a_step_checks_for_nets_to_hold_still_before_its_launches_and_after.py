@@ -17,6 +17,7 @@ No test waits by time: a function that must run on waits at a gate the test open
 
 import asyncio
 import datetime
+import math
 import threading
 import traceback
 from dataclasses import dataclass
@@ -61,11 +62,12 @@ async def launches(yard: Net, how: str) -> None:
 @dataclass
 class Ran:
     """A run that ended: what held the car still while its function ran on, what had been
-    done by then, and what the run raised."""
+    done by then, what the run raised, and the launches it counted."""
 
     held: Optional[str]
     story: list[str]
     raised: Optional[BaseException]
+    launched: int = 0
 
 
 async def run(yard: Net, car: Car, mode: ExecutionMode, *, fails_after: Optional[int] = None, **limits: Any) -> Ran:
@@ -82,13 +84,14 @@ async def run(yard: Net, car: Car, mode: ExecutionMode, *, fails_after: Optional
 
     looking = asyncio.ensure_future(looks())
     raised: Optional[BaseException] = None
+    ctx = RunContext(net=yard, mode=mode, error_after_n_firings=fails_after)
     try:
-        await Runner.run(RunContext(net=yard, mode=mode, error_after_n_firings=fails_after), **limits)
+        await Runner.run(ctx, **limits)
     except (Exception, SystemExit) as error:
         raised = error
     await looking
     [(held, story)] = seen
-    return Ran(held, story, raised)
+    return Ran(held, story, raised, ctx.n_launched)
 
 
 # --- A: Crush takes car 1, then waits for car 2 ---------------------------------------------------
@@ -714,13 +717,13 @@ def paint(asked: list[str]) -> list[Any]:
 
 ONE_AT_A_TIME, CONCURRENT = "a run, one firing at a time", "a concurrent run"
 ACTS = pytest.mark.parametrize("act", ["step", "fire", ONE_AT_A_TIME, CONCURRENT])
-FUNCTIONS = ["guard", "filter", "binding function", "priority", "timing"]
+FUNCTIONS = ["guard", "filter", "binding function", "priority", "priority that is no number"]
 
 
 def failing(kind: str, name: str, place: str, asked: list[str], *more: Any) -> dict[str, Any]:
     """What a transition declares for a function of ``kind`` that notes ``name`` in
     ``asked`` and raises it for a bad token of ``place``, which it takes besides ``more``;
-    a timing raises whatever its start."""
+    a timing raises whatever its start, and a priority that is no number is answered."""
     def judge(token: str) -> bool:
         if token.startswith("bad"):
             asked.append(name)
@@ -736,14 +739,28 @@ def failing(kind: str, name: str, place: str, asked: list[str], *more: Any) -> d
         return start
 
     named = f"the {kind} of {name}"
+    def rank(token: str) -> float:
+        try:
+            return 0 * judge(token)
+        except Broken:
+            return math.nan
+
     accepts = Filters.function(judge, name=named) if kind == "filter" else None
     return {"inputs": [*more, Arcs.take("token", place, filter=accepts)], **{
         "guard": lambda: {"guard": Guards.function(judge, name=named)},
         "filter": lambda: {},
         "binding function": lambda: {"binding_function": BindingFunctions.function(picks, name=named)},
         "priority": lambda: {"priority": Priorities.function(lambda token: 0 * judge(token), name=named)},
+        "priority that is no number": lambda: {"priority": Priorities.function(rank, name=named)},
         "timing": lambda: {"timing": Timings.function(due, name=named)},
     }[kind]()}
+
+
+def fails_with(kind: str, name: str) -> Any:
+    """What a function of ``kind`` of the transition ``name`` fails a call with."""
+    if kind == "priority that is no number":
+        return pytest.raises(ValueError, match=f"'{name}'.*nan")
+    return pytest.raises(Broken, match=f"^{name}$")
 
 
 def office(story: list[str]) -> SubnetPlace:
@@ -801,30 +818,43 @@ def raised_in(error: BaseException) -> str:
     return traceback.extract_tb(error.__traceback__)[-1].name
 
 
+async def fails_there(kind: str, act: str, asks_again: bool, stands: bool) -> None:
+    car_2, _story = one_car()
+    asked: list[str] = []
+    yard = where_lunch_leaves_the_bad_operator(kind, car_2, asked)
+    await Scrapyard.busy(car_2)
+    stood = {"Crush": frozenset({car_2.net.net_id})} if stands else {}
+    error, held, story = await what_failed(yard, car_2, act)
+    with fails_with(kind, "Crush"):
+        raise error
+    assert type(error) in (Broken, ValueError) and error.__cause__ is None and getattr(error, "__notes__", []) == []
+    assert type(error) is ValueError or raised_in(error) == "judge", "as its function raised it"
+    assert asked == ["Crush"] or yard._check, "asked once, but by the check of what a net keeps"
+    assert story == ["Lunch"] and yard.place("Away").tokens == ["operator 1"]
+    assert yard._holding == stood and held == next(iter(stood), None)
+    with fails_with(kind, "Crush"):
+        await NetOperations.step(yard)
+    assert yard._holding == stood and car_2.story == ["Lunch"]
+    assert asked == ["Crush", "Crush"] or yard._check or not asks_again, "asked again, once"
+
+
 @ACTS
 @pytest.mark.parametrize("kind", FUNCTIONS)
 async def test_a_function_that_fails_in_the_check_after_the_last_launch_fails_the_step_there(kind: str, act: str):
     """``Lunch`` has launched and lands, and nothing more launches, the office's ``Answer``
     neither. The holds are those of the first offer, and the next step fails again."""
-    car_2, _story = one_car()
-    asked: list[str] = []
-    yard = where_lunch_leaves_the_bad_operator(kind, car_2, asked)
-    await Scrapyard.busy(car_2)
-    stood = {} if kind == "timing" else {"Crush": frozenset({car_2.net.net_id})}  # not enabled yet, or it waits
-    error, held, story = await what_failed(yard, car_2, act)
-    assert type(error) is Broken and error.args == ("Crush",) and raised_in(error) == "judge", "its own error, as raised"
-    assert error.__cause__ is None and getattr(error, "__notes__", []) == []
-    assert asked == ["Crush"] or yard._check, "asked once, but by the check of what a net keeps"
-    assert story == ["Lunch"] and yard.place("Away").tokens == ["operator 1"]
-    assert yard._holding == stood and held == next(iter(stood), None)
-    with pytest.raises(Broken, match="Crush"):
-        await NetOperations.step(yard)
-    assert yard._holding == stood and car_2.story == ["Lunch"]
-    assert asked == ["Crush", "Crush"] or yard._check or kind == "timing", "asked again, once"
+    await fails_there(kind, act, asks_again=True, stands=True)
+
+
+@ACTS
+async def test_a_timing_that_fails_in_the_check_after_the_last_launch_fails_the_step_there(act: str):
+    """``Crush`` is enabled, and so its timing asked, only as ``Lunch`` launches: it held
+    nothing at the first offer."""
+    await fails_there("timing", act, asks_again=False, stands=False)
 
 
 @MODES
-@pytest.mark.parametrize("kind", FUNCTIONS)
+@pytest.mark.parametrize("kind", [*FUNCTIONS, "timing"])
 async def test_a_run_that_reaches_its_limit_on_launches_fails_where_the_check_after_its_last_launch_fails(
     kind: str, mode: ExecutionMode,
 ):
@@ -832,12 +862,28 @@ async def test_a_run_that_reaches_its_limit_on_launches_fails_where_the_check_af
     yard = where_lunch_leaves_the_bad_operator(kind, car_2, [])
     await Scrapyard.busy(car_2)
     ran = await run(yard, car_2, mode, stop_after_n_firings=1)
-    assert type(ran.raised) is Broken and story == ["Lunch"]
+    assert type(ran.raised) is (ValueError if kind == "priority that is no number" else Broken) and story == ["Lunch"]
 
 
-@pytest.mark.parametrize("first, second", [("Crush", "Bale"), ("Bale", "Crush")])
-async def test_the_check_after_the_last_launch_stops_at_the_first_failure_in_the_order_declared(first: str, second: str):
-    """Each takes a car and an operator, and each has a guard that fails for the bad one."""
+@MODES
+async def test_the_error_of_a_run_counts_the_firing_that_its_failed_round_launched(mode: ExecutionMode):
+    """What the run counted, its context tells, whatever it ended with."""
+    car_2, _story = one_car()
+    yard = where_lunch_leaves_the_bad_operator("guard", car_2, [])
+    await Scrapyard.busy(car_2)
+    ran = await run(yard, car_2, mode)
+    assert type(ran.raised) is Broken and ran.launched == 1
+    assert (ran.held, ran.story) == ("Crush", ["Lunch"])
+
+
+@HOW
+@pytest.mark.parametrize("of_second", FUNCTIONS)
+@pytest.mark.parametrize("of_first", FUNCTIONS)
+@pytest.mark.parametrize("first, second", [("Crush", "Press"), ("Press", "Crush")])
+async def test_the_check_after_the_last_launch_stops_at_the_first_failure_in_the_order_declared(
+    first: str, second: str, of_first: str, of_second: str, how: str,
+):
+    """Each takes a car and an operator, and a function of each fails for the bad one."""
     car_2, story = one_car()
     asked: list[str] = []
 
@@ -847,12 +893,12 @@ async def test_the_check_after_the_last_launch_stops_at_the_first_failure_in_the
     yard = NetOperations.build([
         Place("Cars", Net, [car_2.net], nested=True, stepping="take_turns"),
         Place("Operators", str, ["good operator", "bad operator"]), *lunch(story),
-        *(Transition(name, crushes, inline=True, **failing("guard", name, "Operators", asked, Arcs.take("car", "Cars")))
-          for name in (first, second)),
+        *(Transition(name, crushes, inline=True, **failing(kind, name, "Operators", asked, Arcs.take("car", "Cars")))
+          for name, kind in ((first, of_first), (second, of_second))),
     ], exposed=True)
     await Scrapyard.busy(car_2)
-    with pytest.raises(Broken, match=first):
-        await NetOperations.step(yard)
+    with fails_with(of_first, first):
+        await launches(yard, how)
     assert asked == [first] and story == ["Lunch"]
 
 
@@ -883,129 +929,235 @@ def another(name: str, kind: str, asked: list[str], *arcs: Any, **declared: Any)
     )]
 
 
-MINUTE = datetime.timedelta(minutes=1)
+@pytest.mark.parametrize("kind", [*FUNCTIONS, "timing"])
+async def test_each_function_of_one_that_could_outrank_a_waiting_transition_can_fail_the_check_after_the_last_launch(kind: str):
+    """``Open`` enables ``Inspect``, of number 1, or whose priority is a function."""
+    car_2, story = one_car()
+    ranks = {} if kind.startswith("priority") else {"priority": 1}
+    yard = Scrapyard.build([car_2], *opened(story), *another("Inspect", kind, [], **ranks))
+    await Scrapyard.busy(car_2)
+    with fails_with(kind, "Inspect"):
+        await NetOperations.step(yard)
+    assert story == ["Open"]
+    await Scrapyard.assert_held(car_2)
 
 
-def due_before(kind: str, asked: list[str]) -> list[Any]:
-    """``Wash``, due at 9:01, waits for a van that ``Look``, reserved, reads. It takes a
-    truck too: once ``Weigh`` has the good one, its function of ``kind`` fails."""
-    def looks(van: int) -> None:
-        raise AssertionError("nobody looks")
+NO_LOAD = Arcs.inhibit("no_load", "Loads")
+
+
+def beside(
+    asked: list[str], name: str, rank: float, *, function: bool = False, guard: bool = False, ranks: bool = False,
+    timed: bool = False,
+) -> list[Any]:
+    """``name``, enabled once ``Haul`` has the last load, of the priority ``rank``, a number
+    or, with ``function``, one that a function answers. Its guard notes that it is asked;
+    ``guard`` and ``ranks`` say which of the two fails. ``timed``, it is due at once."""
+    def any_permit(permit: int) -> bool:
+        asked.append(name)
+        if guard:
+            raise Broken(name)
+        return True
+
+    def ranked(permit: int) -> float:
+        if ranks:
+            raise Broken(name)
+        return rank
+
+    return [Place(f"Permits of {name}", int, [1]), Transition(
+        name, lambda permit: None, inline=True, guard=Guards.function(any_permit, name=f"any of {name}"),
+        priority=Priorities.function(ranked, name=f"rank of {name}") if function else rank,
+        timing=Timings.after(datetime.timedelta(0)) if timed else None,
+        inputs=[Arcs.take("permit", f"Permits of {name}"), NO_LOAD],
+    )]
+
+
+def hauling(car: Car, before: list[Any], after: list[Any], *, crush_fails: bool = False) -> Net:
+    """The yard in which ``Haul`` takes an operator and the last load, which leaves
+    ``Crush`` waiting for ``car``, and enables what stands ``beside`` it, declared
+    ``before`` it and ``after``."""
+    def hauls(operator: str, load: int) -> None:
+        car.story.append("Haul")
+
+    def crushes(car: Net, operator: str) -> None:
+        raise AssertionError("nobody crushes")
+
+    def fits(operator: str) -> bool:
+        if crush_fails and operator == "bad operator":
+            raise Broken("Crush")
+        return True
+
+    return NetOperations.build([
+        Place("Cars", Net, [car.net], nested=True, stepping="take_turns"),
+        Place("Operators", str, ["good operator", "bad operator"]), Place("Loads", int, [1]),
+        Transition("Haul", hauls, inline=True, inputs=[Arcs.take("operator", "Operators"), Arcs.take("load", "Loads")]),
+        *before,
+        Transition("Crush", crushes, inline=True, guard=Guards.function(fits),
+                   inputs=[Arcs.take("car", "Cars"), Arcs.take("operator", "Operators")]),
+        *after,
+    ], exposed=True)
+
+
+# By case: what stands beside ``Crush``, before it and after; whether its own guard fails; what fails, and whom was asked.
+Beside = Callable[[list[str]], list[Any]]
+COULD_COME_BEFORE: dict[str, tuple[Beside, Beside, bool, Optional[str], list[str]]] = {
+    "one that ranks above": (
+        lambda asked: [], lambda asked: beside(asked, "Scan", 1, guard=True), False, "Scan", ["Scan"]),
+    "one of a priority that is a function": (
+        lambda asked: [], lambda asked: beside(asked, "Scan", -1, function=True, guard=True), False, "Scan", ["Scan"]),
+    "a priority that fails": (
+        lambda asked: [], lambda asked: beside(asked, "Scan", -1, function=True, ranks=True), False, "Scan", ["Scan"]),
+    "a timed one that ranks above, due before it": (
+        lambda asked: [], lambda asked: beside(asked, "Scan", 1, guard=True, timed=True), False, "Scan", ["Scan"]),
+    "a function's before a number's": (
+        lambda asked: beside(asked, "Sort", 5, guard=True),
+        lambda asked: beside(asked, "Scan", 0, function=True, guard=True), False, "Scan", ["Scan"]),
+    "the highest number first": (
+        lambda asked: beside(asked, "Sort", 1, guard=True), lambda asked: beside(asked, "Scan", 2, guard=True),
+        False, "Scan", ["Scan"]),
+    "none below one found to outrank it": (
+        lambda asked: beside(asked, "Sort", 1, guard=True), lambda asked: beside(asked, "Scan", 2),
+        False, None, ["Scan"]),
+    "its own first": (
+        lambda asked: beside(asked, "Sort", 1, guard=True),
+        lambda asked: beside(asked, "Scan", 0, function=True, guard=True), True, "Crush", []),
+}
+
+
+@HOW
+@pytest.mark.counts_calls
+@pytest.mark.parametrize("case", COULD_COME_BEFORE)
+async def test_the_check_after_the_last_launch_asks_for_a_waiting_transition_what_could_come_before_it(case: str, how: str):
+    """Of those that could outrank ``Crush``, first each whose priority is a function, in
+    the order declared, and then the others from the highest number down, until one is
+    found to."""
+    car_2, story = one_car()
+    asked: list[str] = []
+    before, after, crush_fails, fails, asks = COULD_COME_BEFORE[case]
+    yard = hauling(car_2, before(asked), after(asked), crush_fails=crush_fails)
+    await Scrapyard.busy(car_2)
+    if fails is None:
+        await launches(yard, how)
+    else:
+        with pytest.raises(Broken, match=f"^{fails}$"):
+            await launches(yard, how)
+    assert (story, asked) == (["Haul"], asks)
+    assert Scrapyard.held(car_2) == (None if fails is None else "Crush"), "let go where one outranks it, else as at first"
+
+
+@HOW
+async def test_today_a_failing_guard_of_a_timed_transition_due_earlier_fails_the_step_in_the_check_after_the_last_launch(how: str):
+    """``Crush``, timed and due at 9:02, waits for the busy car. ``Wash``, due at 9:01, of the
+    same priority, waits for a van that ``Look``, reserved, reads, and takes a truck too:
+    once ``Weigh`` has the good one, its guard fails for the bad one. The check asks it,
+    since one due earlier holds ``Crush`` back from holding, as
+    ``test_a_timed_transition_holds_nothing_while_one_due_earlier_is_firable`` has it."""
+    minute = datetime.timedelta(minutes=1)
+    car_2, story = one_car()
+    source = ManualTime(NINE)
 
     def washes(van: int, token: str) -> None:
         raise AssertionError("nobody washes")
 
-    return [
-        Place("Vans", int, [1]),
-        Transition("Look", looks, inline=True, waits_for_launch=True, inputs=[Arcs.read("van", "Vans")]),
-        Transition("Wash", washes, inline=True, timing=Timings.after(MINUTE),
-                   **failing(kind, "Wash", "Trucks", asked, Arcs.take("van", "Vans"))),
-    ]
+    yard = Scrapyard.build(
+        [car_2], *weigh(story, ("truck 1", "bad truck")), Place("Vans", int, [1]),
+        Transition("Look", lambda van: None, inline=True, waits_for_launch=True, inputs=[Arcs.read("van", "Vans")]),
+        Transition("Wash", washes, inline=True, timing=Timings.after(minute),
+                   **failing("guard", "Wash", "Trucks", [], Arcs.take("van", "Vans"))),
+        declared={"timing": Timings.after(2 * minute)}, clock=Clock.simulated(NINE, rate=1, source=source),
+    )
+    await Scrapyard.busy(car_2)
+    await NetOperations.fire(yard, "Look")
+    source.move_on(2 * minute)
+    with pytest.raises(Broken, match="^Wash$"):
+        await launches(yard, how)
+    assert story == ["Weigh, truck 1"] and Scrapyard.held(car_2) is None
 
 
-# By case: what fails, what the yard declares besides ``Crush``, and whether ``Crush`` is timed, due at 9:02.
-COULD_COME_BEFORE: dict[str, tuple[str, Callable[[list[str], list[str]], list[Any]], bool]] = {
-    **{f"it could outrank it, its {kind}": (
-        "Inspect", lambda story, asked, kind=kind: [
-            *opened(story), *another("Inspect", kind, asked, **({} if kind == "priority" else {"priority": 1})),
-        ], False,
-    ) for kind in FUNCTIONS},
-    **{f"it is due before it, its {kind}": (
-        "Wash", lambda story, asked, kind=kind: [
-            *weigh(story, ("truck 1", "bad truck")), *due_before(kind, asked),
-        ], True,
-    ) for kind in FUNCTIONS if kind != "timing"},
-    "it may be due before it, its timing": (
-        "Wash", lambda story, asked: [*opened(story), *another("Wash", "timing", asked)], True,
-    ),
-    "one due before it is asked before one that could outrank it": (
-        "Wash", lambda story, asked: [
-            *weigh(story, ("truck 1", "bad truck")), *opened(story), *another("Inspect", "guard", asked, priority=1),
-            *due_before("guard", asked),
-        ], True,
-    ),
-    "one whose priority is a function is asked before one of a higher number": (
-        "Grade", lambda story, asked: [
-            *opened(story), *another("Inspect", "guard", asked, priority=1), *another("Grade", "priority", asked),
-        ], False,
-    ),
-    "of two of a higher number, the highest is asked first": (
-        "Audit", lambda story, asked: [
-            *opened(story), *another("Inspect", "guard", asked, priority=1), *another("Audit", "guard", asked, priority=2),
-        ], False,
-    ),
-    "of two of one number, the first declared": (
-        "Inspect", lambda story, asked: [
-            *opened(story), *another("Inspect", "guard", asked, priority=1), *another("Audit", "guard", asked, priority=1),
-        ], False,
-    ),
-    "its own functions are asked before another's": (
-        "Crush", lambda story, asked: [*opened(story), *lunch(story), *another("Inspect", "guard", asked, priority=1)], False,
-    ),
-}
+def where_crush_can_launch(car: Car, asked: list[str]) -> Net:
+    """``Crush`` can take car 1 once ``Lunch``, of a higher priority, has the good
+    operator: it waits for nothing, and its priority fails for the bad one."""
+    def rank(operator: str) -> float:
+        asked.append(operator)
+        if operator == "bad operator":
+            raise Broken("Crush")
+        return -1
+
+    yard = Scrapyard.build(
+        [Scrapyard.car("car 1", car.story, jobs=False), car], *lunch(car.story),
+        declared={"priority": Priorities.function(rank)},
+    )
+    NestedNets.put(yard, "Operators", ["bad operator"])
+    return yard
 
 
-@pytest.mark.counts_calls
-@pytest.mark.parametrize("case", COULD_COME_BEFORE)
-async def test_the_check_after_the_last_launch_asks_for_a_waiting_transition_what_could_come_before_it(case: str):
-    car_2, story = one_car()
-    asked: list[str] = []
-    fails, more, timed = COULD_COME_BEFORE[case]
-    source = ManualTime(NINE)
+def where_crush_waits_for_a_reservation(car: Car, *more: Any, **declared: Any) -> Net:
+    """``Crush`` waits for car 1, which ``Look``, reserved, reads, and in which nothing
+    runs; ``car``, which is busy, is in a place of its own, the lot."""
+    return Scrapyard.build(
+        [Scrapyard.car("car 1", car.story, jobs=False)], Place("Lot", Net, [car.net], nested=True, stepping="passive"),
+        Transition("Look", lambda car: None, inline=True, waits_for_launch=True, inputs=[Arcs.read("car", "Cars")]),
+        *more, **declared,
+    )
 
+
+def where_its_own_priority_fails(car: Car, asked: list[str]) -> Net:
     def crushes(car: Net, token: str) -> Results:
         raise AssertionError("nobody crushes")
 
-    declared = failing("guard", "Crush", "Operators", asked, Arcs.take("car", "Cars"))
-    yard = Scrapyard.build(
-        [car_2], *more(story, asked), crush=crushes, declared={**declared, "timing": Timings.after(2 * MINUTE) if timed else None},
-        clock=Clock.simulated(NINE, rate=1, source=source),
+    yard = where_crush_waits_for_a_reservation(
+        car, *lunch(car.story), crush=crushes, declared=failing("priority", "Crush", "Operators", asked, Arcs.take("car", "Cars")),
     )
-    if fails == "Crush":
-        NestedNets.put(yard, "Operators", ["bad operator"])
-    await Scrapyard.busy(car_2)
-    if yard.transition_named("Look") is not None:
-        await NetOperations.fire(yard, "Look")
-    source.move_on(2 * MINUTE)
-    with pytest.raises(Broken, match=fails):
-        await NetOperations.step(yard)
-    assert story and "Drain oil, car 2" not in story, "it launched before the failure"
-    assert set(asked) == {fails}, "nothing is asked after the failure"
-    assert Scrapyard.held(car_2) == (None if yard.transition_named("Look") is not None else "Crush")
+    NestedNets.put(yard, "Operators", ["bad operator"])
+    return yard
 
 
-# By case: what the yard declares besides ``Crush``, which waits for the car, and what fails at the next step.
-NEEDED_BY_NO_HOLD: dict[str, tuple[str, Callable[[list[str], list[str]], list[Any]]]] = {
-    **{f"of a lower number, its {kind}": (
-        "Paint", lambda story, asked, kind=kind: [*opened(story), *another("Paint", kind, asked, priority=-1)],
-    ) for kind in FUNCTIONS if kind != "priority"},
-    **{f"of the same number, its {kind}": (
-        "Paint", lambda story, asked, kind=kind: [*opened(story), *another("Paint", kind, asked)],
-    ) for kind in FUNCTIONS if kind != "priority"},
+# By case: the yard, what launches, what fails at the next step, what then holds the car, and what was asked by then.
+NEEDED_BY_NO_HOLD: dict[str, tuple[Callable[[Car, list[str]], Net], str, str, Optional[str], list[str]]] = {
+    **{f"Scan, of number {rank}, declared {where} Crush": (
+        lambda car, asked, rank=rank, where=where: hauling(car, *(
+            (beside(asked, "Scan", rank, guard=True), []) if where == "before" else ([], beside(asked, "Scan", rank, guard=True))
+        )), "Haul", "Scan", "Crush", [],
+    ) for rank in (0, -1) for where in ("before", "after")},
+    **{f"Paint, of number -1, its {kind}": (
+        lambda car, asked, kind=kind: Scrapyard.build(
+            [car], *opened(car.story), *another("Paint", kind, asked, priority=-1),
+        ), "Open", "Paint", "Crush", ["Paint"] if kind == "timing" else [],  # a timing is asked as its transition is enabled
+    ) for kind in ("filter", "binding function", "timing")},
+    "Crush can launch, its priority": (where_crush_can_launch, "Lunch", "Crush", None, ["operator 1"]),
+    "Crush waits for a reservation, its priority": (where_its_own_priority_fails, "Lunch", "Crush", None, []),
+    "Crush waits for a reservation, one that could outrank it": (
+        lambda car, asked: where_crush_waits_for_a_reservation(
+            car, *opened(car.story), *another("Inspect", "guard", asked, priority=1),
+        ), "Open", "Inspect", None, [],
+    ),
 }
 
 
 @ACTS
+@pytest.mark.counts_calls
 @pytest.mark.parametrize("case", NEEDED_BY_NO_HOLD)
 async def test_a_function_that_no_hold_needs_fails_nothing_in_the_check_after_the_last_launch(case: str, act: str):
-    """``Crush`` waits for the car, and is outranked by none of a lower or the same number:
-    the call, and a run at its limit, end without an error, and the next step raises it."""
+    """The call, and a run at its limit, end without an error, and the next step raises it."""
     car_2, story = one_car()
     asked: list[str] = []
-    fails, more = NEEDED_BY_NO_HOLD[case]
-    yard = Scrapyard.build([car_2], *more(story, asked))
+    builds, launched, fails, held, asks = NEEDED_BY_NO_HOLD[case]
+    yard = builds(car_2, asked)
     await Scrapyard.busy(car_2)
+    if yard.transition_named("Look") is not None:
+        await NetOperations.fire(yard, "Look")
     if act in (ONE_AT_A_TIME, CONCURRENT):
         ran = await run(
             yard, car_2, ExecutionMode.SEQUENTIAL if act == ONE_AT_A_TIME else ExecutionMode.CONCURRENT, stop_after_n_firings=1,
         )
-        assert (ran.raised, ran.held) == (None, "Crush")
+        assert (ran.raised, ran.held) == (None, held)
     else:
         await launches(yard, act)
-        assert Scrapyard.held(car_2) == "Crush"
-    assert story == ["Open"]
-    with pytest.raises(Broken, match=fails):
+        assert Scrapyard.held(car_2) == held
+        assert asked == asks, "nothing that no hold needs was asked"
+    assert story == [launched]
+    with pytest.raises(Broken, match=f"^{fails}$"):
         await NetOperations.step(yard)
+    assert len(asked) == len(asks) + (not case.endswith("its timing")), "and asks it once"
 
 
 @HOW
@@ -1056,7 +1208,8 @@ def with_a_bad_operator_left(car: Car, *more: Any, **options: Any) -> Net:
 
 
 @ACTS
-async def test_a_firing_that_failed_is_told_with_the_error_of_the_check_after_the_last_launch(act: str):
+async def test_a_check_after_the_last_launch_that_fails_lands_what_has_returned(act: str):
+    """``Lunch`` fails as it lands, which is told with the error."""
     car_2, story = one_car()
     yard = with_a_bad_operator_left(car_2, *eating(story, breaks=True))
     await Scrapyard.busy(car_2)
@@ -1068,7 +1221,7 @@ async def test_a_firing_that_failed_is_told_with_the_error_of_the_check_after_th
 
 
 @HOW
-async def test_a_call_that_the_check_after_its_last_launch_fails_launches_no_try_more(how: str):
+async def test_a_check_after_the_last_launch_that_fails_launches_no_try_more(how: str):
     """The first try of ``Lunch`` fails, and its next is due at once: a later call's."""
     car_2, story = one_car()
     yard = with_a_bad_operator_left(
@@ -1081,7 +1234,7 @@ async def test_a_call_that_the_check_after_its_last_launch_fails_launches_no_try
 
 
 @HOW
-async def test_a_call_that_the_check_after_its_last_launch_fails_waits_for_no_function_still_running(how: str):
+async def test_a_check_after_the_last_launch_that_fails_waits_for_no_function_still_running(how: str):
     car_2, story = one_car()
     gate = threading.Event()
 
@@ -1100,7 +1253,7 @@ async def test_a_call_that_the_check_after_its_last_launch_fails_waits_for_no_fu
     gate.set()
 
 
-async def test_a_fire_whose_check_fails_in_a_net_inside_fails_and_that_net_has_had_its_turn():
+async def test_a_fire_that_fails_as_it_looks_at_what_a_net_inside_holds_was_that_net_s_turn():
     """The yard and a second office are in a town: the fire launches ``Lunch`` in the yard,
     lands it, and fails; the next fire goes to the office."""
     car_2, story = one_car()

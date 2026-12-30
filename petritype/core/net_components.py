@@ -13764,9 +13764,9 @@ class Firable:
                 return {}  # a hold begins only for a firing in flight inside
         holding: dict[str, frozenset[int]] = {}
         for transition, binding in offer.waiting:
-            carried, busy = Firable._carried(net, transition, binding)
-            if busy or (transition.name in net._holding and Firable._read(net, binding)):
-                holding[transition.name] = frozenset(carried)
+            carried = Firable._to_hold(net, transition, binding)
+            if carried is not None:
+                holding[transition.name] = carried
         for transition in offer.waiting_for_thread:
             if transition.name in net._holding:
                 carried, _busy = Firable._carried(net, transition, offer.waiting_for_thread_bindings[transition.name])
@@ -13816,25 +13816,31 @@ class Firable:
     ) -> Offer:
         """Of what ``net`` could launch now (``_offer``), the part ``_hold`` goes by: the
         firable transitions with an arc on a place that holds nets (``_Index.on_nets``)
-        that wait for a free token, or, for one that holds a net still, for a thread. The
-        others are asked only where one of these waits and they could outrank it
+        that wait for a free token so that they would hold a net still (``_to_hold``), or,
+        for one that holds one, for a thread. Its priority is asked only of one that waits
+        so, and the others only where one does and they could outrank it
         (``_outranking``) or, timed as it is, came due before it. Raises the first failure:
-        those of ``on_nets`` are gone through in declared order, each one's own functions
-        asked first, then, where it waits, its timing and the other timed transitions in
-        declared order until one came due before it (``_first_due``), then those that could
-        outrank it (``_counted_above``)."""
+        those of ``on_nets`` are gone through in declared order, each one's search for a
+        binding first, then, where it waits so, its priority, its timing and the other timed
+        transitions in declared order until one came due before it (``_first_due``), then
+        those that could outrank it (``_counted_above``)."""
         found = Offer()
         index = KeptAnswers.index(net)
         for transition in index.on_nets:
+            search = KeptAnswers.answer(net, transition, maps, ranked=False)
+            if search.binding is None:
+                continue
+            if search.launchable:
+                if transition.name not in net._holding or ThreadLimits.fits(thread_limit, transition):
+                    continue
+            elif (index.ranked or transition.timing is not None) and (
+                Firable._to_hold(net, transition, search.binding) is None
+            ):
+                continue  # else nothing more is asked of it, and ``_hold`` finds the same
             answer = KeptAnswers.answer(net, transition, maps)
             if answer.failure is not None:
                 raise answer.failure
-            if answer.binding is None:
-                continue
-            if answer.launchable and (
-                transition.name not in net._holding or ThreadLimits.fits(thread_limit, transition)
-            ):
-                continue
+            assert answer.binding is not None
             priority = answer.priority
             assert priority is not None
             if transition.timing is not None and not Firable._first_due(net, transition, priority, maps, due_by):
@@ -13864,6 +13870,16 @@ class Firable:
             and (net._timed[other.name].due or 0) < due
             for other in KeptAnswers.index(net).clocked
         )
+
+    @staticmethod
+    def _to_hold(net: Net, transition: Transition, binding: "Stage1Binding") -> Optional[frozenset[int]]:
+        """The ``net_id`` of every net that ``transition``, which waits for a free token of
+        ``binding``, holds still if it is firable (``_hold``), or ``None`` where what it
+        waits for ends without that."""
+        carried, busy = Firable._carried(net, transition, binding)
+        if busy or (transition.name in net._holding and Firable._read(net, binding)):
+            return frozenset(carried)
+        return None
 
     @staticmethod
     def _carried(net: Net, transition: Transition, binding: "Stage1Binding") -> tuple[set[int], bool]:
@@ -14116,7 +14132,8 @@ class _Answer:
     ``failed_in``, the choice or reading it was raised in: a failure is no answer, so
     there it is raised again without asking, and the next asks again the call that
     failed alone, from the notes and the binding kept, what the other calls answered
-    standing (``KeptAnswers.answer``).
+    standing (``KeptAnswers.answer``). ``unranked``, it has a binding whose priority
+    function was not asked, since no caller has needed the priority yet.
 
     ``notes`` are its working notes, what each of its filters, guards and binding
     function answered as it was worked out (``_Asks``): every later stage of the
@@ -14145,6 +14162,7 @@ class _Answer:
     later: Optional[tuple[int, BaseException]] = None
     failed_in: Optional[int] = None
     stopped: Optional[tuple[int, Exception]] = None
+    unranked: bool = False
 
 
 @dataclass(frozen=True)
@@ -14729,6 +14747,7 @@ class KeptAnswers:
         transition: Transition,
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
+        ranked: bool = True,
     ) -> _Answer:
         """What ``transition`` of ``net`` stands at now: the kept answer, or one worked
         out afresh where it is marked, and kept unless the net changed meanwhile. A
@@ -14741,14 +14760,20 @@ class KeptAnswers:
         raised as a later stage was worked out is not raised here, the answer being
         given without that stage: ``counted`` and ``why`` tell it to their callers.
 
+        Without ``ranked`` the caller goes by the binding alone, and a priority function not
+        yet asked of it is not asked: the answer is kept so (``_Answer.unranked``), and the
+        next caller that needs the priority has it asked.
+
         Asking a transition that reads external state ends the recheck that was due and
         sets the next (``_recheck_at``); one that fails sets none, having no answer."""
         kept = net._kept.get(transition.name)
         again = False
         if kept is not None and KeptAnswers._holds(net, kept):
+            if kept.unranked:
+                return KeptAnswers._priority_again(net, transition, kept, maps) if ranked else kept
             if kept.failed_in is not None and kept.failed_in != net._epoch:
                 if kept.raised is None:
-                    return KeptAnswers._priority_again(net, transition, kept, maps)
+                    return KeptAnswers._priority_again(net, transition, kept, maps) if ranked else kept
                 again = True  # the search made again from its notes, asking only what no call answered
             else:
                 if kept.raised is not None:
@@ -14766,7 +14791,7 @@ class KeptAnswers:
         external = transition.reads_external_state
         recheck = None if external is None else KeptAnswers._recheck_at(net, transition, external)
         try:
-            found = KeptAnswers._work_out(net, transition, maps, held, notes)
+            found = KeptAnswers._work_out(net, transition, maps, held, notes, ranked)
         except Exception as error:
             net._rechecks.pop(transition.name, None)
             if net._gen == before:
@@ -14781,7 +14806,7 @@ class KeptAnswers:
             net._rechecks.pop(transition.name, None)
         if net._gen == before:
             net._kept[transition.name] = found
-        if again and net._check and found.failure is None:
+        if again and net._check and found.failure is None and not found.unranked:
             KeptAnswers._compare(net, transition, found, maps)
         return found
 
@@ -14790,8 +14815,8 @@ class KeptAnswers:
         net: Net, transition: Transition, kept: _Answer, maps: Optional[tuple[dict, dict, dict]],
     ) -> _Answer:
         """The kept answer of ``transition``, whose priority function failed in an
-        earlier choice or reading, worked out in this one by asking that function again
-        alone, of the binding kept: kept unless the net changed meanwhile, a failure
+        earlier choice or reading, or was not asked yet (``_Answer.unranked``), worked out
+        in this one by asking that function alone, of the binding kept: kept unless the net changed meanwhile, a failure
         again for this choice or reading. With the check on
         (``NetOperations.check_kept_answers``), an answer found so is compared with one
         worked out afresh."""
@@ -14800,9 +14825,9 @@ class KeptAnswers:
         try:
             priority = Firable.priority(net, transition, kept.binding, kept.notes)
         except Exception as error:
-            found = dataclasses.replace(kept, failure=error, failed_in=net._epoch)
+            found = dataclasses.replace(kept, failure=error, failed_in=net._epoch, unranked=False)
         else:
-            found = dataclasses.replace(kept, priority=priority, failure=None, failed_in=None)
+            found = dataclasses.replace(kept, priority=priority, failure=None, failed_in=None, unranked=False)
         if net._gen == before and net._kept.get(transition.name) is kept:
             net._kept[transition.name] = found
         if net._check and found.failure is None:
@@ -14850,9 +14875,11 @@ class KeptAnswers:
         maps: Optional[tuple[dict, dict, dict]],
         held: Optional[Mapping[int, AbstractSet[int]]],
         notes: Optional[dict] = None,
+        ranked: bool = True,
     ) -> _Answer:
         """The answer of ``transition`` worked out from the net as it stands, afresh, or
-        reading in ``notes`` what the calls of an earlier working out answered."""
+        reading in ``notes`` what the calls of an earlier working out answered; without
+        ``ranked``, a priority function is left unasked (``_Answer.unranked``)."""
         maps = maps if maps is not None else NetOperations.maps(net)
         if held is None:
             held = HeldTokens.by_place(net, maps[0])
@@ -14860,14 +14887,16 @@ class KeptAnswers:
         binding, launchable = EnablingDegrees._oldest(net, transition, maps, held, notes)
         priority: Optional[float] = None
         failure: Optional[BaseException] = None
-        if binding is not None:
+        unranked = binding is not None and not ranked and isinstance(transition.priority, Priority)
+        if binding is not None and not unranked:
             try:
                 priority = Firable.priority(net, transition, binding, notes)
             except Exception as error:
                 failure = error
         failed_in = None if failure is None else net._epoch
         epoch = None if transition.reads_external_state is None else net._epoch
-        return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes, failed_in=failed_in)
+        return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes, failed_in=failed_in,
+                       unranked=unranked)
 
     @staticmethod
     def all(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, _Answer]:
