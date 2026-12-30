@@ -73,7 +73,7 @@ def placed(inner: Net, where: str, clock: Clock) -> Net:
         return inner
     if where == "a subnet":
         return NetOperations.build([SubnetPlace("Till", inner)], clock=clock, exposed=True)
-    return NetOperations.build([Place("Tills", Net, [inner], nested=True, stepping="passive")], clock=clock,
+    return NetOperations.build([Place("Tills", Net, [inner], nested=True, autonomous=False)], clock=clock,
                                exposed=True)
 
 

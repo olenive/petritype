@@ -458,7 +458,7 @@ async def test_a_firing_among_many_nets_makes_the_calls_it_makes_among_few():
         net = NetOperations.build([Place("Vats", Net, [
             NetOperations.build([QuantitativePlace("Vat", "real", 9.0, port=True), moves("Turn", ("Vat", 1.0), ("Vat", 1.0))])
             for _ in range(size)
-        ], nested=True, stepping="passive")], exposed=True)
+        ], nested=True, autonomous=False)], exposed=True)
         inner = net.place("Vats").tokens[at]
         await fire(inner, "Turn")
         with library_calls() as count:

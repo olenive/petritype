@@ -67,7 +67,7 @@ def shed(label: Any = None, exposed: bool = False) -> Net:
     return NetOperations.build([
         Place("Shelf", int, [7, 8, 9], capacity=5, port=True, keys={"label": Key(label or Label(), kind=int)}),
         Place("Loft", int, [4], capacity=1),
-        Place("Bays", Net, [bus(), bus()], port=True, nested=True, stepping="passive"),
+        Place("Bays", Net, [bus(), bus()], port=True, nested=True, autonomous=False),
         Place("Turns", int, [1]), SubnetPlace("Rack", NetOperations.build([Place("Bay", int, port=True)])),
         Transition("Weigh", lambda jar, turn: None, inputs=[Arcs.read("jar", "Shelf"), Arcs.take("turn", "Turns")],
                    waits_for_launch=True),
@@ -99,7 +99,7 @@ class Yard:
             return PassOn(shed)
 
         self.net = NetOperations.build([
-            Place("Sheds", Net, [self.shed], nested=True, stepping="passive"),
+            Place("Sheds", Net, [self.shed], nested=True, autonomous=False),
             Transition("Sort", sort, inline=True, inputs=[Arcs.take("shed", "Sheds", reaches=reaches)],
                        outputs=[Arcs.output("out", "Sheds", passes_on="shed")],
                        **({"tries": tries, "wait_between_tries": Timings.after(datetime.timedelta(0))} if tries > 1 else {})),
@@ -199,7 +199,7 @@ async def test_what_holds_the_net_around_does_not_refuse_a_write_that_lands_with
 
     crate = bus()
     level = NetOperations.build([
-        Place("Crates", Net, [crate], nested=True, stepping="passive"), Place("Door", int, [1], port=True),
+        Place("Crates", Net, [crate], nested=True, autonomous=False), Place("Door", int, [1], port=True),
         Transition("Sort", sort, inputs=[Arcs.take("crate", "Crates", reaches=("Seats",))],
                    outputs=[Arcs.output("out", "Crates", passes_on="crate")]),
     ])
@@ -499,7 +499,7 @@ def test_a_function_that_only_read_the_net_is_told_that_alone(name: str):
             caught.append(error)
 
     net = NetOperations.build([
-        Place("Sheds", Net, [the_shed], nested=True, stepping="passive"), Place("Turns", int, [1]),
+        Place("Sheds", Net, [the_shed], nested=True, autonomous=False), Place("Turns", int, [1]),
         Transition("Look", look, inputs=[Arcs.read("shed", "Sheds"), Arcs.take("turn", "Turns")], inline=True),
     ])
     firing = asyncio.run(NetOperations.fire(net, "Look"))

@@ -167,7 +167,7 @@ def test_p5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire
     till = NetOperations.build([
         *fire("Ring", timing=Timings.after(4 * MINUTE)), *fire("Chime", timing=Timings.after(4 * MINUTE)),
     ])
-    net = net_of(Place("Tills", Net, [till], nested=True, stepping="passive"))
+    net = net_of(Place("Tills", Net, [till], nested=True, autonomous=False))
     summary = run(net, mode, until)
     assert told(summary) == (("instant_reached", "waiting") if until == 4 else ("waiting",), [
         ("fire", "Ring", None, 4, ["Tills"], ["not_fired_here"]), ("fire", "Chime", None, 4, ["Tills"], ["not_fired_here"]),
@@ -691,7 +691,7 @@ def test_p10_what_came_due_after_the_instant_is_not_named_however_late_the_run_l
         *fire("Ring", timing=Timings.after(4 * MINUTE)), *fire("Chime", timing=Timings.after(11 * MINUTE)),
     ])
     source = Listened(NINE)
-    net = net_of(Place("Tills", Net, [till], nested=True, stepping="passive"), rate=1, source=source)
+    net = net_of(Place("Tills", Net, [till], nested=True, autonomous=False), rate=1, source=source)
 
     async def go() -> RunSummary:
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode), until=at(10)))
@@ -735,7 +735,7 @@ def test_p27_at_something_due_around_everything_due_by_then_is_named(horizon: An
     yard = Yard()
     radio = NetOperations.build(yard.timer("Tune", 6))
     yard.park(
-        yard.timer("Polish", 6), [Place("Radios", Net, [radio], nested=True, stepping="passive"), *yard.timer("Strip", 4)],
+        yard.timer("Polish", 6), [Place("Radios", Net, [radio], nested=True, autonomous=False), *yard.timer("Strip", 4)],
         more=(*yard.timer("Ring", 6), *yard.timer("Later", 7)), horizon=horizon,
     )
     summary = yard.run(10, mode)

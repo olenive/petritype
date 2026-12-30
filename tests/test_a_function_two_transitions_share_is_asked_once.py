@@ -240,7 +240,7 @@ async def test_a_token_of_a_port_with_the_id_of_another_is_another_token():
     shared = Shared("guard")
     inner = NetOperations.build([Place("P", int, [1], port=True)])
     net = NetOperations.build([
-        Place("S", int, [1]), SubnetPlace("Inner", inner, stepping="passive"),
+        Place("S", int, [1]), SubnetPlace("Inner", inner, autonomous=False),
         Transition("T", eat, inputs=[Arcs.take("x", "S")], inline=True, **shared.given()),
         Transition("U", eat, inputs=[Arcs.take("x", Port("Inner", "P"))], inline=True, **shared.given()),
     ])
@@ -358,7 +358,7 @@ async def test_a_net_a_token_carries_that_changes_within_a_step_asks_again_once(
 
     held = NetOperations.build([Place("Bays", int, port=True)])
     net = NetOperations.build([
-        *go(), Place("Nets", Net, [held], nested=True, stepping="passive"), *[
+        *go(), Place("Nets", Net, [held], nested=True, autonomous=False), *[
             Transition(name, look, inputs=[Arcs.read("net", "Nets")], inline=True, guard=Guards.function(empty))
             for name in "TU"
         ],

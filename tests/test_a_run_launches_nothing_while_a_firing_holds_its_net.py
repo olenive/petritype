@@ -65,8 +65,8 @@ class City:
         arc = Arcs.take("depot", "Depots") if takes else \
             Arcs.read("depot", Port("Depots", "Door") if holds == "holds its port" else "Depots")
         self.net = NetOperations.build([
-            SubnetPlace("Depots", self.depot, stepping="passive") if holds == "holds its port"
-            else Place("Depots", Net, [self.depot], nested=True, stepping="passive"),
+            SubnetPlace("Depots", self.depot, autonomous=False) if holds == "holds its port"
+            else Place("Depots", Net, [self.depot], nested=True, autonomous=False),
             Place("Moves", int, [1] * moves),
             Transition("Move", move, inputs=[arc, Arcs.take("move", "Moves")], waits_for_launch=reserved, inline=inline,
                        outputs=[Arcs.output("out", "Depots", passes_on="depot")] if passes else [], **declared),

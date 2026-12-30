@@ -69,7 +69,7 @@ def rank(function: Callable[..., Any], entries: Sequence[Any], *taxis: Net, depo
     reaching ``entries``, and a driver from ``Depot``; ``function`` is handed both
     and passes the taxi on back to ``Rank``."""
     return NetOperations.build([
-        Place("Rank", Net, list(taxis) or [taxi()], nested=True, stepping="passive"),
+        Place("Rank", Net, list(taxis) or [taxi()], nested=True, autonomous=False),
         Place("Depot", str, list(depot)),
         Transition(
             "Change shift", function, inline=True,
@@ -542,7 +542,7 @@ class TestRoomCountsTheRemoval:
 
         the_taxi = taxi(seats=(1, 2, 3))
         net = NetOperations.build([
-            Place("Rank", Net, [the_taxi], nested=True, stepping="passive"),
+            Place("Rank", Net, [the_taxi], nested=True, autonomous=False),
             Place("Queue", int, [10, 11, 12, 13, 14]),
             Transition(
                 "Board", board, inline=True,

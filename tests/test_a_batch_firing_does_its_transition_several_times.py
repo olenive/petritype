@@ -452,8 +452,8 @@ def test_a_token_that_carries_a_net_is_taken_and_passed_on_and_lands():
 
     net = NetOperations.build([
         Place("Depot", Vehicle, [Vehicle(name="Bus", cabin=cabin()), Vehicle(name="Tram", cabin=cabin())],
-              nested=True, stepping="passive"),
-        Place("Away", Vehicle, nested=True, stepping="passive"),
+              nested=True, autonomous=False),
+        Place("Away", Vehicle, nested=True, autonomous=False),
         Transition(
             "Park", park, inputs=[Arcs.take("vehicle", "Depot", list_of=1)],
             outputs=[Arcs.output("away", "Away", passes_on="vehicle")], batch=True,

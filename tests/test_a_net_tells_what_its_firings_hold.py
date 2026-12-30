@@ -677,7 +677,7 @@ def test_the_summary_counts_a_trees_firings_and_abandoned_functions_and_names_th
     ])
     source = ManualTime(ONE_INSTANT)
     net = NetOperations.build([
-        Place("Shelf", Net, [inner], nested=True, stepping="passive"), Place("In", int, [1]), Place("Out", int),
+        Place("Shelf", Net, [inner], nested=True, autonomous=False), Place("In", int, [1]), Place("Out", int),
         Transition("Work", lambda x: outer_gate.read(None) and x, inputs=[Arcs.take("x", "In")],
                    outputs=[Arcs.output("y", "Out")]),
     ], clock=Clock.real(source))

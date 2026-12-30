@@ -72,7 +72,7 @@ def tavern(kind: str = "tokens", how: str = "subnet") -> Net:
         return PassOn(cellar)
 
     return NetOperations.build([
-        Place("Till", int, [7]), Place("Cellar", Net, [inside], nested=True, stepping="passive"),
+        Place("Till", int, [7]), Place("Cellar", Net, [inside], nested=True, autonomous=False),
         *([] if kind == "amount" else [Transition(
             "Pour", pour, inline=True,
             inputs=[Arcs.take("cellar", "Cellar", reaches=[Reach(place="Jobs", removes=1)])],
@@ -116,7 +116,7 @@ class Town:
 
     def __init__(self, *nodes: Any, record_events: bool = False, observed: bool = True) -> None:
         self.net = NetOperations.build(
-            [Place("Road", Net, nested=True, stepping="passive"), *nodes], exposed=True, record_events=record_events,
+            [Place("Road", Net, nested=True, autonomous=False), *nodes], exposed=True, record_events=record_events,
         )
         self.heard: list[tuple[tuple[str, ...], Event]] = []
         if observed:
@@ -390,7 +390,7 @@ def around(inside: Net, how: str = "carried") -> Net:
     return NetOperations.build([
         Place("Till", int, [7]),
         SubnetPlace("Cellar", inside) if how == "subnet"
-        else Place("Cellar", Net, [inside], nested=True, stepping="passive"),
+        else Place("Cellar", Net, [inside], nested=True, autonomous=False),
     ], exposed=True)
 
 
@@ -500,7 +500,7 @@ async def test_one_a_firing_around_the_town_took_out_is_told_as_one_taken_out(ki
     net = tavern(kind, how)
     if told_before:
         NestedNets.put(net, "Till", [8])
-    town = NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
+    town = NetOperations.build([Place("Road", Net, nested=True, autonomous=False, port=True)], exposed=True)
     heard: list = []
     NetOperations.observe(
         town, lambda event, path, _net: heard.append((tuple(step.place for step in path), event)) if path else None,
@@ -515,7 +515,7 @@ async def test_one_a_firing_around_the_town_took_out_is_told_as_one_taken_out(ki
 
     road = Port("Town", "Road")
     world = NetOperations.build([
-        SubnetPlace("Town", town), Place("Yard", Net, nested=True, stepping="passive"),
+        SubnetPlace("Town", town), Place("Yard", Net, nested=True, autonomous=False),
         moves("Leave", road, "Yard"), moves("Come", "Yard", road),
     ], exposed=True)
     assert (await NetOperations.fire(world, "Leave")) is not None
@@ -533,7 +533,7 @@ async def test_one_a_firing_around_the_town_took_out_is_told_as_one_taken_out(ki
 def port_town() -> tuple[Net, Net, list]:
     """A town whose road is a port, the unobserved world around it, and what the town's observer heard
     of the nets inside the town."""
-    town = NetOperations.build([Place("Road", Net, nested=True, stepping="passive", port=True)], exposed=True)
+    town = NetOperations.build([Place("Road", Net, nested=True, autonomous=False, port=True)], exposed=True)
     heard: list = []
     NetOperations.observe(
         town, lambda event, path, _net: heard.append((tuple(step.place for step in path), event)) if path else None,
@@ -643,7 +643,7 @@ def three_deep(how: str) -> tuple[Net, Net]:
     """An inn that holds a tavern that holds a cellar, and the cellar."""
     inner = tavern(how=how)
     middle: Any = SubnetPlace("Tavern", inner) if how == "subnet" else Place(
-        "Tavern", Net, [inner], nested=True, stepping="passive",
+        "Tavern", Net, [inner], nested=True, autonomous=False,
     )
     return NetOperations.build([Place("Till", int, [1]), middle], exposed=True), the_cellar(inner)
 
@@ -722,7 +722,7 @@ async def test_a_viewer_is_sent_what_the_nets_of_the_arriving_token_hold_and_whi
 
     def town() -> Net:
         return NetOperations.build([
-            Place("Road", Net, nested=True, stepping="passive"), Place("Orders", str, ["build", "bring back"]), Place("Gone", int),
+            Place("Road", Net, nested=True, autonomous=False), Place("Orders", str, ["build", "bring back"]), Place("Gone", int),
             Transition("Build", build, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("tavern", "Road")],
                        waits_for_launch=True),
             Transition("Leave", lambda tavern: 1, inputs=[Arcs.take("tavern", "Road")], outputs=[Arcs.output("one", "Gone")],

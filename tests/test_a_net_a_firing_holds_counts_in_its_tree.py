@@ -80,11 +80,11 @@ class Yard:
             return PassOn(till)
 
         port = "port" in where
-        bay = Place("Bay", Net, [inner], nested=True, stepping="passive", port=port)
+        bay = Place("Bay", Net, [inner], nested=True, autonomous=False, port=port)
         self.desk = NetOperations.build([bay], exposed=True) if port else None
         inside = "inside" in where
         self.holder = NetOperations.build([
-            bay if self.desk is None else SubnetPlace("Desk", self.desk), Place("Moved", Net, nested=True, stepping="passive"),
+            bay if self.desk is None else SubnetPlace("Desk", self.desk), Place("Moved", Net, nested=True, autonomous=False),
             Transition("Move", move, inputs=[Arcs.take("till", Port("Desk", "Bay") if port else "Bay")],
                        outputs=[Arcs.output("till", "Moved", passes_on="till")], waits_for_launch=True),
         ], exposed=True, **({} if inside else {"clock": Clock.simulated(NINE)}))
@@ -252,7 +252,7 @@ def test_a_net_taken_out_of_a_net_a_firing_holds_is_read_by_its_nested_id():
     def yard() -> Net:
         inmost = NetOperations.build(desk_nodes(), exposed=True)
         inner = NetOperations.build([
-            Place("Box", Net, [inmost], nested=True, stepping="passive"), Place("Out", Net, nested=True),
+            Place("Box", Net, [inmost], nested=True, autonomous=False), Place("Out", Net, nested=True),
             Transition("Grab", lambda paper: PassOn(paper), inputs=[Arcs.take("paper", "Box")],
                        outputs=[Arcs.output("out", "Out", passes_on="paper")], waits_for_launch=True, inline=True),
         ], exposed=True)

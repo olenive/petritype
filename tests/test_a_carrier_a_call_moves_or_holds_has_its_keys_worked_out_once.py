@@ -122,7 +122,7 @@ def port(
     moves it to ``Moved``, passes it back, uses it up, or carries its net on in a new
     token in ``Barges``."""
     yard = NetOperations.build([
-        Place("Bays", Net, list(bays), nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
+        Place("Bays", Net, list(bays), nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
         Place("Crates", int),
     ], exposed=True)
 
@@ -140,9 +140,9 @@ def port(
     }
     to = {"moved": "Moved", "back": "Yards", "used up": "Used", "carried on": "Barges"}[act]
     net = NetOperations.build([
-        *(Place(name, Net, tokens, nested=True, stepping="passive", keys={"crates": keys.counted(name)})
+        *(Place(name, Net, tokens, nested=True, autonomous=False, keys={"crates": keys.counted(name)})
           for name, tokens in (("Yards", [yard]), ("Moved", []))),
-        Place("Barges", Barge, nested=True, stepping="passive", keys={"crates": keys.counted("Barges")}),
+        Place("Barges", Barge, nested=True, autonomous=False, keys={"crates": keys.counted("Barges")}),
         Place("Used", int),
         Transition(
             "Take", function or functions[act], inline=inline,
@@ -269,7 +269,7 @@ def test_a_cancel_in_two_nets_one_token_carries_asks_it_once():
 
     barge = Barge({"fore": bay(3, waits=True), "aft": bay(5, waits=True)})
     net = NetOperations.build([
-        *(Place(name, Barge, tokens, nested=True, stepping="passive", keys={"crates": keys.counted(name)})
+        *(Place(name, Barge, tokens, nested=True, autonomous=False, keys={"crates": keys.counted(name)})
           for name, tokens in (("Quay", [barge]), ("Sea", []))),
         Transition("Sail", passed_on, inline=True, inputs=[Arcs.take("barge", "Quay", cancels_reserved=True)],
                    outputs=[Arcs.output("out", "Sea", passes_on="barge")]),
@@ -331,7 +331,7 @@ def test_a_cancelled_carrier_that_moves_into_a_port_is_asked_there(fails):
     through the port of the dock it took beside it."""
     keys = Keys()
     dock = NetOperations.build([
-        Place("Berth", Net, nested=True, stepping="passive", port=True, keys={"crates": keys.counted("Berth")}),
+        Place("Berth", Net, nested=True, autonomous=False, port=True, keys={"crates": keys.counted("Berth")}),
     ])
     entering = bay(3, waits=True)
 
@@ -340,9 +340,9 @@ def test_a_cancelled_carrier_that_moves_into_a_port_is_asked_there(fails):
         return PassOn(dock)
 
     net = NetOperations.build([
-        Place("Bays", Net, [entering], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
-        Place("Docks", Net, [dock], nested=True, stepping="passive"),
-        Place("Full", Net, nested=True, stepping="passive"),
+        Place("Bays", Net, [entering], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
+        Place("Docks", Net, [dock], nested=True, autonomous=False),
+        Place("Full", Net, nested=True, autonomous=False),
         Transition("Enter", enter, inline=True, inputs=[
             Arcs.take("bay", "Bays", cancels_reserved=True),
             Arcs.take("dock", "Docks", reaches=(Arcs.reach("Berth", passes_on="bay"),)),
@@ -366,7 +366,7 @@ def harbour(keys: Keys, cancels: bool, inline: bool) -> tuple[Net, Net]:
     where it ``cancels``, its reservation cancelled, and moves it through the port ``Bays``
     of the dock it passes on to ``Full``, both places keyed; and the bay."""
     dock = NetOperations.build([
-        Place("Bays", Net, nested=True, stepping="passive", port=True, keys={"crates": keys.counted("Bays")}),
+        Place("Bays", Net, nested=True, autonomous=False, port=True, keys={"crates": keys.counted("Bays")}),
     ])
     entering = bay(3, waits=cancels)
 
@@ -380,9 +380,9 @@ def harbour(keys: Keys, cancels: bool, inline: bool) -> tuple[Net, Net]:
         return enter(bay, dock)
 
     return NetOperations.build([
-        Place("Quay", Net, [entering], nested=True, stepping="passive"),
-        Place("Docks", Net, [dock], nested=True, stepping="passive"),
-        Place("Full", Net, nested=True, stepping="passive", keys={"crates": keys.counted("Full")}),
+        Place("Quay", Net, [entering], nested=True, autonomous=False),
+        Place("Docks", Net, [dock], nested=True, autonomous=False),
+        Place("Full", Net, nested=True, autonomous=False, keys={"crates": keys.counted("Full")}),
         Transition("Enter", enter if inline else enter_async, inline=inline, inputs=[
             Arcs.take("bay", "Quay", cancels_reserved=cancels, reaches=("Crates",)),
             Arcs.take("dock", "Docks", reaches=(Arcs.reach("Bays", passes_on="bay"),)),
@@ -402,7 +402,7 @@ def test_of_the_carriers_a_call_changed_the_innermost_is_asked_first(depth: int,
     inner, around = net, ["Harbours", "Seas"][:depth]
     for name in around:
         net = NetOperations.build([
-            Place(name, Net, [net], nested=True, stepping="passive", keys={"crates": keys.counted(name)}),
+            Place(name, Net, [net], nested=True, autonomous=False, keys={"crates": keys.counted(name)}),
         ], exposed=True)
 
     async def go():
@@ -507,9 +507,9 @@ def docks(keys: Keys) -> tuple[Net, list[Net]]:
         ], exposed=True)
 
     inside = load()
-    dock = load(Place("Bays", Net, [inside], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}))
+    dock = load(Place("Bays", Net, [inside], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}))
     return NetOperations.build([
-        Place("Docks", Net, [dock], nested=True, stepping="passive", keys={"crates": keys.counted("Docks")}),
+        Place("Docks", Net, [dock], nested=True, autonomous=False, keys={"crates": keys.counted("Docks")}),
         Place("Bells", int, [1]), Transition("Ring", lambda x: None, inputs=[Arcs.take("x", "Bells")], inline=True),
     ], exposed=True), [dock, inside]
 
@@ -592,9 +592,9 @@ def test_nothing_inside_a_used_up_carrier_is_asked_at_any_depth():
     keys = Keys()
     net, yard = port(keys, [bay(3, waits=True)])
     [held] = yard.place_named("Bays").tokens
-    dock = NetOperations.build([Place("Ports", Net, [net], nested=True, stepping="passive")], exposed=True)
+    dock = NetOperations.build([Place("Ports", Net, [net], nested=True, autonomous=False)], exposed=True)
     sea = NetOperations.build([
-        Place("Docks", Net, [dock], nested=True, stepping="passive"), Place("Used", int),
+        Place("Docks", Net, [dock], nested=True, autonomous=False), Place("Used", int),
         Transition("Scrap", lambda dock: 1, inline=True, inputs=[Arcs.take("dock", "Docks", cancels_reserved=True)],
                    outputs=[Arcs.output("out", "Used")]),
     ], exposed=True)
@@ -720,8 +720,8 @@ def test_a_carrier_a_firing_holds_is_asked_by_the_first_read_once(fails, breaks,
         return PassOn(bay)
 
     net = NetOperations.build([
-        Place("Bays", Net, [held], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
-        Place("Gone", Net, nested=True, stepping="passive"),
+        Place("Bays", Net, [held], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
+        Place("Gone", Net, nested=True, autonomous=False),
         Transition("Leave", leave, inputs=[Arcs.take("bay", "Bays")],
                    outputs=[Arcs.output("out", "Gone", passes_on="bay")]),
     ], exposed=True)
@@ -757,7 +757,7 @@ def test_a_carrier_a_firing_holds_unread_is_asked_as_the_call_that_puts_it_back_
         raise ValueError("the tug broke")
 
     net = NetOperations.build([
-        Place("Bays", Net, [held], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
+        Place("Bays", Net, [held], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
         Place("Used", int),
         Transition("Leave", leave, inputs=[Arcs.take("bay", "Bays")], outputs=[Arcs.output("out", "Used")]),
     ], exposed=True)
@@ -787,7 +787,7 @@ def test_a_read_in_the_call_that_changed_a_carrier_a_firing_holds_is_met_by_that
     keys = Keys()
     held = bay(3)
     net = NetOperations.build([
-        Place("Bays", Net, [held], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
+        Place("Bays", Net, [held], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
         Place("Used", int),
         Transition("Leave", lambda bay: 1, waits_for_launch=True, inputs=[Arcs.take("bay", "Bays")],
                    outputs=[Arcs.output("out", "Used")]),
@@ -844,7 +844,7 @@ def test_a_copy_made_in_the_middle_of_a_call_is_no_part_of_it():
     keys = Keys()
     held = Templates.build("held-bay")
     net = NetOperations.build([
-        Place("Bays", Net, [held], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}),
+        Place("Bays", Net, [held], nested=True, autonomous=False, keys={"crates": keys.counted("Bays")}),
         Place("Used", int),
         Transition("Leave", lambda bay: 1, waits_for_launch=True, inputs=[Arcs.take("bay", "Bays")],
                    outputs=[Arcs.output("out", "Used")]),

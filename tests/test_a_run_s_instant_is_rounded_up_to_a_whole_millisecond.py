@@ -111,7 +111,7 @@ def test_a_timer_due_at_the_rounded_instant_that_cannot_launch_is_named(mode: Ex
     """``Ring`` is due in the net of a passive place, where no run fires it."""
     source = Listened(EIGHT)
     inner = NetOperations.build(timer("Ring"), exposed=True)
-    net = net_of(Place("Lot", Net, [inner], nested=True, stepping="passive"), moving=moving, source=source)
+    net = net_of(Place("Lot", Net, [inner], nested=True, autonomous=False), moving=moving, source=source)
     summary = run(net, mode, EIGHT + HALF, source if moving else None)
     assert left(inner, "Ring") == 1 and NetOperations.now(net) == EIGHT + MS
     assert summary.reasons == ("instant_reached", "waiting") and not summary.quiesced

@@ -172,7 +172,7 @@ def test_a5_it_fires_in_the_nets_inside_its_net(where: str, mode: ExecutionMode)
 def test_a6_it_ends_at_what_is_due_in_the_net_of_a_passive_place(asked_of: str, mode: ExecutionMode):
     yard = Yard()
     radio = NetOperations.build(yard.timer("Tune", 3))
-    yard.park([], [Place("Radios", Net, [radio], nested=True, stepping="passive")])
+    yard.park([], [Place("Radios", Net, [radio], nested=True, autonomous=False)])
     summary = yard.run(10, mode, yard.car if asked_of == "the car" else yard.net)
     assert yard.story == [] and yard.minute == 3
     where = " (in the net of token 1 of place 'Radios'" + \
@@ -633,7 +633,7 @@ def test_c_a_try_around_whose_net_is_held_is_something_the_run_cannot_do(mode: E
     orders = Orders(yard)
     yard.park([], jobs(), more=(*orders.nodes,))
     town = NetOperations.build([
-        Place("Yards", Net, [yard.net], nested=True, stepping="passive"),
+        Place("Yards", Net, [yard.net], nested=True, autonomous=False),
         Transition("Tow", lambda yard: None, inputs=[Arcs.read("yard", "Yards")], waits_for_launch=True),
     ], exposed=True, clock=Clock.simulated(NINE))
 

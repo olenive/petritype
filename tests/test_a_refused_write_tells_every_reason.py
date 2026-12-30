@@ -71,7 +71,7 @@ def shop(label: Any = None, exposed: bool = False) -> Net:
 def street(*shops: Net, exposed: bool = False) -> Net:
     """A net whose tokens carry shops. ``Visit`` reads the oldest, waiting for its launch."""
     return NetOperations.build([
-        Place("Shops", Net, list(shops), nested=True, stepping="passive"), Place("Days", int, [1, 2]),
+        Place("Shops", Net, list(shops), nested=True, autonomous=False), Place("Days", int, [1, 2]),
         Transition("Visit", lambda shop, day: None, inputs=[Arcs.read("shop", "Shops"), Arcs.take("day", "Days")],
                    waits_for_launch=True, auto_concurrency=2),
     ], exposed=exposed, template="Street")
@@ -279,7 +279,7 @@ class Crate:
 def test_a_refused_write_asks_a_token_for_its_nets_no_more_than_an_accepted_one():
     def yard(capacity: int) -> Net:
         return NetOperations.build([
-            Place("Crates", Crate, nested=True, stepping="passive", capacity=capacity, keys={"k": Key(lambda crate: 1, kind=int)}),
+            Place("Crates", Crate, nested=True, autonomous=False, capacity=capacity, keys={"k": Key(lambda crate: 1, kind=int)}),
         ], exposed=True)
 
     lands, full, twice, elsewhere = Crate(), Crate(), Crate(), Crate()
@@ -405,9 +405,9 @@ def test_beside_a_token_of_another_type_the_nets_of_the_others_are_told():
 
 def test_a_net_in_another_place_and_one_whose_reach_has_no_most():
     garage = NetOperations.build([Place("Bay", int, port=True, capacity=2)], template="Garage")
-    elsewhere = NetOperations.build([Place("Garages", Net, [garage], nested=True, stepping="passive")], template="Depot")
+    elsewhere = NetOperations.build([Place("Garages", Net, [garage], nested=True, autonomous=False)], template="Depot")
     net = NetOperations.build([
-        Place("Garages", Net, nested=True, stepping="passive", capacity=1),
+        Place("Garages", Net, nested=True, autonomous=False, capacity=1),
         Transition("Park", lambda garage: None, inputs=[Arcs.take("garage", "Garages", reaches=["Bay"])]),
     ], exposed=True)
     found = reasons(lambda: NestedNets.put(net, "Garages", [5, garage]))
@@ -535,7 +535,7 @@ def test_a_function_s_write_into_a_net_it_built_is_judged_so_too_and_fails_its_f
             met.append(error)
 
     net = NetOperations.build([
-        Place("Shops", Net, [shop()], nested=True, stepping="passive"),
+        Place("Shops", Net, [shop()], nested=True, autonomous=False),
         Transition("Visit", visit, inputs=[Arcs.take("the_shop", "Shops")], inline=True),
     ])
     firing = asyncio.run(NetOperations.fire(net, "Visit"))

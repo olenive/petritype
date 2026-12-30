@@ -115,7 +115,7 @@ def register_world(templates, function) -> None:
     def level() -> Net:
         return NetOperations.build([
             Place("Lobby", int, [1, 2, 3], port=True), Place("Arena", int),
-            Place("Boxes", Net, [Templates.build("Copied Crate")], nested=True, stepping="passive"),
+            Place("Boxes", Net, [Templates.build("Copied Crate")], nested=True, autonomous=False),
         ], template="Copied Level", record_events=True)
 
     def world() -> Net:
@@ -129,7 +129,7 @@ def register_world(templates, function) -> None:
             SubnetPlace("Level", Templates.build("Copied Level")), Place("Gone", int),
             Transition("Leave", function, inputs=[Arcs.take("n", Port("Level", "Lobby"), filter=Filters.function(is_two))],
                        outputs=[Arcs.output("out", "Gone")]),
-            Place("Crates", Net, [Templates.build("Copied Crate")], nested=True, stepping="passive"),
+            Place("Crates", Net, [Templates.build("Copied Crate")], nested=True, autonomous=False),
         ], template="Copied World", exposed=True)
         NestedNets.put(net, "Inbox", [9])
         NestedNets.put(net, Port("Level", "Lobby"), [7])

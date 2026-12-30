@@ -50,7 +50,7 @@ def dock(work: Net, depth: int = 0, **takes: Any) -> Net:
     for _level in range(depth):
         work = NetOperations.build([Place("Seats", Net, [work], nested=True)], template="Middle", exposed=True)
     return NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
         Transition("Eat", lambda m: None, inputs=[Arcs.take("m", "Dock", **takes)], inline=True),
         Place("Pots", int, [1]), Transition("Stew", stews, inputs=[Arcs.take("x", "Pots")]),
     ], template="Harbour", exposed=True)
@@ -95,7 +95,7 @@ def test_a_reset_arc_whose_filter_is_handed_the_token_says_so_too():
     async def go() -> None:
         work = worker("between tries")
         net = NetOperations.build([
-            Place("Dock", Net, [work], nested=True, stepping="passive"),
+            Place("Dock", Net, [work], nested=True, autonomous=False),
             Transition("Eat", eaten, inline=True, inputs=[
                 Arcs.take("ms", "Dock", list_of="all", filter=Filters.over_all(every)),
             ]),
@@ -298,7 +298,7 @@ def quay(work: Net, does: str, state: str = "between tries") -> Net:
         await asyncio.Event().wait()
 
     return NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
         Transition("Look", declined, inputs=[HOLDS[does]("x", "Dock")], inline=True,
                    **({"waits_for_launch": True} if state == "reserved" else {"tries": 2})),
         Transition("Eat", lambda m: None, inputs=[Arcs.take("m", "Dock")], inline=True),
@@ -459,7 +459,7 @@ def test_a_token_that_such_a_firing_reads_and_its_abandoned_function_keeps_is_to
 
     work = plain()
     net = NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
         Transition("Look", look, inputs=[Arcs.read("box", "Dock")], inline=False, tries=3, real_time_limit=1.0,
                    wait_between_tries=Timings.after(datetime.timedelta(seconds=5))),
         Transition("Eat", lambda m: None, inputs=[Arcs.take("m", "Dock")], inline=True),

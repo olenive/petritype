@@ -65,7 +65,7 @@ def tanks() -> Net:
     whose ``kind`` does not; ``Drain`` takes a tank its filter on ``level`` keeps."""
     return NetOperations.build([
         Place("Tanks", Net, [NetOperations.build([Place("Level", int, [1])], exposed=True)], nested=True,
-              stepping="passive", keys={"level": level_of, "kind": Key(lambda tank: "tank", kind=str)}),
+              autonomous=False, keys={"level": level_of, "kind": Key(lambda tank: "tank", kind=str)}),
         Transition("Drain", drain, inputs=[Arcs.take("tank", "Tanks", filter=Filters.at_least("level", 0.0))]),
     ], exposed=True)
 
@@ -143,7 +143,7 @@ class TestAKeyThatCannotBeWorkedOutAgain:
 
         net = NetOperations.build([
             Place("Tanks", Net, [NetOperations.build([Place("Level", int, [1])], exposed=True)], nested=True,
-                  stepping="passive", keys={"level": Key(level, kind=float)}),
+                  autonomous=False, keys={"level": Key(level, kind=float)}),
         ], exposed=True)
         tank = net.place_named("Tanks").tokens[0]
         del asked[:]
@@ -228,7 +228,7 @@ class TestAKeyThatCannotBeWorkedOutAgain:
         is checked again as its net is, its net having changed in between. The key's
         error is a ``ValueError``, which the build refuses with as pydantic does."""
         tank = NetOperations.build([Place("Level", int, [1])], exposed=True)
-        place = Place("Tanks", Net, [tank], nested=True, stepping="passive", keys={"level": level_of})
+        place = Place("Tanks", Net, [tank], nested=True, autonomous=False, keys={"level": level_of})
         NestedNets.put(tank, "Level", [amount])
         with pytest.raises(ValidationError) as refused:
             NetOperations.build([place], exposed=True)
@@ -248,7 +248,7 @@ def recorded_tanks(asked: list):
     def factory() -> Net:
         return NetOperations.build([
             Place("Tanks", Net, [NetOperations.build([Place("Level", int, [1])], exposed=True)], nested=True,
-                  stepping="passive", keys={"level": level, "kind": Key(lambda tank: "tank", kind=str)}),
+                  autonomous=False, keys={"level": level, "kind": Key(lambda tank: "tank", kind=str)}),
             Transition("Drain", drain, inputs=[Arcs.take("tank", "Tanks", filter=Filters.at_least("level", 0.0))]),
         ], exposed=True)
 
@@ -899,7 +899,7 @@ class TestTheProtocolRunner:
                     raise RuntimeError(f"the {name} key broke")
                 return len(inner.place_named("Crates").tokens)
 
-            return Place(name, Net, [net], nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)})
+            return Place(name, Net, [net], nested=True, autonomous=False, keys={"crates": Key(crates, kind=int)})
 
         @petri_net(name="docks")
         def docks() -> Net:
@@ -1004,7 +1004,7 @@ class Bays:
         def bays() -> Net:
             return NetOperations.build([
                 Place("Bays", Union[Net, Two], [bay(), Two(bay(), NetOperations.build([Place("Shelf", int)]))],
-                      nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)}),
+                      nested=True, autonomous=False, keys={"crates": Key(crates, kind=int)}),
                 Place("Bells", int, [1, 2, 3]), bell("Ring"), bell("Wrap", waits_for_launch=True, auto_concurrency=2),
             ], exposed=True)
 
@@ -1446,7 +1446,7 @@ class TestEachKeyFunctionIsAskedOncePerTokenLanded:
         net = NetOperations.build([
             Place("Crates", int, [1, 2, 3], keys={"size": counted_size}),
             Place("Tanks", Net, [NetOperations.build([Place("Level", int, [4])], exposed=True)], nested=True,
-                  stepping="passive", keys={"level": counted_level}),
+                  autonomous=False, keys={"level": counted_level}),
         ], exposed=True)
         COUNTED.clear()
         for other in (copy.deepcopy(net), pickle.loads(pickle.dumps(net))):
@@ -1571,7 +1571,7 @@ class TestAChangeInACarriedNet:
             assert asked == ["Bays(1)", "Yards(1)"], "a launch and a landing in one call, one change"
         else:
             yard = NetOperations.build([
-                Place("Bays", Net, [Templates.build("keys-port-bay-loads")], nested=True, stepping="passive",
+                Place("Bays", Net, [Templates.build("keys-port-bay-loads")], nested=True, autonomous=False,
                       keys={"crates": Key(lambda net: asked.append(f"Bays({crates_in(net)})") or crates_in(net),
                                           kind=int)}),
             ], exposed=True)
@@ -1629,8 +1629,8 @@ class TestAChangeInACarriedNet:
             Transition("Fill", ship, inputs=[Arcs.take("crate", "Pallets")], outputs=[Arcs.output("out", "Crates")]),
         ], exposed=True)
         yard = NetOperations.build([
-            Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": crates}),
-            Place("Shipped", Net, nested=True, stepping="passive"),
+            Place("Bays", Net, [bay], nested=True, autonomous=False, keys={"crates": crates}),
+            Place("Shipped", Net, nested=True, autonomous=False),
             Transition("Ship", ship_bay, inputs=[Arcs.take("bay", "Bays", filter=Filters.at_least("crates", 1))],
                        outputs=[Arcs.output("out", "Shipped", passes_on="bay")]),
         ], exposed=True)
@@ -1661,7 +1661,7 @@ class TestAChangeInACarriedNet:
             return sum(tank.place_named("Level").tokens)
 
         still, changed = (NetOperations.build([Place("Level", int, [1])], exposed=True) for _ in range(2))
-        place = Place("Tanks", Net, [still, changed], nested=True, stepping="passive", keys={"level": level})
+        place = Place("Tanks", Net, [still, changed], nested=True, autonomous=False, keys={"level": level})
         assert asked == [still.net_id, changed.net_id]
         del asked[:]
         NestedNets.put(changed, "Level", [2])
@@ -1950,7 +1950,7 @@ def test_a_place_without_keys_keeps_none_and_a_change_inside_its_tokens_works_no
     )
     bay = NetOperations.build([Place("Crates", int, [1])], exposed=True)
     net = NetOperations.build([
-        Place("Bays", Net, [bay], nested=True, stepping="passive"),
+        Place("Bays", Net, [bay], nested=True, autonomous=False),
         Place("Crates", int, [1, 2]),
         Place("Shipped", int),
         Transition("Ship", ship, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Shipped")]),
@@ -2051,7 +2051,7 @@ def random_yard() -> Net:
 
     bay = Templates.build("keys-bay")
     return NetOperations.build([
-        Place("Bays", Net, [bay, Templates.build("keys-bay")], nested=True, stepping="passive",
+        Place("Bays", Net, [bay, Templates.build("keys-bay")], nested=True, autonomous=False,
               keys={"crates": crates_in_bay, "full": bay_is_full}),
         Place("Spare", int, [3], keys={"size": size_of}),
         Transition("Restock", restock, inputs=[Arcs.take("crate", "Spare", filter=Filters.at_least("size", 2))],
@@ -2065,7 +2065,7 @@ def random_port() -> Net:
     reach = ("Spare",)
     return NetOperations.build([
         Place("Yards", Net, [Templates.build("keys-yard"), Templates.build("keys-yard")], nested=True,
-              stepping="passive", keys={"crates": crates_in_yard, "bays": bays_in_yard}),
+              autonomous=False, keys={"crates": crates_in_yard, "bays": bays_in_yard}),
         Place("Queue", int, [1, 2, 3], keys={"size": size_of, "even": is_even}),
         Place("Shipped", int, keys={"size": size_of}),
         Transition("Ship", ship, inputs=[Arcs.take("crate", "Queue", filter=Filters.at_least("size", 2))],

@@ -55,7 +55,7 @@ def port(crates: Crates, function=breaks, *, capacity=9, inline=True, waits=Fals
     passes the bay back."""
     bay = NetOperations.build([Place("Crates", int, [1], capacity=capacity)], exposed=True)
     return NetOperations.build([
-        Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": Key(crates.count, kind=int)}),
+        Place("Bays", Net, [bay], nested=True, autonomous=False, keys={"crates": Key(crates.count, kind=int)}),
         Transition(
             "Load", function, inputs=[Arcs.take("bay", "Bays", reaches=[Arcs.reach("Crates", at_most=1)])],
             outputs=[Arcs.output("back", "Bays", passes_on="bay")], inline=inline, waits_for_launch=waits,

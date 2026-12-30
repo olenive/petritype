@@ -81,7 +81,7 @@ class City:
             return PassOn(van)
 
         self.net = NetOperations.build([
-            Place("Vans", Net, [self.depot], nested=True, stepping="passive"), Place("Bells", int, [1]),
+            Place("Vans", Net, [self.depot], nested=True, autonomous=False), Place("Bells", int, [1]),
             Transition(
                 "Move", as_a_task if move.startswith("async") else on_a_thread,
                 inputs=[Arcs.take("van", "Vans") if move.endswith("takes") else Arcs.read("van", "Vans")],
@@ -266,7 +266,7 @@ def test_one_call_ends_each_in_turn_that_had_the_token_of_the_next_net(call: str
         while nets[-1].place("In").nested:
             nets.append(nets[-1].place("In").tokens[0])
         net = NetOperations.build([
-            Place("Vans", Net, [nets[0]], nested=True, stepping="passive"),
+            Place("Vans", Net, [nets[0]], nested=True, autonomous=False),
             Transition("Move", lambda van: gate.wait(5) and None, inputs=[Arcs.read("van", "Vans")]),
             Place("Bells", int, [1]), Transition("Ring", lambda x: None, inputs=[Arcs.take("x", "Bells")], inline=True),
         ], exposed=True)
@@ -324,7 +324,7 @@ async def test_a_reset_and_a_load_end_it_with_the_net_they_replace(past: bool, m
                        wait_between_tries=Timings.after(2 * MINUTE), net_time_deadline=Timings.after(MINUTE)),
         ], exposed=True))
         return NetOperations.build([
-            Place("Vans", Net, [depots[-1]], nested=True, stepping="passive"),
+            Place("Vans", Net, [depots[-1]], nested=True, autonomous=False),
             Transition("Move", lambda van: gate.wait(5) and None, inputs=[Arcs.read("van", "Vans")]),
         ], exposed=True)
 
@@ -414,7 +414,7 @@ def test_a_firing_past_its_deadline_as_the_cancel_asks_fails_by_it():
             )
         ], exposed=True)
         net = NetOperations.build([
-            Place("Vans", Net, [depot], nested=True, stepping="passive"),
+            Place("Vans", Net, [depot], nested=True, autonomous=False),
             Transition("Move", lambda van: gate.wait(5) and None, inputs=[Arcs.read("van", "Vans")]),
         ], exposed=True, clock=Clock.simulated(NINE))
         try:

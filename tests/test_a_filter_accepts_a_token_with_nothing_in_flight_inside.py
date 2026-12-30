@@ -32,8 +32,8 @@ def moves(filter: Filter = NOTHING, **declared: Any) -> Transition:
 
 def two(first: Net, second: Net, *transitions: Transition, **place: Any) -> Net:
     return NetOperations.build([
-        Place("Waiting", Net, [first, second], nested=True, stepping="passive", **place),
-        Place("Lobby", Net, nested=True, stepping="passive"), Place("Out", int), *transitions,
+        Place("Waiting", Net, [first, second], nested=True, autonomous=False, **place),
+        Place("Lobby", Net, nested=True, autonomous=False), Place("Out", int), *transitions,
     ])
 
 
@@ -197,7 +197,7 @@ async def test_a_status_tells_nothing_of_an_arc_that_keeps_its_transition_waitin
         return go
 
     net = NetOperations.build([
-        Place("Waiting", Net, [busy, free] if arc.list_of is None and arc.does == "take" else [busy], nested=True, stepping="passive"),
+        Place("Waiting", Net, [busy, free] if arc.list_of is None and arc.does == "take" else [busy], nested=True, autonomous=False),
         Place("Go", int), Place("Out", int),
         Transition("Take", every if arc.list_of == "all" else one, inputs=[Arcs.take("go", "Go"), arc], outputs=[Arcs.output("n", "Out")]),
     ])
@@ -233,7 +233,7 @@ async def test_a_run_moves_the_token_once_the_work_inside_has_landed(mode):
 async def test_at_a_port_the_status_names_the_token_by_the_pair():
     load = Work()
     work = player(load)
-    room = NetOperations.build([Place("Door", Net, [work], nested=True, port=True, stepping="passive")])
+    room = NetOperations.build([Place("Door", Net, [work], nested=True, port=True, autonomous=False)])
     net = NetOperations.build([
         SubnetPlace("Room", room), Place("Lobby", Net, nested=True),
         Transition("Assign", pass_on, inputs=[Arcs.take("x", Port("Room", "Door"), filter=NOTHING)],

@@ -278,11 +278,11 @@ async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_too
                        inline=True, timing=Timings.every(4 * SECOND)),
         ], exposed=True)
         nested.append(str(inner.net_id))
-        jobs = Place("Jobs", Net, [inner], nested=True, stepping="passive", port=port)
+        jobs = Place("Jobs", Net, [inner], nested=True, autonomous=False, port=port)
         ring = ring_nodes(60) if beside else []
         return NetOperations.build([
             *([SubnetPlace("Hall", NetOperations.build([jobs, *ring], exposed=True))] if port else [jobs, *ring]),
-            Place("Done", Net, nested=True, stepping="passive"),
+            Place("Done", Net, nested=True, autonomous=False),
             Transition("Mix", mix, inputs=[Arcs.take("job", Port("Hall", "Jobs") if port else "Jobs")],
                        outputs=[Arcs.output("done", "Done")], real_time_limit=600),
         ], exposed=True)

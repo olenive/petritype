@@ -84,7 +84,7 @@ def test_a_net_with_a_timed_transition_enabled_and_not_yet_due_waits_for_the_clo
 def test_next_due_tells_the_earliest_instant_in_the_whole_tree_and_none_when_nothing_is_due():
     inner = pinging(Clock.real(), every=4 * SECOND)
     outer = NetOperations.build([
-        Place("Dock", Net, [inner], nested=True, stepping="passive"), Place("Q", int, [1]), Place("R", int),
+        Place("Dock", Net, [inner], nested=True, autonomous=False), Place("Q", int, [1]), Place("R", int),
         Transition("Slow", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "R")],
                    timing=Timings.after(9 * SECOND)),
     ], clock=Clock.simulated(NINE))
@@ -180,7 +180,7 @@ def test_of_the_reasons_a_run_ends_without_quiescing_the_first_that_holds_is_tol
         Transition("File", file, inputs=[Arcs.take("letter", "Inbox")], outputs=[Arcs.output("ledger", "Ledger")]),
     ], exposed=True)
     post = NetOperations.build([
-        Place("Clerks", Net, [clerk], nested=True, stepping="passive"), Place("Taken", Net, nested=True),
+        Place("Clerks", Net, [clerk], nested=True, autonomous=False), Place("Taken", Net, nested=True),
         Place("P", int, [1]), Place("W", int, [1]), Place("Q", int, [1]), Place("Out", int),
         Transition("Work", work, inputs=[Arcs.take("x", "W")], outputs=[Arcs.output("y", "Out")]),
         Transition("Hold", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")], waits_for_launch=True),
@@ -189,7 +189,7 @@ def test_of_the_reasons_a_run_ends_without_quiescing_the_first_that_holds_is_tol
         Transition("Take", keep_net, inputs=[Arcs.take("x", "Clerks")], outputs=[Arcs.output("y", "Taken")]),
     ], exposed=True)
     outer = NetOperations.build([
-        Place("Posts", Net, [post], nested=True, stepping="passive"), Place("Grabbed", Net, nested=True),
+        Place("Posts", Net, [post], nested=True, autonomous=False), Place("Grabbed", Net, nested=True),
         Transition("Grab", keep_net, inputs=[Arcs.take("x", "Posts")], outputs=[Arcs.output("y", "Grabbed")]),
     ], exposed=True, clock=Clock.simulated(NINE))
     for name in off:
@@ -661,7 +661,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_i
     the nets a step enters. The run advances to the passive net's due instant, cannot
     advance past it, and ends there, saying it waits for the clock."""
     inner = pinging(Clock.real(), every=4 * SECOND)
-    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
+    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)],
                                 clock=Clock.simulated(NINE))
     assert NetOperations.next_due(outer) == at(4) and words(NetOperations.waiting(outer)) is None
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
@@ -681,7 +681,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
                    outputs=[Arcs.output("y", "Seen")],
                    reads_external_state=ExternalState(what="the sky", recheck_every=3 * SECOND)),
     ], clock=Clock.real())
-    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
+    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)],
                                 clock=Clock.simulated(NINE))
     TransitionStatuses.of(inner, "Look")  # asked: kept until 09:00:03
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
@@ -695,7 +695,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
 @pytest.mark.parametrize("mode", MODES)
 def test_a_run_that_ends_on_a_clock_that_moves_does_not_sleep_for_a_net_no_step_enters(mode):
     inner = pinging(Clock.real(), every=4 * SECOND)
-    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
+    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)],
                                 clock=Clock.simulated(NINE, rate=1, source=ManualTime(NINE)))
     summary = asyncio.run(Runner.run(RunContext(outer, mode=mode)))
     assert summary.quiesced and NetOperations.next_due(outer) == at(4), "it ends at once"
@@ -750,7 +750,7 @@ def test_advance_goes_no_further_than_a_due_instant_until_it_has_been_chosen_or_
 
 def test_a_due_instant_holds_advance_whatever_holds_the_transition_up():
     inner = pinging(Clock.real(), every=4 * SECOND)
-    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")], clock=Clock.simulated(NINE))
+    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)], clock=Clock.simulated(NINE))
     NetOperations.advance(outer)
     assert NetOperations.now(outer) == at(4)
     with pytest.raises(DueFirstError):

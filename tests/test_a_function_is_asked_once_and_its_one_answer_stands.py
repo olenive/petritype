@@ -40,7 +40,7 @@ def posts(door: Callable[[Any], bool], declared: bool, batch: bool = False, besi
     """``Grab``, of priority 5, takes a post, a net, where its guard ``door`` lets it,
     from a place whose tokens may be in use; ``Low``, of priority 0, is ``beside`` it."""
     return NetOperations.build([
-        Place("Posts", Net, [letter_post()] if post else [], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()] if post else [], nested=True, autonomous=False), Place("Out", int),
         Place("Coins", int, [1] if beside else []), Place("Spent", int),
         Transition("Grab", grab_each if batch else grab, guard=Guards.function(door), priority=5, inline=True,
                    inputs=[Arcs.take("post", "Posts", list_of=1 if batch else None)], outputs=[Arcs.output("n", "Out")],

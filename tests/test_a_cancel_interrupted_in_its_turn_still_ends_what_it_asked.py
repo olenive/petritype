@@ -44,7 +44,7 @@ def yard(waits: str, **declared: Any) -> tuple[Net, Net]:
     ], exposed=True)
     return NetOperations.build([
         Place("Cars", int, [1]), Transition("Park", park, inputs=[Arcs.take("x", "Cars")]),
-        Place("Bay", Net, [till], nested=True, stepping="passive"),
+        Place("Bay", Net, [till], nested=True, autonomous=False),
         Transition("Move", lambda till: PassOn(till), inputs=[Arcs.take("till", "Bay")], waits_for_launch=True, inline=True,
                    outputs=[Arcs.output("out", "Bay", passes_on="till")]),
         Place("Bells", int, [1]), Transition("Ring", lambda x: None, inputs=[Arcs.take("x", "Bells")], inline=True),

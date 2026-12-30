@@ -383,7 +383,7 @@ class TestTheWholeTree:
             Transition("Quick", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
         ])
         outer = NetOperations.build([
-            Place("Shelf", Net, [inner, sibling], nested=True, stepping="passive"),
+            Place("Shelf", Net, [inner, sibling], nested=True, autonomous=False),
             Place("Jobs", int, [4]), Place("Done", int),
             Transition("Own", lambda x: x, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
         ], record_events=True, clock=Clock.real(gate.source))
@@ -450,7 +450,7 @@ class TestTheWholeTree:
         gate, own = Gate(), Gate()
         inner = gated(gate)
         outer = NetOperations.build([
-            Place("Shelf", Net, [inner], nested=True, stepping="passive"),
+            Place("Shelf", Net, [inner], nested=True, autonomous=False),
             Place("Jobs", int, [4]), Place("Done", int),
             Transition("Own", own.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")],
                        real_time_limit=LIMIT),
@@ -488,7 +488,7 @@ class TestTheWholeTree:
             Transition("Quick", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
         ])
         outer = NetOperations.build([
-            Place("Shelf", Net, [inner], nested=True, stepping="passive"),
+            Place("Shelf", Net, [inner], nested=True, autonomous=False),
             Place("In", int, [1]), Place("Out", int),
             Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                        real_time_limit=LIMIT),

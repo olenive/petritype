@@ -121,8 +121,8 @@ def ship(function: Any = snap, template: str = "Ship", **inspecting: Any) -> Net
 def harbour(source: ManualTime, *ships: Net, extra: tuple = ()) -> Net:
     """Ships in a passive ``Yard``; nothing of the harbour's own is enabled."""
     return NetOperations.build([
-        Place("Yard", Net, list(ships), nested=True, stepping="passive"),
-        Place("Docked", Net, nested=True, stepping="passive"),
+        Place("Yard", Net, list(ships), nested=True, autonomous=False),
+        Place("Docked", Net, nested=True, autonomous=False),
         *extra,
     ], template="Harbour", clock=Clock.simulated(NINE, source=source))
 
@@ -282,7 +282,7 @@ async def test_a_failure_two_levels_deep_ends_the_run(mode):
         Place("Open", int, [1]), Place("Sealed", int),
         Transition("Seal", snap, inline=True, inputs=[Arcs.take("x", "Open")], outputs=[Arcs.output("y", "Sealed")]),
     ], template="Crate")
-    carrier = NetOperations.build([Place("Hold", Net, [crate], nested=True, stepping="passive")], template="Ship")
+    carrier = NetOperations.build([Place("Hold", Net, [crate], nested=True, autonomous=False)], template="Ship")
     net = harbour(source, carrier)
     context = RunContext(net=net, mode=mode, stop=asyncio.Event())
     run = asyncio.ensure_future(Runner.run_indefinitely(context))

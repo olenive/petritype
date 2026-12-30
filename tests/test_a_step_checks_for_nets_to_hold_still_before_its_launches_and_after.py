@@ -1460,7 +1460,7 @@ def where_crush_waits_for_a_reservation(car: Car, *more: Any, **declared: Any) -
     """``Crush`` waits for car 1, which ``Look``, reserved, reads, and in which nothing
     runs; ``car``, which is busy, is in a place of its own, the lot."""
     return Scrapyard.build(
-        [Scrapyard.car("car 1", car.story, jobs=False)], Place("Lot", Net, [car.net], nested=True, stepping="passive"),
+        [Scrapyard.car("car 1", car.story, jobs=False)], Place("Lot", Net, [car.net], nested=True, autonomous=False),
         Transition("Look", lambda car: None, inline=True, waits_for_launch=True, inputs=[Arcs.read("car", "Cars")]),
         *more, **declared,
     )

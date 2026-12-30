@@ -545,7 +545,7 @@ def test_two_arcs_on_one_place_of_nets_find_the_binding_that_fits_whatever_the_o
     room, full = taxi([]), taxi(["Ann"])
     a, b = Arcs.take("a", "Rank"), Arcs.take("b", "Rank", reaches=[Arcs.reach("Driver", at_most=1)])
     net = NetOperations.build([
-        Place("Rank", Net, [room, full], nested=True, stepping="passive"),
+        Place("Rank", Net, [room, full], nested=True, autonomous=False),
         Transition("T", function, inputs=[b, a] if reaching_first else [a, b], inline=True),
     ], exposed=True)
     transition = net.transition_named("T")

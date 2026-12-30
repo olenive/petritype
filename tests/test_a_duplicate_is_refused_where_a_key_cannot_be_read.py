@@ -57,7 +57,7 @@ def cabin() -> Net:
 
 
 def berth(name: str, count: int = 1) -> Place:
-    return Place(name, Net, [Templates.build("Dup Cabin") for _ in range(count)], nested=True, stepping="passive",
+    return Place(name, Net, [Templates.build("Dup Cabin") for _ in range(count)], nested=True, autonomous=False,
                  keys={"waiting": Key(at_the_door, kind=int)})
 
 
@@ -68,12 +68,12 @@ def ferry() -> Net:
 def harbour() -> Net:
     """A ferry at sea, one that is a subnet, two cabins on the quay, and a van with two ferries."""
     return NetOperations.build([
-        Place("Sea", Net, [Templates.build("Dup Ferry")], nested=True, stepping="passive",
+        Place("Sea", Net, [Templates.build("Dup Ferry")], nested=True, autonomous=False,
               keys={"waiting": Key(at_the_berths_door, kind=int)}),
         SubnetPlace("Dock", Templates.build("Dup Ferry")),
         berth("Quay", 2),
         Place("Vans", Van, [Van(ferry=Templates.build("Dup Ferry"), spare=Templates.build("Dup Ferry"))], nested=True,
-              stepping="passive"),
+              autonomous=False),
     ], template="Dup Harbour", exposed=True)
 
 
@@ -285,11 +285,11 @@ def test_a_net_that_a_token_of_any_class_carries_refuses_too(kind, token, how):
 
 def test_a_reason_met_in_a_subnet_names_its_subnet_places():
     coast = NetOperations.build([
-        Place("Far", Net, [Templates.build("Dup Ferry")], nested=True, stepping="passive"),
+        Place("Far", Net, [Templates.build("Dup Ferry")], nested=True, autonomous=False),
         SubnetPlace("Harbour", Templates.build("Dup Harbour")),
     ], template="Dup Coast", exposed=True)
     Templates.register("Dup Coast", lambda: NetOperations.build([
-        Place("Far", Net, nested=True, stepping="passive"), SubnetPlace("Harbour", Templates.build("Dup Harbour")),
+        Place("Far", Net, nested=True, autonomous=False), SubnetPlace("Harbour", Templates.build("Dup Harbour")),
     ], template="Dup Coast", exposed=True))
     harbour = coast.subnet("Harbour")
     for cabin in (coast.place("Far").tokens[0].place("Berth").tokens[0], CABINS["sea"](harbour), CABINS["dock"](harbour)):

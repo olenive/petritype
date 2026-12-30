@@ -42,7 +42,7 @@ def kiln() -> Net:
 def pottery() -> Net:
     return NetOperations.build([
         Place("In", int, [1]), SubnetPlace("Kiln", Templates.build("Kiln")),
-        Place("Crates", Crate, nested=True, stepping="passive", port=True), pump("Throw"), pump("Glaze"),
+        Place("Crates", Crate, nested=True, autonomous=False, port=True), pump("Throw"), pump("Glaze"),
     ], params={"clay": "red"}, template="Pottery")
 
 

@@ -156,7 +156,7 @@ def bows(net: Any) -> int:
 def test_a_loaded_rule_is_the_one_the_next_fire_goes_by():
     """A net at rest under its old rule is looked at again under the one it is given."""
     def lone() -> Net:
-        return NetOperations.build([SubnetPlace("Stage", Templates.build("Stage"), stepping="passive")])
+        return NetOperations.build([SubnetPlace("Stage", Templates.build("Stage"), autonomous=False)])
 
     net, waking = lone(), lone()
     assign(waking, "Stage", "inner_first")

@@ -38,8 +38,8 @@ class Yard:
             assert self.gate.wait(5), "the test never opened the gate"
             return PassOn(bay) if takes else None
 
-        place = SubnetPlace("Bay", self.bay, stepping="passive") if holds == "holds its port" \
-            else Place("Bay", Net, [self.bay], nested=True, stepping="passive")
+        place = SubnetPlace("Bay", self.bay, autonomous=False) if holds == "holds its port" \
+            else Place("Bay", Net, [self.bay], nested=True, autonomous=False)
         arc = Arcs.take("bay", "Bay") if takes else \
             Arcs.read("bay", Port("Bay", "Door") if holds == "holds its port" else "Bay")
         self.net = NetOperations.build([

@@ -453,7 +453,7 @@ async def test_a_firing_that_gives_an_amount_among_many_nets_makes_the_calls_it_
     async def calls(size: int) -> int:
         net = NetOperations.build([Place("Vats", Net, [
             dissolving(Results(dissolved=0.0), limits={"capacity": 3, "port": True}) for _ in range(size)
-        ], nested=True, stepping="passive")], exposed=True)
+        ], nested=True, autonomous=False)], exposed=True)
         inner = net.place("Vats").tokens[size // 2]
         await NetOperations.fire(inner, "Dissolve")
         with library_calls() as count:

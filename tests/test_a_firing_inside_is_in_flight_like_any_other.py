@@ -401,7 +401,7 @@ async def test_a_run_that_fires_one_firing_at_a_time_goes_on_once_the_net_it_lau
         Place("Cars", Net, [inside], nested=True, port=True), Place("Operators", str, ["operator 1"]), *lunch([]),
     ], exposed=True)
     net = NetOperations.build([
-        SubnetPlace("Yard", held), Place("Road", Net, nested=True, stepping="passive"),
+        SubnetPlace("Yard", held), Place("Road", Net, nested=True, autonomous=False),
         Transition("Tow", lambda towed: PassOn(towed), inline=True, inputs=[Arcs.take("towed", Port("Yard", "Cars"))],
                    outputs=[Arcs.output("road", "Road", passes_on="towed")]),
     ], exposed=True)

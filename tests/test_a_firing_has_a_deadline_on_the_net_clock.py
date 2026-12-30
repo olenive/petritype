@@ -800,7 +800,7 @@ def test_a_run_given_until_waits_for_a_firing_in_a_net_no_step_enters_and_does_n
     2026-12-14; the run ended at once, waiting for the clock)."""
     gate = Gate()
     inner = working(gate.function, Clock.real())
-    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
+    outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)],
                                 clock=Clock.simulated(NINE))
 
     async def go() -> None:
@@ -1006,8 +1006,8 @@ def test_a_transition_function_that_writes_such_a_net_into_the_net_its_token_car
         return box
 
     outer = NetOperations.build([
-        Place("Depot", Box, [Box(carried)], nested=True, stepping="passive"),
-        Place("Away", Box, [], nested=True, stepping="passive"),
+        Place("Depot", Box, [Box(carried)], nested=True, autonomous=False),
+        Place("Away", Box, [], nested=True, autonomous=False),
         Transition("Load", load, inputs=[Arcs.take("box", "Depot", reaches=("Dock",))],
                    outputs=[Arcs.output("box", "Away")]),
     ], clock=Clock.simulated(NINE + HOUR))

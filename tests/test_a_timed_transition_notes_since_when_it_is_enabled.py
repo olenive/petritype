@@ -471,7 +471,7 @@ def test_a_timed_net_works_out_again_only_its_timed_transitions_an_event_reached
 def test_a_net_that_enters_a_tree_whose_clock_is_another_starts_every_start_over_at_the_reading_then():
     inner = waiting([1], clock=Clock.simulated(NINE - datetime.timedelta(days=1)))
     assert since(inner) == NINE - datetime.timedelta(days=1)
-    outer = NetOperations.build([Place("Dock", Net, nested=True, port=True, stepping="passive")], clock=Clock.simulated(NINE))
+    outer = NetOperations.build([Place("Dock", Net, nested=True, port=True, autonomous=False)], clock=Clock.simulated(NINE))
     NetOperations.advance(outer, by=4 * SECOND)
     NestedNets.put(outer, "Dock", [inner])
     assert (since(inner), due(inner)) == (at(4), at(10))
@@ -480,8 +480,8 @@ def test_a_net_that_enters_a_tree_whose_clock_is_another_starts_every_start_over
 def test_a_net_moved_within_its_tree_keeps_its_starts():
     inner = waiting([1])
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"),
-        Place("There", Net, nested=True, stepping="passive"),
+        Place("Here", Net, [inner], nested=True, autonomous=False),
+        Place("There", Net, nested=True, autonomous=False),
         Transition("Move", carry, inputs=[Arcs.take("x", "Here")], outputs=[Arcs.output("y", "There")], inline=True),
     ], clock=Clock.simulated(NINE))
     assert since(inner) == NINE
@@ -500,7 +500,7 @@ def test_a_net_given_a_new_clock_starts_every_start_over_at_its_reading():
 def test_a_net_that_leaves_its_tree_keeps_its_starts_on_its_copy_of_the_clock():
     inner = waiting([1])
     outer = NetOperations.build(
-        [Place("Dock", Net, [inner], nested=True, port=True, stepping="passive")], clock=Clock.simulated(NINE),
+        [Place("Dock", Net, [inner], nested=True, port=True, autonomous=False)], clock=Clock.simulated(NINE),
     )
     NetOperations.advance(outer, by=3 * SECOND)
     [taken] = NestedNets.take(outer, "Dock")

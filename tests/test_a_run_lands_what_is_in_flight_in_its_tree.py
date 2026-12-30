@@ -90,8 +90,8 @@ def harbour(*ships: Net, clock: Optional[Clock] = None, extra: tuple = ()) -> Ne
     """The yard, passive, whose ``Unload`` moves the oldest free ship to ``Docked``,
     passive too; ``extra`` parts are added to it."""
     return NetOperations.build([
-        Place("Yard", Net, list(ships), nested=True, stepping="passive"),
-        Place("Docked", Net, nested=True, stepping="passive"),
+        Place("Yard", Net, list(ships), nested=True, autonomous=False),
+        Place("Docked", Net, nested=True, autonomous=False),
         Transition("Unload", keep_ship, inline=True, inputs=[Arcs.take("ship", "Yard")],
                    outputs=[Arcs.output("docked", "Docked")]),
         *extra,
@@ -277,7 +277,7 @@ async def test_a_run_lands_a_firing_two_levels_deep_and_its_events_reach_the_net
         Place("Open", int, [1]), Place("Sealed", int),
         Transition("Seal", gate.function, inputs=[Arcs.take("x", "Open")], outputs=[Arcs.output("y", "Sealed")]),
     ], template="Crate")
-    carrier = NetOperations.build([Place("Hold", Net, [crate], nested=True, stepping="passive")], template="Ship")
+    carrier = NetOperations.build([Place("Hold", Net, [crate], nested=True, autonomous=False)], template="Ship")
     net = harbour(carrier)
     told: list[tuple[str, str, int]] = []
     NetOperations.observe(net, lambda event, path, _net: told.append((type(event).__name__, getattr(

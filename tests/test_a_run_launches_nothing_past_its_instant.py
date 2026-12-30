@@ -180,7 +180,7 @@ def test_a_run_whose_limit_is_spent_before_its_instant_names_what_came_due_as_it
     lot = NetOperations.build(mix(held), exposed=True)
     what = {"a timed transition": timed("Bake", 5), "a try": charge_nodes(5),
             "one past the instant": timed("Late", 12), "nothing": []}[due]
-    net = built(source, Place("Lot", Net, [lot], nested=True, stepping="passive"), *timed("Tick", None, inline=True), *what)
+    net = built(source, Place("Lot", Net, [lot], nested=True, autonomous=False), *timed("Tick", None, inline=True), *what)
 
     async def go() -> RunSummary:
         if due == "a try":

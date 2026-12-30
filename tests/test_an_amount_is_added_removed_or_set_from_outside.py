@@ -169,7 +169,7 @@ def test_a_guard_that_reads_an_amount_in_a_carried_net_is_asked_again():
         return now(cellar, "Keg") == 2.0
 
     net = of(
-        Place("Cellars", Net, [cellar()], nested=True, stepping="passive"), Place("Sold", Net, nested=True),
+        Place("Cellars", Net, [cellar()], nested=True, autonomous=False), Place("Sold", Net, nested=True),
         Transition(
             "Sell", lambda cellar: cellar, guard=Guards.function(full), inputs=[Arcs.take("cellar", "Cellars")],
             outputs=[Arcs.output("sold", "Sold")], inline=True,

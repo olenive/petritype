@@ -37,8 +37,8 @@ def store(*racked: Net, waits: bool = False) -> Net:
     """``Racks`` and ``Shelves`` hold nets. ``Move`` takes a crate from ``Racks`` and passes
     it on to ``Shelves``; with ``waits``, it waits for its launch."""
     return NetOperations.build([
-        Place("Racks", Net, list(racked), nested=True, stepping="passive"),
-        Place("Shelves", Net, nested=True, stepping="passive"),
+        Place("Racks", Net, list(racked), nested=True, autonomous=False),
+        Place("Shelves", Net, nested=True, autonomous=False),
         Transition("Move", lambda crate: PassOn(crate), inputs=[Arcs.take("crate", "Racks")],
                    outputs=[Arcs.output("shelf", "Shelves", passes_on="crate")], inline=True,
                    waits_for_launch=waits),
@@ -128,7 +128,7 @@ def test_a_firing_that_returns_a_new_token_carrying_it():
     held = crate()
     home = store(held)
     maker = NetOperations.build([
-        Place("Seed", int, [1]), Place("Racks", Net, nested=True, stepping="passive"),
+        Place("Seed", int, [1]), Place("Racks", Net, nested=True, autonomous=False),
         Transition("Make", lambda seed: held, inputs=[Arcs.take("seed", "Seed")],
                    outputs=[Arcs.output("made", "Racks")], inline=True),
     ], exposed=True)
@@ -184,7 +184,7 @@ class Box:
 def test_a_replacement_may_give_back_the_net_of_the_token_it_replaces(replace):
     held = crate()
     home = NetOperations.build([
-        Place("Boxes", Box, [Box("first", crate()), Box("old", held)], nested=True, stepping="passive"),
+        Place("Boxes", Box, [Box("first", crate()), Box("old", held)], nested=True, autonomous=False),
     ], exposed=True)
     first, box = home.place("Boxes").token_ids
     replace(home, "Boxes", box, Box("new", held))
@@ -221,8 +221,8 @@ def test_a_firing_moves_a_net_it_took_by_passing_it_on_or_in_a_new_token():
     assert home.place("Shelves").tokens == [held]
     boxed = crate()
     boxes = NetOperations.build([
-        Place("Racks", Net, [boxed], nested=True, stepping="passive"),
-        Place("Boxes", Net, nested=True, stepping="passive"),
+        Place("Racks", Net, [boxed], nested=True, autonomous=False),
+        Place("Boxes", Net, nested=True, autonomous=False),
         Transition("Box", lambda crate: crate, inputs=[Arcs.take("crate", "Racks")],
                    outputs=[Arcs.output("box", "Boxes")], inline=True),
     ], exposed=True)

@@ -179,7 +179,7 @@ async def test_a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_
     beside it, until the try has landed."""
     lot = till(20)
     net = NetOperations.build([
-        Place("Lot", Net, [lot], nested=True, stepping="passive"), Place("Door", int, [1]), Place("Held", int),
+        Place("Lot", Net, [lot], nested=True, autonomous=False), Place("Door", int, [1]), Place("Held", int),
         Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
                    waits_for_launch=True, inline=True),
     ], exposed=True, clock=Clock.simulated(NINE))
@@ -349,7 +349,7 @@ async def test_a_run_given_an_instant_that_ends_at_something_late_names_it_at_or
     """A timed transition in a passive place's net, which a run does not fire in, comes
     due by the run's instant: the run moves the clock there and ends, waiting for it."""
     inner = pinging()
-    outer = NetOperations.build([Place("Lot", Net, [inner], nested=True, stepping="passive")], exposed=True,
+    outer = NetOperations.build([Place("Lot", Net, [inner], nested=True, autonomous=False)], exposed=True,
                                 clock=Clock.simulated(NINE))
     summary = await Runner.run(RunContext(outer), until=at(30))
     found = summary.waiting
@@ -490,7 +490,7 @@ async def test_a_transition_waits_for_a_free_token_whose_net_has_a_firing_in_fli
     busy = post(gate)
     arc = Arcs.take("post", "Posts") if does == "take" else Arcs.read("post", "Posts")
     inner = NetOperations.build([
-        Place("Posts", Net, [busy], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [busy], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, inputs=[arc], outputs=[Arcs.output("n", "Out")]),
     ], exposed=True)
     outer, path = placed(inner, shape)
@@ -523,10 +523,10 @@ async def test_a_holder_in_a_named_net_of_a_token_at_a_port_is_said_by_the_way_d
     busy = post(gate)
     sub = NetOperations.build([
         Place("Posts", Bus, [Bus(NetOperations.build([Place("Seats", int)], exposed=True), busy)], nested=True,
-              port=True, stepping="passive"),
+              port=True, autonomous=False),
     ], exposed=True)
     net = NetOperations.build([
-        SubnetPlace("Desk", sub, stepping="passive"), Place("Out", int),
+        SubnetPlace("Desk", sub, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, inputs=[Arcs.take("post", Port("Desk", "Posts"))],
                    outputs=[Arcs.output("n", "Out")]),
     ], exposed=True)
@@ -569,7 +569,7 @@ async def test_a_transition_waits_for_a_token_its_filter_over_all_would_be_hande
     gate = Gate()
     first, second = worker(gate, 2), worker(Gate(), 2)
     inner = NetOperations.build([
-        Place("Yard", Net, [first, second], nested=True, stepping="passive"), Place("Swept", int),
+        Place("Yard", Net, [first, second], nested=True, autonomous=False), Place("Swept", int),
         Transition("Sweep", counted, outputs=[Arcs.output("n", "Swept")],
                    inputs=[Arcs.take("nets", "Yard", list_of="all", filter=Filters.over_all(two_to_do))]),
     ], exposed=True)
@@ -602,7 +602,7 @@ async def test_a_transition_waits_for_another_token_at_its_place_in_use(shape: s
     gate = Gate()
     busy = post(gate)
     inner = NetOperations.build([
-        Place("Posts", Net, [busy, post(Gate()), post(Gate())], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [busy, post(Gate()), post(Gate())], nested=True, autonomous=False), Place("Out", int),
         Transition("Count", counted, outputs=[Arcs.output("n", "Out")], inputs=[
             Arcs.read("nets", "Posts", list_of="all", at_least=1, filter=Filters.over_all(all_but_the_oldest_of_three)),
         ]),
@@ -692,7 +692,7 @@ async def test_a_carrier_with_a_firing_reserved_is_held_so_and_the_answer_is_its
                    waits_for_launch=True, auto_concurrency=2),
     ], exposed=True)
     net = NetOperations.build([
-        Place("Posts", Net, [busy], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [busy], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, inputs=[Arcs.take("post", "Posts")], outputs=[Arcs.output("n", "Out")]),
     ], exposed=True)
     filing = await NetOperations.fire(busy, "File")
@@ -734,7 +734,7 @@ def test_a_net_waits_for_nothing_where_a_guard_says_no_and_no_token_is_in_use(sh
         return answers.pop(0) if answers else True
 
     inner = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
@@ -751,7 +751,7 @@ def test_a_reading_of_what_a_net_waits_for_asks_external_state_again():
         return answers.pop(0) if answers else True
 
     net = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
@@ -874,7 +874,7 @@ async def test_a_token_in_use_inside_is_told_where_a_guard_in_the_net_asked_says
     gate = Gate()
     inner = light(gate.function)
     outer = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
         SubnetPlace("Desk", inner),
@@ -899,7 +899,7 @@ async def test_a_token_in_use_is_told_where_a_guard_declared_before_says_no():
 
     gate = Gate()
     net = NetOperations.build([
-        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Place("Posts", Net, [letter_post()], nested=True, autonomous=False), Place("Out", int),
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
         *lights(gate.function),

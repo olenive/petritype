@@ -667,7 +667,7 @@ async def test_a_firing_that_reads_among_many_nets_makes_the_calls_it_makes_amon
             NetOperations.build([QuantitativePlace("Vat", "real", 9.0, port=True), move(
                 "Look", take(1.0), read(5.0), survey(), Arcs.inhibit("full", "Vat", amount=10.0), Arcs.output("back", "Vat", amount=1.0),
             )]) for _ in range(size)
-        ], nested=True, stepping="passive")], exposed=True)
+        ], nested=True, autonomous=False)], exposed=True)
         inner = net.place("Vats").tokens[at]
         await fire(inner, "Look")
         with library_calls() as count:

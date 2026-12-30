@@ -262,7 +262,7 @@ def test_a_net_a_firing_took_is_written_as_it_was_though_its_transition_function
 
     templates("Mid Flight Garage", garage)
     templates("Mid Flight Depot", lambda: NetOperations.build([
-        Place("Garages", Net, [garage()], nested=True, stepping="passive"),
+        Place("Garages", Net, [garage()], nested=True, autonomous=False),
         Transition("Park", park, inputs=[Arcs.take("garage", "Garages", reaches=["Bays"])],
                    outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
     ], template="Mid Flight Depot", exposed=True))
@@ -304,7 +304,7 @@ def test_a_firing_in_flight_inside_a_carried_net_has_its_token_written_there(tem
     crate = crates(gate)
     templates("Mid Flight Crate", crate)
     templates("Mid Flight Yard", lambda: NetOperations.build([
-        Place("Crates", Net, [crate()], nested=True, stepping="passive"),
+        Place("Crates", Net, [crate()], nested=True, autonomous=False),
     ], template="Mid Flight Yard"))
     yard = Templates.build("Mid Flight Yard")
     [inner] = yard.place("Crates").tokens

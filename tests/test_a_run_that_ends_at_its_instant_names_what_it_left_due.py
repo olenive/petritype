@@ -149,7 +149,7 @@ def test_a_run_whose_abandoned_function_holds_up_a_try_in_a_passive_net_names_it
     source, held = Listened(NINE), Held()
     inner = desk(held, "a try")
     outer = NetOperations.build([
-        Place("Tills", Net, [inner], nested=True, stepping="passive"), *hold_nodes(),
+        Place("Tills", Net, [inner], nested=True, autonomous=False), *hold_nodes(),
     ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=source))
 
     async def go() -> Any:

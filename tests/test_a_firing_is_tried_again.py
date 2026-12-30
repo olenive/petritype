@@ -1038,7 +1038,7 @@ def test_a_retry_is_handed_the_carried_net_as_the_first_try_was():
         return PassOn(garage)
 
     depot = NetOperations.build([
-        Place("Garages", Net, [garage()], nested=True, stepping="passive"),
+        Place("Garages", Net, [garage()], nested=True, autonomous=False),
         Transition("Park", park, inline=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(0)),
                    inputs=[Arcs.take("garage", "Garages", reaches=("Bays",))],
                    outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
@@ -1333,7 +1333,7 @@ def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its
         exposed=True,
     )
     outer = NetOperations.build(
-        [SubnetPlace("Sub", inner, stepping="passive")],
+        [SubnetPlace("Sub", inner, autonomous=False)],
         clock=Clock.simulated(NINE, rate=0),
         exposed=True,
     )
@@ -1369,7 +1369,7 @@ def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its
         exposed=True,
     )
     deadline_outer = NetOperations.build(
-        [SubnetPlace("Sub", deadline_inner, stepping="passive")],
+        [SubnetPlace("Sub", deadline_inner, autonomous=False)],
         clock=Clock.simulated(NINE, rate=0),
         exposed=True,
     )

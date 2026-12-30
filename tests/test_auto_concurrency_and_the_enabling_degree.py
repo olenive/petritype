@@ -409,12 +409,12 @@ class TestWaitingForAFreeToken:
             Transition("File", file, inputs=[Arcs.take("letter", "Inbox")], outputs=[Arcs.output("ledger", "Ledger")]),
         ], exposed=True)
         holding = SubnetPlace("Desk", clerk) if inside == "subnet place" else Place(
-            "Clerks", Net, [clerk], nested=True, stepping="passive",
+            "Clerks", Net, [clerk], nested=True, autonomous=False,
         )
         post = construct([holding], exposed=True)
         outer = construct([
-            Place("Posts", Net, [post], nested=True, stepping="passive"),
-            Place("Grabbed", Net, nested=True, stepping="passive"),
+            Place("Posts", Net, [post], nested=True, autonomous=False),
+            Place("Grabbed", Net, nested=True, autonomous=False),
             Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],
                        outputs=[Arcs.output("grabbed", "Grabbed")]),
         ], exposed=True)

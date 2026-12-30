@@ -75,8 +75,8 @@ def carrying(work: Net, depth: int) -> Net:
 
 def around(carried: list, *transitions: Transition) -> Net:
     return NetOperations.build([
-        Place("Dock", Net, carried, nested=True, stepping="passive"),
-        Place("Yard", Net, nested=True, stepping="passive"), Place("Gone", int), *transitions,
+        Place("Dock", Net, carried, nested=True, autonomous=False),
+        Place("Yard", Net, nested=True, autonomous=False), Place("Gone", int), *transitions,
     ])
 
 
@@ -343,7 +343,7 @@ async def test_a_carrier_taken_at_a_subnets_port_is_told_through_the_subnet():
     """The carrier rests in the port ``Bay`` of the subnet place ``Hangar``, whose ids
     are the subnet's: the step down to its net is the subnet's, under ``Hangar``."""
     work = worker()
-    hangar = NetOperations.build([Place("Bay", Net, [work], nested=True, port=True, stepping="passive")])
+    hangar = NetOperations.build([Place("Bay", Net, [work], nested=True, port=True, autonomous=False)])
     net = NetOperations.build([
         SubnetPlace("Hangar", hangar), Place("Gone", int),
         Transition("Eat", lambda m: 1, inputs=[Arcs.take("m", Port("Hangar", "Bay"), cancels_reserved=True)],
@@ -366,8 +366,8 @@ async def test_a_reservation_that_held_a_carrier_is_cancelled_then_the_one_in_th
     is cancelled too, so that nothing reserved leaves with the net."""
     inner = worker(template="Inner")
     shed = NetOperations.build([
-        Place("Bench", Net, [inner], nested=True, stepping="passive"),
-        Place("Shelf", Net, nested=True, stepping="passive"),
+        Place("Bench", Net, [inner], nested=True, autonomous=False),
+        Place("Shelf", Net, nested=True, autonomous=False),
         Transition("Hold", lambda w: PassOn(w), inputs=[Arcs.take("w", "Bench")],
                    outputs=[Arcs.output("w", "Shelf", passes_on="w")], waits_for_launch=True),
     ], template="Shed")
@@ -425,8 +425,8 @@ async def test_the_transition_function_s_writes_land_after_the_cancel_within_the
         return PassOn(m)
 
     net = NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
-        Place("Yard", Net, nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
+        Place("Yard", Net, nested=True, autonomous=False),
         Transition("Move", function, inputs=[Arcs.take("m", "Dock", cancels_reserved=True,
                                                    reaches=[Arcs.reach("In", at_most=1)])],
                    outputs=[Arcs.output("m", "Yard", passes_on="m")]),
@@ -454,8 +454,8 @@ async def test_a_reservation_the_transition_function_moved_in_through_its_reach_
                    waits_for_launch=True),
     ], template="Bus")
     net = NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
-        Place("Buses", Net, [bus], nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
+        Place("Buses", Net, [bus], nested=True, autonomous=False),
         Transition("Board", lambda p, b: PassOn(b) if NestedNets.put(b, "Seats", [PassOn(p)]) == [] else None,
                    inputs=[Arcs.take("p", "Dock"),
                            Arcs.take("b", "Buses", cancels_reserved=True, reaches=[Arcs.reach("Seats", passes_on="p")])],
@@ -587,7 +587,7 @@ async def test_a_deep_cancel_looks_into_a_carrier_a_firing_in_a_net_inside_holds
     gate = Gate()
     work = worker()
     shed = around([work], holder("passes on", gate))
-    net = NetOperations.build([Place("Sheds", Net, [shed], nested=True, stepping="passive")])
+    net = NetOperations.build([Place("Sheds", Net, [shed], nested=True, autonomous=False)])
     net.record_events = True
     reservation = await NetOperations.fire(work, "Work")
     hold = await NetOperations.fire(shed, "Hold")

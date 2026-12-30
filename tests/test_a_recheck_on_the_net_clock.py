@@ -315,7 +315,7 @@ def test_a_recheck_due_in_a_net_inside_holds_the_clock_of_the_tree():
 def test_a_recheck_due_in_a_net_no_step_enters_holds_the_clock_of_the_tree():
     inner = watching(Sky(), Clock.real())
     outer = NetOperations.build(
-        [Place("Shelf", Net, [inner], nested=True, stepping="passive")], clock=Clock.simulated(NINE),
+        [Place("Shelf", Net, [inner], nested=True, autonomous=False)], clock=Clock.simulated(NINE),
     )
     ask(inner)
     with pytest.raises(DueFirstError) as due:
@@ -358,7 +358,7 @@ def test_among_equal_instants_the_net_comes_first_then_the_nets_inside_in_walk_o
 
     first, second = two(Sky()), two(Sky())
     outer = NetOperations.build([
-        Place("A", Net, [first], nested=True, stepping="passive"), Place("B", Net, [second], nested=True),
+        Place("A", Net, [first], nested=True, autonomous=False), Place("B", Net, [second], nested=True),
     ], clock=Clock.simulated(NINE))
     for net in (second, first):
         for name in ("Second", "First"):
@@ -384,10 +384,10 @@ def test_among_equal_instants_the_net_comes_first_then_the_nets_inside_in_walk_o
 def test_among_equal_instants_the_tree_is_walked_depth_first_a_net_with_everything_inside_it_before_the_next():
     # Places [A: S1, which holds S1a; B: S2]: depth first meets S1a before S2.
     deep = watching(Sky(), Clock.real())
-    s1 = NetOperations.build([Place("Inner", Net, [deep], nested=True, stepping="passive")])
+    s1 = NetOperations.build([Place("Inner", Net, [deep], nested=True, autonomous=False)])
     s2 = watching(Sky(), Clock.real())
     outer = NetOperations.build([
-        Place("A", Net, [s1], nested=True, stepping="passive"), Place("B", Net, [s2], nested=True, stepping="passive"),
+        Place("A", Net, [s1], nested=True, autonomous=False), Place("B", Net, [s2], nested=True, autonomous=False),
     ], clock=Clock.simulated(NINE))
     ask(s2)
     ask(deep)
@@ -410,9 +410,9 @@ def test_the_longest_firing_among_equal_instants_is_the_first_met_walking_the_tr
         ])
 
     deep, s2 = worker(), worker()
-    s1 = NetOperations.build([Place("Inner", Net, [deep], nested=True, stepping="passive")])
+    s1 = NetOperations.build([Place("Inner", Net, [deep], nested=True, autonomous=False)])
     outer = NetOperations.build([
-        Place("A", Net, [s1], nested=True, stepping="passive"), Place("B", Net, [s2], nested=True, stepping="passive"),
+        Place("A", Net, [s1], nested=True, autonomous=False), Place("B", Net, [s2], nested=True, autonomous=False),
     ], clock=Clock.simulated(NINE))
 
     async def go() -> None:
@@ -432,8 +432,8 @@ def test_a_net_moved_within_its_tree_keeps_what_it_waits_for():
     sky = Sky()
     inner = watching(sky, Clock.real())
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"),
-        Place("There", Net, nested=True, stepping="passive"),
+        Place("Here", Net, [inner], nested=True, autonomous=False),
+        Place("There", Net, nested=True, autonomous=False),
         Transition("Move", lambda n: n, inputs=[Arcs.take("n", "Here")], outputs=[Arcs.output("m", "There")],
                    waits_for_launch=True),
     ], clock=Clock.simulated(NINE))
@@ -716,7 +716,7 @@ def test_how_long_until_a_recheck_asks_the_nets_a_step_enters_and_no_other():
     inner = {name: watching(sky, Clock.real()) for name, sky in skies.items()}
     outer = NetOperations.build([
         Place("Shelf", Net, [inner["entered"]], nested=True),
-        Place("Store", Net, [inner["passive"]], nested=True, stepping="passive"),
+        Place("Store", Net, [inner["passive"]], nested=True, autonomous=False),
     ], clock=Clock.simulated(NINE))
     assert NetOperations.recheck_in(outer) == 30 * SECOND
     assert (skies["entered"].asked, skies["passive"].asked) == (1, 0)

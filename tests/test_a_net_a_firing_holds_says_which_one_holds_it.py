@@ -299,7 +299,7 @@ async def test_the_state_of_a_net_inside_names_the_firing_and_no_token(deep: boo
         )
         carried = NetOperations.build([SubnetPlace("Yard", nets["ran"])], exposed=True) if further else nets["ran"]
         nets["holds"] = NetOperations.build([
-            Place("Depots", Net, [carried], nested=True, stepping="passive"),
+            Place("Depots", Net, [carried], nested=True, autonomous=False),
             Transition("Move", lambda depot: gate.wait(5) and None, inputs=[Arcs.read("depot", "Depots")]),
         ], exposed=True)
         return NetOperations.build([SubnetPlace("Town", nets["holds"])], exposed=True) if deep else nets["holds"]

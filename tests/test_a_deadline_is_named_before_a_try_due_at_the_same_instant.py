@@ -79,8 +79,8 @@ def test_a_net_that_a_firing_holds_waits_for_the_deadline(first: str):
     async def go() -> None:
         inside = shop()
         street = NetOperations.build([
-            Place("Shops", Net, [inside], nested=True, stepping="passive"),
-            Place("Moved", Net, nested=True, stepping="passive"),
+            Place("Shops", Net, [inside], nested=True, autonomous=False),
+            Place("Moved", Net, nested=True, autonomous=False),
             Transition("Move", lambda shop: PassOn(shop), inputs=[Arcs.take("shop", "Shops")], waits_for_launch=True,
                        inline=True, outputs=[Arcs.output("moved", "Moved", passes_on="shop")]),
         ], exposed=True, clock=Clock.simulated(NINE))

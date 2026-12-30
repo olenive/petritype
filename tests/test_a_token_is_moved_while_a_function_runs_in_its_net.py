@@ -162,10 +162,10 @@ async def test_a_token_moves_through_a_port_with_the_work_inside(way):
     load = Work()
     work = player(load)
     into = way == "into a port"
-    room = NetOperations.build([Place("Door", Net, [] if into else [work], nested=True, port=True, stepping="passive")])
+    room = NetOperations.build([Place("Door", Net, [] if into else [work], nested=True, port=True, autonomous=False)])
     here, there = ("Hall", Port("Room", "Door")) if into else (Port("Room", "Door"), "Hall")
     net = NetOperations.build([
-        Place("Hall", Net, [work] if into else [], nested=True, stepping="passive"), SubnetPlace("Room", room),
+        Place("Hall", Net, [work] if into else [], nested=True, autonomous=False), SubnetPlace("Room", room),
         Transition("Assign", pass_on, inline=True, inputs=[Arcs.take("x", here)],
                    outputs=[Arcs.output("q", there, passes_on="x")]),
     ], exposed=True)
@@ -197,7 +197,7 @@ def same(x: int) -> int:
 
 def bus(load: Any = same) -> Net:
     return NetOperations.build([
-        Place("Seats", Net, nested=True, port=True, stepping="passive"), Place("Fares", int, [1], port=True),
+        Place("Seats", Net, nested=True, port=True, autonomous=False), Place("Fares", int, [1], port=True),
         Place("Paid", int), Transition("Pay", load, inputs=[Arcs.take("x", "Fares")], outputs=[Arcs.output("y", "Paid")]),
     ], template="Bus")
 
@@ -206,7 +206,7 @@ def bus(load: Any = same) -> Net:
 async def test_a_reach_entry_moves_the_token_into_the_net_of_another_with_the_work_inside():
     load = Work()
     work, the_bus = player(load), bus()
-    net = hall(work, Place("Buses", Net, [the_bus], nested=True, stepping="passive"), boarding())
+    net = hall(work, Place("Buses", Net, [the_bus], nested=True, autonomous=False), boarding())
     told = heard(net)
     loading = await NetOperations.fire(work, "Load")
     boarded = await NetOperations.fire(net, "Assign")
@@ -222,7 +222,7 @@ async def test_a_reach_entry_moves_the_token_into_the_net_of_another_with_the_wo
 async def test_a_reach_entry_waits_while_a_firing_is_in_flight_in_the_net_it_reaches():
     pay = Work()
     the_bus = bus(pay)
-    net = hall(player(Work()), Place("Buses", Net, [the_bus], nested=True, stepping="passive"), boarding())
+    net = hall(player(Work()), Place("Buses", Net, [the_bus], nested=True, autonomous=False), boarding())
     paying = await NetOperations.fire(the_bus, "Pay")
     with pytest.raises(CarrierBusyError) as refused:
         await NetOperations.fire(net, "Assign")
@@ -310,7 +310,7 @@ async def test_every_other_arc_and_transition_waits_and_names_the_firing_in_flig
 async def test_an_arc_that_cancels_what_is_reserved_waits_beside_one_that_moves_its_token():
     load = Work()
     work, idle = player(load), player(load)
-    net = hall(idle, Place("Bench", Net, [work], nested=True, stepping="passive"), Transition(
+    net = hall(idle, Place("Bench", Net, [work], nested=True, autonomous=False), Transition(
         "Assign", lambda x, y: Results(q=PassOn(x), r=PassOn(y)), inline=True,
         inputs=[Arcs.take("x", "Waiting"), Arcs.take("y", "Bench", cancels_reserved=True)],
         outputs=[PASSED, Arcs.output("r", "Bench", passes_on="y")]))

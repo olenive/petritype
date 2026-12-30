@@ -28,7 +28,7 @@ def boiling(**kwargs: Any) -> Net:
 def looking() -> Net:
     """``Look`` reads the oldest cup and waits for its launch."""
     return NetOperations.build([
-        Place("Cups", int, [7, 8]), Place("Turns", int, [1, 2]), Place("Trays", Net, nested=True, stepping="passive"),
+        Place("Cups", int, [7, 8]), Place("Turns", int, [1, 2]), Place("Trays", Net, nested=True, autonomous=False),
         Transition("Look", lambda cup, turn: None, inputs=[Arcs.read("cup", "Cups"), Arcs.take("turn", "Turns")],
                    waits_for_launch=True),
     ], exposed=True, params={"speed": 3}, template="Kitchen")
@@ -81,7 +81,7 @@ def test_a_net_that_would_be_in_two_places():
 def test_a_reach_with_no_most():
     inner = NetOperations.build([Place("Bay", int, port=True, capacity=2)], template="Garage")
     net = NetOperations.build([
-        Place("Garages", Net, nested=True, stepping="passive"),
+        Place("Garages", Net, nested=True, autonomous=False),
         Transition("Park", lambda garage: None, inputs=[Arcs.take("garage", "Garages", reaches=["Bay"])]),
     ], exposed=True)
     refusal = refused(lambda: NestedNets.put(net, "Garages", [inner]), ReachWithoutMostError, ValueError)
@@ -119,7 +119,7 @@ def test_a_net_and_a_subnet_a_firing_holds():
     kettle = NetOperations.build([Place("Lid", int, port=True), Place("Spout", int, port=True)], exposed=True, params={"p": 1})
     subnet = NetOperations.build([Place("Door", int, [1], port=True)], exposed=True)
     net = NetOperations.build([
-        Place("Trays", Net, [kettle], nested=True, stepping="passive"), SubnetPlace("Room", subnet),
+        Place("Trays", Net, [kettle], nested=True, autonomous=False), SubnetPlace("Room", subnet),
         Transition("Weigh", lambda kettle: None, inputs=[Arcs.read("kettle", "Trays")], waits_for_launch=True, auto_concurrency=1),
         Transition("Enter", lambda who: None, inputs=[Arcs.take("who", Port("Room", "Door"))], waits_for_launch=True),
     ], exposed=True)

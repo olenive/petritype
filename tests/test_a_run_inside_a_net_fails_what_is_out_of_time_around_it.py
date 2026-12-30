@@ -67,7 +67,7 @@ def around(inner: Net, clock: Optional[Clock] = None, **charge: Any) -> Net:
     ]
     return NetOperations.build([
         Place("Orders", int, [7]), Place("Boards", int, [1]), *transitions,
-        Place("Bay", Net, [inner], nested=True, stepping="passive"),
+        Place("Bay", Net, [inner], nested=True, autonomous=False),
     ], params={"pause": 60.0}, clock=clock or Clock.simulated(NINE), record_events=True, exposed=True)
 
 
@@ -124,9 +124,9 @@ def test_what_waits_in_a_net_that_one_held_ends_in_the_same_round(mode: Executio
         beside = around(NetOperations.build(jobs(1)), net_time_deadline=Timings.after(MINUTE))
         inner = NetOperations.build(jobs())
         net = NetOperations.build([
-            Place("Bay", Net, [beside], nested=True, stepping="passive"), Place("Boards", int, [1]),
+            Place("Bay", Net, [beside], nested=True, autonomous=False), Place("Boards", int, [1]),
             around(NetOperations.build(jobs(1))).transition_named("Lock"),
-            Place("Run", Net, [inner], nested=True, stepping="passive"),
+            Place("Run", Net, [inner], nested=True, autonomous=False),
         ], clock=Clock.simulated(NINE), exposed=True)
         charge: Firing = await fired(beside, "Charge")
         lock = await fired(net, "Lock")
@@ -166,7 +166,7 @@ def test_one_out_of_time_in_a_net_held_too_fails_once_that_is_let_go(mode: Execu
         inner = NetOperations.build(jobs())
         middle = around(inner)
         net = NetOperations.build([
-            Place("Middles", Net, [middle], nested=True, stepping="passive"),
+            Place("Middles", Net, [middle], nested=True, autonomous=False),
             Transition("Move", lambda middle: None, inputs=[Arcs.read("middle", "Middles")], waits_for_launch=True,
                        inline=True),
         ], clock=Clock.simulated(NINE), exposed=True)

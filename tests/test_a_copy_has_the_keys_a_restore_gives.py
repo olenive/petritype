@@ -85,9 +85,9 @@ def harbour():
     def build(template: str, at_the_door) -> Net:
         def factory() -> Net:
             return NetOperations.build([
-                Place("Berth", Net, [Templates.build(template)], nested=True, stepping="passive",
+                Place("Berth", Net, [Templates.build(template)], nested=True, autonomous=False,
                       keys={"waiting": Key(at_the_door, kind=int)}),
-                Place("Sea", Net, nested=True, stepping="passive"),
+                Place("Sea", Net, nested=True, autonomous=False),
                 Transition("Sail", sail, inputs=[Arcs.take("boat", "Berth", filter=Filters.equal("waiting", 1))],
                            outputs=[Arcs.output("boat", "Sea")], waits_for_launch=True, inline=True),
             ], template="Keyed Harbour")

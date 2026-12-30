@@ -20,7 +20,7 @@ def look(net: Net) -> None:
 
 def bay(*inside: Net) -> Net:
     return NetOperations.build([
-        Place("Bays", int, port=True), Place("Deeper", Net, list(inside), nested=True, stepping="passive", port=True),
+        Place("Bays", int, port=True), Place("Deeper", Net, list(inside), nested=True, autonomous=False, port=True),
     ], exposed=True)
 
 
@@ -33,11 +33,11 @@ def around(reads: Any, *held: Net, **more: Any) -> Net:
     """``outer``, whose ``O`` reads through ``S`` the port ``Nets``, which ``I`` of the
     subnet reads too."""
     subnet = NetOperations.build([
-        Place("Nets", Net, list(held), nested=True, stepping="passive", port=True),
+        Place("Nets", Net, list(held), nested=True, autonomous=False, port=True),
         Transition("I", look, inputs=[Arcs.read("net", "Nets", filter=Filters.function(is_empty))], inline=True),
     ], exposed=True)
     return NetOperations.build([
-        SubnetPlace("S", subnet, stepping="passive"), Transition("O", look, inputs=[reads], inline=True, **more),
+        SubnetPlace("S", subnet, autonomous=False), Transition("O", look, inputs=[reads], inline=True, **more),
     ], exposed=True, clock=Clock.simulated(datetime(2026, 12, 12, 9, tzinfo=timezone.utc)))
 
 

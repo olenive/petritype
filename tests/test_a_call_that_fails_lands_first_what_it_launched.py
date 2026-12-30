@@ -192,7 +192,7 @@ class TestAStep:
             return found
 
         depots = NetOperations.build([
-            Place("Depots", Net, [depot], nested=True, stepping="passive", keys={"shipped": Key(shipped, kind=int)}),
+            Place("Depots", Net, [depot], nested=True, autonomous=False, keys={"shipped": Key(shipped, kind=int)}),
         ], exposed=True)
         with pytest.raises(Fails) as raised:
             asyncio.run(NetOperations.step(depot))

@@ -423,7 +423,7 @@ def test_a_run_s_firing_on_a_thread_is_tried_again_in_its_turn():
                 raise ValueError("not yet")
 
         net = NetOperations.build([
-            SubnetPlace("Desk", desk.net, stepping="passive"), Place("Mill in", int, [1]),
+            SubnetPlace("Desk", desk.net, autonomous=False), Place("Mill in", int, [1]),
             Transition("Mill", mill, inputs=[Arcs.take("x", "Mill in")], tries=2, real_time_limit=600,
                        wait_between_tries=Timings.after(0 * SECOND)),
         ], clock=Clock.simulated(NINE, rate=1, source=desk.source), exposed=True)

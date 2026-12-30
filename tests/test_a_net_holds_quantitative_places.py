@@ -164,7 +164,7 @@ def test_what_is_under_way_in_a_carried_net_is_found_beside_a_quantitative_place
     ], exposed=True)
     net = NetOperations.build([
         QuantitativePlace("Till", "whole", 20),
-        Place("Tables", Net, [table], nested=True, stepping="passive", port=True),
+        Place("Tables", Net, [table], nested=True, autonomous=False, port=True),
         Place("Orders", str, ["stout"]),
         Place("Served", str),
         Transition(

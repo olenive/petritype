@@ -80,8 +80,8 @@ def carrying(work: Net, depth: int) -> Net:
 
 def around(carried: Net, *transitions: Transition) -> Net:
     return NetOperations.build([
-        Place("Dock", Net, [carried], nested=True, stepping="passive"),
-        Place("Yard", Net, nested=True, stepping="passive"), Place("Gone", int), *transitions,
+        Place("Dock", Net, [carried], nested=True, autonomous=False),
+        Place("Yard", Net, nested=True, autonomous=False), Place("Gone", int), *transitions,
     ])
 
 
@@ -164,8 +164,8 @@ async def test_an_arc_that_consumes_a_carrier_waits_until_its_reservation_is_set
 async def test_a_take_passes_over_a_carrier_whose_net_has_a_firing_reserved_for_a_free_one():
     busy, free = worker(), worker()
     net = NetOperations.build([
-        Place("Dock", Net, [busy, free], nested=True, stepping="passive"),
-        Place("Taken", Net, nested=True, stepping="passive"),
+        Place("Dock", Net, [busy, free], nested=True, autonomous=False),
+        Place("Taken", Net, nested=True, autonomous=False),
         Transition("Take", lambda m: m, inputs=[Arcs.take("m", "Dock")], outputs=[Arcs.output("n", "Taken")]),
     ])
     await NetOperations.fire(busy, "Work")
@@ -219,8 +219,8 @@ async def test_a_reach_entry_that_passes_on_every_token_into_a_net_passed_on_mov
     work = worker()
     bus = NetOperations.build([Place("Seats", Net, nested=True, port=True)], template="Bus")
     net = NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"),
-        Place("Buses", Net, [bus], nested=True, stepping="passive"),
+        Place("Dock", Net, [work], nested=True, autonomous=False),
+        Place("Buses", Net, [bus], nested=True, autonomous=False),
         Transition("Board", lambda p, b: PassOn(b) if NestedNets.put(b, "Seats", [PassOn(p)]) == [] else None,
                    inputs=[Arcs.take("p", "Dock"), Arcs.take("b", "Buses", reaches=[Arcs.reach("Seats", passes_on="p")])],
                    outputs=[Arcs.output("b", "Buses", passes_on="b")]),
@@ -282,8 +282,8 @@ async def test_an_arc_whose_tokens_are_not_all_passed_on_as_the_net_is_built_wai
     bus = NetOperations.build([Place("Seats", Net, nested=True, port=True)], template="Bus")
     transition = SOME[declared]()
     net = NetOperations.build([
-        Place("Dock", Net, [work], nested=True, stepping="passive"), Place("Yard", Net, nested=True),
-        Place("Buses", Net, [bus], nested=True, stepping="passive"), Place("Gone", int), transition,
+        Place("Dock", Net, [work], nested=True, autonomous=False), Place("Yard", Net, nested=True),
+        Place("Buses", Net, [bus], nested=True, autonomous=False), Place("Gone", int), transition,
     ])
     assert not {"m", "p"} & PassingOn.whole(transition)
     await NetOperations.fire(work, "Work")

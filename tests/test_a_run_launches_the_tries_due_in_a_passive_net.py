@@ -101,14 +101,14 @@ def placed(inner: Net, shape: str, clock: Clock, *more: Any) -> Net:
     place of a net that sits in a passive place, or in a passive place of a net that
     sits in a place the step enters."""
     if shape == "passive subnet":
-        held: list[Any] = [SubnetPlace("Till", inner, stepping="passive")]
+        held: list[Any] = [SubnetPlace("Till", inner, autonomous=False)]
     elif shape == "passive place of nets":
-        held = [Place("Tills", Net, [inner], nested=True, stepping="passive")]
+        held = [Place("Tills", Net, [inner], nested=True, autonomous=False)]
     elif shape == "inside a net in a passive place":
         shop = NetOperations.build([Place("Tills", Net, [inner], nested=True)], exposed=True)
-        held = [Place("Shops", Net, [shop], nested=True, stepping="passive")]
+        held = [Place("Shops", Net, [shop], nested=True, autonomous=False)]
     else:
-        shop = NetOperations.build([Place("Tills", Net, [inner], nested=True, stepping="passive")], exposed=True)
+        shop = NetOperations.build([Place("Tills", Net, [inner], nested=True, autonomous=False)], exposed=True)
         held = [Place("Shops", Net, [shop], nested=True)]
     return NetOperations.build([*held, *more], clock=clock, exposed=True)
 
@@ -506,7 +506,7 @@ def yard(what: str = "a try") -> Net:
         ),
     ], template="Till")
     return NetOperations.build([
-        Place("Dock", Net, [inner], nested=True), Place("Yard", Net, nested=True, stepping="passive"),
+        Place("Dock", Net, [inner], nested=True), Place("Yard", Net, nested=True, autonomous=False),
         Transition("Move", lambda m: PassOn(m), inputs=[Arcs.take("m", "Dock")],
                    outputs=[Arcs.output("m", "Yard", passes_on="m")], inline=True),
     ])

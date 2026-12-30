@@ -145,7 +145,7 @@ async def test_a_net_it_was_handed_that_changes_asks_it_again():
 
     held = NetOperations.build([Place("Bays", int, port=True)])
     net = NetOperations.build([
-        *go(), Place("Nets", Net, [held], nested=True, stepping="passive"),
+        *go(), Place("Nets", Net, [held], nested=True, autonomous=False),
         Transition("T", look, inputs=[Arcs.read("net", "Nets")], inline=True, guard=Guards.function(empty)),
     ], exposed=True)
     as_first_launches(net, lambda: NestedNets.put(held, "Bays", [7]))
@@ -197,7 +197,7 @@ async def test_a_timed_transition_is_noted_by_the_net_it_reads_as_that_changes(k
     kept = {"filter": Filters.function(empty)} if kind == "filter" else {}
     held = NetOperations.build([Place("Bays", int, port=True)], exposed=True)
     net = NetOperations.build([
-        Place("Nets", Net, [held], nested=True, stepping="passive"),
+        Place("Nets", Net, [held], nested=True, autonomous=False),
         Transition("T", look, inputs=[Arcs.read("net", "Nets", **kept)], inline=True, timing=Timings.after(MINUTE), **function),
     ], exposed=True, clock=Clock.simulated(NINE))
     assert NetOperations.next_due(net) is not None

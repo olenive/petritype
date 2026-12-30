@@ -38,12 +38,12 @@ def recorded(net: Net) -> Told:
 def world(*transitions: Transition) -> tuple[Net, Net, Net]:
     """The world, the town and the other town."""
     def road() -> Place:
-        return Place("Road", Net, nested=True, stepping="passive", port=True)
+        return Place("Road", Net, nested=True, autonomous=False, port=True)
 
     town, elsewhere = (NetOperations.build([road()], exposed=True) for _ in range(2))
     return NetOperations.build([
         SubnetPlace("Town", town), SubnetPlace("Elsewhere", elsewhere),
-        Place("Yard", Net, nested=True, stepping="passive"), *transitions,
+        Place("Yard", Net, nested=True, autonomous=False), *transitions,
     ], exposed=True), town, elsewhere
 
 

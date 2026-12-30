@@ -143,7 +143,7 @@ def test_in_a_net_a_firing_held_as_the_cancel_asked_only_what_was_under_way_ends
     async def go() -> None:
         yard, bay = (NetOperations.build(nodes(name), exposed=True) for name in ("Yard", "Bay"))
         net = NetOperations.build([
-            SubnetPlace("Yard", yard), Place("Bay", Net, [bay], nested=True, stepping="passive"),
+            SubnetPlace("Yard", yard), Place("Bay", Net, [bay], nested=True, autonomous=False),
             Transition("Move", lambda bay: PassOn(bay), inputs=[Arcs.take("bay", "Bay")],
                        outputs=[Arcs.output("out", "Bay", passes_on="bay")], waits_for_launch=True, inline=True),
         ], exposed=True)
@@ -168,10 +168,10 @@ def test_a_firing_whose_net_another_call_moves_in_a_turn_is_cancelled_where_it_i
     async def go() -> None:
         bay = NetOperations.build(nodes("Bay"), exposed=True)
         a = NetOperations.build([
-            *nodes("A"), Place("Bay", Net, [bay], nested=True, stepping="passive", port=True),
+            *nodes("A"), Place("Bay", Net, [bay], nested=True, autonomous=False, port=True),
         ], exposed=True)
         net = NetOperations.build([
-            SubnetPlace("A", a, stepping="passive"), Place("Moved", Net, nested=True, stepping="passive"),
+            SubnetPlace("A", a, autonomous=False), Place("Moved", Net, nested=True, autonomous=False),
             Transition("Move", lambda bay: PassOn(bay), inputs=[Arcs.take("bay", Port("A", "Bay"))],
                        outputs=[Arcs.output("out", "Moved", passes_on="bay")], inline=True),
         ], exposed=True)
@@ -205,7 +205,7 @@ def test_a_firing_whose_net_a_later_one_holds_ends_once_that_one_lets_go(
             assert gate.wait(5), "the test never opened the gate"
             return PassOn(bay) if holds == "takes" else None
 
-        moving = [Place("Bay", Net, [bay], nested=True, stepping="passive"), Transition(
+        moving = [Place("Bay", Net, [bay], nested=True, autonomous=False), Transition(
             "Move", move, inputs=[Arcs.take("bay", "Bay") if holds == "takes" else Arcs.read("bay", "Bay")],
             outputs=[Arcs.output("out", "Bay", passes_on="bay")] if holds == "takes" else [],
             waits_for_launch=state == "reserved",
@@ -243,7 +243,7 @@ def test_a_firing_left_as_its_own_net_was_cancelled_ends_once_the_one_that_holds
     lands ends ``Hold``."""
     async def go() -> None:
         bay = NetOperations.build(nodes("Bay"), exposed=True)
-        net = NetOperations.build([Place("Bay", Net, [bay], nested=True, stepping="passive"), Transition(
+        net = NetOperations.build([Place("Bay", Net, [bay], nested=True, autonomous=False), Transition(
             "Move", lambda bay: PassOn(bay) if holds == "takes" else None, inline=True, waits_for_launch=True,
             inputs=[Arcs.take("bay", "Bay") if holds == "takes" else Arcs.read("bay", "Bay")],
             outputs=[Arcs.output("out", "Bay", passes_on="bay")] if holds == "takes" else [],

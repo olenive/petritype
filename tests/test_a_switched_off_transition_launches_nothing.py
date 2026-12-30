@@ -235,7 +235,7 @@ def test_a_function_still_running_refuses_a_launch_before_its_switch_does(named)
         Place("Jobs", str, ["j"]), Place("Done", str),
         Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
-    net = kiln(("g1", "g2"), Place("Workers", Net, [worker], nested=True, stepping="passive"))
+    net = kiln(("g1", "g2"), Place("Workers", Net, [worker], nested=True, autonomous=False))
 
     async def go():
         reserved = await NetOperations.fire(net, "Load")

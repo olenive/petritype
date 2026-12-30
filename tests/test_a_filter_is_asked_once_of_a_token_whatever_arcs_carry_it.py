@@ -198,7 +198,7 @@ def bay(present: list[int]) -> Net:
 def yard(asked: Asked, *more: Any) -> Net:
     fits = Filters.function(asked, name="empty")
     return NetOperations.build([
-        Place("Nets", Net, [bay([])], nested=True, stepping="passive"),
+        Place("Nets", Net, [bay([])], nested=True, autonomous=False),
         *more,
         Transition("T", lambda net: None, inputs=[Arcs.read("net", "Nets", filter=fits)], inline=True),
         Transition("U", lambda net: None, inputs=[Arcs.read("net", "Nets", filter=fits)], inline=True),

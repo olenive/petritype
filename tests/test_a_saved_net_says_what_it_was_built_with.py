@@ -51,7 +51,7 @@ class Crate(BaseModel):
 def yard() -> Net:
     """A yard that takes crates, with a rack of its own in the subnet place ``Rack``."""
     return NetOperations.build([
-        Place("Crates", Crate, nested=True, stepping="passive", port=True), SubnetPlace("Rack", Templates.build("Rack")),
+        Place("Crates", Crate, nested=True, autonomous=False, port=True), SubnetPlace("Rack", Templates.build("Rack")),
     ], template="Yard")
 
 
@@ -570,7 +570,7 @@ async def test_a_factory_that_fails_at_what_it_is_handed_refuses_the_token(templ
 
     @petri_net(name="works")
     def works() -> Net:
-        return NetOperations.build([Place("Crates", Crate, nested=True, stepping="passive", port=True)])
+        return NetOperations.build([Place("Crates", Crate, nested=True, autonomous=False, port=True)])
 
     owner = Owner(Registry.from_factories([works]))
     await owner.handle({"id": "1", "method": "load", "params": {"net": "works"}})

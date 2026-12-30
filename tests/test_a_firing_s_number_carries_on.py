@@ -66,7 +66,7 @@ def street() -> Net:
     """A shop as a subnet and another in a token, beside ``Tick``."""
     return NetOperations.build([
         SubnetPlace("Corner", Templates.build("Numbered Shop")),
-        Place("Shops", Net, [Templates.build("Numbered Shop")], nested=True, stepping="passive"),
+        Place("Shops", Net, [Templates.build("Numbered Shop")], nested=True, autonomous=False),
         Place("Days", int, [1, 2, 3]), Transition("Tick", ticks, inputs=[Arcs.take("day", "Days")], inline=True),
     ])
 

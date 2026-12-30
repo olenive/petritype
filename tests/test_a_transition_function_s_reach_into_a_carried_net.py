@@ -82,7 +82,7 @@ def depot(
     if bus is not None:
         inputs.append(bus)
     return NetOperations.build([
-        Place("Garages", Net, list(garages) or [garage()], nested=True, stepping="passive"),
+        Place("Garages", Net, list(garages) or [garage()], nested=True, autonomous=False),
         Place("Buses", int, list(buses)),
         Transition("Park", function, inline=True, waits_for_launch=waits, inputs=inputs,
                    outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
@@ -450,7 +450,7 @@ class TestTheChangesATransitionFunctionMakes:
             pair = Pair(north=garage(template="North"), south=garage(template="South"),
                         east=NetOperations.build([Place("Log", str, port=True)], template="East"))
             net = NetOperations.build([
-                Place("Pairs", Pair, [pair], nested=True, stepping="passive"),
+                Place("Pairs", Pair, [pair], nested=True, autonomous=False),
                 Transition("Park", function, inline=True,
                            inputs=[Arcs.take("pair", "Pairs", reaches=[Arcs.reach("Bays", count=1)])],
                            outputs=[Arcs.output("pair", "Pairs", passes_on="pair")]),
@@ -504,7 +504,7 @@ class TestPassingOnIntoACarriedNet:
 
         the_garage = garage()
         net = NetOperations.build([
-            Place("Garages", Net, [the_garage], nested=True, stepping="passive"),
+            Place("Garages", Net, [the_garage], nested=True, autonomous=False),
             Place("Buses", int, [7]), Place("Cars", int, [8]),
             Transition("Park", park, inline=True, inputs=[
                 Arcs.take("garage", "Garages", reaches=[Arcs.reach("Bays", passes_on="car", at_least=0)]),
@@ -610,7 +610,7 @@ class TestRoomInACarriedNet:
 
         the_garage = garage(capacity=capacity)
         net = NetOperations.build([
-            Place("Garages", Net, [the_garage], nested=True, stepping="passive"),
+            Place("Garages", Net, [the_garage], nested=True, autonomous=False),
             Place("Buses", int, [1, 2, 3]),
             Transition("Hold", look, waits_for_launch=True,
                        inputs=[Arcs.read("bus", "Buses", filter=Filters.function(lambda n: n == 2, name="two"))]),
@@ -672,8 +672,8 @@ class TestRoomInACarriedNet:
 
         reach = [Arcs.reach("Seats", at_most=1), Arcs.reach("Notes", at_most=2)]
         net = NetOperations.build([
-            Place("Pairs", Pair, [a_pair(), a_pair()], nested=True, stepping="passive"),
-            Place("Spares", Pair, [a_pair()], nested=True, stepping="passive"),
+            Place("Pairs", Pair, [a_pair(), a_pair()], nested=True, autonomous=False),
+            Place("Spares", Pair, [a_pair()], nested=True, autonomous=False),
             Place("Log", int, capacity=1),
             Transition(
                 "Visit", visit, inline=True, waits_for_launch=True,
@@ -863,7 +863,7 @@ class TestANetArriving:
             return garage(capacity=2)
 
         net = NetOperations.build([
-            Place("Garages", Net, [], nested=True, stepping="passive"),
+            Place("Garages", Net, [], nested=True, autonomous=False),
             Place("Plans", int, [1]),
             Transition("Build", lambda plan: build_one(), inline=True, inputs=[Arcs.take("plan", "Plans")],
                        outputs=[Arcs.output("built", "Garages")]),
@@ -897,7 +897,7 @@ class TestANetArriving:
 
     def test_a_port_of_a_subnet_is_judged_by_the_arcs_of_the_net_around_too(self):
         def yard() -> Net:
-            return NetOperations.build([Place("Lot", Net, [], nested=True, port=True, stepping="passive")],
+            return NetOperations.build([Place("Lot", Net, [], nested=True, port=True, autonomous=False)],
                                        template="Yard", exposed=True)
 
         def world(reaches: Any, *, with_one: bool = False) -> Net:

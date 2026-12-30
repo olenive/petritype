@@ -170,7 +170,7 @@ def test_one_that_waits_for_a_thread_launches_once_a_firing_around_gives_one_bac
 
         shop = NetOperations.build(jobs(), exposed=True)
         net = NetOperations.build([
-            Place("Shops", Net, [shop], nested=True, stepping="passive"), Place("Bowls", int, [1]),
+            Place("Shops", Net, [shop], nested=True, autonomous=False), Place("Bowls", int, [1]),
             Transition("Move", move, inputs=[Arcs.read("shop", "Shops")], tries=2, wait_between_tries=Timings.after(MINUTE)),
             Transition("Mix", lambda x: gate.wait(5) and None, inputs=[Arcs.take("x", "Bowls")]),
         ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=source))
@@ -202,12 +202,12 @@ def test_a_run_whose_net_one_holds_that_cannot_launch_looks_once_and_waits_on(mo
     async def go() -> None:
         inner = NetOperations.build(jobs())
         middle = NetOperations.build([
-            Place("Bay", Net, [inner], nested=True, stepping="passive"),
+            Place("Bay", Net, [inner], nested=True, autonomous=False),
             Transition("Lock", declined, inputs=[Arcs.read("x", "Bay")], inline=True, tries=2,
                        wait_between_tries=Timings.after(MINUTE)),
         ], exposed=True)
         net = NetOperations.build([
-            Place("Middles", Net, [middle], nested=True, stepping="passive"),
+            Place("Middles", Net, [middle], nested=True, autonomous=False),
             Transition("Move", lambda middle: None, inputs=[Arcs.read("middle", "Middles")], waits_for_launch=True,
                        inline=True),
         ], clock=Clock.simulated(NINE), exposed=True)

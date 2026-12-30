@@ -110,7 +110,7 @@ def test_a_net_alone_that_comes_to_rest_inside_a_net_with_an_abandoned_function_
     gate = Gate()
     lone = a_net_alone([3, 4])
     outer = NetOperations.build([
-        Place("Shelf", Net, nested=True, stepping="passive"),
+        Place("Shelf", Net, nested=True, autonomous=False),
         Place("In", int, [1]), Place("Out", int),
         Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                    real_time_limit=LIMIT),
@@ -162,7 +162,7 @@ def test_a_net_that_comes_to_rest_inside_as_a_run_goes_has_its_firing_landed_by_
         ])
 
     outer = NetOperations.build([
-        Place("Seeds", int, [7]), Place("Fleet", Net, nested=True, stepping="passive"),
+        Place("Seeds", int, [7]), Place("Fleet", Net, nested=True, autonomous=False),
         Place("Hulls", int, [1]), Place("Painted", int),
         Transition("Make", make, inline=True, inputs=[Arcs.take("seed", "Seeds")],
                    outputs=[Arcs.output("ship", "Fleet")]),

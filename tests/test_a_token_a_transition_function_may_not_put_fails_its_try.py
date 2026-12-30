@@ -82,7 +82,7 @@ class Yard:
             return PassOn(shed)
 
         self.net = NetOperations.build([
-            Place("Sheds", Net, [self.shed], nested=True, stepping="passive"),
+            Place("Sheds", Net, [self.shed], nested=True, autonomous=False),
             Transition("Weigh", weigh, inline=True,
                        inputs=[Arcs.take("shed", "Sheds", reaches=[Arcs.reach("Scales", at_most=2, removes_at_most="any")])],
                        outputs=[Arcs.output("out", "Sheds", passes_on="shed")],
@@ -156,7 +156,7 @@ def test_a_function_that_only_read_the_token_fails_too(write: str):
             pass
 
     net = NetOperations.build([
-        Place("Sheds", Net, [shed], nested=True, stepping="passive"), Place("Turns", int, [1]),
+        Place("Sheds", Net, [shed], nested=True, autonomous=False), Place("Turns", int, [1]),
         Transition("Look", lambda shed, turn: look(shed), inputs=[Arcs.read("shed", "Sheds"), Arcs.take("turn", "Turns")],
                    inline=True),
     ])
@@ -231,7 +231,7 @@ def test_one_past_its_deadline_is_told_by_that_alone(write: str):
         caught(write, shed)
 
     net = NetOperations.build([
-        Place("Sheds", Net, [shed], nested=True, stepping="passive"),
+        Place("Sheds", Net, [shed], nested=True, autonomous=False),
         Transition("Weigh", weigh, inputs=[Arcs.take("shed", "Sheds", reaches=["Scales"])], inline=True,
                    net_time_deadline=Timings.after(datetime.timedelta(minutes=1))),
     ], clock=Clock.simulated(NINE, rate=1, source=source))

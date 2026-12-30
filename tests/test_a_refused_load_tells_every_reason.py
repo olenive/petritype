@@ -63,7 +63,7 @@ def yard(exposed: bool = True) -> Net:
     return NetOperations.build([
         Place("Shelf", int, [1, 2], capacity=2, minimum=1, keys={"weight": Key(weight, kind=int)}),
         SubnetPlace("North", Templates.build("Bay")),
-        Place("Crates", Crate, nested=True, stepping="passive"),
+        Place("Crates", Crate, nested=True, autonomous=False),
         SubnetPlace("South", Templates.build("Bay")),
         Transition("Pick", lambda n: None, inputs=[Arcs.take("n", "Shelf")], waits_for_launch=True, auto_concurrency=9),
         Transition("Open", lambda crate: None, inputs=[Arcs.take("crate", "Crates", reaches=("Slots",))]),
@@ -261,7 +261,7 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
         met.append(refused(lambda: NetJson.load_into(crate.bin, wrong)))
 
     around = NetOperations.build([
-        Place("Crates", Crate, [Crate(name="a", bin=lamp())], nested=True, stepping="passive"),
+        Place("Crates", Crate, [Crate(name="a", bin=lamp())], nested=True, autonomous=False),
         Transition("Open", load, inputs=[Arcs.take("crate", "Crates")]),
     ])
     firing = asyncio.run(NetOperations.fire(around, "Open", wait=True))
@@ -412,7 +412,7 @@ def test_a_marking_below_a_minimum_loads_and_a_capacity_counts_what_is_given_alo
 def test_each_firing_that_holds_the_net_and_each_inside_is_a_reason_of_its_own():
     bin_ = lamp()
     net = NetOperations.build([
-        Place("Crates", Crate, [Crate(name="a", bin=bin_)], nested=True, stepping="passive"), Place("Days", int, [1, 2]),
+        Place("Crates", Crate, [Crate(name="a", bin=bin_)], nested=True, autonomous=False), Place("Days", int, [1, 2]),
         Transition("Look", lambda crate, day: None, inputs=[Arcs.read("crate", "Crates"), Arcs.take("day", "Days")],
                    waits_for_launch=True, auto_concurrency=9),
     ], exposed=True, template="Hall")
@@ -437,8 +437,8 @@ def test_each_firing_that_holds_the_net_and_each_inside_is_a_reason_of_its_own()
 def test_a_firing_that_took_a_net_out_with_its_token_is_told_and_one_waiting_in_that_net():
     bin_ = lamp()
     net = NetOperations.build([
-        Place("Crates", Crate, [Crate(name="a", bin=bin_)], nested=True, stepping="passive"),
-        Place("Road", Crate, nested=True, stepping="passive"),
+        Place("Crates", Crate, [Crate(name="a", bin=bin_)], nested=True, autonomous=False),
+        Place("Road", Crate, nested=True, autonomous=False),
         Transition("Go", lambda crate: crate, inputs=[Arcs.take("crate", "Crates")],
                    outputs=[Arcs.output("out", "Road", passes_on="crate")], waits_for_launch=True),
     ], exposed=True)

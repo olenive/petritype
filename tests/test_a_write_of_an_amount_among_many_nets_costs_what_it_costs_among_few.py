@@ -13,7 +13,7 @@ pytestmark = pytest.mark.counts_calls
 def yard(size: int) -> Net:
     return NetOperations.build([Place("Vats", Net, [
         NetOperations.build([QuantitativePlace("Vat", "real", 1.0, port=True)]) for _ in range(size)
-    ], nested=True, stepping="passive")], exposed=True, record_events=True)
+    ], nested=True, autonomous=False)], exposed=True, record_events=True)
 
 
 @pytest.mark.parametrize("write", [NestedNets.add_amount, NestedNets.remove_amount, NestedNets.set_amount])

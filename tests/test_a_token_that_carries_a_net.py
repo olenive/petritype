@@ -140,10 +140,10 @@ def city(function, *, does: str = "take", reaches=DOOR_AND_SEATS, vehicle: Optio
     if spare is not None:
         inputs.append(Arcs.read("spare", "Spare"))
     return NetOperations.build([
-        Place("Depot", Vehicle, [vehicle or bus("Ada")], nested=True, stepping="passive"),
-        Place("Away", Vehicle, nested=True, stepping="passive"),
+        Place("Depot", Vehicle, [vehicle or bus("Ada")], nested=True, autonomous=False),
+        Place("Away", Vehicle, nested=True, autonomous=False),
         Place("Platform", str, list(platform)),
-        Place("Spare", Vehicle, [spare] if spare is not None else [], nested=True, stepping="passive"),
+        Place("Spare", Vehicle, [spare] if spare is not None else [], nested=True, autonomous=False),
         Transition(
             "Depart", function, inputs=inputs, outputs=[Arcs.output("away", "Away", passes_on=passes_on)] if out else [],
         ),
@@ -456,8 +456,8 @@ class TestATakenTokenIsMovedIntoAPortByPassingItOn:
             return Results(away=PassOn(vehicle), platform=PassOn(passenger))
 
         net = NetOperations.build([
-            Place("Depot", Vehicle, [bus("Ada")], nested=True, stepping="passive"),
-            Place("Away", Vehicle, nested=True, stepping="passive"),
+            Place("Depot", Vehicle, [bus("Ada")], nested=True, autonomous=False),
+            Place("Away", Vehicle, nested=True, autonomous=False),
             Place("Platform", str, ["Bram"]),
             Transition("Depart", twice, inputs=[Arcs.take("vehicle", "Depot",
                                                           reaches=(Arcs.reach("Door", passes_on="passenger"),)),
@@ -512,8 +512,8 @@ def road(function, passed_on: bool = True) -> Net:
     bus on there, or, unless ``passed_on``, putting new tokens there."""
     bays = Arcs.reach("Bays", passes_on="bus_net") if passed_on else "Bays"
     return NetOperations.build([
-        Place("Road", Net, [cabin("Ada")], nested=True, stepping="passive"),
-        Place("Garages", Net, [garage()], nested=True, stepping="passive"),
+        Place("Road", Net, [cabin("Ada")], nested=True, autonomous=False),
+        Place("Garages", Net, [garage()], nested=True, autonomous=False),
         Transition("Park", function,
                    inputs=[Arcs.take("bus_net", "Road"), Arcs.take("garage_net", "Garages", reaches=(bays,))],
                    outputs=[
@@ -568,8 +568,8 @@ class TestAFailedFiringLeavesTheNetAsItWas:
             return Results(away=vehicle, platform=42)
 
         net = NetOperations.build([
-            Place("Depot", Vehicle, [bus("Ada")], nested=True, stepping="passive"),
-            Place("Away", Vehicle, nested=True, stepping="passive"),
+            Place("Depot", Vehicle, [bus("Ada")], nested=True, autonomous=False),
+            Place("Away", Vehicle, nested=True, autonomous=False),
             Place("Platform", str, ["Bram"]),
             Transition("Board", board, inputs=[Arcs.take("vehicle", "Depot", reaches=("Door", "Seats")),
                                                Arcs.take("passenger", "Platform")],
@@ -587,8 +587,8 @@ class TestAFailedFiringLeavesTheNetAsItWas:
             return Results(away=vehicle, platform=PassOn(passenger))
 
         net = NetOperations.build([
-            Place("Depot", Vehicle, [bus("Ada")], nested=True, stepping="passive"),
-            Place("Away", Vehicle, nested=True, stepping="passive"),
+            Place("Depot", Vehicle, [bus("Ada")], nested=True, autonomous=False),
+            Place("Away", Vehicle, nested=True, autonomous=False),
             Place("Platform", str, ["Bram"]),
             Transition("Board", board, inputs=[Arcs.take("vehicle", "Depot", reaches=("Door",)),
                                                Arcs.take("passenger", "Platform")],
@@ -740,7 +740,7 @@ def deep_cabin(exposed: bool) -> Net:
         Place("Door", str, port=True),
         Place("Seats", str, ["Ada"], port=True),
         SubnetPlace("Engine", cabin(door=("Finn",), exposed=exposed)),
-        Place("Lockers", Net, [cabin(door=("Finn",), exposed=exposed)], nested=True, stepping="passive"),
+        Place("Lockers", Net, [cabin(door=("Finn",), exposed=exposed)], nested=True, autonomous=False),
     ], exposed=exposed)
 
 
@@ -832,8 +832,8 @@ class TestATransitionFunctionWritesOnlyInTheNetItsTokenCarries:
 
         vehicle = Vehicle(name="Bus", cabin=deep_cabin(exposed=True))
         world = NetOperations.build([
-            Place("Depot", Vehicle, [vehicle], nested=True, stepping="passive"),
-            Place("Away", Vehicle, nested=True, stepping="passive"),
+            Place("Depot", Vehicle, [vehicle], nested=True, autonomous=False),
+            Place("Away", Vehicle, nested=True, autonomous=False),
             Place("Platform", str, ["Bram"]),
             Transition("Depart", function, inputs=[Arcs.take("vehicle", "Depot", reaches=("Door",)),
                                                Arcs.take("passenger", "Platform")],

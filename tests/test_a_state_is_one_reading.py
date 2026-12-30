@@ -220,7 +220,7 @@ async def test_the_search_that_counts_tokens_in_use_asks_nothing_the_search_for_
 
     def posts(room: Optional[int]) -> Net:
         return NetOperations.build([
-            Place("Posts", Net, [letter_post()], nested=True, stepping="passive"),
+            Place("Posts", Net, [letter_post()], nested=True, autonomous=False),
             Place("Out", int, [1] if room else [], capacity=room),
             Transition("Grab", grab_each if batch else grab, guard=Guards.function(door),
                        inputs=[Arcs.take("post", "Posts", list_of=1 if batch else None)],

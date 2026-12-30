@@ -52,7 +52,7 @@ def test_the_next_kind_that_holds_answers(beside: str, kind: Any):
     async def go() -> None:
         gate, depot = threading.Event(), NetOperations.build(takes("Hold", "Bays", waits_for_launch=True), exposed=True)
         net = NetOperations.build([
-            Place("Depots", Net, [depot], nested=True, stepping="passive"),
+            Place("Depots", Net, [depot], nested=True, autonomous=False),
             Transition("Move", lambda depot: gate.wait(5) and None, inputs=[Arcs.read("depot", "Depots")]), *beside_it(beside),
         ], exposed=True, clock=Clock.simulated(NINE))
         try:

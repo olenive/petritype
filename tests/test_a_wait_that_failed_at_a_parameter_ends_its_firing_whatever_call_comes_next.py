@@ -137,7 +137,7 @@ def test_in_a_net_a_firing_holds_it_fails_once_that_lets_go(call: str):
     async def go() -> None:
         inner = till()
         net = NetOperations.build([
-            Place("Bay", Net, [inner], nested=True, stepping="passive"),
+            Place("Bay", Net, [inner], nested=True, autonomous=False),
             Transition("Move", lambda till: None, inputs=[Arcs.read("till", "Bay")], waits_for_launch=True, inline=True),
         ], clock=Clock.simulated(NINE), exposed=True)
         firing = await wait_failed(inner)
@@ -173,7 +173,7 @@ def test_let_go_within_a_call_by_a_firing_whose_try_is_due_it_fails_in_that_call
 
         inner = till(**({} if fails == "its wait" else {"net_time_deadline": Timings.after(60 * SECOND)}))
         net = NetOperations.build([
-            Place("Bay", Net, [inner], nested=True, stepping="passive"),
+            Place("Bay", Net, [inner], nested=True, autonomous=False),
             Transition("Move", move, inputs=[Arcs.read("till", "Bay")], inline=True, tries=2, switched_off_when_failed=True,
                        wait_between_tries=Timings.after(60 * SECOND)),
         ], clock=Clock.simulated(NINE, rate=1, source=source), exposed=True)
@@ -311,7 +311,7 @@ async def test_the_runner_wakes_for_it_once_a_firing_that_holds_its_net_lets_go(
     def build() -> Net:
         inners.append(till())
         return NetOperations.build([
-            Place("Bay", Net, [inners[-1]], nested=True, stepping="passive"),
+            Place("Bay", Net, [inners[-1]], nested=True, autonomous=False),
             Transition("Move", lambda till: None, inputs=[Arcs.read("till", "Bay")], waits_for_launch=True, inline=True),
         ], exposed=True)
 

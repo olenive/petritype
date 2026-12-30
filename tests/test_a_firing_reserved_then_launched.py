@@ -639,7 +639,7 @@ def test_a_run_that_does_not_end_sleeps_with_only_reservations_and_launches_on_i
 def test_a_net_with_only_reservations_is_at_rest_and_its_token_moves_with_them():
     inner = approvals()
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", move, inputs=[Arcs.take("crate", "Here")],
                    outputs=[Arcs.output("out", "There", passes_on="crate")]),
         Transition("Eat", lambda crate: crate, inputs=[Arcs.take("crate", "Here")], outputs=[Arcs.output("out", "There")]),
@@ -663,7 +663,7 @@ def test_a_launch_in_a_net_a_firing_holds_is_refused_as_a_fire_there_is():
     gate = Gate()
     inner = approvals()
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", gate.move, inputs=[Arcs.take("crate", "Here")],
                    outputs=[Arcs.output("out", "There", passes_on="crate")]),
     ])
@@ -774,7 +774,7 @@ def test_a_copy_treats_a_reservation_and_a_firing_in_flight_as_never_made():
 def test_a_copy_puts_back_a_net_a_reservation_took_and_the_net_inside_drops_its_own():
     inner = approvals()
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", move, inputs=[Arcs.take("crate", "Here")],
                    outputs=[Arcs.output("out", "There", passes_on="crate")], waits_for_launch=True),
     ])
@@ -909,7 +909,7 @@ def test_a_launch_is_refused_while_an_abandoned_function_runs_in_the_tree():
         Place("Orders", str, ["a"]), Place("Approved", str),
         Transition("Approve", lambda order: order, inputs=[Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("out", "Approved")], waits_for_launch=True),
-        Place("Workers", Net, [worker], nested=True, stepping="passive"),
+        Place("Workers", Net, [worker], nested=True, autonomous=False),
     ])
 
     async def go():
@@ -934,7 +934,7 @@ def test_a_launch_in_a_net_held_still_is_refused_as_a_fire_there_is():
         Transition("Work", gate.function, inputs=[Arcs.take("order", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     outer = NetOperations.build([
-        Place("Here", Net, [inner], nested=True, stepping="passive"), Place("There", Net, nested=True),
+        Place("Here", Net, [inner], nested=True, autonomous=False), Place("There", Net, nested=True),
         Transition("Move", lambda crate: crate, inputs=[Arcs.take("crate", "Here")], outputs=[Arcs.output("out", "There")]),
     ])
 

@@ -110,9 +110,9 @@ def depot(*carried: Net, filter: Optional[Filter] = OVER_ALL, bench: Optional[Ne
             "Sweep", sweep_with_the_bench, inputs=[Arcs.take("benched", "Bench"), yard],
             outputs=[Arcs.output("n", "Swept")],
         )
-        more = (Place("Bench", Net, [bench], nested=True, stepping="passive"), *more)
+        more = (Place("Bench", Net, [bench], nested=True, autonomous=False), *more)
     return NetOperations.build([
-        Place("Yard", Net, list(carried), nested=True, stepping="passive"), Place("Swept", int), transition, *more,
+        Place("Yard", Net, list(carried), nested=True, autonomous=False), Place("Swept", int), transition, *more,
     ], exposed=True)
 
 

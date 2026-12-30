@@ -91,8 +91,8 @@ class Mill:
             "takes its token": [Arcs.output("out", "Levels", passes_on="level")], "puts at its port": [Arcs.output("out", door)],
         }.get(holds, [])
         self.net = NetOperations.build([
-            SubnetPlace("Level", level, stepping="passive") if at_a_port
-            else Place("Levels", Net, [] if alone else [level], nested=True, stepping="passive"),
+            SubnetPlace("Level", level, autonomous=False) if at_a_port
+            else Place("Levels", Net, [] if alone else [level], nested=True, autonomous=False),
             Place("Days", int, [1, 2]), *more,
             Transition("Tend", tends_async if is_async else tends, inputs=inputs, outputs=outputs,
                        **{"inline": not is_async, "tries": 2, "wait_between_tries": Timings.after(MINUTE), **declared}),

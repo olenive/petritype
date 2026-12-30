@@ -74,7 +74,7 @@ def depot(carried: Net, function: Callable[[Net], None], places: tuple = ("Drive
 
     reaches = tuple(Arcs.reach(place, at_most=1, removes_at_most="any") for place in places)
     return NetOperations.build([
-        Place("Dock", Net, [carried], nested=True, stepping="passive"),
+        Place("Dock", Net, [carried], nested=True, autonomous=False),
         Transition("Shift", shift, inline=True, inputs=[Arcs.take("truck", "Dock", reaches=reaches, **arc)],
                    outputs=[Arcs.output("truck", "Dock", passes_on="truck")]),
     ])

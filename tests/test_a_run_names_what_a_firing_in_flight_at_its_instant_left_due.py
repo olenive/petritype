@@ -137,7 +137,7 @@ def test_a_run_names_what_a_firing_the_program_launched_left_due_at_its_instant(
     source, held = Listened(NINE), Held()
     inside = NetOperations.build(mix(held), exposed=True)
     net = built(source, *(
-        mix(held) if where == "its own net" else [Place("Lot", Net, [inside], nested=True, stepping="passive")]
+        mix(held) if where == "its own net" else [Place("Lot", Net, [inside], nested=True, autonomous=False)]
     ), *timed("Bake", 5))
 
     async def go() -> RunSummary:

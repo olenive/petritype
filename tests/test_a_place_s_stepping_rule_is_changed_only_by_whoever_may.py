@@ -24,7 +24,7 @@ def ward(**settings: Any) -> Net:
 def clinic(*nodes: Any) -> Net:
     """``Wards`` and the subnet place ``Annex`` hold a net each, and ``Desk`` holds none."""
     return NetOperations.build([
-        Place("Wards", Net, [ward()], nested=True, stepping="passive"), SubnetPlace("Annex", ward(), stepping="passive"),
+        Place("Wards", Net, [ward()], nested=True, autonomous=False), SubnetPlace("Annex", ward(), autonomous=False),
         Place("Desk", int, [1]), Place("Seen", int), *nodes,
     ], exposed=True, template="Clinic")
 
@@ -101,7 +101,7 @@ def town(visit: Callable[[Net], Any], **settings: Any) -> tuple[Net, Net]:
     """``Visit`` takes the clinic, or reads it, and does ``visit``."""
     held = clinic()
     return NetOperations.build([
-        Place("Clinics", Net, [held], nested=True, stepping="passive"),
+        Place("Clinics", Net, [held], nested=True, autonomous=False),
         Transition("Visit", visit, inputs=[Arcs.take("net", "Clinics")],
                    outputs=[Arcs.output("net", "Clinics", passes_on="net")], **settings),
     ], exposed=True, template="Town"), held
@@ -216,7 +216,7 @@ def test_a_change_two_nets_down_is_seen_by_the_next_step_from_the_outermost():
         Place("Beds", int, [1]), Place("Made", int),
         Transition("Make", lambda bed: bed, inline=True, inputs=[Arcs.take("bed", "Beds")], outputs=[Arcs.output("made", "Made")]),
     ])
-    house = NetOperations.build([SubnetPlace("Floor", floor, stepping="passive")])
+    house = NetOperations.build([SubnetPlace("Floor", floor, autonomous=False)])
     street = NetOperations.build([SubnetPlace("House", house)])
     assert asyncio.run(NetOperations.fire(street)) is None
     assign(house, "Floor", "inner_first")

@@ -336,7 +336,7 @@ def depot(kind: str, attempt: Callable[[Net, Net], None], reaches: tuple[str, ..
         function = park
     return NetOperations.build([
         Place("Garages", Net, [garage], nested=True),
-        Place("Maps", Net, [plan], nested=True, stepping="passive"),
+        Place("Maps", Net, [plan], nested=True, autonomous=False),
         Transition("Park", function, inline=kind == "inline",
                    inputs=[Arcs.take("garage_net", "Garages", reaches=reaches), Arcs.read("plan_net", "Maps")],
                    outputs=[Arcs.output("garage_net", "Garages", passes_on="garage_net")]),

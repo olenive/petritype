@@ -79,7 +79,7 @@ def around(carried: Net, *places: Place, eat: Optional[Transition] = None, more:
         "Eat", lambda m: 1, inputs=[Arcs.take("m", "Dock")], outputs=[Arcs.output("n", "Gone")],
     )
     return NetOperations.build([
-        Place("Dock", Net, [carried], nested=True, stepping="passive"), Place("Gone", int), *places, eat, *more,
+        Place("Dock", Net, [carried], nested=True, autonomous=False), Place("Gone", int), *places, eat, *more,
     ])
 
 
@@ -239,7 +239,7 @@ async def test_with_two_carriers_both_nets_are_held_while_one_has_a_firing_in_fl
     carries is held while one has a firing in flight; once it has landed, neither is."""
     busy_gates, idle_gates = {1: threading.Event()}, {1: threading.Event()}
     busy, idle = worker(busy_gates), worker(idle_gates)
-    net = around(busy, Place("Shed", Net, [idle], nested=True, stepping="passive"), eat=Transition(
+    net = around(busy, Place("Shed", Net, [idle], nested=True, autonomous=False), eat=Transition(
         "Eat", lambda m, n: 1, inputs=[Arcs.take("m", "Dock"), Arcs.take("n", "Shed")],
         outputs=[Arcs.output("o", "Gone")],
     ))
