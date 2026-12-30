@@ -4,6 +4,7 @@ request: ``before any launch``, or ``after 1 launch``, ``after 2 launches``, a l
 try's launch counted, and one in a net inside. What it launched is told before the
 answer (PROTOCOL.md §3, §6.3)."""
 
+import asyncio
 import datetime
 
 import pytest
@@ -147,3 +148,58 @@ async def test_a_later_try_the_request_launched_is_a_launch():
         "message": "a step met an error after 1 launch: RuntimeError: the guard fails", "code": "net_function_failed",
     }
     assert told(lines) == ["try_launched", "landed"]
+
+
+@pytest.mark.parametrize("waits, done, events", [
+    (False, "1 launch", ["launched", "landed"]), (True, "1 reservation", ["reserved"]),
+], ids=["launched", "reserved"])
+@pytest.mark.parametrize("method, act", [("step", "a step"), ("fire", "a firing"), ("start", "")])
+async def test_a_step_whose_check_after_its_last_launch_fails_is_answered_as_any_failed_step(
+    method: str, act: str, waits: bool, done: str, events: list[str],
+):
+    """``Crush`` waits for the car, in which ``Remove radio`` runs. ``Lunch`` takes the good
+    operator, and the guard of ``Crush``, asked about the bad one to find whether the car is
+    held still, fails (``rules/nets-inside-nets.md`` 21). A net that runs stops there."""
+    gate = asyncio.Event()
+
+    async def remove_radio(radio: int) -> int:
+        await asyncio.wait_for(gate.wait(), 5)
+        return radio
+
+    def fits(operator: str) -> bool:
+        if operator == "bad operator":
+            raise RuntimeError("the guard fails")
+        return True
+
+    @petri_net(name="scrapyard")
+    def scrapyard() -> Net:
+        car = NetOperations.build([
+            Place("Radio", int, [1]), Place("Parts", int),
+            Transition("Remove radio", remove_radio, inputs=[Arcs.take("radio", "Radio")], outputs=[Arcs.output("part", "Parts")]),
+        ])
+        return NetOperations.build([
+            Place("Cars", Net, [car], nested=True, stepping="inner_first"),
+            Place("Operators", str, ["good operator", "bad operator"]), Place("Away", str),
+            Transition("Crush", lambda car, operator: None, inline=True, guard=Guards.function(fits),
+                       inputs=[Arcs.take("car", "Cars"), Arcs.take("operator", "Operators")]),
+            Transition("Lunch", lambda operator: operator, inline=True, waits_for_launch=waits,
+                       inputs=[Arcs.take("operator", "Operators")], outputs=[Arcs.output("away", "Away")]),
+        ])
+
+    h = Harness(scrapyard)
+    await h.loaded("scrapyard")
+    [fired, *_answered] = await h.send("fire", land=False)
+    assert fired["params"]["event"]["method"] == "launched", "in the car"
+    lines = await h.send(method, land=False)
+    if method == "start":
+        lines = [line for line in lines if "result" not in line]
+        [*_told, stopped] = lines
+        assert stopped["method"] == "execution_stopped", "in its first turn"
+        assert (stopped["params"]["reason"], stopped["params"]["message"]) == ("transition_failed", "the guard fails")
+    else:
+        assert lines[-1]["error"] == {
+            "message": f"{act} met an error after {done}: RuntimeError: the guard fails", "code": "net_function_failed",
+        }
+    assert told(lines) == events
+    for launch in h.pending:
+        launch.coroutine.close()

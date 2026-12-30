@@ -3051,7 +3051,8 @@ class Launching:
         ``before_launch`` is handed the net and the transition chosen, in whichever net
         of the step, once the selector has chosen it and before it launches or is
         reserved (a run's fuse). ``into``, given, has a firing launched in a net inside
-        appended as it launches, so that a call that then fails has it (``_member``).
+        appended as it launches, so that a call that then fails has it (``_member``), and the
+        net's own only where the check for nets to hold still after it fails (``own_choice``).
         ``goes_on``, given, is asked before a try due at once after an inline firing
         inside failed launches (``Flights.launch_due_in``). With ``due_by``, the instant
         of a run whose last round this is, a timed transition due after it is not
@@ -3071,7 +3072,7 @@ class Launching:
                                          begun=begun, into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
-        own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun, due_by=due_by)
+        own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun, due_by=due_by, into=into)
         if own is not None:
             return own
         if deep:
@@ -3090,6 +3091,7 @@ class Launching:
         before_launch: Optional[Callable[[Net, Transition], None]] = None,
         begun: Optional[list[Net]] = None,
         due_by: Optional[int] = None,
+        into: Optional[list[_Flight]] = None,
     ) -> Optional[_Flight]:
         """The net's own turn: its selector's choice among the transitions it offers,
         launched with its transition function started, its ring's cursor moved to it;
@@ -3098,7 +3100,9 @@ class Launching:
         already, whose reading a run's fuse check began just before, goes on with that
         reading, one piece of work, asking nothing again. ``due_by`` is as for ``choice``.
         What the net holds still is brought up to date at the offer and once the firing is
-        launched or reserved (``Firable._hold``, ``_hold_after``), but where the call fails."""
+        launched or reserved (``Firable._hold``, ``_hold_after``), but where the call fails. What a
+        function raises in the second goes on, the firing in ``into``, given, for the call to
+        land."""
         if Firable.holding_it(net) is not None:
             return None
         maps = NetOperations.maps(net)
@@ -3130,7 +3134,12 @@ class Launching:
                 continue
             Flights.start(flight)
             if holds_nets and flight.observer_error is None:  # else the call raises it
-                Firable._hold_after(net, maps, thread_limit, due_by)
+                try:
+                    Firable._hold_after(net, maps, thread_limit, due_by)
+                except BaseException:
+                    if into is not None:
+                        into.append(flight)
+                    raise
             return flight
 
     @staticmethod
@@ -3171,8 +3180,9 @@ class Launching:
             except BaseException as error:
                 if isinstance(error, Exception) and len(launched) == before:
                     raise
-                # It launched a firing, as whose telling an observer raised, or whose function was
-                # cancelled as it ran or raised what no firing catches: it was the member's turn.
+                # It launched a firing, as whose telling an observer raised, after which the check for nets
+                # to hold still failed, or whose function was cancelled as it ran or raised what no firing
+                # catches: it was the member's turn.
                 NestedNets.took_turn(net, member)
                 NestedNets.drain(net)
                 raise
@@ -3287,7 +3297,8 @@ class Launching:
         What the net holds still is brought up to date as the step makes its first offer
         (``Firable._hold``) and as it ends, if it launched something, before anything lands
         (``Firable._hold_after``), one that ``goes_on`` or a refused thread ends among them. A
-        step that fails leaves the holds as they were at its first offer."""
+        function that fails in the second fails the step there, though it has launched all it
+        could. A step that fails leaves the holds as they were at its first offer."""
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)

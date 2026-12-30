@@ -21,10 +21,11 @@ import pytest
 
 from firing_helpers import HeldStarts
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Clock, Failed, Filters, Guards, Key, Landed, Launched, ManualTime, Net, NetOperations, NotReservedError,
-    Place,
-    Priorities, Selectors, SubnetPlace, ThreadLimits, Timings, Transition, TryLaunched,
+    Arcs, BindingFunctions, Candidates, Clock, Counts, ExecutionMode, Failed, Filters, FiringCounts, Guards, Key, Landed, Launched,
+    ManualTime, NestedNets, Net, NetOperations, NotReservedError, Place, Priorities, RunContext, Runner, Selectors, SubnetPlace,
+    ThreadLimits, Timings, Transition, TryLaunched,
 )
+from tests.scrapyard import Scrapyard
 
 FAILS = ("guard", "filter", "binding function", "priority", "selector")
 
@@ -34,11 +35,11 @@ class Fails(Exception):
 
 
 def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, parcels: tuple[int, ...] = (1, 2),
-             at_parcel: int = 2, breaks: tuple[int, ...] = (), **more: Any) -> Net:
+             at_parcel: int = 2, breaks: tuple[int, ...] = (), waits: bool = False, **more: Any) -> Net:
     """``Parcels -(Ship)-> Shipped``, ``Ship`` as many at once as there are parcels, two
     or more, with the function ``failing`` names, which raises for the parcel
-    ``at_parcel``; its transition function breaks the parcels in ``breaks``; its events
-    kept. The selector raises once ``Ship`` is offered alone: ``Pallet``, which takes two
+    ``at_parcel``; its transition function breaks the parcels in ``breaks``; with
+    ``waits`` its firings wait for their launch; its events kept. The selector raises once ``Ship`` is offered alone: ``Pallet``, which takes two
     parcels at once, is offered beside it until one is shipped, so that the selector is
     asked again after that launch."""
 
@@ -87,7 +88,7 @@ def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, p
     }.get(failing or "", {})
     return NetOperations.build([
         Place("Parcels", int, list(parcels)), Place("Shipped", int),
-        Transition("Ship", ship, inline=inline, auto_concurrency=max(len(parcels), 2),
+        Transition("Ship", ship, inline=inline, auto_concurrency=max(len(parcels), 2), waits_for_launch=waits,
                    inputs=[Arcs.take("parcel", "Parcels",
                                      filter=Filters.function(accepts) if failing == "filter" else None)],
                    outputs=[Arcs.output("shipped", "Shipped")], **declared),
@@ -496,3 +497,53 @@ class TestACallThatLaunchesOnlyWhatIsDue:
             return raised.value
 
         assert asyncio.run(go()).__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
+
+
+class TestACallThatFailsKeepsWhatItReserved:
+    """What a failed call reserved stays reserved (``rules/firing.md`` 2, 8): it is read
+    from the net, and launched later."""
+
+    @staticmethod
+    def two_parcels() -> tuple[Net, str, str, list[Any]]:
+        """``Ship`` reserves parcel 1, and its guard then fails for parcel 2."""
+        return shipping("guard", [], waits=True), "Ship", "Shipped", [1]
+
+    @staticmethod
+    async def a_yard_with_a_busy_car() -> tuple[Net, str, str, list[Any]]:
+        """``Lunch`` is reserved with the good operator, and the check after it asks the
+        guard of ``Crush``, which waits for a busy car, about the bad one."""
+        def judge(operator: str) -> bool:
+            if operator == "bad operator":
+                raise Fails(operator)
+            return True
+
+        car = Scrapyard.car("car 2", [])
+        yard = Scrapyard.build([car], Place("Away", str), Transition(
+            "Lunch", lambda operator: operator, inline=True, waits_for_launch=True,
+            inputs=[Arcs.take("operator", "Operators")], outputs=[Arcs.output("away", "Away")],
+        ), declared={"guard": Guards.function(judge)})
+        NestedNets.put(yard, "Operators", ["bad operator"])
+        await Scrapyard.busy(car)
+        car.gate.set()  # a run lands what is in flight before it ends
+        return yard, "Lunch", "Away", ["operator 1"]
+
+    @pytest.mark.parametrize("part, act", [
+        *(("as it launches", act) for act in ("step", *ExecutionMode)),
+        *(("in the check after its last launch", act) for act in ("step", "fire", *ExecutionMode)),
+    ])
+    def test_a_call_that_fails_keeps_what_it_reserved(self, part: str, act: Any):
+        async def go() -> None:
+            net, name, place, holds = self.two_parcels() if part == "as it launches" else await self.a_yard_with_a_busy_car()
+            with pytest.raises(Fails):
+                if isinstance(act, ExecutionMode):
+                    await Runner.run(RunContext(net=net, mode=act))
+                else:
+                    await getattr(NetOperations, act)(net)
+            [reserved] = NetOperations.firings_reserved(net)
+            assert reserved.transition == name
+            assert FiringCounts.of_net(net) == Counts(reserved=1, launched=0, landed=0, failed=0)
+            launched = await NetOperations.launch(net, name)
+            assert launched.id == reserved.firing
+            assert launched.outcome is not None and launched.outcome.landed and list(net.place(place).tokens) == holds
+
+        asyncio.run(go())

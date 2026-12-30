@@ -13787,34 +13787,28 @@ class Firable:
         holds nets does nothing, and neither does one that holds none still while no net
         inside it has a firing in flight, as it keeps (``Within.tree``).
 
-        A guard, a filter, a binding function, a priority or a timing that fails here is
-        not raised, since the step has launched all it could: the holds stay as they were,
-        and the next choice, which asks that function again, raises it. Where the net checks
-        what it keeps, the holds are compared with those of a whole offer."""
+        The first guard, filter, binding function, priority or timing that fails here is
+        raised, and nothing is asked after it: the step or fire fails with it, what it has
+        launched and reserved standing, and the holds stay as they were at its first offer.
+        Where the net checks what it keeps, the holds are compared with those of a whole
+        offer first, where a function that bears on no hold may fail, which fails nothing."""
         index = net._index if net._index is not None else KeptAnswers.index(net)
         if not index.holds_nets:
             return
         inside = None if net._holding else Within.tree(net)
         if inside is not None and not inside.in_flight:
             return
-        before = net._holding
-        try:
-            holding = Firable._hold(net, Firable._waiting_for_nets(net, maps, thread_limit, due_by))
-        except KeptAnswerError:
-            raise
-        except Exception:
-            return
+        waiting = Firable._waiting_for_nets(net, maps, thread_limit, due_by)
         if net._check:
-            net._holding = before  # as the whole offer's ``_hold`` finds it, which goes by what held before
+            holding = Firable._hold(net, waiting, record=False)
             try:
                 full = Firable._hold(net, Firable._offer(net, maps, thread_limit=thread_limit, due_by=due_by), record=False)
             except KeptAnswerError:
                 raise
             except Exception:
                 full = holding  # a function that does not bear on the holds failed
-            finally:
-                net._holding = holding
             KeptAnswers.agrees(net, "what it holds still", holding, full)
+        Firable._hold(net, waiting)
 
     @staticmethod
     def _waiting_for_nets(
@@ -13824,7 +13818,11 @@ class Firable:
         firable transitions with an arc on a place that holds nets (``_Index.on_nets``)
         that wait for a free token, or, for one that holds a net still, for a thread. The
         others are asked only where one of these waits and they could outrank it
-        (``_outranking``) or, timed as it is, came due before it."""
+        (``_outranking``) or, timed as it is, came due before it. Raises the first failure:
+        those of ``on_nets`` are gone through in declared order, each one's own functions
+        asked first, then, where it waits, its timing and the other timed transitions in
+        declared order until one came due before it (``_first_due``), then those that could
+        outrank it (``_counted_above``)."""
         found = Offer()
         index = KeptAnswers.index(net)
         for transition in index.on_nets:
@@ -29842,11 +29840,13 @@ class NetOperations:
         transition function on a thread launches only while what is in use in the tree
         the net is in, its outermost net and every net inside that, whoever launched
         them, leaves room for it. A guard, a filter, a binding function, a priority or a
-        selector that fails raises as it is, before its firing launches. An observer
+        selector that fails raises as it is, before its firing launches; or, for an unnamed
+        fire, after it, where which nets are held still turns on what it answers
+        (``Firable``). An observer
         that raises when told of the launch does not stop it: the firing is in flight,
         and the observer's error is raised. A fire that fails lands first what it
         launched whose function has returned, a try due among them, and launches
-        nothing more.
+        nothing more; what it reserved stays reserved.
 
         A firing of a transition that waits for its launch is reserved, not launched
         (``Transition.waits_for_launch``): the handle says so (``Firing.reserved``), no
@@ -29942,9 +29942,10 @@ class NetOperations:
         launched something already, which it keeps and hands back. A firing of a
         transition that waits for its launch is reserved, as for ``fire``. A step that
         fails, a guard, a filter, a binding function, a priority or the selector
-        raising as it chooses the next firing, lands first what it launched whose
+        raising as it chooses the next firing, or one but the selector as the step ends and
+        finds which nets it holds still (``Firable``), lands first what it launched whose
         function has returned, waiting for none still running, and launches nothing
-        more."""
+        more; what it reserved stays reserved."""
         from petritype.core.firings import Launching
         with _KeptKeys.change():
             return await Launching.step(net, wait=wait, threads=threads)
