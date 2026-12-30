@@ -603,6 +603,13 @@ async def test_case_f_a_guard_that_fails_for_the_busy_car_alone_fails_the_step_a
         await NetOperations.step(yard, threads=1)
     assert (story, asked) == ([], ["car 3", "car 2"])
     await Scrapyard.assert_held(car_2)
+    NetOperations.switch_off(yard, "Weigh")
+    NetParams.set(yard, "broken", "")
+    asked.clear()
+    for _ in range(2):  # and the second asks nothing again, since nothing has changed
+        assert await NetOperations.step(yard, threads=1) == []
+        assert asked == ["car 3", "car 2"]
+    await Scrapyard.assert_held(car_2)
     await press_ends()
 
 

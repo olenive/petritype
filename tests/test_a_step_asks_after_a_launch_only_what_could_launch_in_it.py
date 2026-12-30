@@ -21,6 +21,7 @@ from petritype import (
     Transition,
 )
 from petritype.core.binding_functions import Candidates
+from petritype.core.firings import Launching
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.counts_calls]
 
@@ -150,6 +151,17 @@ async def test_a_timed_transition_that_has_launched_keeps_none_off_the_offer():
     assert set(asked) == {1}
 
 
+async def test_a_timed_transition_that_launched_earlier_in_the_round_is_no_part_of_a_later_step_of_it():
+    """``Ring``, due again at once, launched in an earlier step of the round of a run: the
+    next step of the round launches ``Weigh`` and, after it, no ``Ring``."""
+    rings = Transition("Ring", lambda load: None, inline=True, auto_concurrency=2, timing=Timings.after(0 * MINUTE),
+                       inputs=[Arcs.take("load", "Loads")])
+    net = depot([1, 1], rings)
+    flights = Launching.maximal_step(net, Launching.thread_limit(net, None), timed_chosen=frozenset({"Ring"}))
+    assert [flight.transition.name for flight in flights] == ["Weigh"]
+    await NetOperations.wait(net, [flight.handle for flight in flights])
+
+
 @EACH
 async def test_a_transition_that_waits_for_a_thread_is_asked_nothing(kind: str):
     """``Haul`` has the one thread, so that it cannot launch again in the step, whichever of
@@ -161,6 +173,31 @@ async def test_a_transition_that_waits_for_a_thread_is_asked_nothing(kind: str):
     assert set(asked) == {1}
     with pytest.raises(NoAnswer, match="load 2"):
         await step(net)
+
+
+async def test_a_transition_whose_thread_the_system_would_refuse_too_is_not_tried(monkeypatch: pytest.MonkeyPatch):
+    """The system refuses ``Haul`` a thread while ``Press`` has one. ``Tow``, which needs one
+    too, waits as ``Haul`` does, and ``Weigh``, which needs none, launches."""
+    gate = threading.Event()
+    refused: list[str] = []
+
+    def cannot_start(self: threading.Thread) -> None:
+        refused.append(self.name)
+        raise RuntimeError("can't start new thread")
+
+    net = depot(
+        [1], Place("Bales", int, [1]), Place("Cars", int, [1]),
+        Transition("Press", lambda bale: None if gate.wait(5) else None, inputs=[Arcs.take("bale", "Bales")]),
+        Transition("Haul", lambda van: None, inputs=[Arcs.take("van", "Vans")]),
+        Transition("Tow", lambda car: None, inputs=[Arcs.take("car", "Cars")]),
+    )
+    pressing = await NetOperations.fire(net, "Press")
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", cannot_start)
+        assert await step(net) == ["Weigh"]
+    assert len(refused) == 1
+    gate.set()
+    await NetOperations.wait(net, [pressing])
 
 
 @pytest.mark.parametrize("chosen", ["Haul", "Weigh"])
@@ -208,7 +245,7 @@ async def test_a_transition_that_waits_as_the_step_begins_is_no_part_of_it(by_fu
 
 
 async def two_timed(loads: list[int], washes: Transition) -> Net:
-    """A depot at 9:02, where ``washes``, ``Wash`` due at 9:01, waits for the van that ``Look``,
+    """A depot at 9:02, where ``washes``, ``Wash``, due by then, waits for the van that ``Look``,
     reserved, reads, and ``Polish``, due at 9:02, can launch."""
     source = ManualTime(NINE)
     net = depot(loads, look(reserved=True), after=(washes, polish()), source=source)
@@ -247,6 +284,17 @@ async def test_a_timed_transition_that_waits_is_not_asked_where_none_due_later_c
     NetOperations.switch_off(net, "Polish")
     assert await step(net) == ["Weigh"]
     assert kind != "priority" or set(asked) == {1}
+    with pytest.raises(NoAnswer, match="load 2"):
+        await step(net)
+
+
+async def test_a_timed_transition_that_waits_and_came_due_no_earlier_is_not_asked():
+    """``Wash`` came due at 9:02 as ``Polish`` did, so it keeps ``Polish`` off no offer: its
+    priority is not asked of load 2, and the next step meets it."""
+    asked: list[int] = []
+    net = await two_timed([1, 2], wash("priority", asked, Timings.after(2 * MINUTE)))
+    assert await step(net) == ["Weigh", "Polish"]
+    assert set(asked) == {1}
     with pytest.raises(NoAnswer, match="load 2"):
         await step(net)
 

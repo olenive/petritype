@@ -13426,8 +13426,9 @@ class Offer:
     the firable transitions share, ``None`` when none is firable; ``offered`` those of
     them that can launch now, in declared order, each with the binding it launches
     with in ``bindings``; ``waiting`` those that wait for a free token, each with its
-    oldest binding counting tokens in use, a timed one whenever it came due; ``waiting_for_thread`` those that could
-    launch but for the thread limit (``ThreadLimits.fits``), in declared order;
+    oldest binding counting tokens in use, a timed one whenever it came due;
+    ``waiting_for_thread`` those that could launch but for the thread limit
+    (``ThreadLimits.fits``), in declared order;
     ``priorities`` the priority of every enabled transition that holds others back,
     by name: a timed transition only once due. ``due_later`` holds each timed
     transition firable at ``level`` that can launch now but came due later than
@@ -14234,7 +14235,8 @@ class _Index:
     What a check for nets to hold still goes by (``Firable._hold_after``): ``on_nets``,
     the transitions with an input arc, other than an inhibitor arc, on a place that holds
     nets, in declared order, which alone can hold a net still; and ``ranked``, whether two
-    transitions of the net may differ in priority, without which none outranks another. What a search for one that outranks another
+    transitions of the net may differ in priority, without which none outranks another.
+    What a search for one that outranks another
     goes by (``Firable._counted_above``): ``by_function``, the transitions whose priority is
     a function, in declared order; ``by_number``, the others, highest priority first and in
     declared order among equals; and ``position``, each one's position among all, by name.

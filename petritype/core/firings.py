@@ -3399,10 +3399,12 @@ class Launching:
         thread is asked nothing; the others are searched for a binding, by the answer the net
         keeps, worked out again only where the launch reached (``KeptAnswers``); and only one
         that can launch is asked its priority, which must be ``level``, and whether it is due.
-        Of the timed ones those that came due first are offered (``TimedTransitions``), unless
-        one of ``timed``, which were firable as the step began, each with the instant it came
-        due then, and have not launched in it, came due before them and is firable still: it
-        waits, and is asked that it is only where it would keep one off the offer so."""
+        Of the timed ones those that came due first are offered (``TimedTransitions``).
+
+        ``timed`` are the timed transitions that were firable as the step began and have not
+        launched in it, each with the instant it had come due. One of them that waits, came due
+        before those that can launch and is firable still keeps them off the offer. Whether it is
+        firable still is asked only where one that came due later can launch."""
         able: list[tuple[Transition, Optional[int]]] = []
         bindings: dict[str, Stage1Binding] = {}
         for transition in members:
