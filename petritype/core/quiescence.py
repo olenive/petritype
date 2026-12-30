@@ -14,12 +14,15 @@ to a token, a query, and a reader of a state at a place that shows it (``Quiesce
 
 from __future__ import annotations
 
+import collections
+import itertools
+import typing
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from petritype.core.filters import QUIESCENT, GuardParts
 from petritype.core.net_components import (
-    _ArcLimits, _Asks, _NETS_BY_ID, _piece_numbers, _place_words, Arcs, Batches, Containment, FailureInside, HeldTokens, InputArc,
+    _ArcLimits, _Asks, _ByKey, _NETS_BY_ID, _paired_values, _piece_numbers, _place_words, Arcs, Batches, Containment, FailureInside, HeldTokens, InputArc,
     KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, Transition,
 )
 
@@ -176,6 +179,106 @@ class Quiescence:
         return Verdict(True) if lasting else Verdict(failed is None, False, failed)
 
 
+class _Pairs:
+    """The pairs that the ``same_key`` parts of the guard of ``transition`` make of its arcs, and
+    the tokens of ``net`` that pair along them, as ``notes`` have asked the filters of the arcs
+    (``Reads._keeps_short``). Of two arcs paired, the one declared later is looked up by the keys
+    of a token of the other, its ``source``; it has one source alone."""
+
+    def __init__(self, net: Net, transition: Transition, notes: Mapping[Any, Any]) -> None:
+        self.net, self.transition, self.notes = net, transition, notes
+        self.arcs = {arc.name: arc for arc in transition.inputs}
+        self.places = NetOperations.maps(net)[0]
+        order = {arc.name: at for at, arc in enumerate(transition.inputs)}
+        self.keys: dict[str, tuple[str, list[tuple[str, str]]]] = {}  # by a later arc, its source and both keys
+        for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
+            if part.function == "same_key":
+                first, second = sorted(part.arcs or (), key=lambda side: order[side.arc])
+                self.keys.setdefault(second.arc, (first.arc, []))[1].append((first.key, second.key))
+
+    def _values(self, place: Place, index: int, keys: list[str]) -> Optional[tuple]:
+        from petritype.core.keys import Keys  # the module imports this one
+
+        return _paired_values(place, index, place._tokens[index], keys, Keys)
+
+    def source(self, arc: InputArc) -> Optional[InputArc]:
+        found = self.keys.get(arc.name)
+        return None if found is None else self.arcs[found[0]]
+
+    def later(self, arc: InputArc) -> list[InputArc]:
+        """The arcs whose source ``arc`` is."""
+        return [self.arcs[name] for name, (source, _keys) in self.keys.items() if source == arc.name]
+
+    def looked_up(self, arc: InputArc) -> Any:
+        """By what ``arc`` is looked up: its source and the keys of both."""
+        return self.keys.get(arc.name)
+
+    def _with(self, arc: InputArc, index: int, other: InputArc) -> Iterator[int]:
+        """The tokens that the filter of ``other`` accepts and that pair with the token of ``arc``
+        at ``index``, oldest first. No token pairs with itself."""
+        found_of_arc = self.keys.get(arc.name)
+        if found_of_arc is not None and found_of_arc[0] == other.name:
+            keys = [(mine, theirs) for theirs, mine in found_of_arc[1]]
+        else:
+            keys = self.keys[other.name][1]
+        place, on = self.places[arc.place], self.places[other.place]
+        values = self._values(place, index, [mine for mine, _theirs in keys])
+        if values is None:
+            return
+        offered = self._by_key(other, on, [theirs for _mine, theirs in keys]).of(values)
+        at = 0
+        while (found := offered.at(at)) is not None:
+            if on is not place or found != index:
+                yield found
+            at += 1
+
+    def _by_key(self, arc: InputArc, place: Place, keys: list[str]) -> _ByKey:
+        """What the search has looked up of ``arc`` by ``keys``, or else will."""
+        noted = typing.cast(dict, self.notes)
+        key = ("looked up", id(arc.filter), id(place), *keys)
+        found = noted.get(key)
+        if found is None:
+            found = noted[key] = _ByKey(_Asks.accepted(noted, arc, place, self.net.params), keys)
+        return found
+
+    def has_one(self, arc: InputArc, index: int, other: InputArc) -> bool:
+        return next(self._with(arc, index, other), None) is not None
+
+    def _accepted(self, arc: InputArc) -> Iterator[int]:
+        accepted, at = _Asks.accepted(typing.cast(dict, self.notes), arc, self.places[arc.place], self.net.params), 0
+        while (found := accepted.at(at)) is not None:
+            yield found
+            at += 1
+
+    def enough_for_later(self, source: InputArc, arc: InputArc, needs: int) -> bool:
+        """Whether ``arc`` finds ``needs`` tokens beside those of its ``source``: of the key of one
+        of them, or, in a batch firing, whose each time has a token of its own along a source that
+        takes, of the keys of them all."""
+        a_key_each_time = self.transition.batch and source.does == "take"
+        found: set[int] = set()
+        for index in self._accepted(source):
+            if not a_key_each_time:
+                found.clear()
+            found.update(itertools.islice(self._with(source, index, arc), needs))
+            if len(found) >= needs:
+                return True
+        return False
+
+    def enough_for_earlier(self, arc: InputArc, later: Sequence[InputArc], needs: int) -> bool:
+        """Whether ``arc`` finds ``needs`` tokens that each ``later`` arc has one to pair with, and
+        of one key where that one reads, since it has one token for every time of a batch firing."""
+        place, found = self.places[arc.place], collections.Counter[Any]()
+        read = [theirs for each in later if each.does != "take" for theirs, _mine in self.keys[each.name][1]]
+        for index in self._accepted(arc):
+            if not all([self.has_one(arc, index, each) for each in later]):
+                continue
+            key = self._values(place, index, read) if read else ()
+            found[key] += 1
+            if found[key] >= needs:
+                return True
+        return False
+
+
 class Reads:
     """Functions over the readings of the key that an answer of a transition rests on, which
     its notes hold (``_Answer.notes``). A change in a carried net drops the answer
@@ -274,38 +377,45 @@ class Reads:
     @staticmethod
     def _keeps_short(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:
         """The first token ``arc``, which takes or reads, refused for such a key as the search came
-        to it, where its filter accepts fewer tokens than the arcs with that filter at the place
-        need together (``_needs``): no token is given to two arcs. For an arc that ``same_key``
-        pairs, the tokens of one key are judged first, by what it needs together with the arc it
-        is paired with, if that one shares its place and its filter. A search may end before it has
-        come to each token, so the filter is asked of the rest, until it has accepted enough."""
-        refused = Reads._failed(arc, place, notes, True)
+        to it, where its filter accepts fewer tokens than the arc needs (``_needs``), or than it
+        needs together with the other arcs that have the same filter at the place: no token is
+        given to two arcs. A search may end before it has come to each token, so the filter is
+        asked of the rest, until it has accepted enough.
+
+        Of an arc that ``same_key`` pairs only the tokens with one to pair with count
+        (``_Pairs``), since no other is of use to it, whichever of the two arcs is declared
+        first. Where none of the tokens refused has one, the other arc is short too, and an arc
+        declared first is judged by itself."""
+        refused = sorted(Reads._failed(arc, place, notes, True))
         if not refused:
             return None
-        sharing = [
+        alike = [
             each for each in transition._token_inputs
             if each.does != "inhibit" and each.place == arc.place and each.filter == arc.filter
         ]
-        pairs = [
-            {side.arc for side in part.arcs or ()} for part in GuardParts.of(transition.guard) if part.function == "same_key"
-        ] if transition.guard is not None else []
-        tied = [each for each in sharing if each is arc or any([{arc.name, each.name} == pair for pair in pairs])]
-        filters = {id(each.filter) for each in tied}
-        offered: list[Any] = [
-            each for key, found in notes.items()
-            if isinstance(key, tuple) and key[0] == "looked up" and key[1] in filters and key[2] == id(place)
-            for each in found.offered.values()
-        ] if any([arc.name in pair for pair in pairs]) else []
-        if offered:
-            needs = sum([Reads._needs(net, transition, each) for each in tied])
-            of_the_keys = refused.intersection([index for each in offered for index in each.listed])
-            if of_the_keys and all([each.at(needs - 1) is None for each in offered]):
-                return min(of_the_keys)
-            if len(tied) == len(sharing):
+        pairs = _Pairs(net, transition, notes)
+        needs = Reads._needs(net, transition, arc)
+        together = sum([Reads._needs(net, transition, each) for each in alike])
+
+        def short_together() -> bool:
+            return together > 0 and _Asks.accepted(notes, arc, place, net.params).at(together - 1) is None
+
+        source = pairs.source(arc)
+        if source is not None:
+            refused = [index for index in refused if pairs.has_one(arc, index, source)]
+            # The arcs that are looked up by the same keys of the same token share its tokens.
+            by = pairs.looked_up(arc)
+            shared = sum([Reads._needs(net, transition, each) for each in alike if pairs.looked_up(each) == by])
+            if not refused:
                 return None
-        needs = sum([Reads._needs(net, transition, each) for each in sharing])
-        accepted = _Asks.accepted(notes, arc, place, net.params)
-        return min(refused) if needs and accepted.at(needs - 1) is None else None
+            short = not pairs.enough_for_later(source, arc, shared) or (together > shared and short_together())
+            return refused[0] if short else None
+        later = pairs.later(arc)
+        paired = [index for index in refused if all([pairs.has_one(arc, index, each) for each in later])] if later else []
+        if paired:
+            short = not pairs.enough_for_earlier(arc, later, needs) or (together > needs and short_together())
+            return paired[0] if short else None
+        return refused[0] if short_together() else None
 
     @staticmethod
     def _closes(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:

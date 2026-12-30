@@ -988,9 +988,10 @@ once per generation and lays it out.
   and an arc of it is not met because the key `quiescent` (§13.1) of a token is
   false only because a guard, a filter or a binding function failed in a net the
   token carries. Its filter refused the token, and accepts fewer tokens than
-  the transition's arcs with that filter at the place need together; or it is
-  an inhibitor arc that counts the token, and would be met if each such key were
-  true. To tell this, the filter is also asked of
+  the transition's arcs with that filter at the place need together, of which
+  only those with a token to pair with count for an arc that `same_key` pairs; or
+  it is an inhibitor arc that counts the token, and would be met if each such
+  key were true. To tell this, the filter is also asked of
   tokens that the search for a binding did not come to, and where it fails of
   one, this is absent. `{place, port?, token, path, nested_id, transition,
   error_type, message}`: `place`, `port` and `token` are the first token so

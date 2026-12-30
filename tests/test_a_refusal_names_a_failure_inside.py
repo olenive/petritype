@@ -2,7 +2,7 @@
 function that failed in a net the token carries (``rules/nets-inside-nets.md`` 24): the status, a fire
 by name and the wire name the failure."""
 
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -157,103 +157,225 @@ async def test_an_arc_that_found_its_tokens_names_no_failure_inside(needs: int, 
         assert str(refused.value).endswith("the clock on the wall is broken" if named else "is not enabled: no binding")
 
 
-@pytest.mark.parametrize("accepted", [True, False])
-def test_an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside(accepted: bool):
-    """``Crush`` takes the oldest car of the owner a slip names, and an operator, of whom there is
-    none. Car 1 is broken, and car 2 of the same owner is quiescent or has work left."""
-    cars = [
-        Yard.car(1, params={"owner": 1}, guard=Guards.function(Counted(BROKEN), name="looks at the clock")),
-        Yard.car(0 if accepted else 1, params={"owner": 1}),
-    ]
-    yard = Yard.yard(*cars, keys={"owner": Key(lambda car: car.params["owner"], kind=int)}, more=(
-        Place("Slips", int, [1], keys={"owner": Key(lambda slip: slip, kind=int)}), Place("Operators", int),
+def of(owner: Any, oil: int = 0) -> Net:
+    """A car of ``owner``, quiescent unless it has ``oil`` to drain."""
+    return Yard.car(oil, params={"owner": owner})
+
+
+def failing(owner: Any) -> Net:
+    return Yard.car(1, params={"owner": owner}, guard=Guards.function(Counted(BROKEN), name="looks at the clock"))
+
+
+OWNER = {"owner": Key(lambda car: car.params["owner"], kind=str)}
+SLIP = {"owner": Key(lambda slip: slip, kind=str)}
+EITHER_FIRST = pytest.mark.parametrize("cars_first", [False, True])
+
+
+def crushes_for(slip: str, car: Net, permit: int) -> int:
+    return permit
+
+
+def crushes_in_batches(slip: list[str], car: list[Net], permit: list[int]) -> list[int]:
+    return permit
+
+
+def crushes_in_batches_for_one(slip: str, car: list[Net], permit: list[int]) -> list[int]:
+    return permit
+
+
+def crushing_for(
+    slips: list[str], cars: list[Net], cars_first: bool, reads: bool = False, batch: bool = False, permits: int = 0,
+) -> Net:
+    """A yard whose ``Crush for`` takes a slip, or ``reads`` it, a car of the owner that the slip
+    names, and a permit; twice at least in a ``batch``."""
+    each = {"list_of": 1} if batch else {}
+    slip = Arcs.read("slip", "Slips") if reads else Arcs.take("slip", "Slips", **each)
+    arcs = [slip, Arcs.take("car", "Cars", filter=QUIESCENT, **each)]
+    return Yard.yard(*cars, keys=OWNER, more=(
+        Place("Slips", str, slips, keys=SLIP), Place("Permits", int, [1] * permits),
         Transition(
-            "Crush for", lambda slip, car, operator: operator, inline=True, guard=Guards.same_key(("slip", "owner"), ("car", "owner")),
-            inputs=[Arcs.take("slip", "Slips"), Arcs.take("car", "Cars", filter=QUIESCENT), Arcs.take("operator", "Operators")],
-            outputs=[Arcs.output("scrap", "Scrap")],
+            "Crush for", crushes_for if not batch else crushes_in_batches_for_one if reads else crushes_in_batches, inline=True,
+            guard=Guards.same_key(("slip", "owner"), ("car", "owner")),
+            inputs=[*(reversed(arcs) if cars_first else arcs), Arcs.take("permit", "Permits", **each)],
+            outputs=[Arcs.output("scrap", "Scrap")], **({"batch": True, "batch_at_least": 2} if batch else {}),
         ),
     ))
-    told = TransitionStatuses.of(yard, "Crush for").failure_inside
-    assert (None if told is None else told.token) == (None if accepted else 1)
 
 
-@pytest.mark.parametrize("first", ["the other owner's", "the slip's owner's"])
-def test_an_arc_paired_by_a_key_names_the_failure_of_a_token_of_that_key(first: str):
-    """The slip names owner 1, whose car is broken. Owner 2 has a quiescent car, which is of no use
-    to ``Crush for``, and a broken one, of which nothing is said."""
-    looks = Guards.function(Counted(BROKEN), name="looks at the clock")
-    ours, theirs = Yard.car(1, params={"owner": 1}, guard=looks), [Yard.car(1, params={"owner": 2}, guard=looks), Yard.car(0, params={"owner": 2})]
-    cars = [*theirs, ours] if first == "the other owner's" else [ours, *theirs]
-    yard = Yard.yard(*cars, keys={"owner": Key(lambda car: car.params["owner"], kind=int)}, more=(
-        Place("Slips", int, [1], keys={"owner": Key(lambda slip: slip, kind=int)}),
-        Transition(
-            "Crush for", lambda slip, car: slip, inline=True, guard=Guards.same_key(("slip", "owner"), ("car", "owner")),
-            inputs=[Arcs.take("slip", "Slips"), Arcs.take("car", "Cars", filter=QUIESCENT)], outputs=[Arcs.output("scrap", "Scrap")],
-        ),
-    ))
-    told = TransitionStatuses.of(yard, "Crush for").failure_inside
-    assert told is not None and told.token == cars.index(ours) + 1
+def car_named(yard: Net, transition: str = "Crush for") -> Any:
+    """The position among the cars of the one whose failure the status of ``transition`` names."""
+    status = TransitionStatuses.of(yard, transition)
+    assert not status.enabling.enabled and not status.enabling_failed
+    assert TransitionStatuses.of_net(yard)[transition].failure_inside == status.failure_inside
+    return None if status.failure_inside is None else status.failure_inside.token - 1
 
 
-def couple(front: Net, back: Net) -> int:
-    return 1
+@EITHER_FIRST
+def test_an_arc_paired_by_a_key_names_the_failure_of_a_token_of_that_key(cars_first: bool):
+    """The slip names Ann, whose car is broken. Ben has a quiescent car, which is of no use to
+    ``Crush for``, and a broken one, of which nothing is said."""
+    def named(*cars: Net) -> Any:
+        return car_named(crushing_for(["Ann"], list(cars), cars_first))
+
+    assert named(failing("Ann"), failing("Ben"), of("Ben")) == 0
+    assert named(failing("Ben"), of("Ben"), failing("Ann")) == 2
+    assert named(failing("Ben"), of("Ann", oil=1), failing("Ann"), of("Ben")) == 2, "Ann's other car has work left"
 
 
-def coupling(*cars: Net, back: Optional[dict] = None, yard: Optional[dict] = None, **declared: Any) -> Net:
-    """A yard in which ``Couple`` takes a front car and a back car along two arcs, and a permit, of
-    which there is none, so that enough cars do not let it fire. ``back`` is what its second arc declares
-    otherwise, and ``yard`` what the yard does."""
-    back = back or {}
-    arcs = [Arcs.take("front", "Cars", filter=QUIESCENT), (back.get("does", Arcs.take))(
-        "back", back.get("place", "Cars"), filter=back.get("filter", Filters.equal("quiescent", True)),
-    )]
-    return Yard.yard(*cars, **(yard or {}), more=(Place("Permits", int), Transition(
-        "Couple", lambda front, back, permit: permit, inline=True, inputs=[*arcs, Arcs.take("permit", "Permits")],
-        outputs=[Arcs.output("scrap", "Scrap")], **declared,
+@EITHER_FIRST
+def test_an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside(cars_first: bool):
+    """Ann has a second car, which is quiescent, so that a permit alone is wanting. With a slip for
+    each owner, a car of either is enough."""
+    def named(slips: list[str], *cars: Net) -> Any:
+        return car_named(crushing_for(slips, list(cars), cars_first))
+
+    assert named(["Ann"], failing("Ann"), of("Ann"), of("Ben", oil=1)) is None
+    assert named(["Ann", "Ben"], failing("Ann"), of("Ben")) is None
+    assert named(["Ann"], failing("Ann"), of("Ben")) == 0
+    if cars_first:  # with no slip, the arc on the cars is judged by itself
+        assert named([], failing("Ann"), of("Ann")) is None
+        assert named([], failing("Ann"), of("Ann", oil=1)) == 0
+
+
+@EITHER_FIRST
+def test_an_arc_paired_by_a_key_needs_a_token_for_each_time_of_a_batch_firing(cars_first: bool):
+    """Each slip has found its car, though no owner has two. Where one has not, the failure in the
+    car that it would take is named."""
+    def named(slips: list[str], permits: int) -> Any:
+        cars = [failing("Ann"), of("Ann"), of("Ben"), of("Cat")]
+        return car_named(crushing_for(slips, cars, cars_first, batch=True, permits=permits))
+
+    assert named(["Ann", "Ben"], 0) is None
+    assert named(["Ann", "Ann"], 2) == 0
+
+
+@EITHER_FIRST
+def test_an_arc_paired_by_a_key_with_one_that_reads_needs_every_token_of_one_key(cars_first: bool):
+    """One slip is read for all the times of a firing, so its cars are all of one owner. Ann is one
+    quiescent car short, on account of the failure."""
+    def named(permits: int, *cars: Net) -> Any:
+        return car_named(crushing_for(["Ann", "Ben"], list(cars), cars_first, reads=True, batch=True, permits=permits))
+
+    assert named(2, failing("Ann"), of("Ann"), of("Ben")) == 0
+    assert named(0, failing("Ann"), of("Ann"), of("Ben"), of("Ann")) is None
+
+
+def coupling(
+    *cars: Net, filters: tuple[Any, Any] = (QUIESCENT, Filters.equal("quiescent", True)), back: Any = Arcs.take, hitches: int = 1,
+) -> Net:
+    """A yard in which ``Couple`` takes a front car and a ``back`` car along two arcs, and a hitch."""
+    return Yard.yard(*cars, more=(Place("Hitches", int, [1] * hitches), Transition(
+        "Couple", lambda front, back, hitch: hitch, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+        inputs=[Arcs.take("front", "Cars", filter=filters[0]), back("back", "Cars", filter=filters[1]), Arcs.take("hitch", "Hitches")],
     )))
 
 
+def has_a_tank(tanks: int) -> Any:
+    """A filter by a closure that captures ``tanks``: two made apart are not the same, and a net has
+    each under a name of its own."""
+    return Filters.all_of(QUIESCENT, Filters.function(lambda car: len(car.places) >= tanks, name=f"has {tanks} tanks"))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing", ["first", "last"])
-@pytest.mark.parametrize("back", [
-    {}, {"filter": QUIESCENT}, {"does": Arcs.read},
-], ids=["two filters alike", "one filter", "the second reads"])
-@pytest.mark.parametrize(("quiescent", "named"), [(1, True), (2, False)], ids=["one car too few", "cars enough"])
-async def test_two_arcs_with_one_filter_at_one_place_name_the_failure_that_keeps_them_short(
-    quiescent: int, named: bool, back: dict, failing: str,
-):
+@pytest.mark.parametrize("back", [Arcs.take, Arcs.read], ids=["takes", "reads"])
+async def test_two_arcs_with_one_filter_at_one_place_name_the_failure_that_keeps_them_short(back: Any):
     """No token is given to two arcs, so ``Couple`` needs two quiescent cars. One car is broken."""
-    cars = [Yard.car(0) for _ in range(quiescent)]
-    cars.insert(0 if failing == "first" else quiescent, broken())
-    yard = coupling(*cars, back=back)
-    told = TransitionStatuses.of(yard, "Couple").failure_inside
-    assert (None if told is None else told.token) == ((1 if failing == "first" else quiescent + 1) if named else None)
-    assert TransitionStatuses.of_net(yard)["Couple"].failure_inside == told
-    with pytest.raises(NotEnabledError) as refused:
-        await NetOperations.fire(yard, "Couple")
-    assert refused.value.failure_inside == told and refused.value.__cause__ is (BROKEN if named else None)
+    one = has_a_tank(1)
+    for filters in ((QUIESCENT, QUIESCENT), (QUIESCENT, Filters.equal("quiescent", True)), (one, one)):
+        for cars, hitches, named in (
+            ([broken(), Yard.car(0)], 1, 0), ([Yard.car(0), broken()], 1, 1), ([broken(), Yard.car(0), Yard.car(0)], 0, None),
+        ):
+            yard = coupling(*cars, filters=filters, back=back, hitches=hitches)
+            assert car_named(yard, "Couple") == named
+            with pytest.raises(NotEnabledError) as refused:
+                await NetOperations.fire(yard, "Couple")
+            assert refused.value.__cause__ is (None if named is None else BROKEN)
+    for filters in ((has_a_tank(1), has_a_tank(2)), (QUIESCENT, Filters.not_equal("quiescent", False))):
+        assert car_named(coupling(broken(), Yard.car(0), filters=filters, back=back), "Couple") is None, "each arc by itself"
 
 
-def test_two_arcs_with_other_filters_at_one_place_are_counted_apart():
-    """The back car may not be red. The filter of each arc accepts the car that the arc needs."""
-    not_red = Filters.all_of(QUIESCENT, Filters.function(lambda car: not car.params.get("red"), name="not red"))
-    yard = coupling(broken(), Yard.car(0), back={"filter": not_red})
-    assert TransitionStatuses.of(yard, "Couple").failure_inside is None
+def couples_the_rest(front: Net, back: list[Net], hitch: int) -> int:
+    return hitch
 
 
-@pytest.mark.parametrize(("models", "named"), [
-    (("van", "van"), 1), (("van", "van", "van"), None), (("van", "van", "bus"), 1), (("van", "bus", "bus"), None),
-], ids=["one van too few", "vans enough", "a bus is no van", "two buses do"])
-def test_two_arcs_paired_by_a_key_at_one_place_name_the_failure_that_keeps_them_short(models: tuple, named: Any):
-    """``Couple`` takes two cars of one model. Car 1, a van, is broken."""
-    looks = Guards.function(Counted(BROKEN), name="looks at the clock")
-    cars = [Yard.car(1, params={"model": models[0]}, guard=looks), *(Yard.car(0, params={"model": each}) for each in models[1:])]
-    yard = coupling(
-        *cars, yard={"keys": {"model": Key(lambda car: car.params["model"], kind=str)}},
-        guard=Guards.same_key(("front", "model"), ("back", "model")),
-    )
-    told = TransitionStatuses.of(yard, "Couple").failure_inside
-    assert (None if told is None else told.token) == named
+def couples_in_batches(front: list[Net], back: list[Net], hitch: list[int]) -> list[int]:
+    return hitch
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("quiescent", [0, 2, 3, 4])
+def test_arcs_with_one_filter_at_one_place_need_the_sum_of_what_each_needs(batch: bool, quiescent: int):
+    """One car and all the rest, two at least; or one along each arc of a batch firing, for two
+    times at least."""
+    named = quiescent < (4 if batch else 3)
+    each = {"list_of": 1} if batch else {}
+    rest = each or {"list_of": "all", "at_least": 2}
+    yard = Yard.yard(broken(), *(Yard.car(0) for _ in range(quiescent)), more=(
+        Place("Hitches", int, [1, 2] if named else []),
+        Transition(
+            "Couple", couples_in_batches if batch else couples_the_rest, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+            inputs=[Arcs.take("front", "Cars", filter=QUIESCENT, **each), Arcs.take("back", "Cars", filter=QUIESCENT, **rest),
+                    Arcs.take("hitch", "Hitches", **each)],
+            **({"batch": True, "batch_at_least": 2} if batch else {}),
+        ),
+    ))
+    assert car_named(yard, "Couple") == (0 if named else None)
+
+
+@pytest.mark.parametrize("by_a_slip", [False, True])
+def test_two_paired_arcs_with_one_filter_at_one_place_need_two_tokens_of_one_key(by_a_slip: bool):
+    """``Couple`` takes two cars of one owner. Its two arcs are paired with each other, or each with
+    a slip. Ben's one quiescent car makes no pair."""
+    def pair(one: str, other: str) -> Any:
+        return Guards.same_key((one, "owner"), (other, "owner"))
+
+    def named(*cars: Net) -> Any:
+        return car_named(Yard.yard(*cars, keys=OWNER, more=(
+            Place("Slips", str, ["Ann", "Ben"], keys=SLIP), Place("Hitches", int),
+            Transition(
+                "Couple", lambda slip, front, back, hitch: hitch, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+                inputs=[Arcs.take("slip", "Slips"), Arcs.take("front", "Cars", filter=QUIESCENT),
+                        Arcs.take("back", "Cars", filter=QUIESCENT), Arcs.take("hitch", "Hitches")],
+                guard=Guards.all_of(pair("slip", "front"), pair("slip", "back")) if by_a_slip else pair("front", "back"),
+            ),
+        )), "Couple")
+
+    assert named(of("Ben"), failing("Ann"), of("Ann")) == 1
+    assert named(of("Ben"), failing("Ann"), of("Ann"), of("Ann")) is None
+
+
+@EITHER_FIRST
+def test_two_arcs_paired_apart_with_one_filter_at_one_place_are_short_together(cars_first: bool):
+    """Each of two arcs takes a car for a slip of its own place. Both slips name Ann."""
+    def named(*cars: Net) -> Any:
+        slips = [Arcs.take("one", "Slips"), Arcs.take("other", "More slips")]
+        taken = [Arcs.take("front", "Cars", filter=QUIESCENT), Arcs.take("back", "Cars", filter=QUIESCENT)]
+        return car_named(Yard.yard(*cars, keys=OWNER, more=(
+            Place("Slips", str, ["Ann"], keys=SLIP), Place("More slips", str, ["Ann"], keys=SLIP), Place("Hitches", int),
+            Transition(
+                "Couple", lambda one, other, front, back, hitch: hitch, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+                inputs=[*(taken + slips if cars_first else slips + taken), Arcs.take("hitch", "Hitches")],
+                guard=Guards.all_of(
+                    Guards.same_key(("one", "owner"), ("front", "owner")), Guards.same_key(("other", "owner"), ("back", "owner")),
+                ),
+            ),
+        )), "Couple")
+
+    assert named(failing("Ann"), of("Ann")) == 0
+    assert named(failing("Ann"), of("Ann"), of("Ann")) is None
+
+
+@pytest.mark.parametrize("inhibitor", [False, True])
+def test_an_arc_at_another_place_or_an_inhibitor_arc_adds_nothing_to_what_an_arc_needs(inhibitor: bool):
+    yard = Yard.yard(broken(), Yard.car(0), more=(
+        Place("Street", Net, [Yard.car(0)], nested=True), Place("Hitches", int),
+        Transition(
+            "Couple", lambda car, other, hitch: hitch, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+            inputs=[Arcs.take("car", "Cars", filter=QUIESCENT), Arcs.take("other", "Street", filter=QUIESCENT),
+                    Arcs.take("hitch", "Hitches"), *([Arcs.inhibit("full", "Cars", count=2, filter=QUIESCENT)] if inhibitor else [])],
+        ),
+    ))
+    assert car_named(yard, "Couple") is None
 
 
 class NoAnswer(Exception):
