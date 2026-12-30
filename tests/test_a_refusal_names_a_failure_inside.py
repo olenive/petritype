@@ -195,6 +195,66 @@ def test_an_arc_paired_by_a_key_names_the_failure_of_a_token_of_that_key(first: 
     assert told is not None and told.token == cars.index(ours) + 1
 
 
+def couple(front: Net, back: Net) -> int:
+    return 1
+
+
+def coupling(*cars: Net, back: Any = {}, yard: Any = {}, **declared: Any) -> Net:
+    """A yard in which ``Couple`` takes a front car and a back car along two arcs, and a permit, of
+    which there is none, so that enough cars do not let it fire. ``back`` is what its second arc declares
+    otherwise."""
+    arcs = [Arcs.take("front", "Cars", filter=QUIESCENT), (back.get("does", Arcs.take))(
+        "back", back.get("place", "Cars"), filter=back.get("filter", Filters.equal("quiescent", True)),
+    )]
+    return Yard.yard(*cars, **yard, more=(Place("Permits", int), Transition(
+        "Couple", lambda front, back, permit: permit, inline=True, inputs=[*arcs, Arcs.take("permit", "Permits")],
+        outputs=[Arcs.output("scrap", "Scrap")], **declared,
+    )))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["first", "last"])
+@pytest.mark.parametrize("back", [
+    {}, {"filter": QUIESCENT}, {"does": Arcs.read},
+], ids=["two filters alike", "one filter", "the second reads"])
+@pytest.mark.parametrize(("quiescent", "named"), [(1, True), (2, False)], ids=["one car too few", "cars enough"])
+async def test_two_arcs_with_one_filter_at_one_place_name_the_failure_that_keeps_them_short(
+    quiescent: int, named: bool, back: dict, failing: str,
+):
+    """No token is given to two arcs, so ``Couple`` needs two quiescent cars. One car is broken."""
+    cars = [Yard.car(0) for _ in range(quiescent)]
+    cars.insert(0 if failing == "first" else quiescent, broken())
+    yard = coupling(*cars, back=back)
+    told = TransitionStatuses.of(yard, "Couple").failure_inside
+    assert (None if told is None else told.token) == ((1 if failing == "first" else quiescent + 1) if named else None)
+    assert TransitionStatuses.of_net(yard)["Couple"].failure_inside == told
+    with pytest.raises(NotEnabledError) as refused:
+        await NetOperations.fire(yard, "Couple")
+    assert refused.value.failure_inside == told and refused.value.__cause__ is (BROKEN if named else None)
+
+
+def test_two_arcs_with_other_filters_at_one_place_are_counted_apart():
+    """The back car may not be red. The filter of each arc accepts the car that the arc needs."""
+    not_red = Filters.all_of(QUIESCENT, Filters.function(lambda car: not car.params.get("red"), name="not red"))
+    yard = coupling(broken(), Yard.car(0), back={"filter": not_red})
+    assert TransitionStatuses.of(yard, "Couple").failure_inside is None
+
+
+@pytest.mark.parametrize(("models", "named"), [
+    (("van", "van"), 1), (("van", "van", "van"), None), (("van", "van", "bus"), 1), (("van", "bus", "bus"), None),
+], ids=["one van too few", "vans enough", "a bus is no van", "two buses do"])
+def test_two_arcs_paired_by_a_key_at_one_place_name_the_failure_that_keeps_them_short(models: tuple, named: Any):
+    """``Couple`` takes two cars of one model. Car 1, a van, is broken."""
+    looks = Guards.function(Counted(BROKEN), name="looks at the clock")
+    cars = [Yard.car(1, params={"model": models[0]}, guard=looks), *(Yard.car(0, params={"model": each}) for each in models[1:])]
+    yard = coupling(
+        *cars, yard={"keys": {"model": Key(lambda car: car.params["model"], kind=str)}},
+        guard=Guards.same_key(("front", "model"), ("back", "model")),
+    )
+    told = TransitionStatuses.of(yard, "Couple").failure_inside
+    assert (None if told is None else told.token) == named
+
+
 class NoAnswer(Exception):
     """What a designer's filter raises."""
 

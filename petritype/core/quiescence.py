@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from petritype.core.filters import QUIESCENT
+from petritype.core.filters import QUIESCENT, GuardParts
 from petritype.core.net_components import (
     _ArcLimits, _Asks, _NETS_BY_ID, _piece_numbers, _place_words, Arcs, Batches, Containment, FailureInside, HeldTokens, InputArc,
     KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, Transition,
@@ -274,21 +274,38 @@ class Reads:
     @staticmethod
     def _keeps_short(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:
         """The first token ``arc``, which takes or reads, refused for such a key as the search came
-        to it, where its filter accepts fewer tokens than it needs (``_needs``), of those with one
-        key where ``same_key`` pairs the arc. A search may end before it has come to each token, so
-        the filter is asked of the rest, until it has accepted enough."""
+        to it, where its filter accepts fewer tokens than the arcs with that filter at the place
+        need together (``_needs``): no token is given to two arcs. For an arc that ``same_key``
+        pairs, the tokens of one key are judged first, by what it needs together with the arc it
+        is paired with, if that one shares its place and its filter. A search may end before it has
+        come to each token, so the filter is asked of the rest, until it has accepted enough."""
         refused = Reads._failed(arc, place, notes, True)
         if not refused:
             return None
-        first, needs = min(refused), Reads._needs(net, transition, arc)
-        accepted = _Asks.accepted(notes, arc, place, net.params)
-        offered: list[Any] = [
-            each for key, found in notes.items() if isinstance(key, tuple) and key[:3] == ("looked up", id(arc.filter), id(place))
-            for each in found.offered.values()
+        sharing = [
+            each for each in transition._token_inputs
+            if each.does != "inhibit" and each.place == arc.place and each.filter == arc.filter
         ]
-        if accepted.scanned or not offered:
-            offered.append(accepted)
-        return first if needs and all(each.at(needs - 1) is None for each in offered) else None
+        pairs = [
+            {side.arc for side in part.arcs or ()} for part in GuardParts.of(transition.guard) if part.function == "same_key"
+        ] if transition.guard is not None else []
+        tied = [each for each in sharing if each is arc or any([{arc.name, each.name} == pair for pair in pairs])]
+        filters = {id(each.filter) for each in tied}
+        offered: list[Any] = [
+            each for key, found in notes.items()
+            if isinstance(key, tuple) and key[0] == "looked up" and key[1] in filters and key[2] == id(place)
+            for each in found.offered.values()
+        ] if any([arc.name in pair for pair in pairs]) else []
+        if offered:
+            needs = sum([Reads._needs(net, transition, each) for each in tied])
+            of_the_keys = refused.intersection([index for each in offered for index in each.listed])
+            if of_the_keys and all([each.at(needs - 1) is None for each in offered]):
+                return min(of_the_keys)
+            if len(tied) == len(sharing):
+                return None
+        needs = sum([Reads._needs(net, transition, each) for each in sharing])
+        accepted = _Asks.accepted(notes, arc, place, net.params)
+        return min(refused) if needs and accepted.at(needs - 1) is None else None
 
     @staticmethod
     def _closes(net: Net, transition: Transition, arc: InputArc, place: Place, notes: Mapping[Any, Any]) -> Optional[int]:
