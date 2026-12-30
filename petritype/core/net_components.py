@@ -12907,8 +12907,8 @@ class WorkInside(BaseModel):
 
 class FailureInside(BaseModel):
     """A function that failed in a net inside, on account of which the key ``quiescent`` of a token
-    is false, and an arc's filter refused the token (``rules/nets-inside-nets.md`` 24): the
-    token, ``token`` by its id at ``place``; the ``transition`` that could not be judged; ``path``,
+    is false, and the filter of an arc that is short of tokens refused the token
+    (``rules/nets-inside-nets.md`` 24): the token, ``token`` by its id at ``place``; the ``transition`` that could not be judged; ``path``,
     the way down to its net from the net of the transition that waits; and ``error``, what its
     guard, filter or binding function raised. A frozen value."""
 
@@ -13017,8 +13017,8 @@ class WorkInsideTokens:
     @staticmethod
     def failure(net: Net, transition: Transition, answer: "_Answer") -> Optional[FailureInside]:
         """The function that failed in a net inside, on account of which a filter of
-        ``transition`` of ``net``, whose ``answer`` has no binding, refused a token
-        (``Reads.failure``); ``None`` where there is none."""
+        ``transition`` of ``net``, whose ``answer`` has no binding, refused a token that its arc
+        needed (``Reads.failure``); ``None`` where there is none."""
         if answer.binding is not None or answer.notes.get("quiescent") is None:
             return None
         from petritype.core.quiescence import Reads  # the module imports this one
@@ -25152,6 +25152,11 @@ class _Accepted:
             position = bisect_left(self.found, index)
             return position < len(self.found) and self.found[position] == index
         return self.apart.get(index)
+
+    def count(self) -> int:
+        """How many tokens the filter has accepted, as far as it has been asked."""
+        assert self.filter is not None
+        return len({*self.found, *(index for index, accepts in self.apart.items() if accepts)})
 
     def complete(self) -> bool:
         """Whether every token has been asked of the filter, or there is none to ask."""

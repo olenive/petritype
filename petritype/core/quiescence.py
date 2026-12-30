@@ -19,7 +19,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from petritype.core.filters import QUIESCENT
 from petritype.core.net_components import (
-    _ArcLimits, _NETS_BY_ID, _piece_numbers, _place_words, Arcs, Containment, FailureInside, HeldTokens, InputArc,
+    _ArcLimits, _Asks, _NETS_BY_ID, _piece_numbers, _place_words, Arcs, Batches, Containment, FailureInside, HeldTokens, InputArc,
     KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, Transition,
 )
 
@@ -227,8 +227,9 @@ class Reads:
     @staticmethod
     def failure(net: Net, transition: Transition, notes: Mapping[Any, Any]) -> Optional[FailureInside]:
         """The first token refused because its key is false on account of a function that failed,
-        of the first arc of ``transition``, in declaration order, that needs a token and refused
-        one so. Read from the ``notes`` of an answer with no binding: no function is asked."""
+        of the first arc of ``transition``, in declaration order, that refused one so and whose
+        filter accepted fewer tokens than the arc needs (``_needs``). Read from the ``notes`` of an
+        answer with no binding: no function is asked."""
         reads = notes.get(Reads.NOTED)
         if not reads:
             return None
@@ -236,14 +237,12 @@ class Reads:
         for arc in transition._token_inputs:
             if arc.filter is None or not arc.filter.names_quiescent or arc.does == "inhibit":
                 continue
-            if Arcs.weight(arc) == "all" and _ArcLimits.least(arc, net.params) == 0:
-                continue  # it hands over none, and keeps its transition waiting for nothing
             place = places[arc.place]
             refused = [
                 index for (filter, at, index), read in reads.items()
                 if filter == id(arc.filter) and at == id(place) and read.refused and read.verdict.failed is not None
             ]
-            if not refused:
+            if not refused or _Asks.accepted(notes, arc, place, net.params).count() >= Reads._needs(net, transition, arc):
                 continue
             index = min(refused)
             failed, token = reads[id(arc.filter), id(place), index].verdict.failed, place._tokens[index]
@@ -258,6 +257,14 @@ class Reads:
                 transition=failed.transition, error=failed.error,
             )
         return None
+
+    @staticmethod
+    def _needs(net: Net, transition: Transition, arc: InputArc) -> int:
+        """The fewest tokens ``arc`` of ``transition``, which takes or reads, must be handed: for
+        one that takes along a batch transition, those of its least times."""
+        weight = Arcs.weight(arc)
+        least = _ArcLimits.least(arc, net.params) if weight == "all" else weight
+        return least * (Batches.least(transition) if arc.does == "take" else 1)
 
     @staticmethod
     def words(failure: FailureInside) -> str:

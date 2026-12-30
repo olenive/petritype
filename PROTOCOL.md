@@ -985,8 +985,8 @@ once per generation and lays it out.
   "in_flight"}}`. Where another part of the filter is a designer's and the
   search for a binding did not come to the arc, it is absent.
 - `failure_inside?` (since 2026-12-30): present exactly when it has no binding,
-  and the filter of an arc of it that needs a token refused one whose key
-  `quiescent` (§13.1) is false only because a guard, a filter or a binding
+  and the filter of an arc of it that accepted fewer tokens than the arc needs
+  refused one whose key `quiescent` (§13.1) is false only because a guard, a filter or a binding
   function failed in a net the token carries: `{place, port?, token, path,
   nested_id, transition, error_type, message}`. `place`, `port` and `token` are
   the first token so refused, of the first such arc; `path` and `nested_id` the

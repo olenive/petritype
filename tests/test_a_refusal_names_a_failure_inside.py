@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from petritype import (
-    Arcs, FailureInside, Filters, Guards, Net, NetOperations, PathStep, Place, Port, SubnetPlace, Transition,
+    Arcs, FailureInside, Filters, Guards, Key, NestedNets, Net, NetOperations, PathStep, Place, Port, SubnetPlace, Transition,
     TransitionStatuses, petri_net,
 )
 from petritype.core.net_components import NotEnabledError
@@ -101,6 +101,79 @@ def test_an_arc_that_needs_no_token_names_no_failure(least: int, named: bool):
     )))
     status = TransitionStatuses.of(yard, "Tow all")
     assert not status.enabling.enabled and (status.failure_inside is not None) is named
+
+
+def shredder(cars: list[Net], arc: Any, **declared: Any) -> Net:
+    """A yard in which ``Shred`` takes cars along ``arc``, and a permit, of which there is none."""
+    return Yard.yard(*cars, more=(Place("Permits", int), Transition(
+        "Shred", declared.pop("function"), inline=True, inputs=[arc, Arcs.take("permit", "Permits", list_of=1 if "batch" in declared else None)], outputs=[Arcs.output("scrap", "Scrap")],
+        **declared,
+    )))
+
+
+def shred_one(car: Net, permit: int) -> int:
+    return permit
+
+
+def shred_all(car: list[Net], permit: int) -> int:
+    return permit
+
+
+def shred_in_batches(car: list[Net], permit: list[int]) -> list[int]:
+    return permit
+
+
+def look_in_batches(car: Net, permit: list[int]) -> list[int]:
+    return permit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["first", "last"])
+@pytest.mark.parametrize(("needs", "function", "arc", "declared"), [
+    (1, shred_one, {}, {}),
+    (2, shred_all, {"list_of": 2}, {}),
+    (1, shred_all, {"list_of": "all", "at_least": 1}, {}),
+    (2, shred_all, {"list_of": "all", "at_least": 2}, {}),
+    (2, shred_in_batches, {"list_of": 1}, {"batch": True, "batch_at_least": 2}),
+    (1, look_in_batches, {"does": Arcs.read}, {"batch": True, "batch_at_least": 2}),
+], ids=["one", "two", "all, one at least", "all, two at least", "one, twice in a batch", "one read, twice in a batch"])
+async def test_an_arc_that_found_its_tokens_names_no_failure_inside(needs: int, function: Any, arc: dict, declared: dict, failing: str):
+    """The missing permit keeps ``Shred`` waiting where enough cars are quiescent, and the failure
+    in the broken car as well where one is wanting."""
+    for quiescent, named in ((needs, False), (needs - 1, True)):
+        cars = [Yard.car(0) for _ in range(quiescent)]
+        cars.insert(0 if failing == "first" else quiescent, broken())
+        arcs = {key: value for key, value in arc.items() if key != "does"}
+        yard = shredder(cars, arc.get("does", Arcs.take)("car", "Cars", filter=QUIESCENT, **arcs), function=function, **declared)
+        if declared:  # the search for a second time needs a permit for the first
+            NestedNets.put(yard, "Permits", [1])
+        told = TransitionStatuses.of(yard, "Shred").failure_inside
+        assert (None if told is None else told.token) == ((1 if failing == "first" else quiescent + 1) if named else None)
+        assert TransitionStatuses.of_net(yard)["Shred"].failure_inside == told
+        with pytest.raises(NotEnabledError) as refused:
+            await NetOperations.fire(yard, "Shred")
+        assert refused.value.failure_inside == told and refused.value.__cause__ is (BROKEN if named else None)
+        assert str(refused.value).endswith("the clock on the wall is broken" if named else "is not enabled: no binding")
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_an_arc_paired_by_a_key_that_found_its_token_names_no_failure_inside(accepted: bool):
+    """``Crush`` takes the oldest car of the owner a slip names, and an operator, of whom there is
+    none. Car 1 is broken, and car 2 of the same owner is quiescent or has work left."""
+    cars = [
+        Yard.car(1, params={"owner": 1}, guard=Guards.function(Counted(BROKEN), name="looks at the clock")),
+        Yard.car(0 if accepted else 1, params={"owner": 1}),
+    ]
+    yard = Yard.yard(*cars, keys={"owner": Key(lambda car: car.params["owner"], kind=int)}, more=(
+        Place("Slips", int, [1], keys={"owner": Key(lambda slip: slip, kind=int)}), Place("Operators", int),
+        Transition(
+            "Crush for", lambda slip, car, operator: operator, inline=True, guard=Guards.same_key(("slip", "owner"), ("car", "owner")),
+            inputs=[Arcs.take("slip", "Slips"), Arcs.take("car", "Cars", filter=QUIESCENT), Arcs.take("operator", "Operators")],
+            outputs=[Arcs.output("scrap", "Scrap")],
+        ),
+    ))
+    told = TransitionStatuses.of(yard, "Crush for").failure_inside
+    assert (None if told is None else told.token) == (None if accepted else 1)
 
 
 def test_the_failure_told_is_that_of_the_piece_of_work():
