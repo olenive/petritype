@@ -31,7 +31,7 @@ from petritype import (
     TransitionStatuses,
 )
 from petritype.core.binding_functions import Candidates
-from petritype.core.firings import Launching
+from petritype.core.firings import Firing, Launching
 from petritype.core.net_components import Firable, NetParams, ThreadLimits
 from tests.scrapyard import Car, Scrapyard, lunch, tow, weigh
 
@@ -834,7 +834,7 @@ async def test_a_timed_transition_that_had_its_turn_in_the_round_holds_on_until_
 
 
 @HOW
-async def test_a_transition_that_a_launch_leaves_free_to_launch_holds_on_until_it_is_offered(how: str):
+async def test_a_transition_that_a_launch_lets_launch_holds_on_until_it_is_offered(how: str):
     """``Crush`` takes every car, and waits for the busy car 2. ``Tow`` moves car 2 to the
     road, so that ``Crush`` could launch as the step ends, but no step has offered it: it holds
     car 3 on, and the next step crushes that."""
@@ -857,53 +857,90 @@ async def test_a_transition_that_a_launch_leaves_free_to_launch_holds_on_until_i
     assert story == ["Tow, car 2", "Crush, ['car 3']"]
 
 
-@HOW
-@pytest.mark.parametrize("gauge", ["reserved", "in flight", "between tries"])
-async def test_a_transition_that_waits_for_an_amount_a_launched_firing_reads_holds_on(gauge: str, how: str):
-    """``Crush`` takes 3 of the water beside a car. It holds car 2, which was busy and is idle
-    now, on while ``Gauge``, launched, reads the water, and not while ``Gauge`` is only reserved."""
-    car_2, story = one_car()
-    gate = asyncio.Event()
-
-    async def gauges(water: AmountArc[int]) -> None:
-        if gauge == "between tries":
-            raise ValueError("the gauge is stuck")
+def with_water(cars: list[Car], gate: asyncio.Event, *readers: str) -> Net:
+    """The yard in which ``Crush`` takes 3 of the 5 of ``Water`` beside a car, and those named of
+    ``Look``, which reads 4 of them until the gate opens, ``Glance``, which reads 1, ``Book``,
+    which reads 4, and ``Pump``, which reads 4 and fails. Each waits for its launch, and is
+    switched off, so that no step chooses it."""
+    async def looks(water: AmountArc[int]) -> None:
         await asyncio.wait_for(gate.wait(), 5)
+
+    def fails(water: AmountArc[int]) -> None:
+        raise ValueError("the pump is stuck")
 
     def crushes(car: Net, operator: str, water: AmountArc[int]) -> Results:
         return Results(scrap=car.params["name"], operator=operator)
 
+    hour = datetime.timedelta(hours=1)
     yard = Scrapyard.build(
-        [car_2], *weigh(story), QuantitativePlace("Tank", "whole", 3),
-        Transition("Gauge", gauges, waits_for_launch=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(hours=1)), inputs=[Arcs.read("water", "Tank", amount=1)]),
+        cars, *weigh(cars[0].story), QuantitativePlace("Water", "whole", 5),
+        *[Transition(name, function, waits_for_launch=True, inputs=[Arcs.read("water", "Water", amount=amount)], **declared)
+          for name, function, amount, declared in (
+              ("Look", looks, 4, {}), ("Glance", looks, 1, {}), ("Book", looks, 4, {}),
+              ("Pump", fails, 4, {"inline": True, "tries": 2, "wait_between_tries": Timings.after(hour)})) if name in readers],
         crush=crushes,
-        declared={"inputs": [Arcs.take("car", "Cars"), Arcs.take("operator", "Operators"), Arcs.take("water", "Tank", amount=3)]},
+        declared={"inputs": [Arcs.take("car", "Cars"), Arcs.take("operator", "Operators"), Arcs.take("water", "Water", amount=3)]},
     )
+    for name in readers:
+        NetOperations.switch_off(yard, name)
+    return yard
+
+
+async def reads(yard: Net, name: str, launched: bool) -> Firing:
+    """A firing of the reader ``name``, launched or left reserved."""
+    NetOperations.switch_on(yard, name)
+    firing = await NetOperations.fire(yard, name)
+    assert firing is not None
+    if launched:
+        await NetOperations.launch(yard, name)
+    NetOperations.switch_off(yard, name)
+    assert firing.outcome is None
+    return firing
+
+
+@HOW
+@pytest.mark.parametrize(("launched", "reserved", "held"), [
+    ("Look", None, True), ("Look", "Book", True), (None, "Book", False), ("Glance", "Book", False), ("Pump", None, True),
+], ids=lambda each: str(each))
+async def test_a_hold_goes_on_for_an_amount_that_a_launched_firing_reads(launched: Any, reserved: Any, held: bool, how: str):
+    """``Crush`` holds car 2, which was busy and is idle now. The hold goes on where a launched
+    firing alone reads so much that ``Crush`` waits for it, one between tries among them."""
+    car_2, story = one_car()
+    gate = asyncio.Event()
+    yard = with_water([car_2], gate, *(name for name in (launched, reserved) if name is not None))
     NetOperations.switch_off(yard, "Weigh")
     removing = await Scrapyard.busy(car_2)
-    gauging = await NetOperations.fire(yard, "Gauge")
-    if gauge != "reserved":
-        await NetOperations.launch(yard, "Gauge")
-        for _ in range(5):  # its task begins, and fails where it does
-            await asyncio.sleep(0)
     assert await NetOperations.step(yard) == []
     await Scrapyard.radio_removed(car_2, removing)
     await Scrapyard.assert_held(car_2)
+    for name in (launched, reserved):
+        if name is not None:
+            await reads(yard, name, name == launched)
     NetOperations.switch_on(yard, "Weigh")
     await launches(yard, how)
-    if gauge == "reserved":
-        await Scrapyard.assert_not_held(car_2)
-        return
-    assert story == ["Weigh, truck 1"]
-    await Scrapyard.assert_held(car_2)
-    gate.set()
-    if gauge == "between tries":
-        await NetOperations.cancel(yard, firing=gauging.id)
+    if held:
+        assert story == ["Weigh, truck 1"]
+        await Scrapyard.assert_held(car_2)
     else:
-        await NetOperations.wait(yard, [gauging])
-    NetOperations.switch_off(yard, "Weigh")
-    crushing = await NetOperations.fire(yard)
-    assert crushing.transition == "Crush"
+        await Scrapyard.assert_not_held(car_2)
+    gate.set()
+    await NetOperations.cancel_in_flight(yard)
+
+
+@HOW
+async def test_an_amount_that_a_launched_firing_reads_begins_no_hold(how: str):
+    """The oldest binding of ``Crush`` has car 1, which is idle, and what it waits for is the
+    water that ``Look`` reads. It holds nothing, though car 2 is busy."""
+    car_1, car_2, story = two_cars()
+    gate = asyncio.Event()
+    yard = with_water([car_1, car_2], gate, "Look")
+    await Scrapyard.busy(car_2)
+    await reads(yard, "Look", True)
+    await launches(yard, how)
+    assert story == ["Weigh, truck 1"]
+    assert (Scrapyard.held(car_1), Scrapyard.held(car_2)) == (None, None)
+    gate.set()
+    await NetOperations.cancel_in_flight(yard)
 
 
 # --- what the checks ask, and what they cost ------------------------------------------------------

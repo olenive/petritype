@@ -12465,19 +12465,28 @@ class _AmountArcs:
                 yield each, why
 
     @staticmethod
-    def read_by_a_launched_firing(net: Net, transition: Transition) -> bool:
-        """Whether a firing that is not reserved reads an amount where ``transition`` waits for
-        one (``_all_waited_for``), as ``HeldTokens.reader`` finds it of a token without ``reserved``."""
+    def waits_for_a_launched_firing(net: Net, transition: Transition) -> bool:
+        """Whether an amount ``transition`` would take (``_all_waited_for``) does not fit for what a
+        firing that is not reserved reads there, were those the only ones that read."""
         for each, _why in _AmountArcs._all_waited_for(net, transition):
-            own = None if each.place._net is None else _NETS_BY_ID.get(each.place._net)
-            for (side, firing), hold in each.place._holds.items():
-                owner = KeptAnswers._around_the_port(own) if side and own is not None else own
-                flight = None if owner is None else owner._live.get(firing)
-                if hold.read is not None and (flight is None or owner is None or not HeldTokens.holder(
-                    owner, flight.transition.name, flight.firing_ids,
-                ).reserved):
+            reads = [hold.read for by, hold in each.place._holds.items() if hold.read is not None and not _AmountArcs._reserved(each.place, by)]
+            if reads:
+                standing = _AmountArcs._standing(each).model_copy(update={"reading": max(reads)})
+                why = _AmountArcs._short_take(each, standing)
+                if why is not None and why.limit == "read":
                     return True
         return False
+
+    @staticmethod
+    def _reserved(place: QuantitativePlace, by: tuple[int, int]) -> bool:
+        """Whether the firing ``by`` (``QuantitativePlace._holds``) that holds something at ``place``
+        is reserved, waiting for its launch, which one between tries is not (``HeldTokens.holder``)."""
+        around, firing = by
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if around and owner is not None:
+            owner = KeptAnswers._around_the_port(owner)
+        flight = None if owner is None else owner._live.get(firing)
+        return owner is not None and flight is not None and HeldTokens.holder(owner, flight.transition.name, flight.firing_ids).reserved
 
     @staticmethod
     def waits(net: Net, transition: Transition) -> bool:
@@ -13978,8 +13987,8 @@ class Firable:
     def _read(net: Net, transition: Transition, binding: "Stage1Binding") -> bool:
         """Whether a launched firing reads, or an abandoned function keeps, a token an
         arc of ``binding`` that takes would take, or its filter over all would be
-        handed (``HeldTokens.reader``, ``looked_at``), or a launched firing reads an amount
-        that ``transition`` waits for (``_AmountArcs.read_by_a_launched_firing``): a wait that the launch or the
+        handed (``HeldTokens.reader``, ``looked_at``), or a launched firing reads so much that
+        ``transition`` waits for an amount (``_AmountArcs.waits_for_a_launched_firing``): a wait that the launch or the
         cancel of a firing reserved cannot end alone."""
         for item in binding.incoming:
             if item.arc.does != "take":
@@ -13988,7 +13997,7 @@ class Firable:
             wanted = [ids[index] for index in HeldTokens.looked_at(item, binding) if index < len(ids)]
             if HeldTokens.reader(net, item.arc.place, wanted, reserved=False) is not None:
                 return True
-        return _AmountArcs.read_by_a_launched_firing(net, transition)
+        return _AmountArcs.waits_for_a_launched_firing(net, transition)
 
     @staticmethod
     def holder(net: Net) -> Optional[str]:
