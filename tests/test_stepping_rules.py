@@ -576,7 +576,7 @@ class TestATransitionFunctionInFlight:
                        outputs=[Arcs.output("out", "Outbox")]),
         ])
         forward = run(NetOperations.fire(net, "Forward"))
-        fired = [run(NetOperations.fire(net)) for _ in range(4)]
+        fired = [run(NetOperations.fire(net, wait=True)) for _ in range(4)]
         assert [None if each is None else each.transition for each in fired] == ["Also", "Work", "Work", None]
         assert forward.outcome is None and todo(inner) == 0
         gate.set()

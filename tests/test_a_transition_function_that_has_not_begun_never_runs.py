@@ -75,11 +75,10 @@ def workshop(function, clock: Optional[Clock] = None, signs: bool = False, **wor
     ], clock=clock or Clock.real(), record_events=True)
 
 
-def hold_the_first_task(gate: asyncio.Event, held: list[asyncio.Task], *, lets_a_cancel_through: bool = False):
+def hold_the_first_task(gate: asyncio.Event, held: list[asyncio.Task]):
     """A task factory for the running loop: the first task made, a transition
     function's, waits at ``gate`` before it begins and is kept in ``held``; any other
-    is made as usual. A gate that ``lets_a_cancel_through`` goes on to the transition
-    function when the task is cancelled there, rather than stop."""
+    is made as usual."""
 
     def factory(loop, coro, **kwargs):
         if held:
@@ -89,9 +88,8 @@ def hold_the_first_task(gate: asyncio.Event, held: list[asyncio.Task], *, lets_a
             try:
                 await gate.wait()
             except asyncio.CancelledError:
-                if not lets_a_cancel_through:
-                    coro.close()
-                    raise
+                coro.close()
+                raise
             return await coro
 
         task = asyncio.Task(after_the_gate(), loop=loop, **kwargs)
@@ -99,15 +97,6 @@ def hold_the_first_task(gate: asyncio.Event, held: list[asyncio.Task], *, lets_a
         return task
 
     return factory
-
-
-async def in_flight(net: Net) -> None:
-    """Turns of the loop until a firing of ``net`` is in flight."""
-    for _ in range(1000):
-        if NetOperations.firings_in_flight(net):
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("no firing launched")
 
 
 async def returned(net: Net) -> None:
@@ -605,10 +594,9 @@ def test_a_transition_function_that_had_begun_is_abandoned_as_before(monkeypatch
 
 
 def test_an_async_transition_function_whose_firing_ended_before_its_task_began_never_runs():
-    """A fire of the outer net launches a firing in the net inside; it is
-    cancelled while the transition function's task is held at a gate, which
-    lets the cancel through to the transition function rather than stop there. The
-    firing ended first, so the transition function still never runs."""
+    """A fire of the outer net launches a firing in the net inside and answers before the
+    loop has a turn, so the function's task has yet to begin. The firing is cancelled then,
+    and the function never runs."""
     called: list[int] = []
 
     async def work(x: int, tool: str, firing: FiringInfo) -> int:
@@ -619,17 +607,11 @@ def test_an_async_transition_function_whose_firing_ended_before_its_task_began_n
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True)])
 
     async def go() -> None:
-        loop = asyncio.get_running_loop()
-        gated: list[asyncio.Task] = []
-        firing = asyncio.ensure_future(NetOperations.fire(outer))
-        loop.set_task_factory(hold_the_first_task(asyncio.Event(), gated, lets_a_cancel_through=True))
-        try:
-            await in_flight(inner)
-        finally:
-            loop.set_task_factory(None)
-        assert len(gated) == 1 and not gated[0].done()
-        assert await NetOperations.cancel_in_flight(outer) == [await firing]
-        await asyncio.wait(gated, timeout=5)
+        firing = await NetOperations.fire(outer)
+        assert firing is not None and firing.outcome is None
+        assert await NetOperations.cancel_in_flight(outer) == [firing]
+        for _ in range(5):  # turns in which its task could begin
+            await asyncio.sleep(0)
         [failed] = [event for event in inner.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("cancelled", False)
         assert called == [], "the transition function was never called"

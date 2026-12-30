@@ -399,7 +399,7 @@ def test_a_wait_for_a_function_inside_ends_its_firing_as_cancelled_at_its_limit(
         [inside] = outer.place("Sheds").tokens
         assert await NetOperations.fire(inside, "Park") is not None
         await workshop.parking.wait()
-        fired.append(asyncio.ensure_future(NetOperations.fire(outer)))
+        fired.append(asyncio.ensure_future(NetOperations.fire(outer, wait=True)))
         assert await asyncio.to_thread(workshop.painting.wait, 5), "Paint never began"
         await NetOperations.cancel_in_flight(outer)
         kinds = [record.kind for record in AbandonedFunctions.in_tree(outer, sweep=False)]

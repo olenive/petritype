@@ -155,7 +155,7 @@ def test_a_cancel_reaches_a_reservation_in_a_net_inside_on_that_net():
 
     async def go():
         first = await NetOperations.fire(outer)
-        await NetOperations.fire(outer)  # Sell, inside
+        await NetOperations.fire(outer, wait=True)  # Sell, inside
         second = await NetOperations.fire(outer)
         third = await NetOperations.fire(outer)
         reserved = [each for each in (first, second, third) if each is not None and each.reserved]

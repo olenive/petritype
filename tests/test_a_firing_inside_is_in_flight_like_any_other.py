@@ -422,7 +422,7 @@ async def test_a_failure_of_a_firing_inside_is_told_by_the_call_that_lands_it():
     net = yard(car(radio))
     told = telling(net)
     firing = await fired(net)
-    await NetOperations.until_returned(net)
+    await asyncio.wait_for(NetOperations.until_returned(net), 5)
     assert not firing.ended, "nothing has landed it"
     assert told == ["Remove radio launched"]
     assert await NetOperations.fire(net) is not None, "a failure is no error of the call"
