@@ -33,16 +33,17 @@ on ``Announcements`` for alighting. The city's guards are handed the vehicle and
 read its cabin (board while boarding, alight while alighting, depart once every
 door is closed), the cabin closes the doors (``Close Doors``, one door a firing,
 once everyone at the door has settled) and ``Arrive`` opens them in its own
-function as it puts up the announcement. So plain
-stepping, the city first and a cabin only when the city has nothing to fire,
-carries every passenger to ``Arrived`` with nothing switched off and no transition
-picked by name. A passenger who alights goes to ``Arrived``, never back onto a
-platform, where they would board again. That order is the city's own choice:
-every place that holds vehicles states the stepping rule ``"outer_first"``,
-which its guards make safe by letting it fall quiet while a cabin has work. The
-engine's default, ``"inner_first"``, would let each cabin close its doors before
-anyone boarded; ``"take_turns"`` is the rule for a net that cannot give its
-outer transitions guards, since it lets every live net fire in turn.
+function as it puts up the announcement. So a fire that leaves the choice to the
+city carries every passenger to ``Arrived``, again and again, with nothing
+switched off and no transition picked by name. A passenger who alights goes to
+``Arrived``, never back onto a platform, where they would board again.
+
+The city and its cabins launch in turn, so a cabin left to itself would close its
+doors before everyone had boarded. The city tells it when to: ``Close Doors``
+takes a token from the cabin's port ``Departure Signal``, one for each door, and only
+the city's ``Signal <stop>`` puts them there. Those transitions have the lowest
+priority in the city, so that they fire only once it has nothing else to fire:
+nobody else can board, alight, depart or arrive.
 
 Run it to watch the journey, with the city's event log showing the inner firings
 under the path of the vehicle they happened in::
@@ -88,7 +89,7 @@ Kind = Literal["Bus", "Tram", "Ferry", "Shuttle"]
 # The doors of each template, by name, in the order they are seeded and closed.
 DOORS = {"Cabin": ("Front",), "Deck": ("Bow", "Stern"), "Pod": ("Front",)}
 # What is in a cabin but is not a passenger.
-NOT_PASSENGERS = ("Announcements", "Doors Open", "Doors Closed")
+NOT_PASSENGERS = ("Announcements", "Doors Open", "Doors Closed", "Departure Signal")
 
 
 class Vehicle(BaseModel):
@@ -130,8 +131,9 @@ def makes_for_the_door(passenger: str, announcements: str) -> PassOn[str]:
     return PassOn(passenger)
 
 
-def door_closes(open_door: str) -> PassOn[str]:
-    """One door closes: its name passes from ``Doors Open`` to ``Doors Closed``, passed on."""
+def door_closes(open_door: str, signal: str) -> PassOn[str]:
+    """One door closes: its name passes from ``Doors Open`` to ``Doors Closed``, passed on,
+    and the signal to close it is done with."""
     return PassOn(open_door)
 
 
@@ -162,14 +164,15 @@ def under_way(cabin: Net) -> bool:
 
 
 def _doors_places(doors: tuple[str, ...]) -> list:
-    """The three places every template has besides where passengers go:
-    announcements, and the two places of the doors, every door seeded open. All
-    three are ports: ``Arrive``, a transition of the city, opens the doors and puts
-    up the announcement."""
+    """The four places every template has besides where passengers go:
+    announcements, the two places of the doors, every door seeded open, and the
+    signal to close them. All four are ports: ``Arrive``, a transition of the city,
+    opens the doors and puts up the announcement, and ``Signal <stop>`` gives the signal."""
     return [
         Place("Announcements", str, port=True),
         Place("Doors Open", str, list(doors), port=True),
         Place("Doors Closed", str, port=True),
+        Place("Departure Signal", str, port=True),
     ]
 
 
@@ -182,14 +185,17 @@ def _empty(place: str) -> InputArc:
 
 def _doors_transitions(passenger_places: tuple[str, ...]) -> list:
     """The two transitions common to every template: ``Close Doors`` moves one door
-    from ``Doors Open`` to ``Doors Closed`` once nobody is left at the door and no
-    announcement stands (nobody need be aboard: an empty vehicle closes up and moves
-    on), so a vehicle with two doors fires it twice; ``Clear Announcement``
+    from ``Doors Open`` to ``Doors Closed`` once the city has signalled, nobody is left at
+    the door and no announcement stands (nobody need be aboard: an empty vehicle closes up
+    and moves on), so a vehicle with two doors fires it twice; ``Clear Announcement``
     consumes the announcement once nobody is aboard at all."""
     return [
         Transition(
             "Close Doors", door_closes,
-            inputs=[Arcs.take("open_door", "Doors Open"), _empty("Door"), _empty("Announcements")],
+            inputs=[
+                Arcs.take("open_door", "Doors Open"), Arcs.take("signal", "Departure Signal"),
+                _empty("Door"), _empty("Announcements"),
+            ],
             outputs=[Arcs.output("doors_closed", "Doors Closed", passes_on="open_door")],
         ),
         Transition(
@@ -358,12 +364,19 @@ def departure_from(stop: str):
     return depart
 
 
+def signal_departure(vehicle: Vehicle) -> PassOn[Vehicle]:
+    """The city tells the vehicle to close its doors, one signal for each that is open,
+    and passes it on where it stands."""
+    NestedNets.put(vehicle.cabin, "Departure Signal", ["Close"] * _count(vehicle.cabin, "Doors Open"))
+    return PassOn(vehicle)
+
+
 def arrive(vehicle: Vehicle) -> Vehicle:
     """The vehicle stops, opens its doors (every door, in order, from ``Doors
     Closed`` to ``Doors Open``) and announces where it is, which sets its
     passengers alighting. The doors open here, in the outer net's transition
     function, and not in an inner transition: they are all closed until then, so
-    ``Depart`` would fire again before the cabin had its turn. What the function
+    ``Depart`` could fire again before the cabin had its turn. What the function
     writes into the cabin lands as the firing lands."""
     cabin = vehicle.cabin
     NestedNets.put(cabin, "Doors Open", NestedNets.take(cabin, "Doors Closed", _count(cabin, "Doors Closed")))
@@ -396,18 +409,24 @@ def can_depart(vehicle: Vehicle) -> bool:
     return under_way(vehicle.cabin)
 
 
+def can_be_signalled(vehicle: Vehicle) -> bool:
+    """The vehicle is boarding and has had no signal to close its doors."""
+    return boarding(vehicle.cabin) and _count(vehicle.cabin, "Departure Signal") == 0
+
+
 def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, list[str]]) -> list:
     """Every node and arc of the city, with the given seed: the vehicles standing
-    at each stop and the passengers waiting on each platform. Every place of
-    vehicles steps outer first: the city fires before its cabins. ``Depot`` is the
-    city's port, where a new vehicle comes into service."""
+    at each stop and the passengers waiting on each platform. ``Depot`` is the
+    city's port, where a new vehicle comes into service. The transitions that signal
+    a departure have the lowest priority: the city signals once it has nothing else to
+    fire."""
     nodes = [
-        Place(stop, Vehicle, vehicles.get(stop, []), nested=True, stepping="outer_first", port=stop == "Depot")
+        Place(stop, Vehicle, vehicles.get(stop, []), nested=True, stepping="take_turns", port=stop == "Depot")
         for stop in LOCATIONS
     ]
     nodes += [Place(f"Platform@{stop}", str, waiting.get(stop, [])) for stop in LOCATIONS]
     nodes += [
-        Place("In Transit", Vehicle, nested=True, stepping="outer_first"),
+        Place("In Transit", Vehicle, nested=True, stepping="take_turns"),
         Place("Arrived", str),
     ]
     for stop in LOCATIONS:
@@ -447,6 +466,14 @@ def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, l
             outputs=[Arcs.output(stop.lower(), stop, at_least=0, at_most=1) for stop in LOCATIONS],
         ),
     ]
+    for stop in LOCATIONS:
+        nodes += [
+            Transition(
+                f"Signal {stop}", signal_departure, guard=Guards.function(can_be_signalled), priority=-1,
+                inputs=[Arcs.take("vehicle", stop, reaches=("Departure Signal",))],
+                outputs=[Arcs.output("vehicle", stop, passes_on="vehicle")],
+            ),
+        ]
     return nodes
 
 
@@ -485,10 +512,10 @@ def transit(destination: Location | None = None) -> Net:
 
 
 async def step(city: Net) -> Optional[Union[str, InnerFiring]]:
-    """One firing, outer or inner, the engine's own choice: the city's first
-    enabled transition in declared order, else the first cabin with anything to
-    fire, in place order then token order (every place of vehicles is outer
-    first). Returns what fired: the city's transition by name, a cabin's as an
+    """One firing, outer or inner, the engine's own choice: the city and its cabins
+    launch in turn, the city first and then each cabin, in place order then token order,
+    and one with nothing to fire is passed over. The city's choice is its first firable
+    transition in declared order. Returns what fired: the city's transition by name, a cabin's as an
     ``InnerFiring`` (``InnerFiring((PathStep("Depot", 1, "cabin"),), "Sit")``),
     or ``None`` if nothing could."""
     firing = await NetOperations.fire(city, wait=True)

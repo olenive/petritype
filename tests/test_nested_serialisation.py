@@ -162,7 +162,7 @@ class TestSavedForm:
         assert saved == {
             "template": "Cabin",
             "marking": {"Door": ["Ada", "Bram"], "Seats": [], "Standing": [], "Announcements": [],
-                        "Doors Open": ["Front"], "Doors Closed": []},
+                        "Doors Open": ["Front"], "Doors Closed": [], "Departure Signal": []},
             "params": {"seats": 3, "capacity": 6},
             "built_with": {"seats": 2, "capacity": 6},
             "switched_on": {"Sit": True, "Stand": False, "Go To Door": True, "Go To Door From Standing": True,
@@ -251,7 +251,7 @@ class TestSavedForm:
             "cabin": {
                 "template": "Cabin",
                 "marking": {"Door": ["Ada"], "Seats": [], "Standing": [], "Announcements": [],
-                            "Doors Open": ["Front"], "Doors Closed": []},
+                            "Doors Open": ["Front"], "Doors Closed": [], "Departure Signal": []},
                 "params": {"seats": 2, "capacity": 6},
                 "switched_on": {"Sit": True, "Stand": True, "Go To Door": True, "Go To Door From Standing": True,
                             "Close Doors": True, "Clear Announcement": True},
@@ -304,7 +304,7 @@ class TestSaveAndLoadTheCity:
         assert bus_in_transit["destination"] == "Central"
         assert bus_in_transit["cabin"]["marking"] == {
             "Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"], "Announcements": [],
-            "Doors Open": [], "Doors Closed": ["Front"],
+            "Doors Open": [], "Doors Closed": ["Front"], "Departure Signal": [],
         }
         assert bus_in_transit["cabin"]["params"] == {"seats": 2, "capacity": 6}
         assert in_transit["params"] == {"destination": None}
@@ -315,15 +315,17 @@ class TestSaveAndLoadTheCity:
         run(journey(loaded))
         assert NetJson.save(loaded) == NetJson.save(straight), "inner and outer markings equal after continuing"
         assert tokens(loaded, "Arrived") == list(PASSENGERS)
-        assert [vehicle.name for vehicle in tokens(loaded, "Airport")] == ["Ferry 1", "Bus 1"]
+        assert [[vehicle.name for vehicle in tokens(loaded, place)] for place in ("Airport", "In Transit")] == [
+            ["Ferry 1"], ["Bus 1"],
+        ]
 
         arrived = saved_through_text(straight)
         loaded_again = NetJson.load_into(build_city(), arrived)
         assert NetJson.save(loaded_again) == arrived
-        bus = tokens(loaded_again, "Airport")[1]
-        assert bus.cabin.template == "Cabin" and bus.cabin.net_id != tokens(straight, "Airport")[1].cabin.net_id
-        assert tokens(bus.cabin, "Doors Open") == ["Front"], "the door tokens are saved with the cabin"
-        assert tokens(bus.cabin, "Announcements") == ["Arrived at Airport"]
+        [ferry] = tokens(loaded_again, "Airport")
+        assert ferry.cabin.template == "Deck" and ferry.cabin.net_id != tokens(straight, "Airport")[0].cabin.net_id
+        assert tokens(ferry.cabin, "Doors Open") == ["Bow", "Stern"], "the door tokens are saved with the cabin"
+        assert tokens(ferry.cabin, "Announcements") == ["Arrived at Airport"]
 
     def test_the_outer_marking_alone_round_trips_too(self):
         city = build_city()

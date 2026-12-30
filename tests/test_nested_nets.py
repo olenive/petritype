@@ -3,9 +3,8 @@
 The transit example (``examples/tokens_as_nets/transit.py``) is the acceptance net. It runs
 its journey on its own: each vehicle's state is where its door tokens are in its cabin,
 ``Doors Open`` or ``Doors Closed``, which the city's guards read in the vehicle they are
-handed, so plain stepping (the engine's own choice, the city first, since every place of
-vehicles states the stepping rule ``"outer_first"``, then the cabins in place, token and
-net order) carries every passenger to ``Arrived`` with nothing held back. The story it
+handed, so the engine's own choice, the city and its cabins in turn, carries every
+passenger to ``Arrived`` with nothing held back. The story it
 tells from its seed is pinned here as ``JOURNEY``. Paths are tuples of ``PathStep``
 values, and a firing inside a cabin is told as an ``InnerFiring``.
 """
@@ -95,45 +94,42 @@ def firings(events) -> list[tuple[tuple[PathStep, ...], str]]:
     return out
 
 
-def _inner(path: tuple[PathStep, ...], *transitions: str) -> list[tuple[tuple[PathStep, ...], str]]:
-    return [(path, transition) for transition in transitions]
-
-
 def at(place: str, token: int, net: str = "cabin") -> tuple[PathStep, ...]:
     """The path to the net named ``net`` in the token ``token`` of ``place``."""
     return (PathStep(place, token, net),)
 
 
 BUS_AT_DEPOT, BUS_AT_CENTRAL, BUS_AT_HARBOUR = at("Depot", 1), at("Central", 11), at("Harbour", 16)
-FERRY_AT_HARBOUR, FERRY_AT_AIRPORT = at("Harbour", 2), at("Airport", 18)
+FERRY_AT_HARBOUR, FERRY_AT_AIRPORT = at("Harbour", 2), at("Airport", 21)
 
-# The story the transit city tells from its seed under plain stepping, every firing
-# with the path of the cabin it happened in (outer ones with an empty path): the bus
-# boards three at the depot and the ferry two at the harbour; the bus settles them,
-# closes its doors, departs and arrives at Central, where they come to the door and
-# alight one by one; it opens for boarding, takes two more on to the harbour, waits
-# there behind the ferry until the ferry has settled its own two, closed both its doors
-# and gone, sets its passengers down and follows the ferry to the airport, where the
-# ferry's alight.
+# The story the transit city tells from its seed, every firing with the path of the cabin
+# it happened in (outer ones with an empty path). The city and its two cabins launch in turn,
+# and one with nothing to fire is passed over. The bus boards three at the depot and then the
+# ferry two at the harbour, each passenger settling as the next one boards. The city, with
+# nothing else to fire, signals the bus, which closes its doors, departs and arrives at
+# Central, where they come to the door and alight one by one; it opens for boarding, takes two
+# more on to the harbour and sets them down there. Then the ferry and the bus are signalled,
+# close their doors and go, and the ferry's passengers alight at the airport.
 OUTER = ()
 JOURNEY = [
-    (OUTER, "Board Depot"), (OUTER, "Board Depot"), (OUTER, "Board Depot"),
-    (OUTER, "Board Harbour"), (OUTER, "Board Harbour"),
-    *_inner(BUS_AT_DEPOT, "Sit", "Sit", "Stand", "Close Doors"),
-    (OUTER, "Depart Depot"), (OUTER, "Arrive"),
+    (OUTER, "Board Depot"), (BUS_AT_DEPOT, "Sit"), (OUTER, "Board Depot"), (BUS_AT_DEPOT, "Sit"),
+    (OUTER, "Board Depot"), (BUS_AT_DEPOT, "Stand"),
+    (OUTER, "Board Harbour"), (FERRY_AT_HARBOUR, "Go Below"), (OUTER, "Board Harbour"), (FERRY_AT_HARBOUR, "Go Below"),
+    (OUTER, "Signal Depot"), (BUS_AT_DEPOT, "Close Doors"), (FERRY_AT_HARBOUR, "Go Up"),
+    (OUTER, "Depart Depot"), (FERRY_AT_HARBOUR, "Go Up"), (OUTER, "Arrive"),
     (BUS_AT_CENTRAL, "Go To Door"), (OUTER, "Alight Central"),
     (BUS_AT_CENTRAL, "Go To Door"), (OUTER, "Alight Central"),
     (BUS_AT_CENTRAL, "Go To Door From Standing"), (OUTER, "Alight Central"),
     (BUS_AT_CENTRAL, "Clear Announcement"),
-    (OUTER, "Board Central"), (OUTER, "Board Central"),
-    *_inner(BUS_AT_CENTRAL, "Sit", "Sit", "Close Doors"),
+    (OUTER, "Board Central"), (BUS_AT_CENTRAL, "Sit"), (OUTER, "Board Central"), (BUS_AT_CENTRAL, "Sit"),
+    (OUTER, "Signal Central"), (BUS_AT_CENTRAL, "Close Doors"),
     (OUTER, "Depart Central"), (OUTER, "Arrive"),
-    *_inner(FERRY_AT_HARBOUR, "Go Below", "Go Below", "Go Up", "Go Up", "Close Doors", "Close Doors"),
-    (OUTER, "Depart Harbour"), (OUTER, "Arrive"),
     (BUS_AT_HARBOUR, "Go To Door"), (OUTER, "Alight Harbour"),
     (BUS_AT_HARBOUR, "Go To Door"), (OUTER, "Alight Harbour"),
-    *_inner(BUS_AT_HARBOUR, "Clear Announcement", "Close Doors"),
-    (OUTER, "Depart Harbour"), (OUTER, "Arrive"),
+    (BUS_AT_HARBOUR, "Clear Announcement"),
+    (OUTER, "Signal Harbour"), (FERRY_AT_HARBOUR, "Close Doors"),
+    (OUTER, "Signal Harbour"), (FERRY_AT_HARBOUR, "Close Doors"), (BUS_AT_HARBOUR, "Close Doors"),
+    (OUTER, "Depart Harbour"), (OUTER, "Depart Harbour"), (OUTER, "Arrive"),
     (FERRY_AT_AIRPORT, "Go To Door From Upper Deck"), (OUTER, "Alight Airport"),
     (FERRY_AT_AIRPORT, "Go To Door From Upper Deck"), (OUTER, "Alight Airport"),
 ]
@@ -357,15 +353,18 @@ class TestRunningInnerNets:
         city = build_city()
         bus = tokens(city, "Depot")[0]
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == (["Front"], [])
-        assert run(steps(city, 9))[5:] == [
+        fired = run(until(city, InnerFiring(BUS_AT_DEPOT, "Close Doors")))
+        assert [name for name in fired if isinstance(name, InnerFiring) and name.path == BUS_AT_DEPOT] == [
             InnerFiring(BUS_AT_DEPOT, name) for name in ("Sit", "Sit", "Stand", "Close Doors")
         ]
+        assert fired[-2] == "Signal Depot", "the city's own word, once everyone has boarded"
+        assert tokens(bus.cabin, "Departure Signal") == []
         assert tokens(city, "Platform@Depot") == []
         assert (tokens(bus.cabin, "Seats"), tokens(bus.cabin, "Standing"), tokens(bus.cabin, "Door")) == (
             ["Ada", "Bram"], ["Cato"], [],
         )
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == ([], ["Front"])
-        assert run(step(city)) == "Depart Depot"
+        run(until(city, "Depart Depot"))
         [departed] = tokens(city, "In Transit")
         assert departed.destination == "Central", "the next stop of the loop"
         assert departed is not bus and bus.destination is None, "a new token: the one taken is as it was"
@@ -374,17 +373,22 @@ class TestRunningInnerNets:
             "Depart leaves the cabin as it is"
         )
         assert enabled(bus.cabin) == [], "nothing inside moves in transit: the doors are closed"
-        assert run(step(city)) == "Arrive"
+        run(until(city, "Arrive"))
         assert tokens(city, "Central") == [bus] and bus.destination is None
-        # Arrive opened the doors itself, so Depart Central is not enabled and the cabin has its turn.
+        # Arrive opened the doors itself, so Depart Central is not enabled.
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == (["Front"], [])
         assert tokens(bus.cabin, "Announcements") == ["Arrived at Central"]
-        assert enabled(city) == []
+        assert enabled(city) == ["Signal Harbour"], "the ferry's: a vehicle whose passengers alight is not signalled"
         assert enabled(bus.cabin) == ["Go To Door", "Go To Door From Standing"]
         assert run(steps(city, 7))[-1] == InnerFiring(BUS_AT_CENTRAL, "Clear Announcement")
         assert tokens(city, "Arrived") == ["Ada", "Bram", "Cato"]
         assert tokens(bus.cabin, "Doors Open") == ["Front"] and tokens(bus.cabin, "Announcements") == []
-        assert enabled(city) == ["Board Central"], "a door open and no announcement: boarding again"
+        assert enabled(city) == ["Board Central", "Signal Central", "Signal Harbour"], (
+            "a door open and no announcement: boarding again"
+        )
+        assert [name for name, status in TransitionStatuses.of_net(city).items() if status.firable] == ["Board Central"], (
+            "a signal has the lowest priority"
+        )
 
     def test_the_ferry_closes_its_two_doors_one_a_firing_and_departs_once_both_are_closed(self):
         city = build_city()
@@ -392,10 +396,11 @@ class TestRunningInnerNets:
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == (["Bow", "Stern"], [])
         run(until(city, InnerFiring(FERRY_AT_HARBOUR, "Close Doors")))
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == (["Stern"], ["Bow"])
-        assert enabled(city) == [], "one door still open: the ferry does not depart"
-        assert run(step(city)) == InnerFiring(FERRY_AT_HARBOUR, "Close Doors")
+        assert "Depart Harbour" not in enabled(city), "one door still open: the ferry does not depart"
+        assert tokens(ferry.cabin, "Departure Signal") == ["Close"], "one for each door that is open"
+        run(until(city, InnerFiring(FERRY_AT_HARBOUR, "Close Doors")))
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == ([], ["Bow", "Stern"])
-        assert run(steps(city, 2)) == ["Depart Harbour", "Arrive"]
+        assert run(until(city, "Arrive")).count("Depart Harbour") == 2, "the ferry, and the bus after it"
         assert tokens(city, "Airport") == [ferry]
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == (["Bow", "Stern"], [])
         assert tokens(ferry.cabin, "Announcements") == ["Arrived at Airport"]
@@ -418,10 +423,8 @@ class TestReachingInside:
         assert tokens(city, "Depot") == [] and tokens(city, "In Transit") == []
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == (["Front"], []), "stopped"
         ferry = tokens(city, "Harbour")[0]
-        assert FiringCounts.of_net(ferry.cabin) == Counts(), (
-            "the bus's cabin, first in place order, had the inner turns"
-        )
-        assert tokens(ferry.cabin, "Door") == ["Finn", "Gwen"]
+        assert tokens(ferry.cabin, "Upper Deck") == ["Finn", "Gwen"], "the ferry's cabin had its turns meanwhile"
+        assert tokens(ferry.cabin, "Doors Open") == ["Bow", "Stern"], "and waits for the city's signal"
 
     def test_a_transition_function_receives_a_net_parameter_by_name(self):
         city = build_city()
@@ -429,11 +432,11 @@ class TestReachingInside:
         NetParams.set(city, "destination", "Airport")
         run(until(city, "Depart Depot"))
         assert tokens(city, "In Transit")[0].destination == "Airport", "the override, not the loop's Central"
-        assert run(step(city)) == "Arrive"
+        run(until(city, "Arrive"))
         assert [v.name for v in tokens(city, "Airport")] == ["Bus 1"]
         NetParams.set(city, "destination", None)
         run(until(city, "Depart Airport"))
-        assert [(v.name, v.destination) for v in tokens(city, "In Transit")] == [("Bus 1", "Depot")], "the loop again"
+        assert ("Bus 1", "Depot") in [(v.name, v.destination) for v in tokens(city, "In Transit")], "the loop again"
 
     def test_net_params_are_declared_not_a_free_store(self):
         city = build_city()
@@ -649,8 +652,7 @@ def _policy(policy: str) -> Net:
     ``random:<seed>``, one of the three for each net, chosen at random from the seed.
     A net's tie-break and selector are fixed when it is built, so
     each cabin is built again from its nodes with its own, and a choice at random at
-    each step is not to be had here. Whatever the policy, the city fires before its
-    cabins (its places' rule, outer first)."""
+    each step is not to be had here."""
     rng = random.Random(int(policy.split(":")[1])) if policy.startswith("random:") else None
 
     def chosen() -> str:
@@ -684,9 +686,9 @@ class TestTheJourney:
         events = run(journey(city, budget=100))
         assert everyone_arrived(city), f"{len(tokens(city, 'Arrived'))} arrived within the budget"
         assert sorted(tokens(city, "Arrived")) == sorted(PASSENGERS)
-        assert len(firings(events)) <= 50
+        assert len(firings(events)) <= 55, "50 and a signal for each departure"
         if policy == "first_declared":
-            assert tokens(city, "Arrived") == list(PASSENGERS) and len(firings(events)) == 45
+            assert tokens(city, "Arrived") == list(PASSENGERS) and len(firings(events)) == 48
 
     def test_the_vehicles_keep_going_round_once_everyone_has_arrived(self):
         city = build_city()
@@ -725,7 +727,7 @@ class TestSummary:
         city = build_city()
         # Two passengers boarded by the city's own Board Depot, the cabin being inside
         # the encapsulated city, where the program puts nothing.
-        assert run(steps(city, 2)) == ["Board Depot", "Board Depot"]
+        assert run(steps(city, 3)) == ["Board Depot", InnerFiring(BUS_AT_DEPOT, "Sit"), "Board Depot"]
         bus = tokens(city, "Depot")[0]
         # Three: the two passengers and the door token, Front.
         assert NestedNets.summary(bus) == "Vehicle(name='Bus 1', kind='Bus', destination=None) \u2282 cabin: 3"

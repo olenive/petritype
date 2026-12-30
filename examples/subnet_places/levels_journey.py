@@ -28,6 +28,8 @@ def _(mo):
         The world reaches a level only through its ports. `Enter` puts a hero into level 1's
         `Lobby`, `Climb` takes one from level 1's `Exit Hall` into level 2's `Lobby`, and
         `Leave` takes one from level 2's `Exit Hall` outside; the arrows end at those cells.
+        A level's third port, `Gate`, holds one token while the level can let a hero in:
+        `Enter` and `Climb` take it, and the level's `Win` puts it back.
         Inside, `Walk In` takes a hero from the lobby into the `Arena`, which the world cannot
         see; `Fight`, an arc from the arena back to it, takes a hero who has not fought there,
         adds the level's reward to their experience and marks them as having fought; and `Win`
@@ -35,9 +37,10 @@ def _(mo):
         that both nets see, with one id.
 
         **Nothing drives this net but its own rules.** Each **Step** is one firing of the
-        engine's choosing. Both levels keep the default stepping rule, `inner_first`: a level
-        fires until it is at rest before the world fires again, so each hero clears level 1
-        before the next one enters. After 27 firings every hero is outside with 3 experience.
+        engine's choosing: the world and its two levels launch in turn, and one with nothing
+        to fire is passed over. The gates let each hero clear a level before the next one comes
+        in, and `Climb` waits until nobody is left at the `Door` or inside level 1. After 27
+        firings every hero is outside with 3 experience.
 
         - **Step**: one firing, in the world or in a level.
         - **Repeat Step**: step until nothing can fire.

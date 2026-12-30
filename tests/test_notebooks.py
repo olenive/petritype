@@ -65,7 +65,7 @@ _FIRING_NOTEBOOKS = [
     (EXAMPLES_DIR / "special_cases" / "returning_empty_list.py", 8),
     # Nets as tokens: the transit city stepped from its seed until all seven passengers have
     # arrived (the vehicles never stop, so the notebook's fire_one stops on the passengers).
-    (EXAMPLES_DIR / "tokens_as_nets" / "transit_journey.py", 45),
+    (EXAMPLES_DIR / "tokens_as_nets" / "transit_journey.py", 48),
     # Subnet places: three heroes through two levels built from one template, nine firings
     # each (Enter, Walk In, Fight and Win in level 1, Climb, Walk In, Fight and Win in level
     # 2, Leave), until the world is at rest. Its run is pinned in tests/test_subnet_places.py.

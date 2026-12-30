@@ -3,8 +3,8 @@
 A small world with two levels built from one registered template, ``Level``. The
 world has a ``Door``, where Ada, Bram and Cato wait, and ``Outside``, where they
 end up; between them stand two subnet places, ``Level 1`` and ``Level 2``. A
-level has two port places, ``Lobby`` and ``Exit Hall``, through which the world
-reaches it, and a place of its own, ``Arena``, which the world cannot see:
+level has three port places, ``Lobby``, ``Exit Hall`` and ``Gate``, through which the
+world reaches it, and a place of its own, ``Arena``, which the world cannot see:
 
 - the world's ``Enter`` takes a hero from ``Door`` into level 1's lobby, ``Climb``
   from level 1's exit hall into level 2's lobby, not having fought there yet, and
@@ -12,7 +12,9 @@ reaches it, and a place of its own, ``Arena``, which the world cannot see:
 - inside a level, ``Walk In`` takes a hero from the lobby into the arena;
   ``Fight``, an arc from the arena back to it, takes a hero who has not fought,
   adds the level's ``reward`` to their ``xp`` and marks them as having fought;
-  ``Win`` takes a hero who has fought on to the exit hall.
+  ``Win`` takes a hero who has fought on to the exit hall;
+- ``Gate`` holds one token, ``"open"``, while a level can let a hero in. ``Enter``
+  and ``Climb`` take it, and the level's ``Win`` puts it back.
 
 The reward is the level's net parameter, 1 at level 1 and 2 at level 2, fixed
 when the template builds the level; nothing over the wire sets it. ``Fight`` and
@@ -25,12 +27,11 @@ so it shields its levels: a token from outside reaches a level only through the
 world's own transitions. While a hero rests in a port both nets see the same
 token, with the same id, minted by the level.
 
-Both levels keep the default stepping rule, ``"inner_first"``: whenever the world
-fires, every level is at rest, and the world tries its own transitions in the
-order they are declared. So each hero clears level 1 before the next enters it,
-every hero has cleared level 1 before the first climbs, and the journey takes 27
-firings. Run it to watch, with the world's log showing each level's firings under
-the path of the level they happened in::
+The world and its levels launch in turn, and the arcs say who waits for whom. The
+gate of a level lets each hero clear it before the next comes in. An inhibitor arc on
+``Door`` and a read arc on level 1's gate keep ``Climb`` waiting until every hero has
+cleared level 1. The journey takes 27 firings. Run it to watch, with the world's log
+showing each level's firings under the path of the level they happened in::
 
     uv run python examples/subnet_places/levels.py
 
@@ -47,7 +48,7 @@ from typing import Optional, Union
 
 from pydantic import BaseModel
 
-from petritype import Filters, PassOn, petri_net
+from petritype import Filters, PassOn, Results, petri_net
 from petritype.core.events import InnerFiring, Landed, Nested, PathStep
 from petritype.core.net_components import (
     Arcs,
@@ -70,8 +71,12 @@ class Hero(BaseModel):
 
 
 def moves(hero: Hero) -> PassOn[Hero]:
-    """A hero moves on unchanged, passed on: ``Walk In``, ``Win``, ``Enter`` and
-    ``Leave``."""
+    """A hero moves on unchanged, passed on: ``Walk In`` and ``Leave``."""
+    return PassOn(hero)
+
+
+def enters(hero: Hero, gate: str) -> PassOn[Hero]:
+    """A hero passes the open gate, which closes behind them."""
     return PassOn(hero)
 
 
@@ -83,6 +88,11 @@ def fight(hero: Hero, reward: int) -> Hero:
     ``reward`` is the level's net parameter of that name, handed to the function
     because it declares a parameter so named and no arc supplies it."""
     return hero.model_copy(update={"xp": hero.xp + reward, "fought": True})
+
+
+def wins(hero: Hero) -> Results:
+    """The hero moves on to the exit hall, passed on, and the level's gate opens again."""
+    return Results(hero=PassOn(hero), gate="open")
 
 
 def has_not_fought(hero: Hero) -> bool:
@@ -97,13 +107,14 @@ def has_fought(hero: Hero) -> bool:
 
 @Templates.template("Level")
 def level(reward: int = 1) -> Net:
-    """A level: ``Lobby`` and ``Exit Hall`` are its ports, ``Arena`` is its own.
+    """A level: ``Lobby``, ``Exit Hall`` and ``Gate`` are its ports, ``Arena`` is its own.
     ``reward`` is the experience a fight here gives; a saved level
     is built again with the reward it was built with."""
     return NetOperations.build([
         Place("Lobby", Hero, port=True),
         Place("Arena", Hero),
         Place("Exit Hall", Hero, port=True),
+        Place("Gate", str, ["open"], port=True),
         Transition(
             "Walk In", moves, inputs=[Arcs.take("hero", "Lobby")],
             outputs=[Arcs.output("hero", "Arena", passes_on="hero")],
@@ -114,9 +125,9 @@ def level(reward: int = 1) -> Net:
             outputs=[Arcs.output("hero", "Arena")],
         ),
         Transition(
-            "Win", moves,
+            "Win", wins,
             inputs=[Arcs.take("hero", "Arena", filter=Filters.function(has_fought))],
-            outputs=[Arcs.output("hero", "Exit Hall", passes_on="hero")],
+            outputs=[Arcs.output("hero", "Exit Hall", passes_on="hero"), Arcs.output("gate", "Gate")],
         ),
     ], params={"reward": reward}, template="Level")
 
@@ -128,9 +139,9 @@ def level(reward: int = 1) -> Net:
 HEROES = ("Ada", "Bram", "Cato")
 
 
-def climb(hero: Hero) -> Hero:
-    """Up to level 2, not having fought there yet: a new hero, the same with
-    ``fought`` false."""
+def climb(hero: Hero, gate: str, cleared: str) -> Hero:
+    """Up to level 2 through its open gate, not having fought there yet: a new hero, the
+    same with ``fought`` false. ``cleared``, level 1's gate, is read: nobody is inside."""
     return hero.model_copy(update={"fought": False})
 
 
@@ -144,17 +155,20 @@ def levels() -> Net:
     and reset; it records its events, so ``journey`` can drain them."""
     return NetOperations.build([
         Place("Door", Hero, [Hero(name=name, xp=0, fought=False) for name in HEROES]),
-        SubnetPlace("Level 1", level(reward=1)),
-        SubnetPlace("Level 2", level(reward=2)),
+        SubnetPlace("Level 1", level(reward=1), stepping="take_turns"),
+        SubnetPlace("Level 2", level(reward=2), stepping="take_turns"),
         Place("Outside", Hero),
         Transition(
-            "Enter", moves,
-            inputs=[Arcs.take("hero", "Door")],
+            "Enter", enters,
+            inputs=[Arcs.take("hero", "Door"), Arcs.take("gate", Port("Level 1", "Gate"))],
             outputs=[Arcs.output("hero", Port("Level 1", "Lobby"), passes_on="hero")],
         ),
         Transition(
             "Climb", climb,
-            inputs=[Arcs.take("hero", Port("Level 1", "Exit Hall"))],
+            inputs=[
+                Arcs.take("hero", Port("Level 1", "Exit Hall")), Arcs.take("gate", Port("Level 2", "Gate")),
+                Arcs.read("cleared", Port("Level 1", "Gate")), Arcs.inhibit("waiting", "Door"),
+            ],
             outputs=[Arcs.output("hero", Port("Level 2", "Lobby"))],
         ),
         Transition(
@@ -169,9 +183,9 @@ def levels() -> Net:
 
 
 async def step(world: Net) -> Optional[Union[str, InnerFiring]]:
-    """One firing, the engine's own choice: a level's, while one has anything to
-    fire (both are inner first), else the world's first enabled transition in
-    declared order. Returns what fired: the world's transition by name, a level's
+    """One firing, the engine's own choice: the world and its two levels launch in turn,
+    and one with nothing to fire is passed over. The world's choice is its first firable
+    transition in declared order. Returns what fired: the world's transition by name, a level's
     as an ``InnerFiring`` (``InnerFiring((PathStep("Level 1"),), "Fight")``), or
     ``None`` once nothing can fire."""
     firing = await NetOperations.fire(world, wait=True)

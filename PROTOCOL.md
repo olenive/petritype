@@ -2564,7 +2564,7 @@ in modules of their own.
 | Net | Defined in | Transcripts | What it is for |
 |---|---|---|---|
 | `parcel-distribution` | Py `tests/protocol_nets/parcel_distribution.py`; Rs `petritype/examples/parcel_distribution/net.rs` | `01` describe, load, reads and errors; `02` `fire` with and without `wait`, a named `fire` and its refusals, inject, tokens, log; `03` switches, reset, shutdown; `04` a run | the requests every runner answers; reset arcs with a least, inhibitor arcs, two outputs, a list and an empty one, a port |
-| `transit` | Py `examples/tokens_as_nets/transit.py`; Rs `petritype/examples/transit/net.rs` | `05` | nets carried by tokens: paths, nested ids, templates, outer-first stepping, `reaches`; a load parameter and `set_param`; a net injected as JSON; an `inject` refused inside an encapsulated net |
+| `transit` | Py `examples/tokens_as_nets/transit.py`; Rs `petritype/examples/transit/net.rs` | `05` | nets carried by tokens: paths, nested ids, templates, a token that lets a net inside go on, `reaches`; a load parameter and `set_param`; a net injected as JSON; an `inject` refused inside an encapsulated net |
 | `wildlife` | Py `examples/token_view_filtering/wildlife.py`; Rs `petritype/examples/wildlife/net.rs` | `06` | keys; filters on arcs, a parameter among them; `query`, `distinct`, a connection filter and a firing it hides; `set_param`; a priority function that reads its token and a parameter, so `set_param` changes what is firable |
 | `shop` | Py `examples/arcs_on_empty_places/shop.py`; Rs `petritype/examples/shop/net.rs` | `07` | a survey arc of least 0 on a place usually empty; two outputs by name; a `"24/7"` net's `start`, `idle`, `inject` while running and `stop`; numbered requests of two viewers: overtaken, repeated, refused without taking a number, malformed, and after a `reset` |
 | `traffic-light` | Py `examples/arcs_on_empty_places/traffic_light.py`; Rs `petritype/examples/traffic_light/net.rs` | `08` | a reset arc of least 0, a read arc, a guard on two arcs; controls and `press`, one that fires answered at launch and one refused; a place filled with its token's colour; `Hold`, which waits for its launch: reserved by a `fire`, a fire control and a `step` beside a launch, holding the light it reads so that a run stops `waiting` for its launch, a state says so, launched with a value by `launch` and by a launch control, each landing with a note; `not_reserved` three ways and on a press |
@@ -2934,7 +2934,7 @@ each inner net, that net's state:
 {"name": "Bus 1", "kind": "Bus", "destination": null,
  "cabin": {"template": "Cabin",
            "marking": {"Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"], "Announcements": [],
-                       "Doors Open": ["Front"], "Doors Closed": []},
+                       "Doors Open": ["Front"], "Doors Closed": [], "Departure Signal": []},
            "params": {"seats": 2, "capacity": 6},
            "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                            "Go To Door From Standing": true, "Close Doors": true, "Clear Announcement": true},

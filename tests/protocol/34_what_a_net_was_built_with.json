@@ -140,7 +140,8 @@
          "Doors Open": [
           "Front"
          ],
-         "Doors Closed": []
+         "Doors Closed": [],
+         "Departure Signal": []
         },
         "params": {
          "seats": 3,
@@ -432,7 +433,8 @@
          "Doors Open": [
           "Front"
          ],
-         "Doors Closed": []
+         "Doors Closed": [],
+         "Departure Signal": []
         },
         "params": {
          "seats": 3,
@@ -610,7 +612,8 @@
          "Doors Open": [
           "Front"
          ],
-         "Doors Closed": []
+         "Doors Closed": [],
+         "Departure Signal": []
         },
         "params": {
          "seats": 4,

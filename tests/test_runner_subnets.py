@@ -527,7 +527,7 @@ class TestLoadingAndRecords:
         entry = state["marking"]["places"]["Level 1"]
         assert set(entry) == {"subnet", "ports"}
         assert entry["subnet"] == {"nested_id": entry["subnet"]["nested_id"], "path": L1, "template": "Level",
-                                   "marking_stamp": 0, "count": 0}
+                                   "marking_stamp": 0, "count": 1}, "the token of its gate"
         by_id = result(await h.send("get_state", {"nested_id": entry["subnet"]["nested_id"]}))
         by_path = result(await h.send("get_state", {"path": L1}))
         assert by_id == by_path
@@ -577,8 +577,9 @@ class TestLoadingAndRecords:
         assert outer(lines, "execution_stopped")[-1]["reason"] == "no_enabled_transitions"
         state = result(await h.send("get_state"))
         assert state["marking"]["places"]["Outside"]["count"] == 3
-        assert all(entry["subnet"]["count"] == 0 for name, entry in state["marking"]["places"].items()
-                   if name.startswith("Level"))
+        assert [entry["subnet"]["count"] for name, entry in state["marking"]["places"].items() if name.startswith("Level")] == [1, 1]
+        assert all(entry["ports"]["Gate"]["count"] == 1 for name, entry in state["marking"]["places"].items()
+                   if name.startswith("Level")), "nobody is left inside, and the gates are open"
         outside = result(await h.send("query", {"places": ["Outside"]}))["matches"]
         assert [(m["json"]["name"], m["json"]["xp"]) for m in outside] == [("Ada", 3), ("Bram", 3), ("Cato", 3)]
 
@@ -588,9 +589,10 @@ class TestTopology:
         h = await loaded(levels, net="levels")
         topology = result(await h.send("get_state"))["topology"]
         assert topology["places"][1] == {
-            "name": "Level 1", "type_name": "Level", "subnet": True, "stepping": "inner_first",
+            "name": "Level 1", "type_name": "Level", "subnet": True, "stepping": "take_turns",
             "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": True},
-                      {"name": "Exit Hall", "type_name": "Hero", "serializable": True}],
+                      {"name": "Exit Hall", "type_name": "Hero", "serializable": True},
+                      {"name": "Gate", "type_name": "str", "serializable": True}],
         }
         assert {"name": "hero", "place": "Level 1", "port": "Exit Hall", "transition": "Climb", "direction": "in",
                 "does": "take"} in topology["arcs"]
@@ -601,10 +603,10 @@ class TestTopology:
     async def test_a_subnets_own_topology_marks_its_ports_and_so_does_a_net_loaded_alone(self):
         h = await loaded(levels, lone_level, net="levels")
         places = result(await h.send("get_state", {"path": L1}))["topology"]["places"]
-        assert [place.get("port") for place in places] == [True, None, True]
+        assert [place.get("port") for place in places] == [True, None, True, True]
         await h.send("load", {"net": "lone-level"})
         places = result(await h.send("get_state"))["topology"]["places"]
-        assert [place.get("port") for place in places] == [True, None, True], "every net shows its ports"
+        assert [place.get("port") for place in places] == [True, None, True, True], "every net shows its ports"
 
     async def test_a_subnet_place_without_a_template_has_an_empty_type_name(self):
         h = await loaded(slow_door, slow_lobby, net="slow-lobby")
@@ -758,19 +760,22 @@ class TestReferences:
         h = await loaded(levels, net="levels")
         enter = await h.send("fire", {"wait": True})
         [launched], [landed] = outer(enter, "launched"), outer(enter, "landed")
-        assert launched["tokens"] == [{"arc": "hero", "place": "Door", "id": "1", "does": "take"}]
+        assert launched["tokens"] == [
+            {"arc": "hero", "place": "Door", "id": "1", "does": "take"},
+            {"arc": "gate", "place": "Level 1", "port": "Gate", "id": "1", "does": "take"},
+        ]
         [produced] = landed["produced"]
         assert {key: produced[key] for key in ("arc", "place", "port", "id")} == {
-            "arc": "hero", "place": "Level 1", "port": "Lobby", "id": "1",
+            "arc": "hero", "place": "Level 1", "port": "Lobby", "id": "2",
         }
-        for _ in range(11):  # every hero through level 1, Enter being declared before Climb
+        for _ in range(11):  # every hero through level 1, for whom Climb waits
             await h.send("fire", {"wait": True})
         climb = await h.send("fire", {"wait": True})
         assert fired(climb)["transition"] == "Climb"
-        [taken] = outer(climb, "launched")[0]["tokens"]
+        taken = outer(climb, "launched")[0]["tokens"][0]
         assert (taken["place"], taken["port"]) == ("Level 1", "Exit Hall")
         log = result(await h.send("get_log"))["entries"]
-        assert log[0]["produced"][0] == {"arc": "hero", "place": "Level 1", "port": "Lobby", "id": "1"}
+        assert log[0]["produced"][0] == {"arc": "hero", "place": "Level 1", "port": "Lobby", "id": "2"}
         assert {key: log[-1]["consumed"][0][key] for key in ("arc", "place", "port")} == {
             "arc": "hero", "place": "Level 1", "port": "Exit Hall",
         }
@@ -857,11 +862,13 @@ class TestRequests:
         assert error(await encapsulated.send("inject", {"place": "Lobby", "path": L1, "token": hero})) == "encapsulated_net"
         h = await loaded(exposed_levels, net="exposed-levels")
         await h.send("fire", {"wait": True})  # Enter: Ada, through the pair
+        [ada] = result(await h.send("get_place_tokens", {"place": "Lobby", "path": L1}))["tokens"]
         by_place = result(await h.send("inject", {"place": "Lobby", "path": L1, "token": hero}))
-        assert by_place["id"] == "2" and by_place["path"] == L1, "one counter, the subnet's: Ada is its 1"
+        cato = str(int(ada["id"]) + 1)
+        assert by_place["id"] == cato and by_place["path"] == L1, "one counter, the subnet's"
         outside = result(await h.send("get_place_tokens", {"place": "Level 1", "port": "Lobby"}))
         inside = result(await h.send("get_place_tokens", {"place": "Lobby", "path": L1}))
-        assert outside["tokens"] == inside["tokens"] and [t["id"] for t in inside["tokens"]] == ["1", "2"]
+        assert outside["tokens"] == inside["tokens"] and [t["id"] for t in inside["tokens"]] == [ada["id"], cato]
         assert (outside["place"], outside["port"]) == ("Level 1", "Lobby") and "port" not in inside
         # Each answered with the stamp of the net it addressed.
         assert outside["marking_stamp"] == result(await h.send("get_state"))["marking_stamp"]
@@ -869,9 +876,9 @@ class TestRequests:
 
     async def test_a_ports_token_is_read_through_its_subnet(self):
         h = await loaded(levels, net="levels")
-        await h.send("fire", {"wait": True})  # Enter: Ada, the world's token 1, is the level's token 1 now
+        await h.send("fire", {"wait": True})  # Enter: Ada, the world's token 1, is the level's token 2 now
         assert error(await h.send("get_token", {"id": "1"})) == "unknown_token"
-        value = result(await h.send("get_token", {"id": "1", "path": L1}))
+        value = result(await h.send("get_token", {"id": "2", "path": L1}))
         assert (value["place"], value["kind"], value["value"]) == ("Lobby", "json", {"name": "Ada", "xp": 0, "fought": False})
 
     async def test_the_errors_of_naming_a_port(self):
@@ -965,8 +972,8 @@ class TestTwoViews:
         world, telling the thread the transition function holds and gives back, its
         transitions empty."""
         h = await loaded(levels, net="levels")
-        # Enter, told by the world, whose set loses Enter while it is in flight and has
-        # it back once it lands, Bram waiting at the door.
+        # Enter, told by the world, whose set loses Enter at the launch, the gate being taken.
+        # The landing tells the thread given back.
         lines = await h.send("fire", {"wait": True})
         assert sequence(lines) == ["launched", "enabled", "landed", "enabled", "nested:enabled", "result"]
         lines = await h.send("fire", {"wait": True})  # Walk In, told by the level
@@ -988,8 +995,11 @@ class TestTwoViews:
             "Leave": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                       "waiting_for_thread": False},
         }, "Enter was enabled before and stays as it was"
-        # Enter, Ada, at level 1's lobby by the pair: the world's set has Enter back once
-        # it lands, Bram and Cato waiting, and the level's has Walk In.
+        # A second token at the gate, so that two heroes may be inside. Then Enter, Ada, at level
+        # 1's lobby by the pair: the world's set has Enter back once it lands, Bram and Cato
+        # waiting, and the level's has Walk In.
+        lines = await h.send("inject", {"place": "Gate", "path": L1, "token": "open"})
+        assert sequence(lines) == ["nested:added", "result"], "Enter fires once at a time, and was enabled"
         lines = await h.send("fire", {"wait": True})
         assert fired(lines)["transition"] == "Enter"
         assert sequence(lines) == ["launched", "enabled", "landed", "enabled", "nested:enabled", "result"], "both changed"
@@ -999,13 +1009,12 @@ class TestTwoViews:
             {"Enter": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                        "waiting_for_thread": False}},
         ]
-        for _ in range(7):  # Ada through level 1 and Bram through it, the world's Enter declared before Climb
-            await h.send("fire", {"wait": True})
         # Enter, Cato, the last at the door: the world's set lost Enter at the launch and
         # does not change at the landing, whose ``enabled`` gives back the thread alone;
         # the level's set does change.
-        lines = await h.send("fire", {"wait": True})
-        assert fired(lines)["transition"] == "Enter"
+        for _ in ("Bram", "Cato"):
+            while fired(lines := await h.send("fire", {"wait": True}))["transition"] != "Enter":
+                pass
         assert sequence(lines) == ["launched", "enabled", "landed", "enabled", "nested:enabled", "result"]
         assert [(params["transitions"], params["threads"]) for params in outer(lines, "enabled")] == [
             ({"Enter": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
@@ -1029,12 +1038,13 @@ class TestStamps:
         level_before = result(await h.send("get_state", {"path": L1}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # Enter, into level 1's lobby
         [landed] = outer(lines, "landed")
-        assert landed["subnet_marking_stamps"] == {"Level 1": level_before + 1}
+        assert outer(lines, "launched")[0]["subnet_marking_stamps"] == {"Level 1": level_before + 1}, "the gate's token taken"
+        assert landed["subnet_marking_stamps"] == {"Level 1": level_before + 2}
         [(_, enabled)] = inner(lines, "enabled")
-        assert enabled["marking_stamp"] == level_before + 1, "the level's own lines carry on from it"
+        assert enabled["marking_stamp"] == level_before + 2, "the level's own lines carry on from it"
         lines = await h.send("fire", {"wait": True})  # Walk In, told by the level
         [(_, launched)] = inner(lines, "launched")
-        assert launched["marking_stamp"] == level_before + 2, "no stamp of the level skipped"
+        assert launched["marking_stamp"] == level_before + 3, "no stamp of the level skipped"
 
     async def test_told_by_the_subnet_the_outer_stamp_rides_along_and_on_the_wrapper(self):
         h = await loaded(levels, net="levels")

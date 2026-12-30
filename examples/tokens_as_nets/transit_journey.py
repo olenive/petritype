@@ -22,8 +22,8 @@ def _(mo):
         right, the cabin of the bus we follow, found by its stable `net_id` wherever the bus is.
 
         **Nothing drives this net but its own rules.** Each **Step** is one firing of the
-        engine's choosing: the city's first enabled transition, else the first cabin with
-        anything to fire, since every place of vehicles has the stepping rule `outer_first`.
+        engine's choosing: the city and its cabins launch in turn, and one with nothing to
+        fire is passed over.
         The journey works because the vehicle's state is where its doors are.
         Each door is a token, the door's name, in one of two places of the cabin, `Doors Open`
         or `Doors Closed` (the bus has one door, the ferry two), so the cabin shows its phase:
@@ -31,19 +31,24 @@ def _(mo):
         alighting, every door closed is under way. The city's guards read it: `Board` only while
         boarding, `Alight` only while alighting, `Depart` only once every door is closed. The
         cabin closes its doors, `Close Doors` one door a firing once everyone at the door has
-        settled; `Arrive` opens them itself as it puts up the announcement, and
-        `Clear Announcement` takes it down once everyone has left.
+        settled and the city has signalled; `Arrive` opens them itself as it puts up the
+        announcement, and `Clear Announcement` takes it down once everyone has left.
+
+        The city signals a departure only once it has nothing else to fire, so that everyone
+        who waits has boarded: `Signal Depot` and the others have the lowest priority. Each puts
+        a token for every open door into the cabin's port `Departure Signal`, and `Close Doors`
+        takes one.
 
         Vehicles follow a loop, Depot, Central, Harbour, Airport. Passengers who alight go to
         `Arrived`, never back onto a platform. Seven passengers wait on three platforms; after
-        45 firings all seven have arrived, and the vehicles keep going round, empty.
+        48 firings all seven have arrived, and the vehicles keep going round, empty.
 
         - **Step** — one firing, outer or inner.
         - **Repeat Step** — step until everyone has arrived.
         - **◀ Back / Forward ▶** — move through the states already visited.
         - **↺ Reset** — rebuild the city.
 
-        `Board` and `Alight` take the first vehicle at the stop, oldest first, that their guard
+        `Board`, `Alight` and `Signal` take the first vehicle at the stop, oldest first, that their guard
         accepts, reach into its cabin (the arrows to the cells on the stop) and pass it on back to
         the stop, where it keeps its place; `Depart` and `Arrive` take the vehicle and put out
         a new one, its destination changed, that carries its cabin on.
@@ -159,7 +164,7 @@ async def _(back_button, fire_one, forward_button, mo, repeat_button, reset_butt
         await fire_one(session, keep_going=True)
         session["cursor"] = len(session["history"]) - 1
     elif repeat_button.value:
-        for _ in range(200):  # the journey takes 45 firings from the seed
+        for _ in range(200):  # the journey takes 48 firings from the seed
             if not await fire_one(session):
                 break
         session["cursor"] = len(session["history"]) - 1

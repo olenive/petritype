@@ -1294,7 +1294,7 @@ def test_the_levels_example_runs_its_own_journey():
     ], "1 xp from level 1 and 2 from level 2"
     assert names(w, "Door") == []
     for level_name in ("Level 1", "Level 2"):
-        assert NestedNets.token_count(w.subnet(level_name)) == 0
+        assert NestedNets.token_count(w.subnet(level_name)) == 1 and w.subnet(level_name).place("Gate").tokens == ["open"]
     # The world is built by a plain function, its levels by the registered template:
     # it loads into a world built the same way, and a level is rebuilt by its name.
     again = NetJson.load_into(levels(), json.loads(json.dumps(NetJson.save(w))))
@@ -1304,8 +1304,8 @@ def test_the_levels_example_runs_its_own_journey():
     assert (rebuilt.template, rebuilt.params) == ("Level", {"reward": 2})
 
 
-# The one stated run the Python and Rust levels are both held to: the engine's own, each
-# level inner first and the world trying its transitions in declared order. A hero is
+# The one stated run the Python and Rust levels are both held to: the engine's own, the world
+# and its two levels in turn, and the world trying its transitions in declared order. A hero is
 # ``(name, xp, fought)``; a level's place is ``(level, place)``. Each step is the net that
 # fires (``None`` for the world), the transition, the transitions enabled before it
 # (the world's, then level 1's, then level 2's), whether the hero it moves keeps its id,
@@ -1319,38 +1319,34 @@ LEVELS_START = {
 }
 LEVELS_RUN = (
     (None, "Enter", ["Enter"], False, {"Door": [BRAM, CATO], L1_LOBBY: [ADA]}),
-    ("Level 1", "Walk In", ["Enter", "Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [ADA]}),
-    ("Level 1", "Fight", ["Enter", "Level 1: Fight"], False, {L1_ARENA: [("Ada", 1, True)]}),
-    ("Level 1", "Win", ["Enter", "Level 1: Win"], True, {L1_ARENA: [], L1_HALL: [("Ada", 1, True)]}),
-    (None, "Enter", ["Enter", "Climb"], False, {"Door": [CATO], L1_LOBBY: [BRAM]}),
-    ("Level 1", "Walk In", ["Enter", "Climb", "Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [BRAM]}),
-    ("Level 1", "Fight", ["Enter", "Climb", "Level 1: Fight"], False, {L1_ARENA: [("Bram", 1, True)]}),
-    ("Level 1", "Win", ["Enter", "Climb", "Level 1: Win"], True,
-     {L1_ARENA: [], L1_HALL: [("Ada", 1, True), ("Bram", 1, True)]}),
-    (None, "Enter", ["Enter", "Climb"], False, {"Door": [], L1_LOBBY: [CATO]}),
-    ("Level 1", "Walk In", ["Climb", "Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [CATO]}),
-    ("Level 1", "Fight", ["Climb", "Level 1: Fight"], False, {L1_ARENA: [("Cato", 1, True)]}),
-    ("Level 1", "Win", ["Climb", "Level 1: Win"], True,
+    ("Level 1", "Walk In", ["Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [ADA]}),
+    ("Level 1", "Fight", ["Level 1: Fight"], False, {L1_ARENA: [("Ada", 1, True)]}),
+    ("Level 1", "Win", ["Level 1: Win"], True, {L1_ARENA: [], L1_HALL: [("Ada", 1, True)]}),
+    (None, "Enter", ["Enter"], False, {"Door": [CATO], L1_LOBBY: [BRAM]}),
+    ("Level 1", "Walk In", ["Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [BRAM]}),
+    ("Level 1", "Fight", ["Level 1: Fight"], False, {L1_ARENA: [("Bram", 1, True)]}),
+    ("Level 1", "Win", ["Level 1: Win"], True, {L1_ARENA: [], L1_HALL: [("Ada", 1, True), ("Bram", 1, True)]}),
+    (None, "Enter", ["Enter"], False, {"Door": [], L1_LOBBY: [CATO]}),
+    ("Level 1", "Walk In", ["Level 1: Walk In"], True, {L1_LOBBY: [], L1_ARENA: [CATO]}),
+    ("Level 1", "Fight", ["Level 1: Fight"], False, {L1_ARENA: [("Cato", 1, True)]}),
+    ("Level 1", "Win", ["Level 1: Win"], True,
      {L1_ARENA: [], L1_HALL: [("Ada", 1, True), ("Bram", 1, True), ("Cato", 1, True)]}),
     (None, "Climb", ["Climb"], False,
      {L1_HALL: [("Bram", 1, True), ("Cato", 1, True)], L2_LOBBY: [("Ada", 1, False)]}),
-    ("Level 2", "Walk In", ["Climb", "Level 2: Walk In"], True, {L2_LOBBY: [], L2_ARENA: [("Ada", 1, False)]}),
-    ("Level 2", "Fight", ["Climb", "Level 2: Fight"], False, {L2_ARENA: [("Ada", 3, True)]}),
-    ("Level 2", "Win", ["Climb", "Level 2: Win"], True, {L2_ARENA: [], L2_HALL: [("Ada", 3, True)]}),
+    ("Level 2", "Walk In", ["Level 2: Walk In"], True, {L2_LOBBY: [], L2_ARENA: [("Ada", 1, False)]}),
+    ("Level 2", "Fight", ["Level 2: Fight"], False, {L2_ARENA: [("Ada", 3, True)]}),
+    ("Level 2", "Win", ["Level 2: Win"], True, {L2_ARENA: [], L2_HALL: [("Ada", 3, True)]}),
     (None, "Climb", ["Climb", "Leave"], False, {L1_HALL: [("Cato", 1, True)], L2_LOBBY: [("Bram", 1, False)]}),
-    ("Level 2", "Walk In", ["Climb", "Leave", "Level 2: Walk In"], True,
-     {L2_LOBBY: [], L2_ARENA: [("Bram", 1, False)]}),
-    ("Level 2", "Fight", ["Climb", "Leave", "Level 2: Fight"], False, {L2_ARENA: [("Bram", 3, True)]}),
-    ("Level 2", "Win", ["Climb", "Leave", "Level 2: Win"], True,
-     {L2_ARENA: [], L2_HALL: [("Ada", 3, True), ("Bram", 3, True)]}),
+    ("Level 2", "Walk In", ["Leave", "Level 2: Walk In"], True, {L2_LOBBY: [], L2_ARENA: [("Bram", 1, False)]}),
+    (None, "Leave", ["Leave", "Level 2: Fight"], False, {L2_HALL: [], "Outside": [("Ada", 3, True)]}),
+    ("Level 2", "Fight", ["Level 2: Fight"], False, {L2_ARENA: [("Bram", 3, True)]}),
+    ("Level 2", "Win", ["Level 2: Win"], True, {L2_ARENA: [], L2_HALL: [("Bram", 3, True)]}),
     (None, "Climb", ["Climb", "Leave"], False, {L1_HALL: [], L2_LOBBY: [("Cato", 1, False)]}),
     ("Level 2", "Walk In", ["Leave", "Level 2: Walk In"], True, {L2_LOBBY: [], L2_ARENA: [("Cato", 1, False)]}),
-    ("Level 2", "Fight", ["Leave", "Level 2: Fight"], False, {L2_ARENA: [("Cato", 3, True)]}),
-    ("Level 2", "Win", ["Leave", "Level 2: Win"], True,
-     {L2_ARENA: [], L2_HALL: [("Ada", 3, True), ("Bram", 3, True), ("Cato", 3, True)]}),
-    (None, "Leave", ["Leave"], False, {L2_HALL: [("Bram", 3, True), ("Cato", 3, True)], "Outside": [("Ada", 3, True)]}),
-    (None, "Leave", ["Leave"], False,
-     {L2_HALL: [("Cato", 3, True)], "Outside": [("Ada", 3, True), ("Bram", 3, True)]}),
+    (None, "Leave", ["Leave", "Level 2: Fight"], False,
+     {L2_HALL: [], "Outside": [("Ada", 3, True), ("Bram", 3, True)]}),
+    ("Level 2", "Fight", ["Level 2: Fight"], False, {L2_ARENA: [("Cato", 3, True)]}),
+    ("Level 2", "Win", ["Level 2: Win"], True, {L2_ARENA: [], L2_HALL: [("Cato", 3, True)]}),
     (None, "Leave", ["Leave"], False,
      {L2_HALL: [], "Outside": [("Ada", 3, True), ("Bram", 3, True), ("Cato", 3, True)]}),
 )
@@ -1363,9 +1359,10 @@ LEVELS_MOVES = {
 
 def test_the_levels_follow_their_stated_run():
     """Each transition of the stated run, fired by name in its own net, leaves the
-    stated marking. At most markings more than one transition is enabled, the world's
-    ``Enter`` or ``Climb`` beside a level's: the run fires them in the engine's own
-    order, and the test checks which are enabled before each firing. A hero passed on
+    stated marking. At some markings more than one transition is enabled, the world's
+    ``Leave`` beside its ``Climb`` or a level's: the run fires them in the engine's own
+    order, and the test checks which are enabled before each firing. The gate of a level is
+    open while nobody is in its lobby or its arena. A hero passed on
     within its net keeps its id; a new hero, or one passed on into another net, takes
     an id newer than any that net holds. Then nothing is enabled."""
     from examples.subnet_places.levels import levels
@@ -1409,6 +1406,9 @@ def test_the_levels_follow_their_stated_run():
         assert fired == name
         expected.update(changed)
         assert marking() == expected, f"the marking after {name}"
+        for lobby, arena in ((L1_LOBBY, L1_ARENA), (L2_LOBBY, L2_ARENA)):
+            open_ = [] if expected[lobby] or expected[arena] else ["open"]
+            assert list(world.subnet(lobby[0]).place("Gate").tokens) == open_, f"the gate of {lobby[0]} after {name}"
         landed_id = place_of(target).token_ids[-1]
         if keeps_id:
             assert landed_id == taken_id, f"{name} passes the hero on under its id"

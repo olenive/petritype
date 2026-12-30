@@ -1040,17 +1040,17 @@ class TestTransitOverTheProtocol:
         while not firings or firings[-1] != "Depart Depot":  # boarding, settling, the doors closing
             lines = await harness.send("fire", {"wait": True})
             firings.append(fired(lines)["transition"])
-        assert len(firings) == 10
+        assert len(firings) == 14 and "Signal Depot" in firings
         moved = result(await harness.send("get_state", {"nested_id": cabin}))
         in_transit = result(await harness.send("get_place_tokens", {"place": "In Transit"}))["tokens"][0]["id"]
         assert moved["path"] == [step("In Transit", in_transit, "cabin")] and moved["nested_id"] == cabin
         stamp = moved["marking_stamp"]
         assert [(line["params"]["path"], line["params"]["event"]) for line in lines if line.get("method") == "nested"] == [
-            ([step("Depot", bus["id"], "cabin")], held_line(stamp - 1, (6, "Depart Depot"))),
+            ([step("Depot", bus["id"], "cabin")], held_line(stamp - 1, (7, "Depart Depot"))),
             ([step("In Transit", in_transit, "cabin")], held_line(stamp)),
         ], "departing reaches nothing inside the cabin: the cabin is told only who holds it, where its bus stood"
-        lines = await harness.send("fire", {"wait": True})
-        assert fired(lines)["transition"] == "Arrive"
+        while fired(lines)["transition"] != "Arrive":  # the ferry's cabin has a turn before it
+            lines = await harness.send("fire", {"wait": True})
         assert [(line["params"]["event"]["method"], line["params"]["event"]["params"].get("place"))
                 for line in lines if line.get("method") == "nested"][:5] == [
             ("held", None), ("removed", "Doors Closed"), ("added", "Doors Open"), ("added", "Announcements"),
@@ -1069,7 +1069,7 @@ class TestTransitOverTheProtocol:
     async def test_firing_over_the_protocol_delivers_every_passenger(self):
         harness = Harness(transit)
         await harness.send("load", {"net": "transit"})
-        for _ in range(45):
+        for _ in range(48):
             assert fired(await harness.send("fire", {"wait": True}))["status"] == "landed"
         arrived = result(await harness.send("get_place_tokens", {"place": "Arrived"}))
         assert arrived["count"] == 7

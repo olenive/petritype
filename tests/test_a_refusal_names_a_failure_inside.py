@@ -2,7 +2,7 @@
 function that failed in a net the token carries (``rules/nets-inside-nets.md`` 24): the status, a fire
 by name and the wire name the failure."""
 
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -199,14 +199,15 @@ def couple(front: Net, back: Net) -> int:
     return 1
 
 
-def coupling(*cars: Net, back: Any = {}, yard: Any = {}, **declared: Any) -> Net:
+def coupling(*cars: Net, back: Optional[dict] = None, yard: Optional[dict] = None, **declared: Any) -> Net:
     """A yard in which ``Couple`` takes a front car and a back car along two arcs, and a permit, of
     which there is none, so that enough cars do not let it fire. ``back`` is what its second arc declares
-    otherwise."""
+    otherwise, and ``yard`` what the yard does."""
+    back = back or {}
     arcs = [Arcs.take("front", "Cars", filter=QUIESCENT), (back.get("does", Arcs.take))(
         "back", back.get("place", "Cars"), filter=back.get("filter", Filters.equal("quiescent", True)),
     )]
-    return Yard.yard(*cars, **yard, more=(Place("Permits", int), Transition(
+    return Yard.yard(*cars, **(yard or {}), more=(Place("Permits", int), Transition(
         "Couple", lambda front, back, permit: permit, inline=True, inputs=[*arcs, Arcs.take("permit", "Permits")],
         outputs=[Arcs.output("scrap", "Scrap")], **declared,
     )))
