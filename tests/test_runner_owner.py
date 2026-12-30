@@ -1349,7 +1349,8 @@ async def test_start_runs_to_quiescence_and_stops():
         note("landed", 4, True, firing=2, transition="Double", produced=[made("output", "Output", "4", "4")],
              duration_ms=MS),
         note("enabled", 4, True, transitions={}, threads=thread_limit()),
-        note("execution_stopped", 4, running_stamp=2, reason="no_enabled_transitions"),
+        note("execution_stopped", 4, running_stamp=2, reason="no_enabled_transitions", ended_because="at_rest",
+             reasons=["at_rest"]),
     ], lines)
     assert not h.owner.running
 

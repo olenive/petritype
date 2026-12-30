@@ -26,6 +26,7 @@ from petritype import (
 from petritype.core.net_components import NestedNets
 from tests.test_runner_owner import Harness, result
 from tests.test_the_wire_tells_the_clock import AT_NINE, STILL, at
+from tests.test_the_wire_tells_what_a_net_waits_for import without_why
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -361,7 +362,7 @@ async def test_a_started_net_whose_turn_crosses_until_launches_nothing_more_and_
     gate.set()
     lines = await h.land()
     assert told(lines) == ["landed", "execution_stopped"]
-    assert lines[-1]["params"] == {"reason": "until_reached", "marking_stamp": 2, "running": False, "running_stamp": 2}
+    assert without_why(lines[-1]["params"]) == {"reason": "until_reached", "marking_stamp": 2, "running": False, "running_stamp": 2}
     assert not h.pending
     places = result(await h.send("get_state"))["marking"]["places"]
     assert (places["In"]["count"], places["Out"]["count"]) == (2, 1)

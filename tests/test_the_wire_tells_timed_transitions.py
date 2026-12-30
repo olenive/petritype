@@ -677,6 +677,10 @@ async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops
             "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick", "switched_off": False,
             "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
         },
+        "ended_because": "waiting", "reasons": ["waiting"], "waits_for": [{
+            "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick",
+            "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
+        }],
     }
 
 
@@ -698,6 +702,7 @@ async def test_a_run_waiting_for_a_launch_says_so_before_the_clock_and_one_with_
     h = await loaded(timed(tokens=()), clock=STILL, net="timed")
     assert notes(await h.send("start"), "execution_stopped")[0] == {
         "reason": "no_enabled_transitions", "marking_stamp": 0, "running": False, "running_stamp": 2,
+        "ended_because": "at_rest", "reasons": ["at_rest"],
     }
 
 

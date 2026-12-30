@@ -124,8 +124,8 @@ NET_MODULES = {
 # and control must import there too; the arcs of one transition sharing a place; a
 # placement function, whose order the process must keep; the depot's binding
 # functions, which the process must have; a refused write's reasons, told in
-# their order by a real process; and a token of one of two classes, whose name its
-# JSON gives.
+# their order by a real process; a token of one of two classes, whose name its
+# JSON gives; and why each run ended.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
@@ -137,6 +137,7 @@ OVER_PIPES = (
     "30_arcs_sharing_a_place.json", "31_a_placement_function.json", "32_a_binding_function.json",
     "33_a_refused_write_tells_every_reason.json", "34_what_a_net_was_built_with.json",
     "35_a_recheck_and_a_switch.json", "36_a_place_of_two_classes.json",
+    "37_why_a_run_ended.json",
 )
 
 PROCESS_TIMEOUT = 60.0

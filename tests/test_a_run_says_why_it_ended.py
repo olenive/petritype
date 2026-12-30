@@ -14,11 +14,13 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Guards, HorizonForRunsInside, Landed, ManualTime, Net, NetOperations, PassOn, Place,
+    Arcs, Clock, ExecutionMode, ExternalState, Guards, HorizonForRunsInside, Landed, ManualTime, Net, NetOperations, PassOn, Place, Port,
     RunContext, Runner, RunSummary, SubnetPlace, Timings, TooManyFiringsError, Transition, TransitionFailedError,
 )
 from petritype import runtime
+from petritype.core.clock import ClockStates
 from petritype.core.net_components import AbandonedFunctions, ThreadLimits
+from petritype.core.waiting import Outstanding, Waits
 from tests.test_a_run_of_a_net_inside_moves_the_clock import MINUTE, MODES, NINE, Yard, at, up_to
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import Listened
 from tests.test_a_run_launches_nothing_while_a_firing_holds_its_net import fired
@@ -656,6 +658,50 @@ def test_p26_a_run_whose_net_is_held_names_the_hold_and_when_its_holder_tries_ag
     hold = summary.waits_for[0].held_back_by[0]
     assert hold.holder is not None and (hold.holder.transition, hold.holder.path, hold.holder.state) == ("Tow", (), "reads")
     assert hold.next_try_at == at(5)
+
+
+def test_p26_a_token_that_a_firing_around_reads_at_a_port_is_named_with_where_that_firing_is():
+    """``Check`` of the yard, between tries, reads the key at a port of its subnet, where
+    ``Turn`` would take it: what a run of the subnet would name, no run starting while it is held."""
+    def declined(key: int, x: int) -> None:
+        raise ValueError("declined")
+
+    shed = NetOperations.build([
+        Place("Keys", int, [1], port=True), Place("Turns", int, [1]),
+        Transition("Turn", nothing, inputs=[Arcs.take("key", "Keys"), Arcs.take("x", "Turns")], inline=True,
+                   timing=Timings.after(0 * MINUTE)),
+    ], exposed=True)
+    yard = net_of(
+        SubnetPlace("Shed", shed), Place("Checks", int, [1]),
+        Transition("Check", declined, inputs=[Arcs.read("key", Port("Shed", "Keys")), Arcs.take("x", "Checks")], tries=2,
+                   inline=True, wait_between_tries=Timings.after(5 * MINUTE)),
+    )
+    asyncio.run(fired(yard, "Check"))
+    Waits.begin(shed)
+    named = Outstanding.of(shed, until=ClockStates.reading(yard._clock))
+    [turn] = [each for each in named if each.transition == "Turn"]
+    assert [by.kind for by in turn.held_back_by] == ["held_net", "token"]
+    for by in turn.held_back_by:
+        assert by.holder is not None and (by.holder.transition, by.holder.path) == ("Check", ()) and by.next_try_at == at(5)
+
+
+@MODES
+def test_p10_what_came_due_after_the_instant_is_not_named_however_late_the_run_looks(mode: ExecutionMode):
+    till = NetOperations.build([
+        *fire("Ring", timing=Timings.after(4 * MINUTE)), *fire("Chime", timing=Timings.after(11 * MINUTE)),
+    ])
+    source = Listened(NINE)
+    net = net_of(Place("Tills", Net, [till], nested=True, stepping="passive"), rate=1, source=source)
+
+    async def go() -> RunSummary:
+        run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode), until=at(10)))
+        await source.until_heard()
+        source.move_on(12 * MINUTE)
+        return await asyncio.wait_for(run, 5)
+
+    assert told(asyncio.run(go())) == (
+        ("instant_reached", "waiting"), [("fire", "Ring", None, 4, ["Tills"], ["not_fired_here"])],
+    )
 
 
 @MODES

@@ -34,8 +34,32 @@ def notes(lines: list[dict], method: str) -> list[dict]:
 
 
 def stopped(lines: list[dict]) -> dict:
+    """What the one ``execution_stopped`` said, but why the run ended (``without_why``)."""
     [found] = notes(lines, "execution_stopped")
-    return found
+    return without_why(found)
+
+
+# The reason of a stop, by the primary reason the run ended for (PROTOCOL.md §6.3).
+REASONS = {"instant_reached": "until_reached", "waiting": "waiting", "at_rest": "no_enabled_transitions"}
+
+
+def without_why(params: dict) -> dict:
+    """What an ``execution_stopped`` said, but why the run ended (§6.3), which is seen here to
+    agree with the rest: a failure gives no reason of these; else the reason is that of the
+    primary one, what is waited for is named where waiting is a reason and only there, and the
+    one thing ``waiting`` names is among them, but what is due only after an ``until`` reached.
+    What the three say is held by ``test_the_wire_says_why_a_run_ended``."""
+    rest = {name: value for name, value in params.items() if name not in ("ended_because", "reasons", "waits_for")}
+    if params["reason"] in ("transition_failed", "key_failed"):
+        assert rest == params
+        return rest
+    reasons, waits_for = params["reasons"], params.get("waits_for", [])
+    assert params["ended_because"] == reasons[0] and params["reason"] == REASONS[reasons[0]]
+    assert ("waiting" in reasons) == bool(waits_for) and not {"waiting", "at_rest"} <= set(reasons)
+    one = params.get("waiting")
+    if one is not None:
+        assert (one["transition"], one.get("firing")) in [(each.get("transition"), each.get("firing")) for each in waits_for]
+    return rest
 
 
 def hold_nodes() -> list[Any]:

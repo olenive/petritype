@@ -1422,15 +1422,45 @@ request when it arrives.
   past `until` before that turn began (since 2026-12-22). Either way it names
   what was due by `until` and did not launch, the first of it: `waiting` is
   that thing, its `at` at or before `now`, with `next_due`, or a `launch` with
-  it as its `clock`. The reason is then `"waiting"`, on either kind of clock,
-  where nothing is in flight and a turn more would launch nothing, and
-  `"until_reached"` where one would, or a firing in flight may let it once
-  that lands. With nothing left due the reason is `"until_reached"`, with no
-  field beside it. A due try the run held back so, or due only after `until`,
-  launches once the run has stopped, told after `execution_stopped`, as any
-  does in a net not running (Tries, below).
+  it as its `clock`. The reason is `"until_reached"` wherever the clock reads
+  `until`, on either kind of clock and whatever is left due (since 2026-12-30),
+  and `"waiting"` where something due stops the run before it. A due try the
+  run held back so, or due only after `until`, launches once the run has
+  stopped, told after `execution_stopped`, as any does in a net not running
+  (Tries, below).
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
+- **Why a run ended** (since 2026-12-30). The `execution_stopped` of a run that
+  did not fail carries `reasons`, every reason that holds, in this order:
+  `"instant_reached"`, the clock reads its `until`; `"stopped"`;
+  `"launch_limit_reached"`; `"waiting"`, it waits for something that it cannot
+  bring about itself; `"horizon_reached"`; `"at_rest"`, nothing is left for it
+  to do, and it waits for nothing. `ended_because` is the first of them, the
+  primary reason, and `reason` goes by it: `"until_reached"`, `"waiting"` or
+  `"no_enabled_transitions"`. The other three are the library's: a `start` takes
+  no limit on launches, runs the loaded net, which goes by no horizon, and a
+  `stop` tells no `execution_stopped`. With `"waiting"` among the reasons comes
+  `waits_for`, everything that the run waits for, where `waiting` (§5) is one
+  answer. What is due after `now` is named only for a run given no `until`. Each
+  entry is `{kind, words, path?, nested_id?, transition?, firing?, at?, what?,
+  held_back_by?}`: `kind` a `waiting`'s, or `"abandoned_function"`, one that has
+  not returned, or `"in_flight"`, a firing in a net that is held so that it
+  cannot land; whatever has an instant, `at`, is of kind `"clock"`, with `what`
+  as a `waiting` has it; `path` and `nested_id` lead from the loaded net to the
+  net it is in, for `"held"` the net held. Those with an instant come first, the
+  earliest first; at one instant net by net in walk order, and in one net a timed
+  transition, a recheck, a deadline, then a try, each in declared order or by
+  `firing`. Then come those with none, net by net: that the net is held, then by
+  transition as declared, for one transition `"launch"`, `"thread"`, `"switch"`,
+  `"free_token"`, `"abandoned_function"`, `"in_flight"`, then by `firing`.
+  `held_back_by` lists everything known to hold an entry back, each by its
+  `kind`: `"held_net"`, the firing `holder` holds its net; `"token"`, `holder`
+  uses the `token`, or reads of the `amount`, that the transition would `use` so;
+  `"thread"`, `holder` has it; `"not_fired_here"`, the run fires nothing new in
+  its net, and `why`, `"passive"`, `"held_still"` or `"around"`; `"outranked"`,
+  with `outranked_by` (§5.2); `"abandoned_function"`, that of `holder` has not
+  returned; `"switched_off"`. `holder`, `token`, `amount` and `use` are as in a
+  `waiting`, and `next_try_at` is when a `holder` between tries is tried again.
 - **`reset` and `load` are done at once**, whatever is in flight: once what
   has returned has landed, a run ends, so every later line but a
   `load_progress` says `running: false`, and each firing still in flight is
@@ -1931,7 +1961,7 @@ port place, told so.
 | `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, waiting_for_work_inside?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
-| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched that a turn more, or a landing, could let launch (§6.3) |
+| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, ended_because?, reasons?, waits_for?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched. All but the first two carry `ended_because`, `reasons` and, where the run waits for anything, `waits_for` (§6.3, since 2026-12-30) |
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, as §13.1 says, with `data` as the error `key_failed` carries it |
 | `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `no_spawner` | `{error_type, message, firing, transition, path?, nested_id?}` | as `thread_unavailable`, for a due try of an async transition function that no executor takes; the Rust runner's alone (§6.3) |
@@ -2121,7 +2151,10 @@ enforces that by its own means (§13.4).
   carry `error` (§7.1); and the stop reasons `waiting_for_launch` and
   `waiting_for_clock` are one, `"waiting"`, which carries `waiting`, what the
   net waits for, so that `no_enabled_transitions` means that nothing does;
-  `idle` and a state carry `waiting` too (§5, §6.3, §7.2); and a state's and
+  `idle` and a state carry `waiting` too (§5, §6.3, §7.2); an
+  `execution_stopped` says why the run ended, `ended_because`, `reasons` and
+  `waits_for`, and its reason is `"until_reached"` wherever the clock reads
+  `until` (§6.3); and a state's and
   `enabled`'s `capacity`, `{threads, in_use}`, is `threads`, `{limit, in_use}`,
   so that capacity means a place's alone (§5, §7.2); a net's `marking_version`
   is its `marking_stamp`, `subnet_marking_versions` `subnet_marking_stamps`
@@ -2453,7 +2486,7 @@ against the runner binary. One of them, shortened:
   `label` and `message`, `runtime` and `runtime_version`, every `error` that
   is text (a `failed`'s, a `function_returned`'s, a log entry's), the
   `error_type` of an `execution_stopped` (§6.3), the `words` of a `waiting`
-  (§5), every `duration_ms`, and every time, a clock's `now` and `next_due`, a
+  (§5) and of an entry of `waits_for` (§6.3), every `duration_ms`, and every time, a clock's `now` and `next_due`, a
   transition's `enabled_since` and `due`, a firing's `due_at` and
   `deadline_at` and a `waiting`'s `at` among them, but on a clock that stands
   still (a simulated clock at rate 0), whose instants read alike in both
@@ -2527,7 +2560,7 @@ in modules of their own.
 | `kitchen` | Py `tests/protocol_nets/kitchen.py`; Rs `nets.rs` | `22`; `30` arcs sharing a place; `31` a placement function | inhibitor arcs (a count of 2, a filter, sharing a place), weights on a take and a read, leasts on reset and survey arcs; a named selector, `prefer_urgent`; input arcs of one transition sharing a place: a take and a read paired by `same_key`, a token never its own partner, and the enabling degree they allow; a take, a reset and a survey declared before them, with overlapping filters, the search going back for the survey's least, and a failure putting the tokens back where they stood; output arcs sharing a place: a token passed on and a new one, arriving in the order declared and held back by room for both, and two tokens passed back to their own place, each to its old position, needing no room; a batch whose survey's least limits `times`; a placement function, `soup_salad_soup`, listed by name, interleaving two arcs passed on into one place, the tokens landing and told in its order, and a placement that leaves a token out, refused as it lands, the tokens put back; a placement function that raises, `placement_function` |
 | `depot` | Py `tests/protocol_nets/depot.py`; Rs `nets.rs` | `23` filters; `32` binding functions | eight standard filters, designer's filters, a filter over all, real and optional keys, a parameter in a filter changed while loaded, queries refused; the tie-break `last_declared`; a place's capacity: an arc of every token that fills it and leaves the rest (`left_behind`, `room`), `held_back` by room in the state and in `enabled`, a named `fire` held back `not_enabled`; a designer's binding function that picks two tokens beside an arc the engine picks, a token being read no candidate, a guard that sends the search on to the engine's next choice, `even_shares` into a place with a capacity, `binding_function` and `chosen_by` in the topology; a binding function and a guard that fail, `binding_failed` and `enabling_failed` in the state and in `enabled`, a named `fire` refused `net_function_failed` |
 | `crew` | Py `tests/protocol_nets/crew.py`; Rs `nets.rs` | `24` | the search for a binding going back, a weight and a take on one place, an `all_of` guard of `same_key` and a designer's guard, true/false keys |
-| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a transition function held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached` and `waiting`, for a launch, the clock beside it, and for the clock; states that say what the net waits for |
+| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs; `37` why a run ended | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a transition function held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached` and `waiting`, for a launch, the clock beside it, and for the clock; states that say what the net waits for |
 | `kiln` | Py `tests/protocol_nets/kiln.py`; Rs `nets.rs` | `28` limits; `29` batch firing | a place's limits: a capacity, a minimum and a carried net's capacity in the topology; `inject` up to a capacity and one more `place_full`, and while a reservation holds tokens out; a reservation's `room_reserved`, `out` and `coming`, and `held_back` by room in the state and in `enabled` while it stands and after it lands; a place below its minimum filled, and `held_back` by the minimum; an arc that takes all leaving the minimum (`left_behind`); a full carried net passed over and `held_back` naming one; controls that read the shelf and give one command: `break_one`'s removal, one `removed` with the other pots keeping their ids, `nothing` on an empty shelf and `below_minimum` at the minimum, and `glaze_one`'s replacement at the minimum, `mutated` with the id kept, `nothing` once every pot is glazed; `Load`'s switch, launch and cancel controls: a reservation switched off, its `launch` by transition, by firing id and by press refused `not_enabled` while it stands with its room, launched once switched on; a `cancel` by firing id while off, its `failed`, the pots back and the room free; a press of `cancel_load`; a `cancel` with nothing reserved `not_reserved`; a list of one, `Pack`'s `pot`, `"list_of": 1`; four reservations of `Inspect` reading one pot: `break_one` then `below_minimum` with four `tokens_being_read` in `data.also`, `glaze_one` `tokens_being_read` with three, the pot glazed once they have ended; `Throw`, a batch transition of 2 to 3 times with a read arc: `not_enabled` below its least, a batch of 2, one held to 3 by its most and one held to 2 by the room in `Greenware`, each `launched` and log entry with its `times`, and none on `Load`'s; an amount left to the transition function: a quantitative place that is a port, `Glaze`, filled by an `inject` of an `amount`, and two transitions whose output arc has the net parameter `load` as its most, `Thin` without `recheck_limits_when_landing` and `Thin Rechecked` with it; `load` set between a firing's `reserved` and its `launch`: lowered below what the function gives, `Thin` lands and `Thin Rechecked` is `failed`; raised above it from a most below it, both are `failed`; raised from a most above it, `Thin Rechecked` lands |
 
 `01` also asks for `nowhere`, a net no runner carries. `slow-function`

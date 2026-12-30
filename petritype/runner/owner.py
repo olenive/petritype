@@ -118,7 +118,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import takewhile
-from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Union, get_args
+from types import MappingProxyType
+from typing import Any, Awaitable, Callable, Coroutine, Mapping, Optional, Sequence, Union, get_args
 
 from pydantic import TypeAdapter
 
@@ -184,6 +185,7 @@ from petritype.core.net_components import (
     MapTransitionNames,
     NestedNets,
     OutrankedError,
+    Outranker,
     TransitionStatus,
     TransitionStatuses,
     SubnetPlace,
@@ -212,7 +214,9 @@ from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.quantities import WrittenAmounts
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
-from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, WaitingToken, Waits
+from petritype.core.waiting import (
+    ClockWaiting, EndReason, Outstanding, WaitedFor, Waiting, WaitingHolder, WaitingToken, Waits,
+)
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
@@ -2076,6 +2080,29 @@ class Owner:
             said.holder = self._waiting_holder(found.holder, where, around)
         return said
 
+    def _one_waited_for(self, found: WaitedFor) -> wire.WaitedFor:
+        """One thing that a run of the loaded net that stopped waits for, as the wire carries it
+        (§6.3), its ``path`` and those of its holders from the loaded net down, as the library
+        gives them."""
+        where = self._leads_to(self._loaded.outer)
+        path, nested_id = where(found.path)
+        return wire.WaitedFor(
+            kind=found.kind, words=found.words, path=path, nested_id=nested_id, transition=found.transition,
+            firing=found.firing, at=_maybe_iso(found.at), what=found.what,
+            held_back_by=[
+                wire.HeldBackBy(
+                    kind=by.kind, holder=None if by.holder is None else self._waiting_holder(by.holder, where),
+                    next_try_at=_maybe_iso(by.next_try_at), why=by.why,
+                    outranked_by=None if by.outranker is None else _outranker(by.outranker),
+                    token=None if by.token is None else _waiting_token(by.token),
+                    amount=None if by.amount is None
+                    else wire.WaitingAmount(**_where(by.amount.place), amount=by.amount.amount),
+                    use=by.use,
+                )
+                for by in found.held_back_by
+            ] or None,
+        )
+
     def _leads_to(
         self, record: _NetRecord,
     ) -> Callable[[Optional[tuple]], tuple[Optional[list[wire.PathStep]], Optional[str]]]:
@@ -3015,19 +3042,25 @@ class Owner:
         self._result(request_id, {"status": "stopped", "marking_stamp": self.marking_stamp}, out)
 
     def _stopped(
-        self, reason: str, out: Outgoing, next_due: Optional[str] = None, waiting: Optional[wire.Waiting] = None,
+        self, reasons: tuple[EndReason, ...], waits_for: tuple[WaitedFor, ...], out: Outgoing,
+        found: Optional[Waiting] = None,
     ) -> None:
         """A running net stops on its own, at rest or at its ``until``:
-        ``execution_stopped`` with ``reason``, ``waiting``, what it waits for, and
-        ``next_due`` where that is the clock, after the answers what its turn landed
-        completes (``_answer_pending``)."""
+        ``execution_stopped`` with why (``reasons``, the primary first, which gives its
+        ``reason``) and everything it waits for, ``waits_for``; and ``waiting``, the one answer
+        ``found``, with ``next_due`` where that is the clock; after the answers what its turn
+        landed completes (``_answer_pending``)."""
+        next_due = self._next_due() if isinstance(found, ClockWaiting) else None
+        waiting = self._waiting(self._loaded.outer, found)
+        named = [self._one_waited_for(each) for each in waits_for]
         self._answer_pending(out)
         loaded = self._loaded
         self._set_running(False)
         loaded.until = None
         loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
-            reason=reason, next_due=next_due, waiting=waiting, marking_stamp=self.marking_stamp, **self._run_told(),
+            reason=_STOP_REASONS[reasons[0]], next_due=next_due, waiting=waiting, ended_because=reasons[0],
+            reasons=list(reasons), waits_for=named or None, marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _until_reached(self) -> bool:
@@ -3209,11 +3242,9 @@ class Owner:
         """A run on a clock that moves stops as its turn at ``until`` has ended (§6.3), or
         once its own firing, in flight as ``until`` passed, has, as the library's run does
         there, naming the first thing due by then that did not launch, with what it waits
-        for and ``next_due``, as on a clock that stands still (``_at_rest``):
-        ``"waiting"`` where a turn more would not bring anything about
-        (``Waits.a_round_more``), and ``"until_reached"`` where one would, or a firing in
-        flight, for which it does not wait, may let it as it lands. With nothing left due,
-        ``"until_reached"`` alone. Read on the turn's answers, the nets in ``begun`` asked
+        for and ``next_due``, as on a clock that stands still (``_at_rest``). Its instant is
+        the primary reason. It is at rest too where nothing is waited for, nothing is in flight,
+        and a turn more would launch nothing. Read on the turn's answers, the nets in ``begun`` asked
         nothing again. What a guard, a filter, a priority or a timing raises here stops
         it as a failed choice."""
         loaded = self._loaded
@@ -3222,23 +3253,15 @@ class Owner:
         try:
             Waits.begin(net, begun)
             launches = Waits.would_launch(net)
-            stuck = Waits.due_by(net, loaded.until, launches=launches or bool(loaded.flying))
-            more = bool(loaded.flying) or Waits.a_round_more(net)
+            more = launches or bool(loaded.flying)
+            stuck = Waits.due_by(net, loaded.until, launches=more)
             found = None if stuck is None else Waits.first(net, stuck=stuck, name=self._net_named)
+            waits_for = Outstanding.of(net, until=loaded.until, rechecks=not more, name=self._net_named)
+            at_rest = not (more or waits_for) and Waits.first(net) is None
         except Exception as error:
             self._failed_choice(error, out)
             return
-        if found is None:
-            self._stopped("until_reached", out)
-        else:
-            self._stops_waiting(found, out, "until_reached" if more else "waiting")
-
-    def _stops_waiting(self, found: Waiting, out: Outgoing, reason: str = "waiting") -> None:
-        """A running net stops with ``found``, what it waits for, and ``next_due``
-        where that is the clock: ``"waiting"``, or ``"until_reached"`` where a turn past
-        its ``until`` could launch what is due (``_ends_at_until``)."""
-        next_due = self._next_due() if isinstance(found, ClockWaiting) else None
-        self._stopped(reason, out, next_due, self._waiting(self._loaded.outer, found))
+        self._stopped(_reached(waits_for, at_rest), waits_for, out, found)
 
     def _failed_choice(self, error: Exception, out: Outgoing) -> None:
         """A running net whose turn's choice failed, or met a refusal of the whole net,
@@ -3295,8 +3318,7 @@ class Owner:
         already (``_a_turn_more``). Given ``until``, on a clock that stands still it
         advances the clock to the next instant anything is due at or before ``until``
         and takes its next turn, each advance told by ``clock`` first, and with
-        nothing more due by then advances it to ``until`` and stops,
-        ``"until_reached"``; on a clock that moves it waits for the timer
+        nothing more due by then advances it to ``until`` and stops there; on a clock that moves it waits for the timer
         (``_hand_out``), at ``until`` at the latest; something due by ``until`` that the
         run cannot bring about ends it there, a ``"24/7"`` net too, as the library's run
         ends. Otherwise it
@@ -3321,9 +3343,13 @@ class Owner:
                 self._run_advances(found.at, out)
                 return
             if found is None or found.at > loaded.until:
-                if reading < loaded.until:
-                    self._run_advances(loaded.until, out, turn=False)
-                self._stopped("until_reached", out)
+                until = loaded.until
+                if reading < until:
+                    self._run_advances(until, out, turn=False)
+                if not read:
+                    Waits.begin(net, begun)
+                waits_for = Outstanding.of(net, until=until, name=self._net_named)
+                self._stopped(_reached(waits_for, not waits_for and Waits.first(net) is None), waits_for, out)
                 return
             stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
         if not still and TimedTransitions.earliest(net, after=ClockStates.reading(clock), passive=True) is not None:
@@ -3341,9 +3367,11 @@ class Owner:
                     marking_stamp=self.marking_stamp, **self._run_told(),
                 ).line())
         elif found_waiting is None:
-            self._stopped("no_enabled_transitions", out)
+            self._stopped(("at_rest",), (), out)
         else:
-            self._stops_waiting(found_waiting, out)
+            waits_for = Outstanding.of(net, until=loaded.until, stuck=stuck, name=self._net_named)
+            at_until = loaded.until is not None and ClockStates.reading(clock) >= loaded.until
+            self._stopped(_reached(waits_for, False) if at_until else ("waiting",), waits_for, out, found_waiting)
 
     def _run_advances(self, at: int, out: Outgoing, turn: bool = True) -> None:
         """A run moves the clock that stands still to ``at``, in milliseconds on it, as
@@ -4719,7 +4747,24 @@ def _outranked_by(status: TransitionStatus) -> Optional[wire.OutrankedBy]:
     found = status.outranked_by
     if found is None:
         return None
+    return _outranker(found)
+
+
+def _outranker(found: Outranker) -> wire.OutrankedBy:
+    """What outranks a transition, as the wire carries it (§5.2)."""
     return wire.OutrankedBy(transition=found.transition, priority=found.priority, firing=found.firing)
+
+
+# The ``reason`` an ``execution_stopped`` gives (§7.2), by the primary reason the run ended for.
+_STOP_REASONS: Mapping[EndReason, str] = MappingProxyType({
+    "instant_reached": "until_reached", "waiting": "waiting", "at_rest": "no_enabled_transitions",
+})
+
+
+def _reached(waits_for: tuple[WaitedFor, ...], at_rest: bool) -> tuple[EndReason, ...]:
+    """Why a run ended that reached its ``until``, waiting for ``waits_for`` or ``at_rest``."""
+    return ("instant_reached", "waiting") if waits_for else ("instant_reached", "at_rest") if at_rest \
+        else ("instant_reached",)
 
 
 def _waiting_token(token: WaitingToken) -> wire.WaitingToken:

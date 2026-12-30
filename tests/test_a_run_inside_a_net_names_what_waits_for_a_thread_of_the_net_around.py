@@ -20,7 +20,7 @@ from petritype import (
 from petritype.core.clock import ClockStates
 from petritype.core.firings import Flights
 from petritype.core.net_components import AbandonedFunctions, NestedNets, ThreadLimits
-from petritype.core.waiting import Waits
+from petritype.core.waiting import Outstanding, Waits
 from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import Held
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
     MODES, NINE, SECOND, Declined, Listened, clock_of, tokens,
@@ -172,11 +172,11 @@ def test_a_thread_whose_function_has_returned_holds_nothing_due_up(what: str):
     outer, inner = house(what, held, source, True)
     due = "Charge" if what == "a try" else "Ring"
 
-    def left() -> tuple[bool, Optional[str]]:
-        """Whether a round more would launch something, and what is due."""
+    def left() -> list[tuple[Optional[str], list[str]]]:
+        """What is due, and what holds each back."""
         Waits.begin(inner)
-        due = Waits.due_by(inner, ClockStates.reading(outer._clock), launches=True)
-        return Waits.a_round_more(inner), None if due is None else due.transition
+        named = Outstanding.of(inner, until=ClockStates.reading(outer._clock))
+        return [(each.transition, [by.kind for by in each.held_back_by]) for each in named]
 
     async def go() -> None:
         await tried_once(outer, inner)
@@ -184,14 +184,14 @@ def test_a_thread_whose_function_has_returned_holds_nothing_due_up(what: str):
         assert mix is not None
         source.move_on(10 * SECOND)
         try:
-            assert left() == (False, due)
+            assert left() == [(due, ["thread"])]
             ThreadLimits.set(outer, 2)
-            assert left() == (True, due), "a second thread is free"
+            assert left() == [(due, [])], "a second thread is free"
             ThreadLimits.set(outer, 1)
         finally:
             held.gate.set()
         await NetOperations.until_returned(outer)
-        assert mix.outcome is None and left() == (True, due)
+        assert mix.outcome is None and left() == [(due, [])]
         await NetOperations.wait(outer, [mix])
 
     asyncio.run(go())

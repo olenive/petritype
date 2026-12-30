@@ -385,7 +385,7 @@ class Waits:
         A guard, a filter, a priority or a timing that raises raises here, as the
         round would meet it. A function abandoned in the tree, which refuses a launch
         where it is tried, is not asked, nor is the thread limit but where
-        ``thread_limit`` is given; ``a_round_more`` counts both. ``waiting``, given, has
+        ``thread_limit`` is given. ``waiting``, given, has
         appended each launch that ``thread_limit`` alone keeps back: its net and
         transition, and for a try its firing's id and the instant it was due, else
         ``None`` and 0: with ``every``, each of them though something would launch, else those
@@ -444,22 +444,6 @@ class Waits:
                 if waiting is not None:
                     waiting.extend(each for each in due if each not in fits)
         return launches
-
-    @staticmethod
-    def a_round_more(net: Net) -> bool:
-        """Whether a round more on ``net`` would launch something as things stand, in a
-        reading begun already (``begin``), with nothing in flight in its tree
-        (``would_launch``): nothing while a function abandoned in the tree runs
-        (``rules/firing.md`` 19), nor what waits for a thread that a firing outside
-        ``net``, in a net around it, has (``_threads_elsewhere``). A function that has
-        returned holds nothing, since a round more first tells its return, or lands its
-        firing."""
-        if not Waits.would_launch(net) or not all(
-            AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
-        ):
-            return False
-        elsewhere = Waits._threads_elsewhere(net)
-        return elsewhere is None or Waits.would_launch(net, elsewhere)
 
     @staticmethod
     def _threads_elsewhere(net: Net) -> Optional[ThreadLimit]:

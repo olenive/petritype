@@ -20,7 +20,7 @@ from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import HEL
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import MOVING, NINE, SECOND, Declined, tokens
 from tests.test_runner_owner import Harness, result
 from tests.test_the_wire_tells_the_clock import STILL, at
-from tests.test_the_wire_tells_what_a_net_waits_for import hold_nodes, lot_nodes, ring_nodes, same, stopped
+from tests.test_the_wire_tells_what_a_net_waits_for import hold_nodes, lot_nodes, ring_nodes, same, stopped, without_why
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,13 +57,12 @@ async def test_a_started_net_stops_at_until_saying_what_it_left_due_on_either_cl
     reserved: bool, mode: Optional[str],
 ):
     """``Ping``, due 4 seconds past nine in a passive place's net, where no run fires:
-    on a clock that moves the net stopped ``until_reached``, naming nothing; it stops
-    ``waiting``, as on one that stands still, with the same fields. A ``"24/7"`` net
+    on a clock that moves the net stops ``until_reached``, and on one that stands still
+    ``waiting``, at the instant ``Ping`` is due, with the same fields. A ``"24/7"`` net
     stops there too, on either clock; on one that stands still it idled, running on."""
     def build() -> Net:
         return NetOperations.build(lot_nodes(reserved)(), exposed=True)
 
-    said = []
     for moving in [False, True]:
         h = Harness(factory("lot", build, mode), real_time=ManualTime(NINE))
         found = await started(h, "lot", moving, 10, reserve=reserved)
@@ -79,11 +78,9 @@ async def test_a_started_net_stops_at_until_saying_what_it_left_due_on_either_cl
             "transition": "Hold", "clock": ping,
         }
         assert found == {
-            "reason": "waiting", "waiting": hold if reserved else ping, **({} if reserved else {"next_due": at(4)}),
+            "reason": "until_reached" if moving else "waiting", "waiting": hold if reserved else ping, **({} if reserved else {"next_due": at(4)}),
             "marking_stamp": 1 if reserved else 0, "running": False, "running_stamp": 2,
         }
-        said.append((found["reason"], found.get("next_due")))
-    assert len(set(said)) == 1
 
 
 @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
@@ -99,7 +96,7 @@ async def test_a_started_net_whose_last_turn_fires_says_what_it_left_due_once_th
     h = Harness(factory("lot", build), real_time=ManualTime(NINE))
     found = await started(h, "lot", True, 10)
     assert tokens(h.owner._loaded.outer.net, "Out") == [1]
-    assert (found["reason"], found["waiting"]["transition"], found["next_due"]) == ("waiting", "Ping", at(4))
+    assert (found["reason"], found["waiting"]["transition"], found["next_due"]) == ("until_reached", "Ping", at(4))
 
 
 def judge_nodes(what: str) -> list[Any]:
@@ -146,7 +143,7 @@ async def stopped_in_flight(held: Held, build: Any, *, threads: int = 1, reserve
     landed = [line.get("method") for line in await h.land()]
     assert landed[0] == "landed" and "launched" not in landed, "stopped, it launches nothing more"
     [stop] = found
-    return stop["params"]
+    return without_why(stop["params"])
 
 
 async def test_a_started_net_whose_own_firing_returns_as_the_clock_reads_until_takes_its_last_turn():
@@ -406,7 +403,7 @@ async def test_a_started_net_held_up_by_an_abandoned_function_stops_at_until_nam
     if what is None:
         assert params["reason"] == "until_reached" and "waiting" not in params
         return
-    assert (params["reason"], params["next_due"]) == ("waiting", at(10))
+    assert (params["reason"], params["next_due"]) == ("until_reached", at(10))
     assert params["waiting"] == {
         "kind": "clock", "at": at(10), "switched_off": False,
         **({"what": "try", "transition": "Charge", "firing": 1,
@@ -461,6 +458,6 @@ async def test_a_stop_at_until_asks_the_functions_its_last_turn_asked_nothing_ag
         asked.clear()
         h.real_time.move_on(10 * SECOND)
         found = stopped(await h.land())
-        assert found["reason"] == ("waiting" if left else "until_reached")
+        assert found["reason"] == "until_reached" and ("waiting" in found) == left
         counts.append(len(asked))
     assert counts == ([2, 2] if ticks else [1, 1])

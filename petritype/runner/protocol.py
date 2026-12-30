@@ -40,6 +40,7 @@ from petritype.core.faults import At, Fault, Faults, OfArc
 from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.quantities import QuantityKind, QuantityKinds, QuantityPlaces, WrittenAmounts
 from petritype.core.timings import TAKES
+from petritype.core.waiting import EndReason
 
 
 PROTOCOL_VERSION = 4
@@ -1539,6 +1540,43 @@ class Waiting(Wire):
     holder: Optional[WaitingHolder] = None
 
 
+class HeldBackBy(Wire):
+    """One thing that holds back what a run that stopped waits for (§6.3), told apart by
+    ``kind``: ``"held_net"``, the firing ``holder`` holds its net; ``"token"``, ``holder`` uses
+    the ``token``, or reads of the ``amount``, that the transition would ``use`` so;
+    ``"thread"``, ``holder`` has the thread; ``"not_fired_here"``, the run launches nothing new
+    in its net, and ``why``; ``"outranked"``, ``outranked_by``; ``"abandoned_function"``, that
+    of ``holder`` has not returned; ``"switched_off"``, its transition is. ``next_try_at`` is
+    when a ``holder`` between tries is tried again."""
+
+    kind: Literal["held_net", "token", "thread", "not_fired_here", "outranked", "abandoned_function", "switched_off"]
+    holder: Optional[WaitingHolder] = None
+    next_try_at: Optional[str] = None
+    why: Optional[Literal["around", "passive", "held_still"]] = None
+    outranked_by: Optional[OutrankedBy] = None
+    token: Optional[WaitingToken] = None
+    amount: Optional[WaitingAmount] = None
+    use: Optional[Literal["take", "read", "handed", "at_place"]] = None
+
+
+class WaitedFor(Wire):
+    """One thing that a run that stopped waits for (§6.3): ``kind``, as a ``waiting``'s, or
+    ``"abandoned_function"`` or ``"in_flight"``; ``words`` for people; ``path`` and
+    ``nested_id`` of the net it is in when that is not the loaded net; its ``transition`` and
+    ``firing``, its instant ``at`` and ``what`` is due then, where it has them; and
+    ``held_back_by``, all that is known to hold it back, absent where nothing is."""
+
+    kind: Literal["clock", "launch", "thread", "switch", "free_token", "held", "abandoned_function", "in_flight"]
+    words: str
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+    transition: Optional[str] = None
+    firing: Optional[int] = None
+    at: Optional[str] = None
+    what: Optional[Literal["fire", "recheck", "try", "deadline"]] = None
+    held_back_by: Optional[list[HeldBackBy]] = None
+
+
 class State(Wire):
     """``get_state``; ``path``, ``nested_id`` and ``template`` for an inner net (§12.3),
     and ``held_by`` for one a firing holds. ``abandoned`` lists the net's own firings
@@ -2114,9 +2152,11 @@ class Idle(Notification):
 
 class ExecutionStopped(Notification):
     """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``, and with
-    ``"until_reached"`` where a firing was in flight and something due was left; ``data``
+    ``"until_reached"`` where something due was left; ``data``
     with the reason ``"key_failed"``, the key, its place and the token as the error
-    ``key_failed`` names them (§13.1)."""
+    ``key_failed`` names them (§13.1). A run that did not fail tells why it ended (§6.3):
+    ``ended_because``, the primary reason, ``reasons``, all that hold, the primary first, and
+    ``waits_for``, everything it waits for, absent where that is nothing."""
 
     method: ClassVar[str] = "execution_stopped"
 
@@ -2125,6 +2165,9 @@ class ExecutionStopped(Notification):
     message: Optional[str] = None
     next_due: Optional[str] = None
     waiting: Optional[Waiting] = None
+    ended_because: Optional[EndReason] = None
+    reasons: Optional[list[EndReason]] = None
+    waits_for: Optional[list[WaitedFor]] = None
     data: Optional[dict] = None
 
 

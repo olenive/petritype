@@ -16,7 +16,7 @@ from petritype import (
 )
 from petritype.core.clock import ClockStates
 from petritype.core.net_components import AbandonedFunctions
-from petritype.core.waiting import Waits
+from petritype.core.waiting import Outstanding, Waits
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
     MODES, NINE, SECOND, Declined, Listened, placed, tokens,
 )
@@ -205,19 +205,20 @@ def test_an_abandoned_function_that_has_returned_holds_nothing_up():
     net = desk(held, "a try")
     NetOperations.set_clock(net, Clock.simulated(NINE, rate=1, source=source))
 
-    def left() -> tuple[bool, Any]:
+    def left() -> list[tuple]:
+        """What is waited for, and what holds each back."""
         Waits.begin(net)
-        due = Waits.due_by(net, ClockStates.reading(net._clock), launches=True)
-        return Waits.a_round_more(net), None if due is None else (due.kind, due.transition)
+        named = Outstanding.of(net, until=ClockStates.reading(net._clock))
+        return [(each.what or each.kind, each.transition, [by.kind for by in each.held_back_by]) for each in named]
 
     async def go() -> None:
         record = await abandoned(net, net, held, "a try", source, 1)
         source.move_on(4 * SECOND)
         try:
-            assert left() == (False, ("try", "Charge"))
+            assert left() == [("try", "Charge", ["abandoned_function"]), ("abandoned_function", "Work", [])]
         finally:
             held.gate.set()
         await AbandonedFunctions.returned(record)
-        assert left() == (True, ("try", "Charge"))
+        assert left() == [("try", "Charge", [])]
 
     asyncio.run(go())
