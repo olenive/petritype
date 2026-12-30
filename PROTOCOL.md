@@ -1318,9 +1318,9 @@ request when it arrives.
   notification `thread_unavailable` does (§7.2), and the try stays due until a
   later call lands. Every launch anywhere in the tree is judged against it, a
   try due included: `fire`, `step`, `launch`, `cancel`, a press, a wake and a
-  run; the launch of an async function changes no `threads`. What has returned
-  anywhere in the tree has landed by then (below), so no thread a result
-  already back holds refuses a launch. Each transition function runs as its
+  run; the launch of an async function changes no `threads`. What had returned
+  anywhere in the tree as the call began has landed by then (below), so no
+  thread such a result holds refuses a launch. Each transition function runs as its
   transition's `runs` says (§5.1): the Python runner runs an async one as a
   task of its event loop, the Rust runner on the executor its host hands it. A
   runtime whose executor is its own event loop, as the Python runner's is,
@@ -1332,7 +1332,9 @@ request when it arrives.
 - **The runner lands a firing when its transition function returns**, woken by
   the return itself: it writes `landed` or `failed`, then `enabled`, then the
   answers that completes, then the stop of a run where a firing or a key
-  failed. A request of any kind, a read too, or a run's next turn that comes
+  failed. A landing judges once, as it begins, which functions have returned,
+  in every net of the tree: one that returns while it goes on is landed by
+  the next. A request of any kind, a read too, or a run's next turn that comes
   before that wake is handled is served after all this, on the net as it then
   is, the run's next turn after the request (since 2026-12-23). A firing out
   of time or a due try that a request's own call ends is told before its
