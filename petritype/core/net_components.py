@@ -14174,8 +14174,9 @@ class _Index:
     whose guard, priority or a filter of an input arc names it; the transitions
     that read external state, with those of them rechecked after a time; and the
     transitions that declare a timing (``TimedTransitions``), with, by parameter,
-    those whose timing asks for it; whether a place of the net holds nets, a
-    subnet place or a nested one, without which no net is ever inside it
+    those whose timing asks for it, and, for each transition given a designer's timing
+    that another is given too, the transitions given it (``shared_timings``); whether a
+    place of the net holds nets, a subnet place or a nested one, without which no net is ever inside it
     (``Containment.alone``); and whether a transition's tries come to more than 1,
     without which no firing of the net is ever between tries (``Retries``).
 
@@ -14203,6 +14204,7 @@ class _Index:
     timed: frozenset[str]
     timings: frozenset[str] = frozenset()
     timing_by_param: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    shared_timings: dict[str, tuple[str, ...]] = field(default_factory=dict)
     holds_nets: bool = True
     tries_again: bool = True
     by_level: dict[int, tuple[str, ...]] = field(default_factory=dict)
@@ -14406,8 +14408,11 @@ class KeptAnswers:
                 ends = KeptAnswers._ends(net, place_nodes, set(by_level))
             external = frozenset(t.name for t in net.transitions if t.reads_external_state is not None)
             timing_by_param: dict[str, dict[str, None]] = {}
+            given_timing: dict[str, list[str]] = {}  # one name stands for one function in a net
             for transition in net.transitions:
                 if transition.timing is not None:
+                    if transition.timing.call is not None:
+                        given_timing.setdefault(transition.timing.function, []).append(transition.name)
                     for name in transition.timing.asks:
                         timing_by_param.setdefault(name, {})[transition.name] = None
             by_function = tuple([t for t in net.transitions if isinstance(t.priority, Priority)])
@@ -14423,6 +14428,10 @@ class KeptAnswers:
                 ),
                 timings=frozenset(t.name for t in net.transitions if t.timing is not None),
                 timing_by_param={key: tuple(names) for key, names in timing_by_param.items()},
+                shared_timings={
+                    name: group for group in [tuple(names) for names in given_timing.values() if len(names) > 1]
+                    for name in group
+                },
                 holds_nets=any([isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested) for place in net.places]),
                 tries_again=any([Retries.tries_of(net, t) > 1 for t in net.transitions]),
                 by_level={key: tuple(names) for key, names in by_level.items()},
@@ -15955,7 +15964,8 @@ class TimedTransitions:
     **due** instant is its timing's answer for its start (``Timings``), worked out
     when the start is set and again from the same start when a parameter the timing
     asks for is set, and at the next choice or reading after it failed, since a failure
-    is no answer. A net that enters a tree whose clock is another, a net given a
+    is no answer. A designer's timing given to several transitions is asked once for all
+    of them that have the same start. A net that enters a tree whose clock is another, a net given a
     new clock, a copy and a restored net start every start over at the reading then.
 
     **What it costs.** A change marks the transitions it reaches (``KeptAnswers``);
@@ -16055,6 +16065,9 @@ class TimedTransitions:
         touched = marked | chosen | reasked
         maps = NetOperations.maps(net)
         timed = dict(net._timed)
+        shared: Optional[dict[str, tuple[str, ...]]] = None  # read once a designer's timing is to be asked
+        anew = chosen | reasked  # those whose note does not hold: each is taken out as it is noted
+        given: Optional[dict[tuple[str, int], _Due]] = None  # what shared timings gave, by first transition and start
         reading: Optional[int] = None
         for transition in net.transitions:
             name = transition.name
@@ -16067,13 +16080,65 @@ class TimedTransitions:
             kept = timed.get(name)
             if not enabled:
                 timed.pop(name, None)
-            elif kept is None or name in chosen:
+                continue
+            starts = kept is None or name in chosen
+            if starts:
                 if reading is None:
                     reading = ClockStates.reading(net._clock)
-                timed[name] = TimedTransitions._work_due(net, transition, reading)
-            elif name in reasked:
-                timed[name] = TimedTransitions._work_due(net, transition, kept.start)
+                start = reading
+            elif kept is not None and name in reasked:
+                start = kept.start
+            else:
+                continue
+            if shared is None and transition.timing.call is not None:
+                shared = KeptAnswers.index(net).shared_timings
+            group = None if shared is None else shared.get(name)
+            found: Optional[_Due] = None
+            if shared is not None and group is not None:
+                if starts:
+                    found = TimedTransitions._given_now(net, timed, shared, group, start, anew)
+                else:  # its start may be long past, so all that is noted is gone through, once
+                    if given is None:
+                        given = {
+                            (shared[each][0], state.start): state for each, state in timed.items()
+                            if each in shared and each not in anew and TimedTransitions._stands(net, state)
+                        }
+                    found = given.get((group[0], start))
+            if found is None:
+                found = TimedTransitions._work_due(net, transition, start)
+            if given is not None and group is not None:
+                given[group[0], start] = found
+            anew.discard(name)
+            if starts:
+                timed.pop(name, None)  # noted last, so that all stand in the order of their starts
+            timed[name] = found
         net._timed = timed
+
+    @staticmethod
+    def _stands(net: Net, state: _Due) -> bool:
+        """Whether what a timing gave stands for another transition given it: an answer does,
+        and a failure for the rest of the choice or reading it was raised in."""
+        return state.failure is None or state.failed_in == net._epoch
+
+    @staticmethod
+    def _given_now(
+        net: Net, timed: Mapping[str, _Due], shared: Mapping[str, tuple[str, ...]], group: tuple[str, ...], start: int,
+        anew: AbstractSet[str],
+    ) -> Optional[_Due]:
+        """What the timing given to each transition of ``group`` gave for ``start``, the
+        clock's reading, as ``timed`` notes it of one of them, those in ``anew`` left out;
+        ``None`` where it is still to be asked. The transitions with this start are the last
+        in ``timed``, so it goes through these and through ``group`` together, and ends with
+        the shorter."""
+        for other, (last, noted) in zip(group, reversed(timed.items())):
+            if noted.start != start:
+                return None
+            for name in (last, other):
+                state = timed.get(name)
+                if state is not None and state.start == start and name not in anew and shared.get(name) is group \
+                        and TimedTransitions._stands(net, state):
+                    return state
+        return None
 
     @staticmethod
     def _work_due(net: Net, transition: Transition, start: int) -> _Due:

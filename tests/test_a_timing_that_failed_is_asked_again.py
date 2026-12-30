@@ -243,3 +243,44 @@ async def test_a_fire_by_name_with_the_check_of_what_a_net_keeps_on_asks_no_fail
     assert fired is not None and fired.transition == "Pack"
     assert net.place("Packed").tokens == ["order 1"]
     assert schedule.starts == []
+
+
+def shipping_and_billing(*bills: str) -> tuple[Net, Schedule]:
+    """``Ship`` takes from ``Orders``, which holds an order, and ``Bill`` from ``Bills``, which
+    holds ``bills``, and both are given one timing, which fails."""
+    schedule = Schedule()
+    timing = Timings.function(schedule.answer, name="schedule")
+    return NetOperations.build([
+        Place("Orders", str, ["order"]), Place("Bills", str, list(bills)), Place("Sent", str),
+        *[Transition(
+            name, lambda paper: paper, inline=True, timing=timing,
+            inputs=[Arcs.take("paper", place)], outputs=[Arcs.output("sent", "Sent")],
+        ) for name, place in (("Ship", "Orders"), ("Bill", "Bills"))],
+    ], clock=Clock.simulated(NINE), exposed=True), schedule
+
+
+@pytest.mark.counts_calls
+@PIECES
+async def test_a_timing_given_to_two_transitions_is_asked_once_for_both(piece: str):
+    net, schedule = shipping_and_billing("bill")
+    assert schedule.starts == [NINE], "as the net is built"
+    for times in (2, 3):
+        await fails(net, piece)
+        assert schedule.starts == [NINE] * times, "each piece of work asks once"
+    schedule.closed = False
+    await work(net, piece)
+    assert [TransitionStatuses.of(net, name).due for name in ("Ship", "Bill")] == [NINE + 10 * MINUTE] * 2
+    assert schedule.starts == [NINE] * 4
+
+    # Bill becomes enabled a minute after Ship.
+    net, schedule = shipping_and_billing()
+    later = NINE + MINUTE
+    NetOperations.advance(net, by=MINUTE)
+    NestedNets.put(net, "Bills", ["bill"])
+    assert schedule.starts == [NINE, later], "each as it became enabled"
+    schedule.closed = False
+    await work(net, piece)
+    assert [TransitionStatuses.of(net, name).due for name in ("Ship", "Bill")] == [
+        NINE + 10 * MINUTE, later + 10 * MINUTE,
+    ]
+    assert schedule.starts == [NINE, later] * 2, "once for each start"
