@@ -7384,8 +7384,8 @@ _MOMENTS = {"reserved": 0, "launched": 1, "landed": 2, "failed": 3}
 class _RunWatch:
     """What a run going on a net is told of the net and every net inside it, at any
     depth, whoever acts there (``Flights.watch``): ``counted``, each moment a firing's
-    count moves (``FiringCounts._count``), and ``failed``, each firing that fails,
-    with whether it was cancelled as asked for or declared (``Flights._told_failed``)."""
+    count moves (``FiringCounts._count``), and ``failed``, each firing that fails, its
+    ``_Flight``, with whether it was cancelled as asked for or declared (``Flights._told_failed``)."""
 
     failed: Callable[[Any, bool], None]
     counted: Optional[Callable[[str], None]] = None

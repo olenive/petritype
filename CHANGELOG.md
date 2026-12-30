@@ -24,6 +24,8 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 
 - **The runner answers at launch a `fire` that leaves the choice to the net, and a `launch` addressed to a net inside**, unless they ask for `wait`, where it held the answer back until the firing inside had ended (PROTOCOL.md §6.3, §12.3). The firing in the answer has its `path` and `nested_id` and no `status`, and its `landed` or `failed` comes in a later `nested` line. A client that reads the end from the answer asks for `wait`. A key that such a firing's landing fails is told by the answer that waits for it or by a `key_failed` notification, as for a firing of the loaded net.
 
+- **A note on another firing that failed says where its net is** where that is not the net the call or the run was made on, in the words of `Containment.where`: `petritype: 'Ship' (in the net of the subnet place 'Harbour'), in flight as the run ended, failed as it landed: ...`. Two firings of `Ship`, one in the net and one in the subnet, read alike.
+
 - **A `fire`, `step` or `launch` that fails while it waits for the end lands what it launched and notes each of those firings that failed on its error**, as one that fails before it waits does (`rules/firing.md` 2).
 
 - **A topology's transition says how its function runs**: `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`, so that a reader can tell an async transition function, which uses no thread. In `petritype.runner.protocol`, `TopologyTransition.runs` replaces `inline`, and `PROTOCOL_VERSION` is 4 (PROTOCOL.md §5.1, §10).

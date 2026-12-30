@@ -168,7 +168,9 @@ def test_a_firing_inside_that_then_failed_is_noted_on_its_error(call: str):
         raised = await kiln.call(call)
         assert isinstance(raised, KeyError) and raised.args == ("seen Launched",)
         [note] = raised.__notes__
-        assert note.startswith("petritype: 'Dry', which the call launched, failed too: ") and "ValueError: declined" in note
+        assert note.startswith(
+            "petritype: 'Dry' (in the net of the subnet place 'Hall'), which the call launched, failed too: "
+        ) and "ValueError: declined" in note
         assert kiln.told == ["Launched", "Failed"]
 
     asyncio.run(go())

@@ -126,7 +126,7 @@ from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.firings import _OwnChange, Firing, Flights, Launching
+from petritype.core.firings import _Flight, _OwnChange, Firing, Flights, Launching
 from petritype.core.net_components import (
     Containment,
     _NETS_BY_ID,
@@ -4793,12 +4793,12 @@ def _wire_counts(counts: Counts) -> wire.Counts:
     )
 
 
-def _failed_while_running(loaded: _Loaded, handle: Firing, cancelled: bool) -> None:
+def _failed_while_running(loaded: _Loaded, flight: _Flight, cancelled: bool) -> None:
     """A firing failed in the tree of ``loaded``'s net (``Flights.watch``): kept, while
     the net runs and unless it was ``cancelled`` as asked for or declared, to stop the
     run (``Owner._settle``)."""
     if loaded.running and not cancelled:
-        loaded.failures.append(handle)
+        loaded.failures.append(flight.handle)
 
 
 def _answer_at(request_id: str, out: Outgoing) -> int:

@@ -111,7 +111,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
+from typing import Any, Callable, Literal, NamedTuple, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
 
@@ -431,6 +431,15 @@ Command = Union[
 ]
 
 
+class _FailedInARun(NamedTuple):
+    """A firing that failed in a run's tree while the run went (``_told``): its handle, and
+    its transition as a note on another failure names it, with where its net was from the
+    run's net unless it is the run's own (``Containment.where``)."""
+
+    firing: Firing
+    named: str
+
+
 @dataclass
 class RunContext:
     """Passive bundle of run-state the caller owns (data only, its ``threads`` checked as
@@ -517,7 +526,7 @@ class RunContext:
     # While a run goes through this context, the firings that failed in its tree since it
     # started, one cancelled as asked for or declared left out, in the order told
     # (``_told``); ``None`` while no run goes (``_in_a_run``).
-    _failures: Optional[list[Firing]] = field(default=None, init=False, repr=False)
+    _failures: Optional[list[_FailedInARun]] = field(default=None, init=False, repr=False)
     # While a run goes through this context, the change it makes, whose keys are worked
     # out again as each part of it is whole (``_ends_on_a_failure``, ``_take_input``)
     # and as the run ends (``_KeptKeys.ended``); ``None`` while no run goes.
@@ -1446,13 +1455,14 @@ def _counted(ctx: RunContext, moment: str) -> None:
         ctx._n_failed += 1
 
 
-def _told(ctx: RunContext, handle: Firing, cancelled: bool) -> None:
+def _told(ctx: RunContext, flight: _Flight, cancelled: bool) -> None:
     """A firing failed in the net of the run going through ``ctx`` or in a net inside
     it, whoever launched it and whoever landed or cancelled it (``Flights.watch``):
     unless it was ``cancelled`` as asked for or declared, it is kept, so that the run
     ends at its first chance with the first such failure (``_ends_on_a_failure``)."""
     if not cancelled and ctx._failures is not None:
-        ctx._failures.append(handle)
+        where = "" if flight.net is ctx.net else Containment.where(Waits.path(ctx.net, flight.net))
+        ctx._failures.append(_FailedInARun(flight.handle, f"{flight.transition.name!r}{where}"))
 
 
 def _in_a_run(ctx: RunContext) -> bool:
@@ -1486,9 +1496,7 @@ def _ends_on_a_failure(ctx: RunContext) -> None:
     error. What is in flight lands as the run ends (``_end_run``)."""
     failures = ctx._failures
     if failures:
-        outcome = failures[0].outcome
-        assert outcome is not None and outcome.error is not None
-        raise outcome.error
+        raise _error_of(failures[0].firing)
     change = ctx._change
     if change is not None and (change.carriers or change.failures):
         _KeptKeys.settled(change)
@@ -1849,18 +1857,18 @@ async def _land_in_flight(ctx: RunContext, ending_with: Optional[BaseException])
         await _land_returned(ctx, observer_raised)
         if not await _until_one_can_land(net):
             break
-    told = [(at >= before, handle.transition, _error_of(handle)) for at, handle in enumerate(failures)]
+    told = [(at >= before, failed.named, _error_of(failed.firing)) for at, failed in enumerate(failures)]
     if ending_with is not None:
         for as_it_ended, name, error in told:
             if error is ending_with:
                 continue
             how = ", in flight as the run ended, failed as it landed" if as_it_ended \
                 else " failed too, before the run ended"
-            ending_with.add_note(f"petritype: {name!r}{how}: {NetEvents._with_cause(error)}")
+            ending_with.add_note(f"petritype: {name}{how}: {NetEvents._with_cause(error)}")
         for name, error in raised:
             ending_with.add_note(_observer_note(name, error, "ended"))
         return
-    met = [(error, f"petritype: {name!r}, in flight as the run stopped, failed too: {error}")
+    met = [(error, f"petritype: {name}, in flight as the run stopped, failed too: {error}")
            for _as_it_ended, name, error in told]
     met += [(error, _observer_note(name, error, "stopped")) for name, error in raised]
     if met:
@@ -1925,10 +1933,10 @@ def _land_what_has_returned(ctx: RunContext, ending_with: BaseException) -> None
             if flight.done is not None and not Flights._returned_since(flight, began) \
                     and not HeldTokens.lands_nothing(each):
                 _land_one(ctx, flight, observer_raised)
-    for handle in failures[before:]:
+    for failed in failures[before:]:
         ending_with.add_note(
-            f"petritype: {handle.transition!r}, in flight as the run ended, failed as it landed: "
-            f"{NetEvents._with_cause(_error_of(handle))}"
+            f"petritype: {failed.named}, in flight as the run ended, failed as it landed: "
+            f"{NetEvents._with_cause(_error_of(failed.firing))}"
         )
     for name, error in raised:
         ending_with.add_note(_observer_note(name, error, "ended"))

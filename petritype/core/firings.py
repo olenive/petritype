@@ -2169,7 +2169,7 @@ class Flights:
         """Tell ``watch`` of ``net`` and every net inside it, at any depth, from now
         until ``unwatch``, whoever acts there: each count of a firing's moment as it
         moves, reserved, launched, landed or failed (``FiringCounts``), and the
-        ``Firing`` of each firing that fails, a cancelled one included, as its outcome
+        ``_Flight`` of each firing that fails, a cancelled one included, as its outcome
         is set, in the order the failures are told, with whether it was cancelled as
         asked for or declared (``cancelling``), which ends no run. A firing whose
         transition function itself ended as cancelled, or whose event loop closed, was
@@ -2195,7 +2195,7 @@ class Flights:
         outcome = flight.handle.outcome
         asked = (flight.cancelling and outcome is not None and outcome.kind == "cancelled") or switched_off
         for watch in watches:
-            watch.failed(flight.handle, asked)
+            watch.failed(flight, asked)
         Flights._look_again(flight.net)
 
     # --- waiting ---
@@ -3526,13 +3526,14 @@ class Launching:
         (``Flights._still_to_land``): an inline one, and one on a thread or async that
         has. It waits for no function still running and launches nothing more, as a
         run's round that meets a failure. Each firing the call launched that failed, as
-        it landed here or before, is noted on ``error``, in launch order, its cause
-        beside it, as a run notes one, so that the caller, who gets no handle, sees both;
+        it landed here or before, is noted on ``error``, in launch order, with where its net is
+        from ``net`` unless it is ``net``'s own (``Containment.where``) and its cause beside it, as a run notes one, so that the caller, who gets no handle, sees both;
         then what an observer raised as one landed (``NetEvents.note_raised``), the
         landing whole;
         a key that a landing's change fails is noted on it as the call's change ends
         (``_KeptKeys.change``). The events of the nets inside are gathered into the
         outermost net's log."""
+        from petritype.core.waiting import Waits
         observers_raised: list[Exception] = []
         began = net._clock.returns
         for flight in launched:
@@ -3545,8 +3546,9 @@ class Launching:
         for flight in launched:
             outcome = flight.handle.outcome
             if outcome is not None and outcome.error is not None:
+                where = "" if flight.net is net else Containment.where(Waits.way_down(net, flight.net))
                 error.add_note(
-                    f"petritype: {flight.transition.name!r}, which the call launched, failed too: "
+                    f"petritype: {flight.transition.name!r}{where}, which the call launched, failed too: "
                     f"{NetEvents._with_cause(outcome.error)}"
                 )
         for raised in observers_raised:

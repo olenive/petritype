@@ -204,10 +204,10 @@ class TestAStep:
         ]
 
 
-def broke(name: str, consumed: str, cause: str) -> str:
+def broke(name: str, consumed: str, cause: str, where: str = "") -> str:
     """The note of a firing the call launched that failed."""
     return (
-        f"petritype: {name!r}, which the call launched, failed too: Firing of transition {name!r} failed; the tokens "
+        f"petritype: {name!r}{where}, which the call launched, failed too: Firing of transition {name!r} failed; the tokens "
         f"it took are back in their places. Consumed arguments: ['{consumed}']. ({cause})"
     )
 
@@ -284,7 +284,9 @@ class TestAFiringThatFailsAsItLands:
         NetOperations.observe(net, at_the_failure, inside=True, stop_on_failure=True)
         with pytest.raises(KeyError, match="seen Failed") as raised:
             asyncio.run(NetOperations.fire(net, wait=True))
-        assert raised.value.__notes__ == [broke("Ship", "parcel", "ValueError: parcel 1 broke")]
+        assert raised.value.__notes__ == [
+            broke("Ship", "parcel", "ValueError: parcel 1 broke", where=" (in the net of the subnet place 'Bay')"),
+        ]
 
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
@@ -303,7 +305,9 @@ def test_a_run_that_fails_tells_each_other_firing_that_failed_while_it_went(
             await Runner.run(RunContext(net=net, mode=mode))
         assert str(raised.value.__cause__) == "parcel 1 broke"
         notes = raised.value.__notes__
-        assert ["'Ship', in flight as the run ended, failed as it landed" in note for note in notes] == [True] * 3, notes
+        harbour_s = "petritype: 'Ship' (in the net of the subnet place 'Harbour'), in flight as the run ended, failed as it landed: "
+        beginnings = ["petritype: 'Ship', in flight as the run ended, failed as it landed: ", harbour_s, harbour_s]
+        assert [note.startswith(beginning) for note, beginning in zip(notes, beginnings, strict=True)] == [True] * 3, notes
         assert [note[note.index("(ValueError"):] for note in notes] == [
             f"(ValueError: parcel {parcel} broke)" for parcel in (2, 3, 4)
         ]
@@ -442,7 +446,9 @@ class TestADueTryTheCallLaunched:
         NetOperations.observe(net, seen_at_a_later_try, inside=True, stop_on_failure=True)
         with pytest.raises(KeyError, match="seen TryLaunched") as raised:
             asyncio.run(NetOperations.fire(net))
-        assert raised.value.__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
+        assert raised.value.__notes__ == [
+            broke("Charge", "order", "Fails: declined at try 2", where=" (in the net of the subnet place 'Till')"),
+        ]
 
     @pytest.mark.counts_calls
     def test_lands_a_try_in_a_net_inside_that_the_deep_step_entered(self, on_the_caller_s_thread: None):
