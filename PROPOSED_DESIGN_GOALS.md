@@ -158,9 +158,10 @@ the reasons for subnet places in `../petritype-rs/dev-docs/subnet-place-concept.
 - **A net counts its own firings**, as the protocol runner's progress does (PROTOCOL.md
   §5.4), and an inner firing counts against a run's fuse and `stop_after_n_firings` as
   a launch.
-- **A stepping rule per place, not per net**, `"inner_first"` by default. It replaced
-  the net-wide `deep_policy` and `passive=True`, removed in 0.4.0. The transit city
-  states `"outer_first"`, the order its guards were written for.
+- **A net and the nets inside it launch in turn**, so that none starves another, and a
+  place says only whether its nets are autonomous. Rules for the order, one per place, came
+  before: a designer who needs one net to wait for another now says it with an arc, which
+  the drawing shows. The transit city signals its vehicles so.
 - **A transition function changes no net of its own tree** but the nets carried by
   the tokens its firing took, where its writes land with the firing. A net then changes only inside the
   program's own calls, the order of events does not depend on timing, and the drawing
@@ -188,7 +189,7 @@ the reasons for subnet places in `../petritype-rs/dev-docs/subnet-place-concept.
   apart from its original. A copy that must share no Python objects at all is
   `NetJson.restore(NetJson.save(net))`.
 - **Sink transitions fire**, depositing nothing; the transit example needed it.
-- **An example runs its process on its own**, by plain stepping, never a net plus a
+- **An example runs its process on its own**, by the engine's own choices, never a net plus a
   script that makes it work: firing transitions by hand had hidden that the transit
   example's first form, stepped, boarded and alighted its passengers for ever.
 - **Where the transit example departs from the proposal**: built as worded, the cabin
