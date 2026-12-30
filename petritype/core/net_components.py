@@ -51,7 +51,7 @@ from petritype.core.events import (
 )
 from petritype.core.faults import At, Fault, Faults, FaultsFound, OfArc, ValidatedAgain
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.filters import Filter, Guard, GuardParts, KeyValue, Parameter
+from petritype.core.filters import QUIESCENT, Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
     ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
@@ -3463,6 +3463,11 @@ class Place(PositionalArgsBaseModel):
         ]
         if place.stepping is not None and not place.nested:
             found.append(Fault(ValueError(_no_stepping_words(place.name)), at["stepping"], of=frozenset(("nested",))))
+        if place.nested and QUIESCENT in (place.keys or {}):
+            found.append(Fault(ValueError(
+                f"place {place.name!r} declares a key {QUIESCENT!r}, a name that the library keeps at a place that holds "
+                f"nets; give the key another name"
+            ), at["keys"], of=frozenset(("nested",))))
         found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
         if place.nested and place.stepping is None:
             place.stepping = "inner_first"
@@ -22351,6 +22356,11 @@ class NetCheck:
                 f"token, each handed as itself, so neither arc declares list_of. Leave list_of out"
             )
         place = places.get(arc.place)
+        if place is not None and place.nested and side.key == QUIESCENT:
+            raise ValueError(
+                f"guard 'same_key' pairs by key {QUIESCENT!r} of {_place_words(arc.place)}, which only the filter of an "
+                f"arc or a query reads"
+            )
         if place is None or side.key not in place.key_kinds:
             raise ValueError(f"{pairs}, which {_named(arc.place)} does not declare")
         if place.key_kinds[side.key] is float:
