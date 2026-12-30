@@ -49,6 +49,10 @@ build:
 bench *ARGS:
     INVOCATION_DIRECTORY="{{invocation_directory()}}" uv run python scripts/firing_benchmark.py {{ARGS}}
 
+# What holding nets still costs one step, for five nets: a report, which no gate runs. Options: --help
+bench-holds *ARGS:
+    uv run python scripts/holds_benchmark.py {{ARGS}}
+
 # Report on free space, build folders and dependencies; deletes nothing
 housekeeping *FLAGS:
     @python3 scripts/housekeeping.py check --free-limit-gb 50 --python-limit-gb 2 {{FLAGS}}
