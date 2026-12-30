@@ -4,6 +4,7 @@ filter of an arc and by a query alone (``rules/nets-inside-nets.md`` 24)."""
 import pytest
 
 from petritype import Arcs, Filters, Guards, Key, Net, NetOperations, Place, Transition, TransitionStatuses
+from petritype.plotting.rustworkx_to_graphviz import ArcMarks
 from scrapped_cars import QUIESCENT, Yard
 
 RESERVED = "place 'Cars' declares a key 'quiescent', a name that the library keeps at a place that holds nets; give the key another name"
@@ -49,3 +50,8 @@ def test_a_standard_filter_that_could_not_be_asked_of_the_key_is_refused(filter,
     with pytest.raises(ValueError) as refused:
         Yard.yard(filter=filter)
     assert why in str(refused.value)
+
+
+def test_the_key_is_drawn_at_the_arc_as_any_other():
+    arc = Yard.yard(Yard.car()).transition_named("Crush").inputs[0]
+    assert ArcMarks.of(arc)["tooltip"] == "quiescent = true"

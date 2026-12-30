@@ -480,7 +480,7 @@ once per generation and lays it out.
   `ports` carries them too; a reader refuses a capacity of 0);
   `keys?`, the keys the place derives from its tokens, each
   `{name, kind}`, in declaration order, present only when the place
-  declares keys (§13.1); `style?`, how a viewer draws the place, present
+  declares keys or shows `quiescent` (§13.1); `style?`, how a viewer draws the place, present
   only when the net declares one. The one style so far is `{"fill":
   "token"}`, a rule the viewer evaluates: while the place
   holds exactly one token and that token has a `fill` (§5.3), the place is
@@ -963,6 +963,15 @@ once per generation and lays it out.
   every further reason the same take does not fit, in the same form, absent
   where there is none. Its `limit` may also be `"read"`, what other firings
   read there, and in `also` `"own_read"`, what the transition itself reads.
+  A shortage is told as the `"minimum"`, one of 0 included:
+
+  ```json HeldBack
+  {"limit": "minimum", "arc": "water", "place": "Vat", "asked": 4.5, "had": 4.0,
+   "also": [{"limit": "read", "arc": "water", "place": "Vat", "asked": 4.5, "had": 2.0}]}
+  ```
+
+  A reader keeps a `limit` it does not know, here and in
+  `left_behind`.
 - `waiting_for_work_inside?` (since 2026-12-29): present exactly when it has
   no binding, and an arc of it that needs a token has the filter
   `nothing_in_flight_inside` (§13.2), which has accepted none and refused one
@@ -975,15 +984,22 @@ once per generation and lays it out.
   [{"place": "Waiting", "token": "1", "net": ""}], "nested_id": "2", "state":
   "in_flight"}}`. Where another part of the filter is a designer's and the
   search for a binding did not come to the arc, it is absent.
-  A shortage is told as the `"minimum"`, one of 0 included:
+- `failure_inside?` (since 2026-12-30): present exactly when it has no binding,
+  and the filter of an arc of it that needs a token refused one whose key
+  `quiescent` (§13.1) is false only because a guard, a filter or a binding
+  function failed in a net the token carries: `{place, port?, token, path,
+  nested_id, transition, error_type, message}`. `place`, `port` and `token` are
+  the first token so refused, of the first such arc; `path` and `nested_id` the
+  net in which the function failed, `transition` its transition there, and
+  `error_type` and `message` its error. Where the net has another transition
+  enabled or a firing under way, the key is false whatever the function says,
+  and this is absent. In a filter that joins several, the part that refused the
+  token is the one that reads the key:
 
-  ```json HeldBack
-  {"limit": "minimum", "arc": "water", "place": "Vat", "asked": 4.5, "had": 4.0,
-   "also": [{"limit": "read", "arc": "water", "place": "Vat", "asked": 4.5, "had": 2.0}]}
+  ```json FailureInside
+  {"place": "Cars", "token": "3", "path": [{"place": "Cars", "token": "3", "net": ""}],
+   "nested_id": "2", "transition": "Drain oil", "error_type": "ValueError", "message": "the clock on the wall is broken"}
   ```
-
-  A reader keeps a `limit` it does not know, here and in
-  `left_behind`.
 - `outranked_by?`: for an enabled transition that priority holds back, what
   holds it back: `{transition, priority}`, the transition the `outranked`
   refusal names (§6.3), the first firable one of the highest priority in
@@ -1062,7 +1078,7 @@ A token is `{id, label, fill?, type_name?, keys?, nets?, held_by?}`:
 - `type_name?`: only when it differs from the place's `type_name` (a Python
   place may hold subclasses).
 - `keys?`: `{name: value}`, the token's keys, only when its place declares
-  keys (§13.1).
+  keys or shows `quiescent` (§13.1).
 - `nets?`: `[{name, nested_id, path, template?, marking_stamp, count}]`, the nets the token
   holds, only when it holds some (§12.2).
 - `held_by?`: the firings that hold it, so a viewer never draws it as free,
@@ -1283,7 +1299,9 @@ request when it arrives.
   `not_enabled`, whose `message` says why where one reason is plain
   (switched off, its auto-concurrency reached, a place's limit as
   `held_back` tells it, the work inside a token it waits for as
-  `waiting_for_work_inside` tells it, no binding); `not_due`, a timed
+  `waiting_for_work_inside` tells it, no binding), and after it, where
+  `failure_inside` tells one, the function that failed in a net inside (§5.2);
+  `not_due`, a timed
   transition enabled and not yet due, the `message` naming it, its net, the
   instant it is due and the clock's reading; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
@@ -1957,7 +1975,7 @@ port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, waiting_for_work_inside?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, waiting_for_work_inside?, failure_inside?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, ended_because?, reasons?, waits_for?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched. All but the first two carry `ended_because`, `reasons` and, where the run waits for anything, `waits_for` (§6.3, since 2026-12-30) |
@@ -3459,6 +3477,28 @@ implement this section.
   firing that failed in the same call or by its turn's choice, before the
   `execution_stopped`.
 
+- **The key `quiescent`** (since 2026-12-30). Every place that holds nets has a
+  key of this name, true or false, which the runtime works out: true when no
+  transition is enabled and no firing is reserved, in flight or between tries,
+  and no abandoned function still running, in every net the token carries, at
+  any depth. Enabled transitions do not count in a net in a `"passive"` place,
+  or in any net inside it. This is judged from the token's own place and the
+  places deeper down, and a passive place further out changes nothing. Where a guard, a filter or
+  a binding function fails as this is worked out and its answer is needed, the
+  key is false and nothing fails (`failure_inside`, §5.2).
+  - A filter, a `query` and `distinct` may name it at any place that holds
+    nets.
+  - A net's state shows it where an arc of that net has a filter that names it,
+    and nowhere else: in the topology's `keys`, after those the place declares,
+    `{"name": "quiescent", "kind": "boolean"}`, and in the `keys` of each token
+    entry of that place, the tokens a firing took among them. A port shows it
+    in the state of the net whose own arc has the filter.
+  - No line tells that it has turned: the key is as it stands when a line or an
+    answer that carries it is written, and a reader that wants it after a net
+    inside has changed reads the state again.
+  - A net is refused at its build where a place that holds nets declares a key
+    of this name, and where the guard `same_key` pairs an arc by it.
+
 ### 13.2 Filters
 
 A filter is a function with its arguments, one object naming its `"function"`:
@@ -3598,6 +3638,9 @@ filter:
   a new one out of view, or the other way round, names only the one in
   view (below). `count` in a read is the truth whenever a client doubts its
   own tally.
+- A filter may name `quiescent` (§13.1). A token that comes to match, or stops
+  matching, because that key alone has turned is told by no `added` and no
+  `removed`; each read lists the tokens that match as it is answered.
 - `launched.tokens`, `landed.produced`, `failed.put_back` and the `tokens`
   of an `in_flight` entry (§5.2) list only the tokens the filter keeps (a
   `failed` lists what its `launched` listed of the tokens it put back); a

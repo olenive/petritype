@@ -88,6 +88,21 @@ def test_the_failure_named_is_that_of_the_first_token_the_key_refused(filter: An
     assert (None if failure is None else failure.token) == named
 
 
+@pytest.mark.parametrize(("least", "named"), [(0, False), (1, True)])
+def test_an_arc_that_needs_no_token_names_no_failure(least: int, named: bool):
+    """The guard of ``Tow all`` refuses. Its arc on the cars keeps it waiting only where it must take one."""
+    def tow(cars: list[Net], hook: int) -> int:
+        return hook
+
+    yard = Yard.yard(broken(), more=(Place("Hooks", int, [1]), Transition(
+        "Tow all", tow, inline=True, outputs=[Arcs.output("scrap", "Scrap")],
+        inputs=[Arcs.take("cars", "Cars", list_of="all", at_least=least, filter=QUIESCENT), Arcs.take("hook", "Hooks")],
+        guard=Guards.function(lambda cars, hook: False, name="refuses"),
+    )))
+    status = TransitionStatuses.of(yard, "Tow all")
+    assert not status.enabling.enabled and (status.failure_inside is not None) is named
+
+
 def test_the_failure_told_is_that_of_the_piece_of_work():
     guard = Counted(BROKEN)
     yard = Yard.yard(Yard.car(1, guard=Guards.function(guard, name="looks at the clock")))

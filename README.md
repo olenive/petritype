@@ -410,6 +410,33 @@ place at a time. To put a copy in another, use
 A transition that only passes a token on moves it while a function runs
 in the net it carries. To wait for that work, put
 `filter=Filters.nothing_in_flight_inside()` on its arc.
+
+To take a token only once its nets have finished, filter on the key
+`quiescent`, which every place that holds nets gives its tokens:
+
+```python whole
+from petritype import Arcs, Filters, Net, NetOperations, Place, Query, Transition
+
+def car(oil: int) -> Net:
+    return NetOperations.build([
+        Place("Oil", int, [1] * oil), Place("Drained", int),
+        Transition("Drain oil", lambda oil: oil, inputs=[Arcs.take("oil", "Oil")],
+                   outputs=[Arcs.output("drained", "Drained")]),
+    ])
+
+finished = Filters.equal("quiescent", True)
+yard = NetOperations.build([
+    Place("Cars", Net, [car(oil=1), car(oil=0)], nested=True), Place("Scrap", str),
+    Transition("Crush", lambda car: "scrap", inputs=[Arcs.take("car", "Cars", filter=finished)],
+               outputs=[Arcs.output("scrap", "Scrap")]),
+])
+print([match.token_id for match in Query.matches(yard, finished)])  # [2]
+```
+
+The key is true when no transition is enabled and no firing is under way
+in the token's nets, or in any net inside them. A net that is stuck for
+want of a token is quiescent too, so where the work must have succeeded,
+filter on that as well.
 See [nets inside nets](https://github.com/olenive/petritype/blob/main/rules/nets-inside-nets.md).
 
 To group nodes in a drawing without changing execution, set
