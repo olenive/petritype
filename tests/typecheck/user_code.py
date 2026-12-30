@@ -56,6 +56,7 @@ from petritype import (
     Guards,
     HeldByFiringError,
     Holder,
+    HorizonForRunsInside,
     InFlightSummary,
     InputArc,
     Key,
@@ -1095,6 +1096,10 @@ async def keep_time() -> None:
     moved: datetime = NetOperations.advance(net, by=timedelta(seconds=30))
     NetOperations.advance(net, to=moved + timedelta(minutes=1))
     NetOperations.set_clock_rate(net, 60)
+    NetOperations.set_horizon_for_runs_inside(net, HorizonForRunsInside.up_to(datetime(2026, 12, 12, 10).astimezone()))
+    horizon: HorizonForRunsInside = NetOperations.horizon_for_runs_inside(net)
+    assert_type(horizon.instant, Optional[datetime])
+    NetOperations.build([Place("P", int)], horizon_for_runs_inside=HorizonForRunsInside.not_at_all())
     rate: Optional[float] = NetOperations.clock_rate(net)
     if isinstance(source, ManualTime):
         source.move_on(timedelta(seconds=1))

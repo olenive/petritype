@@ -493,7 +493,9 @@ reason a net is waiting. Read `.words` for an explanation.
 ### Testing a net
 
 With a simulated clock that stands still, `until` advances the run to each
-due instant without waiting five real minutes between samples.
+due instant without waiting five real minutes between samples. A run of
+a net inside another moves the outermost net's clock, as far as
+`NetOperations.set_horizon_for_runs_inside` allows.
 
 ```python whole
 import asyncio
