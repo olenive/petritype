@@ -792,7 +792,7 @@ class TestHowTheTextOfAFailureNamesANet:
         lifts from the inner net carries the refusal to the runner, and the answer,
         written at the landing, carries it too. The transition function wrote a net
         of its own tree, which names the function's transition."""
-        connection, said = await failing(scribbler, "scribbler", "fire")
+        connection, said = await failing(scribbler, "scribbler", "fire", {"wait": True})
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "ReadOnlyError: a put at place 'Ledger' on the net with nested_id "
@@ -804,7 +804,7 @@ class TestHowTheTextOfAFailureNamesANet:
     async def test_an_inner_firing_whose_transition_function_reads_a_net_of_its_tree(self):
         """A transition function's reading of a net of its tree is named as a change
         is: the net as the wire names it."""
-        connection, said = await failing(peeker, "peeker", "fire")
+        connection, said = await failing(peeker, "peeker", "fire", {"wait": True})
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "NotCarriedError: reading the marking of the net with nested_id "

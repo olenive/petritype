@@ -577,8 +577,8 @@ class _AtEvent:
 
 @dataclass
 class _Pending:
-    """An answer to ``fire``, ``step`` or ``launch`` that waits until each of its
-    firings in flight has ended: ``wait``, or a firing in a net inside; with the
+    """An answer to a ``fire``, ``step`` or ``launch`` with ``wait``, which waits until each
+    of its firings in flight has ended; with the
     firings it reserved, which no answer waits for, the net inside a ``launch``
     addressed, which the answer names, and the keys that failed as one of its firings
     ended (``Owner._to_answers``), which make it ``key_failed``."""
@@ -2729,9 +2729,8 @@ class Owner:
         oldest firing reserved of the transition named, or the reserved firing whose id
         is given, one of the two, launched with ``value``, ``null``, a boolean, a number
         or a string (``Launching.launch``), in the loaded net or the net inside it
-        that ``path`` or ``nested_id`` names (``_target``), encapsulated or exposed. In
-        the loaded net it is answered as a named ``fire`` is (``_answer``); in a net
-        inside, as a firing there is, once it has ended, the answer naming that net as
+        that ``path`` or ``nested_id`` names (``_target``), encapsulated or exposed. It is
+        answered as a named ``fire`` is (``_answer``), and the answer names a net inside as
         ``inject``'s does, with its stamp. Judged in the loaded net's tree: its
         abandoned functions refuse it, and its thread limit bounds it.
         ``invalid_params`` for both or neither, or a value of another kind;
@@ -2785,16 +2784,15 @@ class Owner:
         self, request_id: str, handles: list[Firing], wait: bool, out: Outgoing, record: Optional[_NetRecord] = None,
     ) -> None:
         """The answer to ``fire``, ``step`` or ``launch``, written now with each firing
-        that has ended carrying its end; or, with ``wait``, or for a firing in a net
-        inside that is still in flight, written once each of its firings has ended
-        (``_settle``). A firing reserved is listed under ``reserved`` and waited for by
+        that has ended carrying its end; or, with ``wait``, written once each of its
+        firings has ended (``_settle``). A firing reserved is listed under ``reserved`` and waited for by
         no answer. ``record``, a net inside that a ``launch`` addressed, is the net its
         firing is in, which the answer names (``_launch_result``)."""
         inner = record if record is not None and not record.is_outer else None
         launched = [handle for handle in handles if not handle.reserved]
         reserved = [self._firing_entry(handle)[1] for handle in handles if handle.reserved]
         entries = [self._firing_entry(handle, inner) for handle in launched]
-        if any(handle.outcome is None and (wait or handle.path or inner) for handle in launched):
+        if wait and any(handle.outcome is None for handle in launched):
             self._loaded.pending.append(_Pending(request_id, entries, reserved, inner))
             return
         out.lines.append(Lines.result(request_id, self._launch_result(entries, reserved, inner)))

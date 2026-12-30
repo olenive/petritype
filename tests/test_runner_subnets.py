@@ -1158,8 +1158,8 @@ class TestReadsDuringAFiring:
 
     async def test_the_outer_net_reads_a_port_as_a_firing_of_the_subnet_leaves_it(self, gate):
         h = await loaded(slow_lobby, net="slow-lobby")
-        lines = await h.send("fire", land=False)  # the level's Walk In, out of its own lobby
-        assert sequence(lines) == ["nested:launched", "nested:enabled"], "a firing inside is answered as it ends"
+        lines = await h.send("fire", {"wait": True}, land=False)  # the level's Walk In, out of its own lobby
+        assert sequence(lines) == ["nested:launched", "nested:enabled"], "answered as the firing ends"
         [(wrapper, launched)] = inner(lines, "launched")
         state = result(await h.send("get_state"))
         assert state["marking_stamp"] == launched["outer_marking_stamp"] == wrapper["marking_stamp"]

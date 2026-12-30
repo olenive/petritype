@@ -151,9 +151,8 @@ async def test_a_step_that_waits_is_answered_once_every_firing_it_launched_has_e
     ]
 
 
-async def test_an_unnamed_fire_whose_turn_falls_inside_is_answered_after_that_firing_ends():
-    """Rule 3: a firing in a net inside ends before the answer, which names its net by
-    ``path`` and ``nested_id``; other requests are answered while its transition
+async def test_an_unnamed_fire_that_waits_and_whose_turn_falls_inside_is_answered_after_that_firing_ends():
+    """The answer names the firing's net by ``path`` and ``nested_id``; other requests are answered while its transition
     function runs."""
     gate = Gate()
 
@@ -170,7 +169,7 @@ async def test_an_unnamed_fire_whose_turn_falls_inside_is_answered_after_that_fi
     h = Harness(ship)
     await h.loaded("ship")
     hold_id = result(await h.send("get_state"))["marking"]["places"]["Hold"]["subnet"]["nested_id"]
-    lines = await h.send("fire", land=False)
+    lines = await h.send("fire", {"wait": True}, land=False)
     assert [line["method"] for line in lines] == ["nested", "enabled", "nested"], "launched and enabled, no answer"
     assert lines[1]["params"]["threads"] == thread_limit((1, 1)) and lines[1]["params"]["transitions"] == {}
     beat = h.owner.beat

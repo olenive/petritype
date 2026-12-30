@@ -236,7 +236,7 @@ def test_a_net_with_subnet_places_is_served_by_the_process(spawn):
     landed = next(line for line in enter if line.get("method") == "landed")["params"]
     assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Level 1", "Lobby")
     assert set(landed["subnet_marking_stamps"]) == {"Level 1"}
-    walk_in = runner.request("fire")  # the turn falls inside: answered once that firing has landed
+    walk_in = runner.request("fire", {"wait": True})  # the turn falls inside
     assert walk_in[-1]["result"]["firings"][0]["path"] == [{"place": "Level 1"}]
     assert walk_in[-1]["result"]["firings"][0]["status"] == "landed"
     launched = next(line for line in walk_in if line.get("method") == "nested")["params"]

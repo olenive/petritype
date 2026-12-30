@@ -260,14 +260,14 @@ class TestReadsWhileHeld:
         assert result(await harness.send("get_token", {"id": shelf[0]["id"]}))["nets"][0]["count"] == 2
 
     async def test_a_read_of_an_inner_net_during_an_inner_transition_function_comes_from_its_snapshot(self, monkeypatch):
-        """A ``fire`` whose turn falls to a net inside is answered at that firing's
-        landing, so while the inner transition function runs the reads come
+        """A ``fire`` with ``wait`` whose turn falls to a net inside is answered at that
+        firing's landing, so while the inner transition function runs the reads come
         first."""
         harness, shelf, spare = await loaded_boxes()
         nested_id = shelf[0]["nets"][0]["nested_id"]
         path = [step("Shelf", shelf[0]["id"], "counter")]
         starts = HeldStarts(monkeypatch)
-        lines = await harness.send("fire", land=False)
+        lines = await harness.send("fire", {"wait": True}, land=False)
         assert methods(lines) == ["nested", "enabled", "nested"], "no answer until the inner firing lands"
         assert [lines[0]["params"]["event"]["method"], lines[2]["params"]["event"]["method"]] == ["launched", "enabled"]
         assert lines[1]["params"]["transitions"] == {} and lines[1]["params"]["threads"] == thread_limit((1, 1)), (
@@ -513,19 +513,19 @@ class TestAddressing:
     async def test_fire_fires_inner_nets_in_order_and_stamps_are_per_net(self):
         harness, shelf, spare = await loaded_boxes()
         first, second = (token["nets"][0]["nested_id"] for token in shelf)
-        lines = await harness.send("fire")
+        lines = await harness.send("fire", {"wait": True})
         assert lines[0]["params"]["nested_id"] == first
         assert lines[0]["params"]["path"] == [step("Shelf", shelf[0]["id"], "counter")]
         assert result(lines) == {"firings": [{
             "firing": 1, "transition": "Up", "path": [step("Shelf", shelf[0]["id"], "counter")], "nested_id": first,
             "status": "landed", "produced": [{"arc": "high", "place": "High", "id": "2", "label": "2"}],
-        }], "marking_stamp": 0, "running": False, "running_stamp": 0}, "a firing inside is answered at its landing"
+        }], "marking_stamp": 0, "running": False, "running_stamp": 0}, "answered at its landing"
         assert lines[0]["params"]["event"]["params"]["marking_stamp"] == 1, "the inner net's own stamp"
         assert lines[0]["params"]["marking_stamp"] == 0, "the outer net's, unmoved"
-        lines = await harness.send("fire")
+        lines = await harness.send("fire", {"wait": True})
         assert lines[0]["params"]["nested_id"] == second
         assert (fired(lines)["nested_id"], fired(lines)["firing"]) == (second, 1), "each net counts its own firings"
-        assert result(await harness.send("fire"))["firings"] == []
+        assert result(await harness.send("fire", {"wait": True}))["firings"] == []
         # Progress is per net (§5.4): the outer net fired nothing of its own.
         outer = result(await harness.send("get_state"))
         assert outer["progress"] == {
@@ -984,7 +984,7 @@ class TestNamesAndDepth:
         assert list(inner["marking"]["places"]) == ["#Low", "#High/"]
         page = result(await harness.send("get_place_tokens", {"place": "#Low", "path": path}))
         assert page["count"] == 1 and page["path"] == path
-        lines = await harness.send("fire")
+        lines = await harness.send("fire", {"wait": True})
         wrapped = [line["params"]["path"] for line in lines if line.get("method") == "nested"]
         assert wrapped and all(each == path for each in wrapped), "the nested lines carry the path as given"
         assert (fired(lines)["path"], fired(lines)["nested_id"], fired(lines)["transition"]) == (path, nested_id, "Up/1")

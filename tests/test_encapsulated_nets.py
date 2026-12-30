@@ -1742,7 +1742,7 @@ class TestATransitionFunctionReplacesTheNetOfATokenItTook:
             assert old["error"]["code"] == "unknown_net"
             new = (await connection.send("get_state", {"nested_id": after["nested_id"]}))["result"]
             assert new["marking"]["places"]["Inbox"]["count"] == 1
-            [filed] = (await connection.send("fire"))["result"]["firings"]  # inside: answered at its landing
+            [filed] = (await connection.send("fire", {"wait": True}))["result"]["firings"]
             assert filed["nested_id"] == after["nested_id"] and filed["transition"] == "File"
             assert filed["path"] == after["path"] and filed["status"] == "landed"
         asyncio.run(go())

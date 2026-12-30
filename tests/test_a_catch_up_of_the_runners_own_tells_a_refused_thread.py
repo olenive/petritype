@@ -128,7 +128,7 @@ async def test_a_request_that_waits_for_the_firing_is_answered_thread_unavailabl
 
 async def test_a_request_that_waits_for_a_firing_in_a_net_inside_is_answered_thread_unavailable(monkeypatch):
     h = await till(inside=True)
-    await h.send("fire", land=False)
+    await h.send("fire", {"wait": True}, land=False)
     assert "try_failed" in [line["params"]["event"]["method"] for line in await h.land(again=False)
                             if line.get("method") == "nested"]
     lines = await due_with_no_thread(h, monkeypatch)

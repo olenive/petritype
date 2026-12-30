@@ -32,7 +32,7 @@ class Yard:
     in ``asked``, as the bay's number, its crates and those loaded, and the key of a bay in
     ``fails`` raises. In a bay ``Load``, async, returns once the bay's gate is open, raising
     where it ``breaks``, and ``Pack`` is inline; both are reserved. ``Ring`` and ``Wrap`` of the net
-    around, ``Wrap`` reserved, change no bay. Request 2, a ``launch``, waits for the first
+    around, ``Wrap`` reserved, change no bay. Request 2, a ``launch`` with ``wait``, waits for the first
     bay's ``Load``, and where no request does the program launched it; the second's runs on."""
 
     def __init__(self, *, clock: dict, breaks: bool) -> None:
@@ -98,7 +98,7 @@ class Yard:
             await NetOperations.fire(bay, "Load")
             await NetOperations.fire(bay, "Pack")
         if waited_for:
-            await yard.h.send("launch", {"transition": "Load", **yard.at(1)}, land=False)
+            await yard.h.send("launch", {"transition": "Load", "wait": True, **yard.at(1)}, land=False)
         else:
             await NetOperations.launch(yard.nets[0], "Load")
         await NetOperations.launch(yard.nets[1], "Load")

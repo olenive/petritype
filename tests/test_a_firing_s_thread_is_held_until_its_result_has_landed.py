@@ -541,7 +541,7 @@ async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_
     gate = threading.Event()
     h = Harness(the_runner_s_net(gate))
     told = await h.loaded("room-and-jobs", threads=1)
-    lines = await h.send("fire", {}, land=False)  # answered once Slow, in a net inside, has ended
+    lines = await h.send("fire", {"wait": True}, land=False)  # answered once Slow, in a net inside, has ended
     assert [line["params"]["event"]["params"]["transition"] for line in lines
             if line.get("method") == "nested" and line["params"]["event"]["method"] == "launched"] == ["Slow"]
     told += lines

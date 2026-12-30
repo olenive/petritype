@@ -426,11 +426,12 @@ class TestTheProtocolRunner:
 
     @pytest.mark.parametrize("wait", [False, True])
     def test_an_answer_that_waits_for_a_landing_that_fails_a_key_is_key_failed(self, wait, caplog):
-        """A ``fire`` whose firing is in a net inside waits for its end, with ``wait``
-        or without. Its landing at the wake fails the bay's key: the change stands,
-        the firing landed and is told, and the answer is ``key_failed``, after the
-        landing's lines, the one telling of it: no ``key_failed`` notification. The
-        runner logs it, as it does every key that fails at a wake."""
+        """The firing of a ``fire`` is in a net inside, and its landing at the wake fails the
+        bay's key: the change stands, and the firing landed and is told. With ``wait`` the
+        answer waits for the end and is ``key_failed``, after the landing's lines, the one
+        telling of it: no ``key_failed`` notification. Without, the ``fire`` was answered at
+        launch, and the notification tells the key. The runner logs it, as it does every key
+        that fails at a wake."""
         asked: list = []
         fails: set[str] = set()
         wire = Wire(recorded_port(asked, fails, on_a_thread=True))
@@ -439,22 +440,25 @@ class TestTheProtocolRunner:
             await wire.send("load", {"net": "port"})
             del asked[:]
             out = await wire.send("fire", {"wait": True} if wait else {})
-            assert not any(line.get("id") == "2" for line in out.lines), "it waits for its firing"
+            assert any(line.get("id") == "2" for line in out.lines) is not wait, "with wait it waits for its firing"
             assert asked == ["Bays(1)", "Yards(1)"]
             fails.add("Bays")
             with caplog.at_level("WARNING", logger="petritype.runner.owner"):
                 lines = await wire.woken(out)
             yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
-            [answer] = [line for line in lines if line.get("id") == "2"]
-            assert answer == {"id": "2", "error": {
-                "message": "KeyFailedError: key 'crates' of token 1 in 'Bays' cannot be read: its function raised "
-                           "RuntimeError: the Bays key broke",
-                "code": "key_failed", "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
-            }}
+            words = "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the Bays key broke"
+            data = {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)}
+            [answer] = [line for line in lines if line.get("id") == "2" or line.get("method") == "key_failed"]
+            if wait:
+                assert answer == {"id": "2", "error": {
+                    "message": f"KeyFailedError: {words}", "code": "key_failed", "data": data,
+                }}
+            else:
+                told = answer["params"]
+                assert (told["data"], told["error_type"], told["message"]) == (data, "KeyFailedError", words)
             landed = [index for index, line in enumerate(lines)
                       if line.get("method") == "nested" and line["params"]["event"]["method"] == "landed"]
             assert landed and landed[-1] < lines.index(answer), "the landing is told first"
-            assert not [line for line in lines if line.get("method") == "key_failed"], "one telling"
             assert asked == ["Bays(1)", "Yards(1)"] * 2
             [record] = [each for each in caplog.records if "could not be worked out" in each.getMessage()]
             assert "key 'crates' of token 1 in 'Bays' cannot be read" in record.getMessage()
@@ -571,7 +575,7 @@ class TestTheProtocolRunner:
             net = wire.owner._loaded.outer.net
             yard = net.place_named("Yards").tokens[0]
             if waited_for:
-                [wake] = (await wire.send("fire")).launches
+                [wake] = (await wire.send("fire", {"wait": True})).launches
                 await wake.coroutine  # the bay's Load has returned, and nothing has landed it
             else:
                 await wire.send("get_state")
@@ -912,7 +916,7 @@ class TestTheProtocolRunner:
             [bay] = dock.place_named("Bays").tokens
             for net in (dock, bay):
                 await NetOperations.fire(net, "Load")
-            waiting = await wire.send("launch", {"transition": "Load", "nested_id": str(dock.net_id)})
+            waiting = await wire.send("launch", {"transition": "Load", "nested_id": str(dock.net_id), "wait": True})
             await NetOperations.launch(bay, "Load")
             await Bays.returned()
             fails.update({"Docks", "Bays"})

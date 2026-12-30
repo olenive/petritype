@@ -1112,7 +1112,7 @@ clears `last_landed`; the firing ids go on (§4).
 | `get_token` | `{id, path?, nested_id?}` | `{id, place, type_name, kind: "json", value, marking_stamp, path?, nested_id?, nets?, held_by?}` or `{..., kind: "text", text, ...}` | live tokens only |
 | `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
 | `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
-| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
+| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire` is, in a net inside too (§12.3) |
 | `cancel` | `{transition \| firing, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | cancels a firing reserved, named as `launch` names it; F is the firing with its end (§6.3) |
 | `start` | `{until?}` | `{status: "started", marking_stamp}` | `function_still_running` while an abandoned function runs (§6.3) |
 | `stop` | `{}` | `{status: "stopped", marking_stamp}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
@@ -1225,14 +1225,13 @@ request when it arrives.
   written: `"status": "landed"` with `produced`, and `amounts` and `note` when there is
   one, as its `landed` gave them, or `"status": "failed"` with its `kind`
   and `error`; an F of a firing under way whose cancel was asked carries
-  `"cancel_asked": true` (below). So it is for an inline firing and for a firing
-  in a net
-  inside, which end before the answer, their `landed` or `failed` told
-  first; a firing on a thread or a task has no status, and its landing is
-  told after the answer. With `"wait": true` the answer is written once every
-  firing the request launched has ended, after their lines, and each F
-  carries its end. Other requests are answered meanwhile, so these answers
-  may come out of order.
+  `"cancel_asked": true` (below). An inline firing has ended before the
+  answer, unless it is between tries, and its `landed` or `failed` is told
+  first. A firing on a thread or a task has no status, and its landing is
+  told after the answer. This is the same for a firing in a net inside. With
+  `"wait": true` the answer is written once every firing the request launched
+  has ended, after their lines, and each F carries its end. Other requests are
+  answered meanwhile, so these answers may come out of order.
 - **A firing reserved.** A firing chosen for a transition that declares
   `waits_for_launch` (§5.1), by any `fire`, `step`, press or run, is reserved:
   its tokens are taken and held as a launch holds them, it has its id, and it
@@ -2083,8 +2082,9 @@ Since 2026-11-22. They ask nothing new of a net process.
      `marking_stamp` is the outer net's, which that firing moves only if
      it touched a port place, so a viewer that needs the order holds the
      answer until the stream has brought the `nested` event for that inner
-     net (the F's `nested_id`) that ends the firing: the `landed` or
-     `failed` of the `firing` the F names.
+     net (the F's `nested_id`) that tells of the `firing` the F names: its
+     `landed` or `failed` where the F carries a `status`, and else its
+     `launched`.
 
    In each case the hold keeps its time limit.
 4. **The envelope.** The `marking_stamp` a relay puts on its envelope is
@@ -2751,8 +2751,12 @@ the list counted from 0.
   turn of a running net, make one deep step of the outer net; a `step` launches
   only the outer net's own transitions (§6.3). The stepping rule decides only
   which net fires next; within a net the selector, the tie-break included, is
-  the net's own. A firing in an inner net ends before the `fire` is answered,
-  and the F and the log entry carry its `path` and `nested_id`; the answer's
+  the net's own. A `fire` whose firing is in an inner net is answered at launch,
+  or with `wait` once that firing has ended, as for a firing of the outer net
+  (§6.3). A running net launches nothing more until the firing it launched in
+  an inner net has ended or is between tries, nor while a later try of that
+  firing runs. The F and the log entry carry the firing's `path` and
+  `nested_id`; the answer's
   `marking_stamp` is the outer net's. A net is **quiescent deep** when it and
   every net in its places whose rule is not `passive` are at rest, at every
   depth; the outer net's quiescence is that. `execution_stopped {reason:
@@ -2762,9 +2766,9 @@ the list counted from 0.
   net it carries.
 - **A launch inside.** A `launch` addressed to an inner net launches a
   reservation of that net, encapsulated or exposed alike, as the program
-  does. Its lines are those of a firing inside, wrapped in `nested` (§12.4),
-  and it is answered once that firing has ended, its F carrying `path` and
-  `nested_id`. It is judged in the loaded net's tree: an abandoned function
+  does. Its lines are those of a firing inside, wrapped in `nested` (§12.4).
+  It is answered at launch, or with `wait` once that firing has ended, its F
+  carrying `path` and `nested_id`. It is judged in the loaded net's tree: an abandoned function
   anywhere there refuses it, and the loaded net's `threads` bound it.
 - **A firing in flight at a port.** While an outer firing that touches a
   port place (its transition has an arc on it, input or output, other than
