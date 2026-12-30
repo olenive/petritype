@@ -181,26 +181,42 @@ from petritype.core.net_components import (
 )
 from petritype.core.events import CommandRefused, PlaceKey
 from petritype.core.outside_writes import AmountWrite, AmountWrites, OutsideWrite, OutsideWrites
-from petritype.core.waiting import Waiting, Waits
+from petritype.core.waiting import EndReason, Outstanding, WaitedFor, Waiting, Waits
 
 _log = logging.getLogger(__name__)
 
 
 
 class RunSummary(BaseModel):
-    """What one ``Runner.run`` call executed. Constructed by the Runner — treat it as
+    """What one ``Runner.run`` call executed and why it ended. Constructed by the Runner — treat it as
     read-only output. New fields may be added in any release: reading attributes is
     forward-compatible; don't construct one yourself or match its fields exhaustively.
 
-    - ``quiesced`` — True: nothing was left to fire. False: ``stop_after_n_firings``
-      or ``until`` ended the call and the net may have more work; call ``run`` again
-      to continue (state lives in the net — nothing resumes by itself). Or, with
-      ``waiting`` set, nothing more could launch though the net has not quiesced.
-      Or, for a run on a net inside another, what it would launch waits for a thread
-      that a firing of a net around it has (``ThreadWaiting``): run it again once that
-      firing has ended.
-    - ``waiting`` — None, unless the call ended at rest short of quiescence: then
-      what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
+    - ``ended_because`` — the primary reason the call ended: the first of ``reasons``.
+      ``None`` only in the summary of a call that failed (``TooManyFiringsError``), whose
+      error is why it ended.
+    - ``reasons`` — every reason that the call knows to hold (``rules/firing.md`` 36), in this
+      order: ``"instant_reached"``, the clock reads ``until`` or later; ``"stopped"``, by
+      ``ctx.stop``; ``"launch_limit_reached"``, ``stop_after_n_firings`` is spent;
+      ``"waiting"``, it waits for something that it cannot bring about itself;
+      ``"horizon_reached"``, asked of a net inside another, it may move the clock no further
+      (``HorizonForRunsInside``); ``"at_rest"``, nothing is left for it to do and it waits for
+      nothing.
+    - ``waits_for`` — everything that the call waits for, each a ``WaitedFor`` with what holds it
+      back (``held_back_by``), empty unless ``"waiting"`` is among the reasons. What has an
+      instant comes first, the earliest first; at one instant net by net, from the outermost net
+      down, a net with all that is inside it before the next. Then what has none, net by net:
+      that the net is held, then by transition as declared and by firing id. What is due later
+      than the clock's reading is named only by a call given no ``until``. A call that ended at
+      its limit, or was stopped, asks no function to say why: it names what it knows, which
+      leaves out what rests on a guard's or a filter's answer, a transition that waits for a
+      token in use say, and it does not say that the nets are at rest.
+    - ``quiesced`` — whether the nets are at rest: whether ``"at_rest"`` is among the reasons.
+      Where it is False, call ``run`` again to continue (state lives in the net — nothing
+      resumes by itself).
+    - ``waiting`` — one answer in place of the list ``waits_for``. None, unless the call ended
+      at rest short of quiescence: then the first kind of thing
+      the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
       firing reserved, a thread that a net around has, the clock, a firing between
       tries switched off, a free token or a net held still; for a run given an instant, ``ClockWaiting`` for something
       due by it that did not launch, at or before the clock's reading. A run ends for none
@@ -230,6 +246,16 @@ class RunSummary(BaseModel):
     counts: Counts = Counts()
     transition_counts: dict[str, Counts] = {}
     waiting: Optional[Waiting] = None
+    ended_because: Optional[EndReason] = None
+    reasons: tuple[EndReason, ...] = ()
+    waits_for: tuple[WaitedFor, ...] = ()
+
+
+# What a run ends with: whether its nets are at rest, the one answer of what the net waits
+# for, every reason it ended for, the primary first, and everything it waits for
+# (``rules/firing.md`` 36). No reasons where it ended at its limit on launches or was stopped,
+# which are told once what was in flight has landed (``_without_asking``).
+_Ended = tuple[bool, Optional[Waiting], tuple[EndReason, ...], tuple[WaitedFor, ...]]
 
 
 class TooManyFiringsError(PetritypeError, RuntimeError):
@@ -2170,11 +2196,13 @@ def _tally(ctx: RunContext) -> Counts:
 
 def _summarise(
     ctx: RunContext, previous: dict[str, Counts], tallied: Counts, quiesced: bool, waiting: Optional[Waiting] = None,
+    reasons: tuple[EndReason, ...] = (), waits_for: tuple[WaitedFor, ...] = (),
 ) -> RunSummary:
     """The summary of a call that began with the outer net's counts ``previous``
     (``FiringCounts.by_transition``) and the run's tally ``tallied`` (``_tally``):
     what the call launched, landed and failed, at every depth, and what moved
-    since for each of the outer net's own transitions."""
+    since for each of the outer net's own transitions; then why it ended, no reason for a call
+    that fails, and what it waits for."""
     moved: dict[str, Counts] = {}
     for name, now in FiringCounts.by_transition(ctx.net).items():
         before = previous.get(name, Counts())
@@ -2185,14 +2213,48 @@ def _summarise(
                 landed=now.landed - before.landed,
                 failed=now.failed - before.failed,
             )
-    ran = _tally(ctx)
     counts = Counts(
-        reserved=ran.reserved - tallied.reserved,
-        launched=ran.launched - tallied.launched,
-        landed=ran.landed - tallied.landed,
-        failed=ran.failed - tallied.failed,
+        reserved=ctx._n_reserved - tallied.reserved,
+        launched=ctx.n_launched - tallied.launched,
+        landed=ctx._n_landed - tallied.landed,
+        failed=ctx._n_failed - tallied.failed,
     )
-    return RunSummary(quiesced=quiesced, counts=counts, transition_counts=moved, waiting=waiting)
+    return RunSummary(
+        quiesced=quiesced, counts=counts, transition_counts=moved, waiting=waiting,
+        ended_because=reasons[0] if reasons else None, reasons=reasons, waits_for=waits_for,
+    )
+
+
+def _without_asking(
+    net: Net, ended: Literal["launch_limit_reached", "stopped"], until: Optional[Fraction] = None,
+) -> tuple[tuple[EndReason, ...], tuple[WaitedFor, ...]]:
+    """Why a run of ``net``, given ``until``, ended that reached its limit on launches or was
+    stopped, once what was in flight has landed: that, with every other reason that no function
+    is asked for, and what it knows that it waits for (``Outstanding.of``). It does not say that
+    the nets are at rest, which would ask (``rules/firing.md`` 36). A net that holds no nets and
+    has nothing timed, under way or abandoned waits for nothing, and is not looked at. The
+    clock's reading is the last that was told."""
+    private = net.__pydantic_private__  # read so, a run of such a net makes no further call
+    assert private is not None
+    reasons: tuple[EndReason, ...] = (ended,)
+    reading = private["_clock"].told
+    if until is not None and reading >= until:
+        reasons = ("instant_reached", ended)
+    index = private["_index"]
+    if private["_inside"] is None and not private["_live"] and not private["_abandoned"] and index is not None \
+            and not (index.holds_nets or index.timings or index.external):
+        return reasons, ()
+    outermost = Containment.outermost(net)
+    # A run of a net inside, on a clock that stands still, goes by the whole tree (``_at_rest``).
+    by_the_tree = outermost is not net and until is not None and ClockStates.stands_still(net._clock)
+    waits_for = Outstanding.of(
+        net, until=None if until is None else math.ceil(until), around=by_the_tree, asks=False, rechecks=False,
+    )
+    if waits_for:
+        reasons = (*reasons, "waiting")
+    if by_the_tree and until is not None and NetClocks.at_the_horizon(outermost, until, reading):
+        reasons = (*reasons, "horizon_reached")
+    return reasons, waits_for
 
 
 def _checked_until(net: Net, until: Any) -> Optional[Fraction]:
@@ -2218,10 +2280,9 @@ def _checked_until(net: Net, until: Any) -> Optional[Fraction]:
 async def _at_rest(
     ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[Fraction], begun: list[Net],
     read: bool = False,
-) -> Optional[tuple[bool, Optional[Waiting]]]:
+) -> Optional[_Ended]:
     """A run that ends, whose round changed nothing with nothing in flight in the net
-    or a net inside it: what it ends with, whether the net quiesced and why not
-    (``_ends``), or ``None`` to go on. ``read``, where the reading its end reads was
+    or a net inside it: what it ends with (``_ends``), or ``None`` to go on. ``read``, where the reading its end reads was
     begun already (``_a_round_more``).
 
     On a clock that stands still a net that waits for the clock is at rest: the run
@@ -2279,8 +2340,9 @@ async def _at_rest(
         # Due by then and not brought about by the run: it ends where the clock got to.
         stuck = found if found is not None and found.at <= limit else None
         if stuck is None and limit > ClockStates.exact(clock):
-            NetOperations.advance(outermost, to=ClockStates.instant(math.ceil(limit)))
-        return _ends(ctx, maps, begun, stuck, read)
+            reading = math.ceil(limit)
+            NetOperations.advance(outermost, to=ClockStates.instant(reading))
+        return _ends(ctx, maps, begun, stuck, read, until, reading, outermost)
     if until is not None and reading >= until:
         return None  # the next round, at ``until``, is the run's last (``_until_reached``)
     waits = TimedTransitions.earliest(net, after=reading, passive=True)
@@ -2315,19 +2377,38 @@ def _waits_around_to_move(net: Net, outermost: Net, found: Optional[_Next], limi
 
 def _ends(
     ctx: RunContext, maps: tuple[dict, dict, dict], begun: list[Net], stuck: Optional[_Next] = None,
-    read: bool = False,
-) -> tuple[bool, Optional[Waiting]]:
-    """What a run at rest ends with, whether its net quiesced and why not
-    (``Waits.at_rest``), on the answers of the round that launched nothing: the nets
+    read: bool = False, until: Optional[Fraction] = None, reading: int = 0, outermost: Optional[Net] = None,
+) -> Optional[_Ended]:
+    """What a run at rest ends with: whether its net quiesced and what it waits for
+    (``Waits.at_rest``), why it ended, and everything it waits for (``Outstanding.of``), on the
+    answers of the round that launched nothing: the nets
     whose choice it began (``begun``) are asked nothing again, and with ``read`` no net
-    of the tree, whose reading was begun already (``_a_round_more``). A run on a net
+    of the tree, whose reading was begun already (``_a_round_more``). For a run given
+    ``until``, on a clock that stands still, ``reading`` is where the clock got to and
+    ``outermost`` the net whose clock it is. ``None``, to go on, for a run on a net
     inside another whose launch waited for a thread of a net around, given back since
-    the round looked, ends as a limit ends it, ``False`` with no reason."""
+    the round looked."""
     net = ctx.net
     if not read:
         Waits.begin(net, begun)
     waiting = Waits.first(net, maps, stuck)
-    return waiting is None and (net._inside is None or not Waits.would_launch(net)), waiting
+    if waiting is None and net._inside is not None and Waits.would_launch(net):
+        return None
+    reasons: tuple[EndReason, ...] = ("instant_reached",) if until is not None and reading >= until else ()
+    waits_for: tuple[WaitedFor, ...] = ()
+    by_the_tree = outermost is not None and outermost is not net
+    if waiting is not None:
+        waits_for = Outstanding.of(
+            net, until=None if until is None else math.ceil(until), around=by_the_tree, stuck=stuck,
+        )
+        if waits_for:
+            reasons = (*reasons, "waiting")
+    if by_the_tree and until is not None and outermost is not None \
+            and NetClocks.at_the_horizon(outermost, until, reading):
+        reasons = (*reasons, "horizon_reached")
+    if waiting is None:
+        reasons = (*reasons, "at_rest")
+    return waiting is None, waiting, reasons, waits_for
 
 
 def _a_round_more(ctx: RunContext, begun: list[Net]) -> bool:
@@ -2390,37 +2471,51 @@ def _until_wake(net: Net, until: Optional[Fraction]) -> Optional[int]:
 
 async def _at_until(
     ctx: RunContext, maps: tuple[dict, dict, dict], capped: bool, begun: list[Net],
-) -> tuple[bool, Optional[Waiting]]:
+) -> _Ended:
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done, or once a firing held it past ``until`` (``_over``),
     when it takes no such round and launches nothing more: what is in flight in its tree
     lands, or runs out of time (``_land_all``); then it says what it waits for
     (``Waits.first``), the first thing due by ``until`` that did not launch the clock's
     answer (``Waits.due_by``), whether or not a round more would launch it, as on a
-    clock that stands still (``_at_rest``). With nothing left due it ends as a limit
-    ends it, ``False`` with no reason, where its firing limit is spent (``capped``) or a
+    clock that stands still (``_at_rest``). With nothing left due it is not at
+    rest, and has no one answer, where its firing limit is spent (``capped``) or a
     round more would launch something (``Waits.would_launch``), a function abandoned in
     the tree, which it does not wait for, holding that up or not, unless it all waits
     for a thread of a net around (``Waits.thread``) or for a firing around that holds the
     net (``_net_held``), which it then names; else at rest. An error
     that reading meets is raised. It ends on the round's answers: the nets whose choice
     the round began (``begun``) are asked nothing again, but where a landing changed
-    what they read."""
+    what they read, and with its limit spent no function is asked. Then why it ended, its
+    instant first, and everything it waits for (``Outstanding.of``)."""
     await _land_all(ctx)
     net = ctx.net
     assert ctx._until is not None
+    until = math.ceil(ctx._until)
     Waits.begin(net, begun)
     more = capped or Waits.would_launch(net)
-    stuck = Waits.due_by(net, math.ceil(ctx._until), launches=more)
-    if more and stuck is None and (capped or not _net_held(net) and Waits.thread(net) is None):
-        return False, None
-    waiting = Waits.first(net, maps, stuck)
-    return waiting is None, waiting
+    stuck = Waits.due_by(net, until, launches=more, asks=not capped)
+    waiting: Optional[Waiting] = None
+    answered = stuck is not None or not more or not capped and (_net_held(net) or Waits.thread(net) is not None)
+    if answered:
+        waiting = Waits.first(net, maps, stuck, asks=not capped)
+    waits_for: tuple[WaitedFor, ...] = ()
+    private = net.__pydantic_private__  # read so, a net with nothing under way makes no further call
+    assert private is not None
+    if waiting is not None or private["_live"] or private["_abandoned"] or private["_inside"] is not None \
+            or KeptAnswers.index(net).holds_nets:
+        waits_for = Outstanding.of(net, until=until, asks=not capped, rechecks=not more)
+    at_rest = answered and waiting is None and not waits_for
+    reasons: tuple[EndReason, ...] = (
+        "instant_reached", *(("launch_limit_reached",) if capped else ()), *(("waiting",) if waits_for else ()),
+        *(("at_rest",) if at_rest else ()),
+    )
+    return at_rest, waiting, reasons, waits_for
 
 
 async def _at_its_limit(
     ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[Fraction],
-) -> tuple[bool, Optional[Waiting]]:
+) -> _Ended:
     """How a sequential run ends once its limit on launches is spent
     (``_launches_left``): it chooses nothing and takes no input, and carries on the
     firings under way, a later try being its firing carrying on and no new launch
@@ -2431,8 +2526,8 @@ async def _at_its_limit(
     after that is left, and so is one held up. A failure told meanwhile ends the run
     (``_ends_on_a_failure``). Given an instant (``until``) on a clock that moves, no try
     launches once it has passed, but those due by it in the round that begins then, and the
-    run then ends as at its instant, its limit spent (``_at_until``); else ``False`` with no
-    reason, since work may remain."""
+    run then ends as at its instant, its limit spent (``_at_until``); else ``False``, since work
+    may remain, and why is told once all has landed (``_without_asking``)."""
     net = ctx.net
     while not Flights.nothing_to_land(net) or _until_reached(net, until):
         last = _until_reached(net, until)
@@ -2457,7 +2552,7 @@ async def _at_its_limit(
             _ends_on_a_failure(ctx)
         elif not moved:
             break
-    return False, None
+    return False, None, (), ()
 
 
 async def _land_all(ctx: RunContext) -> None:
@@ -2785,13 +2880,13 @@ class Runner:
         would raise (``KeyFailedError``): the change stands and the token rests without
         keys (``rules/nets-and-tokens.md`` 12).
 
-        Always returns a ``RunSummary``. ``summary.quiesced`` distinguishes "nothing
-        left to fire" from "the limit stopped this call — work may remain"; a stopped
-        run continues from exactly where it left off on the next ``run`` call (state
+        Always returns a ``RunSummary``, which says why the call ended
+        (``summary.ended_because``, ``summary.reasons``) and everything that it waits for
+        (``summary.waits_for``). ``summary.quiesced`` distinguishes "nothing
+        left to fire" from every other end; the next ``run`` call continues from exactly
+        where this one left off (state
         lives in the net; nothing resumes by itself). The limit caps *launches* —
-        firings already in flight finish and deposit before the call returns. A call
-        that ends because every token an enabled transition fits is in use has not
-        quiesced either, and ``summary.waiting`` says why.
+        firings already in flight finish and deposit before the call returns.
 
         If the run has made ``ctx.error_after_n_firings`` launches and is about to launch one
         firing more, in its net or a net inside it, raises ``TooManyFiringsError``,
@@ -2853,11 +2948,9 @@ class Runner:
         landing, launching the tries due, failing what is out of time and firing what
         can, of what was due by ``until``, however late it begins; and where ``until`` passes while a firing holds the call, an inline one or any of a
         sequential run's, no such round follows. Then what is in flight
-        lands, and the call, waiting for no abandoned function's return, names the first
-        thing due by ``until`` that did not launch (``ClockWaiting``), whether or not a
-        round more would launch it; with none it ends as a limit ends it where a round
-        more would launch something, and else says what it waits for as on a clock that
-        stands still. Input that arrives after that round stays in the inbox. An
+        lands, and the call, waiting for no abandoned function's return, names everything
+        due by ``until`` that did not launch (``summary.waits_for``, the first as
+        ``summary.waiting``), whether or not a round more would launch it. Input that arrives after that round stays in the inbox. An
         error a guard, filter, priority or timing meets there is raised. Before that,
         at rest, it sleeps until the next due instant or recheck, or ``until``. It is
         one round, not rounds until the net comes to rest, which a net that can always
@@ -2877,11 +2970,11 @@ class Runner:
         at = _CHANGE.set(change)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
-                quiesced, waiting = await Runner._concurrent_rounds(
+                quiesced, waiting, reasons, waits_for = await Runner._concurrent_rounds(
                     ctx, ends=True, stop_after_n_firings=stop_after_n_firings, until=until_ms,
                 )
             else:
-                quiesced, waiting = await Runner._sequential_rounds(
+                quiesced, waiting, reasons, waits_for = await Runner._sequential_rounds(
                     ctx, ends=True, stop_after_n_firings=stop_after_n_firings, until=until_ms,
                 )
         except BaseException as error:
@@ -2896,7 +2989,9 @@ class Runner:
         if change.carriers or change.failures:
             _KeptKeys.ended(change, None)
         change.whole = True
-        return _summarise(ctx, previous, tallied, quiesced, waiting)
+        if not reasons:
+            reasons, waits_for = _without_asking(ctx.net, "launch_limit_reached", until_ms)
+        return _summarise(ctx, previous, tallied, quiesced, waiting, reasons, waits_for)
 
     @staticmethod
     async def run_to_completion(ctx: RunContext, *, until: Optional[datetime.datetime] = None) -> Net:
@@ -2975,7 +3070,7 @@ class Runner:
     async def _sequential_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
         until: Optional[Fraction] = None,
-    ) -> tuple[bool, Optional[Waiting]]:
+    ) -> _Ended:
         """A run that fires one transition at a time, by rounds. A round first ends
         the run on a failure told in its tree (``_ends_on_a_failure``), as it does
         after each landing and each wait; then lands what has returned, and fails what
@@ -3006,8 +3101,8 @@ class Runner:
         came due as it looked (``_a_round_more``), once, and else waits, blocked, for a
         transition
         function there to return, its limit or deadline, input or, for a run that does
-        not end, a stop (``_wait_for_a_change``). Returns whether the net quiesced, and
-        why not when nothing could fire though a transition is enabled
+        not end, a stop (``_wait_for_a_change``). Returns what it ended with
+        (``_Ended``): whether the net quiesced, and why not when nothing could fire though a transition is enabled
         (``Waits.at_rest``): False if ``stop_after_n_firings`` ended the call first (work
         may remain), naming what was due by ``until`` where a clock that moves reads that
         once what was in flight has landed (``_at_until``); or with the reason."""
@@ -3025,7 +3120,7 @@ class Runner:
             while True:
                 _ends_on_a_failure(ctx)
                 if not ends and _stopped(ctx):
-                    return False, None
+                    return False, None, (), ()
                 if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
                     return await _at_its_limit(ctx, maps, threads, until)
                 last = _until_reached(net, until)
@@ -3131,7 +3226,7 @@ class Runner:
     async def _concurrent_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
         until: Optional[Fraction] = None,
-    ) -> tuple[bool, Optional[Waiting]]:
+    ) -> _Ended:
         """A concurrent run, by rounds. One round, in this order: end the run on a
         failure told in its tree (``_ends_on_a_failure``), as it does again after each
         landing and before a wait; land what has
@@ -3167,7 +3262,7 @@ class Runner:
         arrives, or, for a run that does not end, ``ctx.stop`` is set
         (``_wait_for_a_change``).
 
-        Returns whether the net quiesced, and why not when nothing could launch though
+        Returns what it ended with (``_Ended``): whether the net quiesced, and why not when nothing could launch though
         a transition is enabled: False if ``stop_after_n_firings`` capped this call's
         launches (work may remain), or with the reason (``Waits.at_rest``). In-flight
         firings always finish and deposit before returning. Every launch in the tree
@@ -3190,7 +3285,7 @@ class Runner:
             while True:
                 _ends_on_a_failure(ctx)
                 if not ends and _stopped(ctx):
-                    return False, None
+                    return False, None, (), ()
                 last = _until_reached(net, until)
                 clock = net._clock
                 started = clock.source.elapsed()
@@ -3248,7 +3343,7 @@ class Runner:
                         # nothing can launch: the net quiesced, unless a transition is
                         # enabled and every token it fits is in use.
                         if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
-                            return False, None
+                            return False, None, (), ()
                         index = net._index
                         read = chose and not went_on and (
                             (not KeptAnswers.quiet(net)

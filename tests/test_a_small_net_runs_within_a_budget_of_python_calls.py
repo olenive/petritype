@@ -51,6 +51,10 @@ BUDGETS = {
     "until": {"firing": 823, "run": 452},
 }
 FEW, MANY = 1, 101
+# The most calls a run of the echo net from two tokens may make that ends at its limit of one
+# launch, in all, by whether it was given an instant: it asks nothing to say why it ended
+# (``rules/firing.md`` 36).
+AT_THE_LIMIT = {"no instant": 612, "an instant": 633}
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 MINUTE = datetime.timedelta(minutes=1)
 
@@ -67,7 +71,7 @@ def oldest(value: Candidates[int]) -> Optional[dict[str, list[int]]]:
     return {"value": [value[0]]} if value else None
 
 
-def echo_net(case: str, tokens: int) -> Net:
+def echo_net(case: str, tokens: int, still: bool = False) -> Net:
     return NetOperations.build([
         Place("Inputs", int, list(range(tokens))),
         Place("Outputs", int),
@@ -78,14 +82,16 @@ def echo_net(case: str, tokens: int) -> Net:
             binding_function=BindingFunctions.function(oldest) if case == "binding" else None,
             timing=Timings.after(MINUTE) if case == "until" else None,
         ),
-    ], expect_acyclic=True, clock=Clock.simulated(NINE) if case == "until" else None)
+    ], expect_acyclic=True, clock=Clock.simulated(NINE) if still or case == "until" else None)
 
 
-async def counted_run(net: Net, until: Optional[datetime.datetime]) -> tuple[int, RunSummary]:
+async def counted_run(
+    net: Net, until: Optional[datetime.datetime], limit: Optional[int] = None,
+) -> tuple[int, RunSummary]:
     """The calls in the library's code a run of ``net`` to rest makes on this thread,
     and its summary."""
     with library_calls() as count:
-        summary = await Runner.run(RunContext(net=net), until=until)
+        summary = await Runner.run(RunContext(net=net), until=until, stop_after_n_firings=limit)
     return count.calls, summary
 
 
@@ -110,3 +116,15 @@ def test_a_firing_and_a_run_of_the_echo_net_make_no_more_python_calls_than_their
     budget = BUDGETS[case]
     assert firing <= budget["firing"], f"{case}: a firing makes {firing:g} calls in the library, above {budget['firing']}"
     assert run <= budget["run"], f"{case}: a run makes {run:g} calls in the library, above {budget['run']}"
+
+
+@pytest.mark.parametrize("given", list(AT_THE_LIMIT))
+def test_a_run_that_ends_at_its_limit_makes_no_more_python_calls_than_its_budget(given):
+    def calls() -> int:
+        until = NINE + MINUTE if given == "an instant" else None
+        calls, summary = asyncio.run(counted_run(echo_net("inline", 2, still=until is not None), until, 1), debug=False)
+        assert not summary.quiesced and summary.counts.launched == 1
+        return calls
+
+    calls()  # what a first run works out and keeps is not counted
+    assert calls() <= AT_THE_LIMIT[given], calls()

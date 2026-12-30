@@ -15421,16 +15421,16 @@ class KeptAnswers:
     @staticmethod
     def due(
         net: Net, in_flight: bool = True, rechecks: bool = True,
-        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
+        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None, asks: bool = True,
     ) -> Optional["_Next"]:
         """The next time anything is due in ``net``'s tree: the earliest of ``every_due``, and among equal
         instants the first it gives; ``None`` when there is none."""
-        return min(KeptAnswers.every_due(net, in_flight, rechecks, kinds), key=lambda each: each.at, default=None)
+        return min(KeptAnswers.every_due(net, in_flight, rechecks, kinds, asks), key=lambda each: each.at, default=None)
 
     @staticmethod
     def every_due(
         net: Net, in_flight: bool = True, rechecks: bool = True,
-        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
+        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None, asks: bool = True,
     ) -> Iterator["_Next"]:
         """Everything due in ``net``'s tree (``_Next``), whenever it is: the due
         instant of each timed transition noted enabled (``TimedTransitions``), which has
@@ -15450,7 +15450,8 @@ class KeptAnswers:
         launches a try. With ``in_flight`` off, no deadline of a firing in flight: what is
         due that no firing has launched for; with ``rechecks`` off, no recheck, which
         launches nothing itself; with ``kinds``, handed each net, only what is of a kind
-        it answers (``_Next.kind``)."""
+        it answers (``_Next.kind``); with ``asks`` off, no function is asked, a timed transition
+        that reads external state being as it was last noted."""
         def enters(inner: Net) -> bool:
             tree = KeptAnswers.tree(inner)
             return tree.external or tree.timed or KeptAnswers.has_firings(inner)
@@ -15470,7 +15471,7 @@ class KeptAnswers:
             timings = KeptAnswers.index(current).timings
             if wanted is not None and "due" not in wanted:
                 timings = frozenset()
-            if timings:
+            if timings and asks:
                 TimedTransitions.settled(current)
             for transition in current.transitions:
                 state = current._timed.get(transition.name) if transition.name in timings else None
@@ -16427,6 +16428,19 @@ class NetClocks:
         if horizon.instant is None:
             return Fraction(reading)
         return max(Fraction(reading), min(until, Fraction(math.floor(ClockStates.exact_ms(horizon.instant)))))
+
+    @staticmethod
+    def at_the_horizon(outermost: Net, until: Fraction, reading: int) -> bool:
+        """Whether a run until ``until`` that was asked of a net inside ``outermost`` has reached
+        the horizon of ``outermost``, the tree's clock, which stands still, reading ``reading``
+        (``rules/firing.md`` 36): the horizon keeps the run from its instant (``limit_of_a_run``),
+        or the clock reads the very instant of the horizon."""
+        horizon = outermost._horizon
+        if horizon is None or horizon.kind == "to_any_instant":
+            return False
+        if reading < until and NetClocks.limit_of_a_run(outermost, until, reading) <= reading:
+            return True
+        return horizon.instant is not None and math.floor(ClockStates.exact_ms(horizon.instant)) == reading
 
     @staticmethod
     def ensure_between_firings(net: Net, act: str) -> None:

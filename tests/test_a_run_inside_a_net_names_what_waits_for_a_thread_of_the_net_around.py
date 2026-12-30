@@ -333,11 +333,11 @@ def test_a_net_inside_where_an_abandoned_function_holds_up_every_launch_waits_fo
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_inside_whose_thread_is_given_back_as_it_ends_has_not_come_to_rest(
+def test_a_run_inside_whose_thread_is_given_back_as_it_ends_goes_on(
     mode: ExecutionMode, monkeypatch: pytest.MonkeyPatch,
 ):
     """``Mix``'s function returns once the run's round has found no thread for ``Ring``,
-    before the run says what it waits for: nothing waits, and a run more launches it."""
+    before the run says what it waits for: nothing waits, so the run goes on and launches it."""
     source, held, returned = Listened(NINE), Held(), threading.Event()
     outer, inner = house("an untimed transition", held, source, False)
     first, came_back = Waits.first, Flights._returned
@@ -358,7 +358,7 @@ def test_a_run_inside_whose_thread_is_given_back_as_it_ends_has_not_come_to_rest
         assert mix is not None
         monkeypatch.setattr(Waits, "first", staticmethod(given_back))
         summary = await asyncio.wait_for(Runner.run(RunContext(inner, mode=mode)), 5)
-        assert (summary.quiesced, summary.waiting) == (False, None) and tokens(inner, "Paid") == []
+        assert (summary.quiesced, summary.waiting) == (True, None) and tokens(inner, "Paid") == [7]
 
     asyncio.run(go())
 
