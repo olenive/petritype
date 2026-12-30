@@ -36,6 +36,7 @@ its subnet's definition declares, and a port's token ids are its subnet's.
 
 from __future__ import annotations
 
+import functools
 import typing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
@@ -43,7 +44,10 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.events import PlaceKey, Port
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.filters import COMPARISONS, EQUALITIES, NOTHING_IN_FLIGHT_INSIDE, ORDERS, STANDARD, Filter, KeyValue
+from petritype.core.filters import (
+    COMPARISONS, EQUALITIES, NOTHING_IN_FLIGHT_INSIDE, ORDERS, QUIESCENT, STANDARD, Filter, KeyValue,
+)
+from petritype.core.quiescence import Quiescence, WithQuiescent
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
     MapPlaceNames, Questions, _QuantitativePlaces, _place_words,
@@ -495,21 +499,41 @@ class Filtering:
 
     @staticmethod
     def declared_by(filter: Filter, place: Place) -> bool:
-        """Whether ``place`` declares every key ``filter`` names: a place that does
-        not keeps no token through it, whichever standard filter names the key."""
+        """Whether ``place`` has every key ``filter`` names, declared by it or, at a place that
+        holds nets, ``quiescent``: a place that does not keeps no token through it, whichever
+        standard filter names the key."""
         names = filter.keys_named
+        if place.nested and filter.names_quiescent:
+            names = names - {QUIESCENT}
         return not names or (place.keys is not None and names <= place.keys.keys())
+
+    @staticmethod
+    def kinds(place: Place) -> dict[str, type]:
+        """The kind of each key that a filter may name at ``place``: those it declares, and
+        ``quiescent``, true or false, where it holds nets."""
+        return {**place.key_kinds, QUIESCENT: bool} if place.nested else place.key_kinds
+
+    @staticmethod
+    def refuses_unquiescent(filter: Filter, params: Mapping[str, Any]) -> bool:
+        """Whether ``filter`` refuses a token for its key ``quiescent`` being false, whatever
+        else of it holds."""
+        return any(
+            not Filtering.accepts(part, None, {QUIESCENT: False}, params)
+            for part in Filtering.parts(filter) if part.function in STANDARD and part.key == QUIESCENT
+        )
 
     @staticmethod
     def keeps(
         filter: Filter, place: Place, token: Any, params: Mapping[str, Any],
         kept: Optional[Mapping[str, KeyValue]] = None, ask: Optional[Callable[[Filter, Any], Any]] = None,
-        inside: Optional[Callable[[], None]] = None,
+        inside: Optional[Callable[[], None]] = None, quiescent: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, passes ``filter``
         (``accepts``, which asks by ``ask`` and calls ``inside``), with ``params`` the net's parameters, its keys ``kept`` when
-        given (``Keys.of``); never when the place does not declare a key the filter
-        names (``declared_by``)."""
+        given (``Keys.of``); never when the place does not have a key the filter
+        names (``declared_by``). At a place that holds nets, ``quiescent`` gives the key of that
+        name, asked for only where the filter comes to it; without it, the key is worked out in a
+        piece of work of its own (``Quiescence.new_piece``)."""
         if not Filtering.declared_by(filter, place):
             return False
         if not filter.keys_named:
@@ -518,6 +542,10 @@ class Filtering:
             keys = Keys._as_kept(place, token, kept)
         else:
             keys = Keys._now(place, token)
+        if place.nested and filter.names_quiescent:
+            keys = WithQuiescent(
+                keys, quiescent or (lambda: Quiescence.value(place, token, Quiescence.new_piece())),
+            )
         return Filtering.accepts(filter, token, keys, params, ask, inside)
 
     @staticmethod
@@ -703,7 +731,7 @@ class Query:
         if not Filtering.declared_by(filter, place):
             return False
         where = key if key is not None else place.name
-        why = Filtering.unfit(filter, place.key_kinds, params, _named(where))
+        why = Filtering.unfit(filter, Filtering.kinds(place), params, _named(where))
         if why is not None:
             raise ValueError(why)
         return True
@@ -720,13 +748,17 @@ class Query:
         EncapsulatedNets.ensure_may_read(net, "reading the tokens a filter keeps")
         Query._ensure_of_tokens(net, places)
         found: list[Match] = []
+        piece = Quiescence.new_piece()  # the reading of the key ``quiescent``, one for the whole query
         for key, place in MapPlaceNames.to_places(net).items():
             if not Query.covers(key, places, prefix) or not Query.ensure_askable(filter, place, net.params, key):
                 continue
             ids = place.token_ids
             for index, token in enumerate(place.tokens):
                 keys = Keys.of(place, token, Keys.kept_at(place, index, token))
-                if filter is None or Filtering.accepts(filter, token, keys, net.params):
+                given: Mapping[str, KeyValue] = keys
+                if filter is not None and filter.names_quiescent and place.nested:
+                    given = WithQuiescent(keys, functools.partial(Quiescence.value, place, token, piece))
+                if filter is None or Filtering.accepts(filter, token, given, net.params):
                     found.append(Match(key, ids[index] if index < len(ids) else -1, keys, token))
         return found
 
@@ -738,15 +770,18 @@ class Query:
         place declares gives ``[]``."""
         EncapsulatedNets.ensure_may_read(net, "reading the values of a key")
         Query._ensure_of_tokens(net, places)
+        piece = Quiescence.new_piece()
         seen: list[KeyValue] = []
         seen_typed: set[tuple[type, KeyValue]] = set()
         for place_key, place in MapPlaceNames.to_places(net).items():
             if places is not None and place_key not in places:
                 continue
-            if not place.keys or key not in place.keys:
+            inside = place.nested and key == QUIESCENT
+            if not inside and (not place.keys or key not in place.keys):
                 continue
             for index, token in enumerate(place.tokens):
-                value = Keys.one(place, token, key, Keys.kept_at(place, index, token))
+                value = Quiescence.value(place, token, piece) if inside \
+                    else Keys.one(place, token, key, Keys.kept_at(place, index, token))
                 if value is None:
                     continue
                 typed = (type(value), value)

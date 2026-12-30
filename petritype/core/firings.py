@@ -3596,7 +3596,8 @@ class Launching:
                 Launching.none_abandoned(net, act, thread_limit)
                 Launching.held(net, act)
                 found = await Launching.choice(
-                    net, thread_limit, begun=begun, into=launched, goes_on=goes_on, due_by=due_by,
+                    net, thread_limit, begun=[] if begun is None else begun, into=launched, goes_on=goes_on,
+                    due_by=due_by,
                 )
                 if found is None:
                     return None

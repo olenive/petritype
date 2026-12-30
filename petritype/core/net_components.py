@@ -88,6 +88,8 @@ FIRING_ARGUMENT = "firing"
 # Every net built in this process gets the next id: the stable identity of an
 # inner net across the moves of the token that holds it (``Net.net_id``).
 _net_ids = itertools.count(1)
+# The numbers of pieces of work, in the order they begin (``Net._piece``).
+_piece_numbers = itertools.count(1)
 
 # What the memo of a deep copy, whose other keys are ids, names the outermost net it copies by.
 _OUTERMOST_COPIED: Any = "petritype: the outermost net copied"
@@ -3073,8 +3075,11 @@ def _change_stepping(place: Any, holds_nets: bool, rule: Any, assign: Callable[[
     found = [] if net is None else list(OutsideWrites.held(net, act, knob=True))
     if net is not None and found:
         raise OutsideWrites.refusal(net, found)
+    before = place.__dict__.get("stepping")
     assign()
     if net is not None:
+        if (before == "passive") != (rule == "passive"):
+            KeptAnswers.passive_changed(net, place)
         KeptAnswers.unsettle(net)
 
 
@@ -6534,6 +6539,11 @@ class Net(BaseModel):
     _tree: Optional[Any] = PrivateAttr(default=None)
     _quiet: Optional[bool] = PrivateAttr(default=None)
     _epoch: int = PrivateAttr(default=0)
+    # The number of the piece of work its last choice or reading was part of
+    # (``KeptAnswers.begin``), and whether it is quiescent, with the count of its changes and the
+    # piece of work it was worked out in (``Quiescence``). In memory only.
+    _piece: int = PrivateAttr(default=0)
+    _quiescent: Optional[tuple[int, int, Any]] = PrivateAttr(default=None)
     _gen: int = PrivateAttr(default=0)
     _changes: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
@@ -6773,7 +6783,7 @@ class Net(BaseModel):
                 "_rechecks": {},
                 "_index": None,
                 "_limits": None,
-                "_tree": None, "_quiet": None, "_epoch": 0, "_check": False, "_lifting_below": False,
+                "_tree": None, "_quiet": None, "_epoch": 0, "_piece": 0, "_quiescent": None, "_check": False, "_lifting_below": False,
                 "_asked": {},
                 "_timed": {}, "_timed_marked": set(), "_timed_chosen": set(), "_timed_reasked": set(),
             }
@@ -14196,7 +14206,11 @@ class _Index:
     ``clocked``, those that declare a timing. What a search for one that outranks another
     goes by (``Firable._counted_above``): ``by_function``, the transitions whose priority is
     a function, in declared order; ``by_number``, the others, highest priority first and in
-    declared order among equals; and ``position``, each one's position among all, by name."""
+    declared order among equals; and ``position``, each one's position among all, by name.
+
+    ``by_quiescent`` is, by place, the transitions with an input arc whose filter names the key
+    ``quiescent`` at that place, which holds nets (``Quiescence``), and ``timed_quiescent`` those
+    of them that declare a timing."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -14215,6 +14229,8 @@ class _Index:
     by_function: tuple["Transition", ...] = ()
     by_number: tuple["Transition", ...] = ()
     position: dict[str, int] = field(default_factory=dict)
+    by_quiescent: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    timed_quiescent: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -14370,6 +14386,7 @@ class KeptAnswers:
             by_place: dict[int, dict[str, None]] = {}
             by_param: dict[str, dict[str, None]] = {}
             by_level: dict[int, dict[str, None]] = {}
+            by_quiescent: dict[int, dict[str, None]] = {}
             for transition in net.transitions:
                 named: set[str] = set()
                 for arc in transition.inputs:
@@ -14378,6 +14395,8 @@ class KeptAnswers:
                     if node is not None:
                         by_place.setdefault(id(node), {})[transition.name] = None
                     named.update(KeptAnswers._filter_params(arc.filter))
+                    if arc.filter is not None and isinstance(node, Place) and node.nested and arc.filter.names_quiescent:
+                        by_quiescent.setdefault(id(node), {})[transition.name] = None
                     if isinstance(arc.at_least, Parameter) or isinstance(arc.at_most, Parameter):
                         named.update(_ArcLimits.parameters(arc))
                 for output in transition.outputs:
@@ -14442,6 +14461,11 @@ class KeptAnswers:
                 by_function=by_function,
                 by_number=tuple([t for _priority, t in numbered]),
                 position={t.name: position for position, t in enumerate(net.transitions)},
+                by_quiescent={key: tuple(names) for key, names in by_quiescent.items()},
+                timed_quiescent=frozenset([
+                    t.name for t in net.transitions
+                    if t.timing is not None and any([t.name in names for names in by_quiescent.values()])
+                ]),
             )
             net._index = index
         return index
@@ -14711,6 +14735,39 @@ class KeptAnswers:
             KeptAnswers.wake_runs(net)
 
     @staticmethod
+    def passive_changed(net: Net, place: Union[Place, "SubnetPlace"]) -> None:
+        """``place`` of ``net`` became passive or stopped being so: whether a net is quiescent
+        turns on it (``Quiescence``), for ``net`` and each net around it, at any depth, and for the
+        nets of the tokens of ``place`` itself. The transitions that read the key of such a token
+        are marked, and nothing else is: the rule changes no other answer. Told before
+        ``unsettle``, which wakes the runs asleep."""
+        marked: list[tuple[Net, tuple[str, ...]]] = []
+
+        def mark(reader: Optional[Net], at: Any) -> None:
+            names = () if reader is None else KeptAnswers.index(reader).by_quiescent.get(id(at), ())
+            if reader is not None and names:
+                for name in names:
+                    reader._kept.pop(name, None)
+                reader._gen += 1
+                marked.append((reader, names))
+
+        def mark_on(owner: Net, at: Any) -> None:
+            mark(owner, at)
+            if isinstance(at, Place) and at.port:
+                mark(KeptAnswers._around_the_port(owner), at)
+
+        net._gen += 1
+        mark_on(net, place)
+        inner = net
+        for outer in Containment.noted_around(net):
+            outer._gen += 1
+            assert inner._inside is not None
+            mark_on(outer, outer.place_named(inner._inside[1]))
+            inner = outer
+        for reader, names in marked:
+            TimedTransitions.reached(reader, names)
+
+    @staticmethod
     def wake_runs(net: Net) -> None:
         """Something in ``net`` changed: each run asleep in its tree, found on its clock
         (``ClockState.asleep``), that would choose looks again (``rules/time.md`` 21). It
@@ -14732,19 +14789,34 @@ class KeptAnswers:
         net._tree = None
         net._quiet = None
         net._epoch = 0
+        net._piece = 0
+        net._quiescent = None
         net._check = False
         net._asked = {}
 
     # --- reading what is kept ---
 
     @staticmethod
-    def begin(net: Net, begun: Optional[list[Net]] = None) -> None:
+    def begin(net: Net, begun: Optional[list[Net]] = None, piece: Optional[int] = None) -> None:
         """A choice or a reading of ``net`` begins: a transition that reads external
         state is asked again from here on, and what the functions of ``net`` answered in
         the last for every transition is dropped (``_Asks``). ``net`` is noted in ``begun`` where given,
-        the nets a run's round began, whose answers its end reads (``Waits.begin``)."""
+        the nets a run's round began, whose answers its end reads (``Waits.begin``).
+
+        The piece of work it is part of is the one the nets in ``begun`` are part of, or that
+        numbered ``piece``, or a new one (``Net._piece``). A net that a look at the key
+        ``quiescent`` in this round asked already (``Quiescence``) has begun its part, and
+        nothing is asked again there."""
         private = net.__pydantic_private__  # read once, since each choice begins here
         assert private is not None
+        if begun:
+            first = begun[0].__pydantic_private__
+            assert first is not None
+            piece = first["_piece"]
+            if private["_piece"] == piece and all([each is not net for each in begun]):
+                begun.append(net)
+                return
+        private["_piece"] = next(_piece_numbers) if piece is None else piece
         private["_epoch"] += 1
         private["_asked"].clear()
         if begun is not None:
@@ -14776,6 +14848,8 @@ class KeptAnswers:
         Asking a transition that reads external state ends the recheck that was due and
         sets the next (``_recheck_at``); one that fails sets none, having no answer."""
         kept = net._kept.get(transition.name)
+        if kept is not None and kept.epoch is not None and kept.epoch != net._epoch and transition.reads_external_state is None:
+            kept = KeptAnswers._carried_on(net, transition, kept)
         again = False
         if kept is not None and KeptAnswers._holds(net, kept):
             if kept.unranked:
@@ -14805,7 +14879,7 @@ class KeptAnswers:
             net._rechecks.pop(transition.name, None)
             if net._gen == before:
                 net._kept[transition.name] = _Answer(
-                    None, False, None, epoch=None if transition.reads_external_state is None else net._epoch,
+                    None, False, None, epoch=KeptAnswers._epoch_of(net, transition, notes),
                     notes=notes, raised=error, failed_in=net._epoch,
                 )
             raise
@@ -14844,10 +14918,50 @@ class KeptAnswers:
         return found
 
     @staticmethod
+    def _epoch_of(net: Net, transition: Transition, notes: Mapping[Any, Any]) -> Optional[int]:
+        """The choice or reading for which alone an answer of ``transition`` with ``notes`` holds:
+        the one under way for a transition that reads external state, or whose filter read a key
+        ``quiescent`` that rests on such a function inside, or on one that failed (``Reads``);
+        ``None`` for any other."""
+        if transition.reads_external_state is not None:
+            return net._epoch
+        if notes.get("quiescent") is None:
+            return None
+        from petritype.core.quiescence import Reads  # the module imports this one
+        return net._epoch if Reads.pass_with_the_piece(notes) else None
+
+    @staticmethod
+    def _carried_on(net: Net, transition: Transition, kept: _Answer) -> Optional[_Answer]:
+        """``kept``, an answer of an earlier choice or reading that rests on a key ``quiescent``
+        which holds within one piece of work alone, as an answer of the one under way, where
+        each token it looked at reads the same now (``Reads.stand``); else ``None``, and it is
+        dropped."""
+        from petritype.core.quiescence import Reads  # the module imports this one
+        before = net._gen
+        stands = Reads.stand(net, kept.notes)
+        found = dataclasses.replace(kept, epoch=KeptAnswers._epoch_of(net, transition, kept.notes)) if stands else None
+        if net._gen == before and net._kept.get(transition.name) is kept:
+            if found is None:
+                net._kept.pop(transition.name)
+            else:
+                net._kept[transition.name] = found
+        return found
+
+    @staticmethod
+    def _looked_further(net: Net, transition: Transition) -> None:
+        """A later stage of the working out of the answer of ``transition`` that ``net`` keeps may
+        have read the key ``quiescent`` of more tokens: the answer holds for as long as they do."""
+        kept = net._kept.get(transition.name)
+        if kept is not None and kept.epoch is None and kept.notes.get("quiescent") is not None:
+            epoch = KeptAnswers._epoch_of(net, transition, kept.notes)
+            if epoch is not None:
+                net._kept[transition.name] = dataclasses.replace(kept, epoch=epoch)
+
+    @staticmethod
     def _holds(net: Net, kept: _Answer) -> bool:
         """Whether a kept answer still holds: one of a transition that reads external
-        state within the choice or reading it was worked out in, any other until a
-        change drops it."""
+        state, or that rests on one inside (``_epoch_of``), within the choice or reading it was
+        worked out in, any other until a change drops it."""
         return kept.epoch is None or kept.epoch == net._epoch
 
     @staticmethod
@@ -14903,7 +15017,8 @@ class KeptAnswers:
             except Exception as error:
                 failure = error
         failed_in = None if failure is None else net._epoch
-        epoch = None if transition.reads_external_state is None else net._epoch
+        epoch = None if transition.reads_external_state is None and notes.get("quiescent") is None \
+            else KeptAnswers._epoch_of(net, transition, notes)
         return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes, failed_in=failed_in,
                        unranked=unranked)
 
@@ -14971,6 +15086,8 @@ class KeptAnswers:
             )
             if stopped is not None and error is None and net._check and answer.epoch is None:
                 KeptAnswers._compare_degree(net, transition, kept, maps)
+            if answer.notes.get("quiescent") is not None:
+                KeptAnswers._looked_further(net, transition)
         return Enabling(enabled=True, enabling_degree=degree), answer, error
 
     @staticmethod
@@ -15011,6 +15128,8 @@ class KeptAnswers:
             raise
         if net._gen == before and net._kept.get(transition.name) is answer:
             net._kept[transition.name] = dataclasses.replace(answer, why=why, later=None)
+            if answer.notes.get("quiescent") is not None:
+                KeptAnswers._looked_further(net, transition)
         return why
 
     @staticmethod
@@ -15024,6 +15143,7 @@ class KeptAnswers:
         answered."""
         if net._gen == before and net._kept.get(transition.name) is answer:
             net._kept[transition.name] = dataclasses.replace(answer, later=(net._epoch, error))
+            KeptAnswers._looked_further(net, transition)
 
     @staticmethod
     def _degree_of(
@@ -16194,6 +16314,10 @@ class TimedTransitions:
             net._timed_marked.update(external)
         private = net.__pydantic_private__  # read once, since every choice comes here
         assert private is not None
+        for name in index.timed_quiescent:
+            kept = private["_kept"].get(name)
+            if kept is not None and not KeptAnswers._holds(net, kept) and (named is None or name in named):
+                net._timed_marked.add(name)  # it rests on external state inside
         for name, state in private["_timed"].items():
             if state.failure is not None and state.failed_in != private["_epoch"] and (named is None or name in named):
                 net._timed_reasked.add(name)
@@ -18079,7 +18203,10 @@ class _Writers:
         given there. Which nets a deep step enters may then have changed (``KeptAnswers.unsettle``)."""
         for place in net.places:
             if place.name in stepping:
+                before = getattr(place, "stepping", None)
                 BaseModel.__setattr__(place, "stepping", stepping[place.name])
+                if (before == "passive") != (stepping[place.name] == "passive"):
+                    KeptAnswers.passive_changed(net, typing.cast(Union[Place, SubnetPlace], place))
         KeptAnswers.unsettle(net)
 
     @staticmethod
@@ -20867,7 +20994,7 @@ class NestedNets:
         only the members of that part of this net's round (``turns``) and the
         nets below them."""
         EncapsulatedNets.ensure_may_read(net, "reading whether a net inside it can fire")
-        return NestedNets._any_enabled(net, part, reserving=True)
+        return NestedNets._any_enabled(net, part, reserving=True, begun=[])
 
     @staticmethod
     def _any_enabled(
@@ -22083,7 +22210,7 @@ class NetCheck:
                 if place is not None:
                     yield from (
                         Fault(ValueError(f"{said}: {why}"), where, of=_NetFaults.on(arc.place) | {"params"})
-                        for why in Filtering.every_unfit(arc.filter, place.key_kinds, net.params, _named(arc.place), place.nested)
+                        for why in Filtering.every_unfit(arc.filter, Filtering.kinds(place), net.params, _named(arc.place), place.nested)
                     )
 
     @staticmethod
@@ -22099,7 +22226,7 @@ class NetCheck:
             (name, f"input arc {arc.name!r} of transition {transition.name!r}: {why}")
             for arc in transition._token_inputs
             if arc.filter is not None and (place := places.get(arc.place)) is not None
-            for name, why in Filtering.unfit_parameters(arc.filter, place.key_kinds, values, _named(arc.place))
+            for name, why in Filtering.unfit_parameters(arc.filter, Filtering.kinds(place), values, _named(arc.place))
         ]
 
     @staticmethod
@@ -24814,7 +24941,7 @@ class _Asks:
         key = ("accepted", id(arc.filter), id(place))
         found = answers.get(key)
         if found is None:
-            found = answers[key] = _Accepted(arc, place, params, _Asks.of_the_net(answers))
+            found = answers[key] = _Accepted(arc, place, params, _Asks.of_the_net(answers), answers)
         return found
 
     @staticmethod
@@ -24855,9 +24982,14 @@ class _Accepted:
     first token refused only for a firing in flight in a net it carries, by a filter that
     asks for none (``Filters.nothing_in_flight_inside``), asked last of its parts."""
 
-    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members", "apart", "busy")
+    __slots__ = ("arc", "notes", "place", "filter", "params", "asked", "found", "scanned", "members", "apart", "busy")
 
-    def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None) -> None:
+    def __init__(
+        self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None,
+        notes: Optional[dict] = None,
+    ) -> None:
+        self.arc = arc
+        self.notes = notes
         self.place = place
         self.filter = arc.filter
         self.params = params
@@ -24889,6 +25021,7 @@ class _Accepted:
                     filter, place, token, self.params, Keys.kept_at(place, index, token),
                     None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
                     self.refused_inside(index) if filter.asks_inside else None,
+                    self.quiescent(index) if place.nested and filter.names_quiescent else None,
                 )
             if accepts:
                 found.append(index)
@@ -24902,6 +25035,12 @@ class _Accepted:
             self.busy = index if self.busy is None else min(self.busy, index)
 
         return refused
+
+    def quiescent(self, index: int) -> Callable[[], bool]:
+        """What gives the key ``quiescent`` of the token at ``index``, where its place holds nets,
+        when the filter comes to it: it is noted in the working notes (``Reads``)."""
+        from petritype.core.quiescence import Reads  # the module imports this one
+        return lambda: Reads.read(self.notes, self.arc, self.place, index)
 
     def waits_inside(self, params: Mapping[str, Any]) -> Optional[int]:
         """The token whose work inside its arc waits for: ``busy``, where the filter has
@@ -24992,6 +25131,7 @@ class _OfKey:
                 if self.names_keys:
                     accepts = Filtering.keeps(
                         filter, place, token, accepted.params, Keys.kept_at(place, index, token), ask, inside,
+                        accepted.quiescent(index) if place.nested and filter.names_quiescent else None,
                     )
                 else:
                     accepts = Filtering.accepts(filter, token, {}, accepted.params, ask, inside)

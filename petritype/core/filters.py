@@ -52,6 +52,8 @@ EQUALITIES = frozenset({"equal", "not_equal", "one_of"})
 ORDERS = frozenset({"less_than", "at_most", "greater_than", "at_least"})
 # The one that asks of the nets a token carries, and of no key: only an arc's, at a place that holds nets.
 NOTHING_IN_FLIGHT_INSIDE = "nothing_in_flight_inside"
+# The key that every place that holds nets gives its tokens, whose name the library keeps there.
+QUIESCENT = "quiescent"
 # Every standard filter.
 STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present", NOTHING_IN_FLIGHT_INSIDE}
 # The standard guards.
@@ -210,6 +212,12 @@ class Filter(BaseModel):
         """Whether the filter, or one it joins, accepts only a token none of whose nets has
         a firing in flight (``Filters.nothing_in_flight_inside``)."""
         return self._asks_inside
+
+    @property
+    def names_quiescent(self) -> bool:
+        """Whether a standard part of the filter names the key ``quiescent``, which the library
+        gives at a place that holds nets, and which any other place may declare as its own."""
+        return QUIESCENT in self._keys
 
     @property
     def is_standard(self) -> bool:
