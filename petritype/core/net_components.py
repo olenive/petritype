@@ -1443,7 +1443,8 @@ class BeforeNowError(PetritypeError, ValueError):
         act: What was refused, in a few words.
         now: The clock's reading.
         to: The instant an advance was asked to go to; ``None`` for a run.
-        until: The instant a run was asked to go on until; ``None`` for an advance.
+        until: The instant a run was asked to go on until, as it was given; ``None`` for an
+            advance. The message names it rounded up to a whole millisecond.
     """
 
     def __init__(
@@ -16417,20 +16418,20 @@ class NetClocks:
         return value
 
     @staticmethod
-    def limit_of_a_run(outermost: Net, until: Fraction, reading: int) -> Fraction:
+    def limit_of_a_run(outermost: Net, until: int, reading: int) -> int:
         """How far a run until ``until`` that is asked of a net inside ``outermost`` may move
         the tree's clock, which reads ``reading`` and stands still: to the earlier of ``until``
         and the horizon of ``outermost`` as it is now (``HorizonForRunsInside``), and never
-        back. Exact milliseconds, as ``until`` is; a horizon between two is taken down."""
+        back. Whole milliseconds, as ``until`` is; a horizon between two is taken down."""
         horizon = outermost._horizon
         if horizon is None or horizon.kind == "to_any_instant":
             return until
         if horizon.instant is None:
-            return Fraction(reading)
-        return max(Fraction(reading), min(until, Fraction(math.floor(ClockStates.exact_ms(horizon.instant)))))
+            return reading
+        return max(reading, min(until, math.floor(ClockStates.exact_ms(horizon.instant))))
 
     @staticmethod
-    def at_the_horizon(outermost: Net, until: Fraction, reading: int) -> bool:
+    def at_the_horizon(outermost: Net, until: int, reading: int) -> bool:
         """Whether a run until ``until`` that was asked of a net inside ``outermost`` has reached
         the horizon of ``outermost``, the tree's clock, which stands still, reading ``reading``
         (``rules/firing.md`` 36): the horizon keeps the run from its instant (``limit_of_a_run``),

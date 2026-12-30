@@ -111,7 +111,6 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
-from fractions import Fraction
 from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
@@ -523,10 +522,10 @@ class RunContext:
     # out again as each part of it is whole (``_ends_on_a_failure``, ``_take_input``)
     # and as the run ends (``_KeptKeys.ended``); ``None`` while no run goes.
     _change: Optional[_Change] = field(default=None, init=False, repr=False)
-    # While a run given an instant goes through this context, that instant, in exact
+    # While a run given an instant goes through this context, that instant, in whole
     # milliseconds on the net's clock; and whether the clock came to it while a firing
     # held the run, so that it launches nothing more (``_past_until``, ``_held_past``).
-    _until: Optional[Fraction] = field(default=None, init=False, repr=False)
+    _until: Optional[int] = field(default=None, init=False, repr=False)
     _over: bool = field(default=False, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -1461,7 +1460,7 @@ def _in_a_run(ctx: RunContext) -> bool:
     return ctx._failures is not None
 
 
-def _watching(ctx: RunContext, until: Optional[Fraction]) -> _RunWatch:
+def _watching(ctx: RunContext, until: Optional[int]) -> _RunWatch:
     """A run starts, going until ``until`` where given: from now until ``_unwatching`` it
     is told of its tree, every count that moves (``_counted``) and every firing that
     fails (``_told``)."""
@@ -2227,7 +2226,7 @@ def _summarise(
 
 
 def _without_asking(
-    net: Net, ended: Literal["launch_limit_reached", "stopped"], until: Optional[Fraction] = None,
+    net: Net, ended: Literal["launch_limit_reached", "stopped"], until: Optional[int] = None,
 ) -> tuple[tuple[EndReason, ...], tuple[WaitedFor, ...]]:
     """Why a run of ``net``, given ``until``, ended that reached its limit on launches or was
     stopped, once what was in flight has landed: that, with every other reason that no function
@@ -2248,9 +2247,7 @@ def _without_asking(
     outermost = Containment.outermost(net)
     # A run of a net inside, on a clock that stands still, goes by the whole tree (``_at_rest``).
     by_the_tree = outermost is not net and until is not None and ClockStates.stands_still(net._clock)
-    waits_for = Outstanding.of(
-        net, until=None if until is None else math.ceil(until), around=by_the_tree, asks=False, rechecks=False,
-    )
+    waits_for = Outstanding.of(net, until=until, around=by_the_tree, asks=False, rechecks=False)
     if waits_for:
         reasons = (*reasons, "waiting")
     if by_the_tree and until is not None and NetClocks.at_the_horizon(outermost, until, reading):
@@ -2258,28 +2255,31 @@ def _without_asking(
     return reasons, waits_for
 
 
-def _checked_until(net: Net, until: Any) -> Optional[Fraction]:
-    """``until`` as a run takes it, an aware datetime, as exact milliseconds on the
-    net's clock, or ``None``. ``TypeError`` for anything else, ``ValueError`` for a
-    naive datetime, for an instant before the clock's reading and for one after the
-    last instant a net's clock keeps, which it never reads."""
+def _checked_until(net: Net, until: Any) -> Optional[int]:
+    """``until`` as a run takes it, an aware datetime, as milliseconds on the net's clock,
+    rounded up to a whole one, here alone (``rules/time.md`` 5), or ``None``. ``TypeError``
+    for anything else, ``ValueError`` for a naive datetime, for an instant that, rounded up,
+    is before the clock's reading and for one after the last instant a net's clock keeps,
+    which it never reads."""
     if until is None:
         return None
     instant = _instant(until, "the instant a run goes until")
     reading = ClockStates.reading(net._clock)
-    exact = ClockStates.exact_ms(instant)
-    if exact < reading:
-        raise BeforeNowError(f"a run until {ClockStates.words(instant)}", ClockStates.instant(reading), until=instant)
+    rounded = math.ceil(ClockStates.exact_ms(instant))
+    if rounded < reading:
+        raise BeforeNowError(
+            f"a run until {ClockStates.words(ClockStates.instant(rounded))}", ClockStates.instant(reading), until=instant,
+        )
     if ClockStates.after_the_last(instant):
         raise ValueError(
             f"a run until {instant.isoformat()} is refused: it is past {LAST_WORDS}, the last instant a net's "
             f"clock keeps"
         )
-    return exact
+    return rounded
 
 
 async def _at_rest(
-    ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[Fraction], begun: list[Net],
+    ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[int], begun: list[Net],
     read: bool = False,
 ) -> Optional[_Ended]:
     """A run that ends, whose round changed nothing with nothing in flight in the net
@@ -2332,7 +2332,7 @@ async def _at_rest(
                 limit = NetClocks.limit_of_a_run(outermost, until, reading)
         found = KeptAnswers.due(outermost)
         if outermost is not net and _waits_around_to_move(net, outermost, found, limit):
-            await _wait_for_a_change(ctx, held, stoppable=False, at=math.ceil(until), around=outermost)
+            await _wait_for_a_change(ctx, held, stoppable=False, at=until, around=outermost)
             return None
         if found is not None and reading < found.at <= limit \
                 and (found.kind != "deadline" or Retries.waits_between(found)):
@@ -2341,7 +2341,7 @@ async def _at_rest(
         # Due by then and not brought about by the run: it ends where the clock got to.
         stuck = found if found is not None and found.at <= limit else None
         if stuck is None and limit > ClockStates.exact(clock):
-            reading = math.ceil(limit)
+            reading = limit
             NetOperations.advance(outermost, to=ClockStates.instant(reading))
         return _ends(ctx, maps, begun, stuck, read, until, reading, outermost)
     if until is not None and reading >= until:
@@ -2349,7 +2349,7 @@ async def _at_rest(
     waits = TimedTransitions.earliest(net, after=reading, passive=True)
     recheck = KeptAnswers.earliest(net, after=reading)
     if until is not None:
-        wakes = [math.ceil(until), *(() if waits is None else (waits.at,)), *(() if recheck is None else (recheck,))]
+        wakes = [until, *(() if waits is None else (waits.at,)), *(() if recheck is None else (recheck,))]
         await _wait_for_a_change(ctx, held, stoppable=False, at=min(wakes))
         return None
     if waits is not None:
@@ -2359,7 +2359,7 @@ async def _at_rest(
     return _ends(ctx, maps, begun, read=read)
 
 
-def _waits_around_to_move(net: Net, outermost: Net, found: Optional[_Next], limit: Fraction) -> bool:
+def _waits_around_to_move(net: Net, outermost: Net, found: Optional[_Next], limit: int) -> bool:
     """Whether a run of ``net``, inside ``outermost``, with nothing in flight in its own nets,
     waits for a transition function that runs elsewhere in the tree before it moves the clock
     or ends (``rules/time.md`` 26): where it would move the clock, ``found`` being the first
@@ -2378,7 +2378,7 @@ def _waits_around_to_move(net: Net, outermost: Net, found: Optional[_Next], limi
 
 def _ends(
     ctx: RunContext, maps: tuple[dict, dict, dict], begun: list[Net], stuck: Optional[_Next] = None,
-    read: bool = False, until: Optional[Fraction] = None, reading: int = 0, outermost: Optional[Net] = None,
+    read: bool = False, until: Optional[int] = None, reading: int = 0, outermost: Optional[Net] = None,
 ) -> Optional[_Ended]:
     """What a run at rest ends with: whether its net quiesced and what it waits for
     (``Waits.at_rest``), why it ended, and everything it waits for (``Outstanding.of``), on the
@@ -2399,9 +2399,7 @@ def _ends(
     waits_for: tuple[WaitedFor, ...] = ()
     by_the_tree = outermost is not None and outermost is not net
     if waiting is not None:
-        waits_for = Outstanding.of(
-            net, until=None if until is None else math.ceil(until), around=by_the_tree, stuck=stuck,
-        )
+        waits_for = Outstanding.of(net, until=until, around=by_the_tree, stuck=stuck)
         if waits_for:
             reasons = (*reasons, "waiting")
     if by_the_tree and until is not None and outermost is not None \
@@ -2448,7 +2446,7 @@ def _ends_with_its_round(ctx: RunContext, held: list[Command]) -> bool:
     return not KeptAnswers.tree(net).external and not Waits.would_launch(net)
 
 
-def _until_reached(net: Net, until: Optional[Fraction]) -> bool:
+def _until_reached(net: Net, until: Optional[int]) -> bool:
     """Whether a run given ``until`` on a clock that moves has come to it: the clock
     reads ``until`` or later. Asked as each round begins: the round that begins so is
     the run's last, and goes as a round at any wake does, landing, launching the tries
@@ -2461,13 +2459,13 @@ def _until_reached(net: Net, until: Optional[Fraction]) -> bool:
     return not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
 
-def _until_wake(net: Net, until: Optional[Fraction]) -> Optional[int]:
+def _until_wake(net: Net, until: Optional[int]) -> Optional[int]:
     """The instant a run that waits for a transition function wakes at though none
     returns: ``until``, on a clock that moves, when it takes its last round
     (``_until_reached``) and then waits for no abandoned function's return
     (``_at_until``); ``None`` for a run given none, or by a clock that stands still, which
     only a run at rest moves to ``until``."""
-    return None if until is None or ClockStates.stands_still(net._clock) else math.ceil(until)
+    return None if until is None or ClockStates.stands_still(net._clock) else until
 
 
 async def _at_until(
@@ -2492,7 +2490,7 @@ async def _at_until(
     await _land_all(ctx)
     net = ctx.net
     assert ctx._until is not None
-    until = math.ceil(ctx._until)
+    until = ctx._until
     Waits.begin(net, begun)
     more = capped or Waits.would_launch(net)
     stuck = Waits.due_by(net, until, launches=more, asks=not capped)
@@ -2515,7 +2513,7 @@ async def _at_until(
 
 
 async def _at_its_limit(
-    ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[Fraction],
+    ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[int],
 ) -> _Ended:
     """How a sequential run ends once its limit on launches is spent
     (``_launches_left``): it chooses nothing and takes no input, and carries on the
@@ -2540,7 +2538,7 @@ async def _at_its_limit(
             ctx.thread_limit = Launching.thread_limit(net, threads)
             ctx._inside = net._inside is not None
             moved += _launch_due(
-                ctx, None if until is None else _was_due_by(math.ceil(until)) if last else _goes_on(ctx),
+                ctx, None if until is None else _was_due_by(until) if last else _goes_on(ctx),
             )
         _ends_on_a_failure(ctx)
         if last or ctx._over:
@@ -2931,7 +2929,8 @@ class Runner:
         the call ends, ``summary.waiting`` saying so and when (a firing that waits for
         its launch is told first, the clock beside it). On a clock that moves it is not: the
         call sleeps until the next due instant and goes on, so a net with a cadence
-        needs a limit. ``until``, an aware datetime no earlier than the clock's
+        needs a limit. ``until``, an aware datetime, rounded up to a whole millisecond as
+        the call begins, no earlier than the clock's
         reading and no later than 9999-12-31T23:59:59.999Z, the last instant a
         net's clock keeps (``ValueError`` otherwise), is one: on a clock that stands
         still, whenever the net is at rest and something is due at or before it, the run
@@ -3075,7 +3074,7 @@ class Runner:
     @staticmethod
     async def _sequential_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
-        until: Optional[Fraction] = None,
+        until: Optional[int] = None,
     ) -> _Ended:
         """A run that fires one transition at a time, by rounds. A round first ends
         the run on a failure told in its tree (``_ends_on_a_failure``), as it does
@@ -3143,7 +3142,7 @@ class Runner:
                     )
                 goes_on = None if last else not_past
                 # The last round's launch phase, however late it begins, launches what was due by then.
-                due_by = math.ceil(until) if last and until is not None else None
+                due_by = until if last else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 may_try = goes_on if due_by is None else _was_due_by(due_by)
                 took = _take_input(ctx, held, stop_after_n_firings, at_start, may_try)
@@ -3231,7 +3230,7 @@ class Runner:
     @staticmethod
     async def _concurrent_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
-        until: Optional[Fraction] = None,
+        until: Optional[int] = None,
     ) -> _Ended:
         """A concurrent run, by rounds. One round, in this order: end the run on a
         failure told in its tree (``_ends_on_a_failure``), as it does again after each
@@ -3306,7 +3305,7 @@ class Runner:
                     )
                 goes_on = None if last else not_past
                 # The last round's launch phase, however late it begins, launches what was due by then.
-                due_by = math.ceil(until) if last and until is not None else None
+                due_by = until if last else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 may_try = goes_on if due_by is None else _was_due_by(due_by)
                 took = _take_input(ctx, held, stop_after_n_firings, at_start, may_try)

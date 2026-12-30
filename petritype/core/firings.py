@@ -615,7 +615,7 @@ class Flights:
         return any(flight.firing_ids.try_number > 1 for flight in net._live.values() if not flight.reserved)
 
     @staticmethod
-    def returned_after(net: Net, instant: float) -> bool:
+    def returned_after(net: Net, instant: int) -> bool:
         """Whether a firing in flight in ``net`` or a net inside it, not landed yet, has a
         transition function that returned once the net's clock read later than
         ``instant``, in milliseconds: it was in flight as the clock came to it."""

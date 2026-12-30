@@ -308,6 +308,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A write into a carried net lands only with the try that made it, and a refusal met as a firing ends is settled by that end.
 - A run applies, or puts back, every command it takes from its inbox.
 - A run until an instant on a clock that moves does what is due by then, as on one that stands still.
+- The instant a run is given to run until is rounded up to a whole millisecond as the run begins, and all of the run goes by that. Given one between two milliseconds, a run on a clock that stands still moved the clock to the millisecond after, but left what was due then unlaunched and said that the nets were at rest; on either clock a second run until the same instant was refused as past; and on a clock that moves, a firing that ended at that millisecond left the run no last round. `BeforeNowError` names the rounded instant, and its `until` is the one given (`rules/time.md` 5).
 - A simulated clock reads the exact sum of what it was advanced and what each rate gave, taken down once: 1 ms of real time at each of the rates 0.2, 0.4 and 0.4 reads 1 ms, where it read 0.
 - A time of day, an offset from UTC, an instant and a setting of the runner are read in the digits 0 to 9 alone, as in Rust, where a digit of any script was taken.
 - The runner answers `invalid_params`, with the `id` `""`, to a request line nested too deep to be read, which left it answering nothing more, and to an `id` that holds half a character, which ended it.
