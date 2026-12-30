@@ -498,7 +498,7 @@ def nested(held: Held, inner_inline: bool) -> tuple[Net, Net]:
     ], exposed=True)
     outer = construct([
         Place("Jobs", int, [1]), Place("Quicks", int, [2]), Place("Done", int),
-        Place("Desks", Net, [inner], nested=True, stepping="take_turns"),
+        Place("Desks", Net, [inner], nested=True),
         Transition("Slow", held.function(), inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
         Transition("Quick", keep_async, inputs=[Arcs.take("x", "Quicks")], outputs=[Arcs.output("y", "Done")]),
     ], exposed=True)

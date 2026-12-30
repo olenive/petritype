@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import Annotated, Any, ClassVar, Literal, Optional, Union
 
 from pydantic import (
-    BaseModel, ConfigDict, Discriminator, Field, StrictFloat, StrictInt, Tag, ValidationError, field_validator,
+    BaseModel, ConfigDict, Discriminator, Field, StrictBool, StrictFloat, StrictInt, Tag, ValidationError, field_validator,
     model_serializer, model_validator,
 )
 
@@ -369,8 +369,6 @@ class PlaceStyle(Tolerant):
     fill: Literal["token"]
 
 
-SteppingName = Literal["inner_first", "take_turns", "outer_first", "passive"]
-
 # The kind of a key (§13.1): a string, a whole number, true or false, a number with a fraction.
 KeyKindWord = Literal["string", "whole", "boolean", "real"]
 
@@ -385,8 +383,8 @@ class TopologyKey(Tolerant):
 
 
 class TopologyPlace(Tolerant):
-    """``stepping`` is present exactly on a place that holds nets, its stepping
-    rule (§5.1, §12.3); ``port`` on a port place in its own net's topology,
+    """``autonomous`` is present exactly on a place that holds nets, whether they
+    are autonomous (§5.1, §12.3); ``port`` on a port place in its own net's topology,
     whichever net that is (§12.7); ``capacity`` on a place that declares one, the
     most tokens it may hold, and ``minimum`` on one that declares a minimum above
     0, how many a token leaving it must leave behind, a port listed in its subnet
@@ -398,7 +396,7 @@ class TopologyPlace(Tolerant):
     type_name: str
     serializable: bool
     nested: Optional[bool] = None
-    stepping: Optional[SteppingName] = None
+    autonomous: Optional[StrictBool] = None
     port: Optional[bool] = None
     capacity: Optional[Annotated[StrictInt, Field(ge=1)]] = None
     minimum: Optional[Annotated[StrictInt, Field(ge=0)]] = None
@@ -452,7 +450,7 @@ class TopologyQuantitativePlace(Tolerant):
 
 
 # What only a place of tokens carries.
-_PLACE_OF_TOKENS = ("type_name", "serializable", "nested", "stepping", "keys", "style")
+_PLACE_OF_TOKENS = ("type_name", "serializable", "nested", "autonomous", "keys", "style")
 
 
 def _place_form(place: Any) -> str:
@@ -465,7 +463,7 @@ class TopologySubnetPlace(Tolerant):
     """A subnet place in the topology of the net around it (§5.1, §12.7):
     ``type_name`` the template that built its subnet (``""`` for none), ``ports``
     its port places in the subnet's declaration order, each as a ``TopologyPlace`` of the
-    subnet's own topology without ``port`` and ``group``, its stepping rule, and
+    subnet's own topology without ``port`` and ``group``, whether it is autonomous, and
     the outer net's group it is in, when it is in one (§5.1)."""
 
     name: str
@@ -475,7 +473,7 @@ class TopologySubnetPlace(Tolerant):
         Union[Annotated[TopologyPlace, Tag("tokens")], Annotated[TopologyQuantitativePlace, Tag("amount")]],
         Discriminator(_place_form),
     ]]
-    stepping: SteppingName
+    autonomous: StrictBool
     group: Optional[str] = None
 
 
@@ -1569,7 +1567,7 @@ class HeldBackBy(Wire):
     kind: Literal["held_net", "token", "thread", "not_fired_here", "outranked", "abandoned_function", "switched_off"]
     holder: Optional[WaitingHolder] = None
     next_try_at: Optional[str] = None
-    why: Optional[Literal["around", "passive", "held_still"]] = None
+    why: Optional[Literal["around", "driven", "held_still"]] = None
     outranked_by: Optional[OutrankedBy] = None
     token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None

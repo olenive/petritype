@@ -38,6 +38,7 @@ from petritype import (
     petri_net,
 )
 from petritype.core.firings import Flights
+from firing_helpers import after_its_turn
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import Gates, counted, double
 from tests.test_runner_owner import Harness, result
 
@@ -232,7 +233,7 @@ def room_and_jobs(gates: Gates):
     """The loaded net: ``Own``, on a thread at ``gates``, from ``Jobs``, which the
     control ``go`` fires; ``Booked``, on a thread, which waits for its launch; and a
     subnet at ``Room`` whose ``Work``, on a thread at ``gates``, the net's choice
-    launches first, the place's stepping rule being inner first, and whose ``Hold``,
+    launches first where the net around has had its turn, and whose ``Hold``,
     on a thread, waits for its launch."""
 
     @petri_net(name="room-and-jobs", controls={"go": ControlSpec.fire("Own", "Go")})
@@ -243,12 +244,12 @@ def room_and_jobs(gates: Gates):
             Transition("Hold", double, inputs=[Arcs.take("x", "Held")], outputs=[Arcs.output("y", "Out")],
                        waits_for_launch=True),
         ], exposed=True)
-        return construct([
+        return after_its_turn(construct([
             SubnetPlace("Room", inner), Place("Jobs", int, [5]), Place("Done", int), Place("Bookings", int, [7]),
             Transition("Own", gates.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
             Transition("Booked", double, inputs=[Arcs.take("x", "Bookings")], outputs=[Arcs.output("y", "Done")],
                        waits_for_launch=True),
-        ], exposed=True)
+        ], exposed=True))
 
     return room
 
@@ -292,10 +293,10 @@ async def test_the_runner_s_requests_land_across_the_tree_before_they_judge_the_
     h = Harness(room_and_jobs(gates))
     await h.loaded("room-and-jobs", threads=1)
     lines = await h.send("fire", {}, land=False)
-    assert told_moments(lines) == [("launched", "Work")], "the net's choice, inside first"
+    assert told_moments(lines) == [("launched", "Work")], "the subnet's turn"
     wake = h.pending.pop(0)
-    assert result(await h.send("fire", {}, land=False))["reserved"][0]["transition"] == "Hold"
-    assert result(await h.send("fire", {"transition": "Booked"}, land=False))["reserved"][0]["transition"] == "Booked"
+    for name_reserved in ("Booked", "Hold"):  # the turn of the net itself, then the subnet's
+        assert result(await h.send("fire", {}, land=False))["reserved"][0]["transition"] == name_reserved
     gates.open[1].set()
     holder = "Work"
     if "path" in params:

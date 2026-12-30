@@ -721,7 +721,7 @@ def world() -> Net:
     outside the world; each level stays encapsulated."""
     return NetOperations.build([
         Place("Orders", str, ["Advance"]),
-        Place("Field", Net, [build_unit()], nested=True, stepping="take_turns"),
+        Place("Field", Net, [build_unit()], nested=True),
         Transition(
             "Hand Over", hand_over,
             inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Field", reaches=("Orders In",))],

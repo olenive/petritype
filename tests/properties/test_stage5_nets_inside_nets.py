@@ -12,14 +12,15 @@ Covers ``rules/nets-inside-nets.md`` and ``rules/time.md`` 7:
   only when the outer firing lands (never when it fails).
 - Moving a net into a tree with another clock switches its clock and restarts
   its waits; moving within the same tree keeps them.
-- Stepping rules (``inner_first``, ``take_turns``, ``outer_first``, ``passive``).
+- The turns of a net and the nets inside it, driven ones among them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import datetime
-from typing import Any, Literal, Optional
+import itertools
+from typing import Any, Iterator, Optional
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -31,6 +32,7 @@ from petritype import (
     EncapsulatedNetError,
     FiringCounts,
     HeldByFiringError,
+    Launched,
     Net,
     NetJson,
     NetOperations,
@@ -663,61 +665,84 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
     assert (tick.enabled_since, tick.due) == (now_b, now_b + delay)
 
 
-# --- 6. Stepping rules (nets-inside-nets.md 22-23) ---------------------------------------------
+# --- 6. Turns (nets-inside-nets.md 1, 22 and 23) -----------------------------------------------
 
 
-@given(
-    stepping=st.sampled_from(("inner_first", "take_turns", "outer_first", "passive")),
-    outer_n=st.integers(min_value=1, max_value=4),
-    inner_n=st.integers(min_value=1, max_value=4),
-    as_subnet=st.booleans(),
+class Turning:
+    """A net as a plain reckoning has it: ``own`` firings to make, the nets inside it, each with
+    whether it is autonomous, and the member that last took a turn."""
+
+    def __init__(self, own: int, inside: list[tuple[bool, "Turning"]]) -> None:
+        self.own, self.inside, self.last = own, inside, 0
+        self.name = 0
+
+    def named(self, numbers: Iterator[int]) -> "Turning":
+        self.name = next(numbers)
+        for _autonomous, each in self.inside:
+            each.named(numbers)
+        return self
+
+    def turn(self) -> Optional[int]:
+        """The name of the net that fires next, or ``None`` where none can."""
+        members = [None, *(each for autonomous, each in self.inside if autonomous)]
+        at = self.last
+        for step in range(len(members)):
+            which = (at + step) % len(members)
+            member = members[which]
+            fired = None
+            if member is None:
+                if self.own:
+                    self.own, fired = self.own - 1, self.name
+            else:
+                fired = member.turn()
+            if fired is not None:
+                self.last = (which + 1) % len(members)
+                return fired
+        return None
+
+    def built(self, nets: dict[int, int]) -> Net:
+        """The net, each net's ``net_id`` noted in ``nets`` with its name."""
+        inside = [(autonomous, each.built(nets)) for autonomous, each in self.inside]
+        places = [
+            SubnetPlace(f"Sub {at}", net, autonomous=autonomous) if at % 2
+            else Place(f"Box {at}", Net, [net], nested=True, autonomous=autonomous)
+            for at, (autonomous, net) in enumerate(inside)
+        ]
+        net = NetOperations.build([
+            *places, Place("In", int, list(range(self.own))),
+            Transition("Work", lambda x: None, inputs=[Arcs.take("x", "In")], inline=True),
+        ], exposed=True)
+        nets[net.net_id] = self.name
+        return net
+
+
+TURNING = st.recursive(
+    st.builds(Turning, st.integers(0, 3), st.just([])),
+    lambda inner: st.builds(Turning, st.integers(0, 3), st.lists(st.tuples(st.sampled_from([True, True, False]), inner), max_size=3)),
+    max_leaves=8,
 )
-def test_stepping_rules_order_unnamed_fires(
-    stepping: Literal["inner_first", "take_turns", "outer_first", "passive"],
-    outer_n: int,
-    inner_n: int,
-    as_subnet: bool,
-) -> None:
-    inner = NetOperations.build(
-        [
-            Place("In", int, list(range(inner_n))),
-            Place("Out", int),
-            Transition("InnerT", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")], inline=True),
-        ],
-        exposed=True,
-    )
-    nested_node: Any = (
-        SubnetPlace("Sub", inner, stepping=stepping)
-        if as_subnet
-        else Place("Box", Net, [inner], nested=True, stepping=stepping)
-    )
-    outer = NetOperations.build(
-        [
-            nested_node,
-            Place("OuterIn", int, list(range(outer_n))),
-            Place("OuterOut", int),
-            Transition("OuterT", lambda x: x, inputs=[Arcs.take("x", "OuterIn")], outputs=[Arcs.output("out", "OuterOut")], inline=True),
-        ],
-        exposed=True,
-    )
 
-    order: list[str] = []
-    while True:
-        f = asyncio.run(NetOperations.fire(outer, wait=True))
-        if f is None:
-            break
-        assert f.outcome is not None and f.outcome.landed
-        order.append("inner" if f.path else "outer")
 
-    if stepping == "inner_first":
-        assert order == ["inner"] * inner_n + ["outer"] * outer_n
-    elif stepping == "outer_first":
-        assert order == ["outer"] * outer_n + ["inner"] * inner_n
-    elif stepping == "passive":
-        assert order == ["outer"] * outer_n
-        assert len(inner.place("In").tokens) == inner_n
-    else:  # take_turns: alternates between outer and inner while both have work
-        assert order.count("outer") == outer_n and order.count("inner") == inner_n
-        both = min(outer_n, inner_n)
-        prefix = order[: 2 * both]
-        assert all(prefix[i] != prefix[i + 1] for i in range(len(prefix) - 1))
+@given(shape=TURNING, runs=st.lists(st.booleans(), max_size=12))
+def test_a_net_and_the_nets_inside_it_fire_in_turn_as_a_plain_reckoning_has_it(shape: Turning, runs: list[bool]) -> None:
+    """Each firing is made by a fire that leaves the choice to the net or by a run of one firing."""
+    names: dict[int, int] = {}
+    net = shape.named(itertools.count(1)).built(names)
+    fired: list[int] = []
+    NetOperations.observe(net, lambda event, _path, where: fired.append(names[where.net_id]) if isinstance(event, Launched) else None)
+
+    async def go() -> list[int]:
+        reckoned: list[int] = []
+        for by_a_run in itertools.chain(runs, itertools.repeat(False)):
+            expected = shape.turn()
+            if by_a_run:
+                await Runner.run(RunContext(net), stop_after_n_firings=1)
+            else:
+                assert (await NetOperations.fire(net) is None) is (expected is None)
+            if expected is None:
+                return reckoned
+            reckoned.append(expected)
+            assert fired == reckoned
+        raise AssertionError("no end")
+
+    assert asyncio.run(go()) == fired

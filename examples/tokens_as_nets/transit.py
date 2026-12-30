@@ -95,7 +95,7 @@ NOT_PASSENGERS = ("Announcements", "Doors Open", "Doors Closed", "Departure Sign
 class Vehicle(BaseModel):
     """A vehicle token: its cabin is an inner net, named ``cabin`` whatever the kind.
     Its JSON form is its fields with the cabin in its saved form (template,
-    marking, params, switched_on, stepping), so a vehicle can be saved, injected and restored.
+    marking, params, switched_on, autonomous), so a vehicle can be saved, injected and restored.
     ``destination`` is set only while the vehicle is in transit."""
 
     name: str
@@ -421,12 +421,12 @@ def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, l
     a departure have the lowest priority: the city signals once it has nothing else to
     fire."""
     nodes = [
-        Place(stop, Vehicle, vehicles.get(stop, []), nested=True, stepping="take_turns", port=stop == "Depot")
+        Place(stop, Vehicle, vehicles.get(stop, []), nested=True, port=stop == "Depot")
         for stop in LOCATIONS
     ]
     nodes += [Place(f"Platform@{stop}", str, waiting.get(stop, [])) for stop in LOCATIONS]
     nodes += [
-        Place("In Transit", Vehicle, nested=True, stepping="take_turns"),
+        Place("In Transit", Vehicle, nested=True),
         Place("Arrived", str),
     ]
     for stop in LOCATIONS:
@@ -508,7 +508,7 @@ def transit(destination: Location | None = None) -> Net:
     return build_city(destination=destination)
 
 
-# --- stepping ---------------------------------------------------------------------------------
+# --- firing -----------------------------------------------------------------------------------
 
 
 async def step(city: Net) -> Optional[Union[str, InnerFiring]]:

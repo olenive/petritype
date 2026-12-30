@@ -129,7 +129,7 @@ def test_a_concurrent_run_names_what_its_own_firing_in_flight_at_its_instant_lef
     assert waiting.words == "waits for the clock: transition 'Bake' has been due to fire since 2026-12-12T09:00:05.000Z"
 
 
-@pytest.mark.parametrize("where", ["its own net", "a passive place's net"])
+@pytest.mark.parametrize("where", ["its own net", "a driven place's net"])
 @pytest.mark.parametrize("mode", MODES)
 def test_a_run_names_what_a_firing_the_program_launched_left_due_at_its_instant(mode: ExecutionMode, where: str):
     """The clock is past the instant as the run's first round begins, ``Mix`` in flight

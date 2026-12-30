@@ -6,9 +6,9 @@ it is a ``Net`` itself (one unnamed inner net) or implements
 ``SubnetPlace(name, net)`` holds one net, its subnet, for the outer net's
 whole life, reached from outside only through the places the subnet marks
 ``Place(..., port=True)``, which an arc names by ``Port(name, port)``.
-The outer net runs them as part of running itself, in the order the place's
-``Stepping`` rule gives (``stepping="inner_first"``, the default,
-``"take_turns"``, ``"outer_first"`` or ``"passive"``), gathers their events into
+The outer net runs them as part of running itself, in turn with its own
+transitions, unless the place says ``autonomous=False``, when only the program
+fires them; it gathers their events into
 its own log as ``Nested`` records with the path to the net they happened in, a
 tuple of ``PathStep`` values, tells a firing inside as an ``InnerFiring``, and
 lets its transition functions reach inside the tokens they hold with
@@ -32,11 +32,11 @@ spelling.
 
 from petritype.core.events import InnerFiring, Nested, PathStep, Port
 from petritype.core.net_components import (
-    NESTED_NETS_METHOD, EncapsulatedNetError, EncapsulatedNets, HeldByFiringError, NestedNets, NetParams, Stepping,
+    NESTED_NETS_METHOD, EncapsulatedNetError, EncapsulatedNets, HeldByFiringError, NestedNets, NetParams,
     SubnetHeldError, SubnetPlace, UndeclaredReachError,
 )
 
 __all__ = [
     "NESTED_NETS_METHOD", "EncapsulatedNetError", "EncapsulatedNets", "HeldByFiringError", "InnerFiring", "Nested", "NestedNets",
-    "NetParams", "PathStep", "Port", "Stepping", "SubnetHeldError", "SubnetPlace", "UndeclaredReachError",
+    "NetParams", "PathStep", "Port", "SubnetHeldError", "SubnetPlace", "UndeclaredReachError",
 ]

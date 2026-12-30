@@ -38,7 +38,7 @@ def keep(n: int) -> int:
 
 
 def parts(n: int) -> list[Any]:
-    """What every net here has: a parameter, two places, a switch, counts and a stepping rule."""
+    """What every net here has: a parameter, two places, a switch, counts and a place whose nets are driven or not."""
     return [
         Place("Tray", int, [n]), Place("Rack", int),
         Place("Box", Net, nested=True), Transition("A", keep, inline=True, inputs=[Arcs.take("n", "Tray")], outputs=[Arcs.output("n", "Rack")]),
@@ -99,13 +99,13 @@ def nets(net: Net) -> list[Net]:
 
 def alter(net: Net, by: int) -> Net:
     """``net`` with everything a save keeps changed, in it and in every net inside it: another
-    marking, parameter, switch, stepping rule and count."""
+    marking, parameter, switch, autonomous place and count."""
     for number, each in enumerate(nets(net)):
         asyncio.run(NetOperations.fire(each, "A"))
         NestedNets.put(each, "Tray", [by + number, by + number + 1])
         NestedNets.set_param(each, "p", by + number)
         NetOperations.switch_off(each, "A" if by % 2 else "B")
-        next(place for place in each.places if place.name == "Box").stepping = "passive" if by % 2 else "outer_first"
+        next(place for place in each.places if place.name == "Box").autonomous = by % 2 == 0
     return net
 
 
@@ -114,7 +114,7 @@ def saved() -> dict:
 
 
 # Each call that loads into a net that lives, with what the net then saves as: a marking alone
-# leaves the net's own parameters, switches, stepping rules and counts.
+# leaves the net's own parameters, switches, autonomous places and counts.
 def whole(_before: dict, form: dict) -> dict:
     return form
 
@@ -182,9 +182,9 @@ def test_an_observer_reads_no_last_landing_and_a_round_robin_that_starts_afresh(
     """What a load clears is cleared before it is told, too."""
     net, form = alter(yard(), 10), saved()
     assert net.last_landed == "A"
-    net._last_pick, net._ring_cursor = 1, 1
+    net._last_pick, net._last_turn = 1, 1
     seen: list[Any] = []
-    NetOperations.observe(net, lambda *_told: seen.append((net.last_landed, net._last_pick, net._ring_cursor)))
+    NetOperations.observe(net, lambda *_told: seen.append((net.last_landed, net._last_pick, net._last_turn)))
     NetJson.load_into(net, form)
     assert set(seen) == {(None, None, None)}
 
@@ -362,7 +362,7 @@ def test_a_token_replaced_is_let_go_of_once_the_load_is_whole():
 
     top: list[Net] = []
     net = NetOperations.build([Place("Slips", Slip, [Slip(n=1)]), Place("Tray", int, [1])], params={"p": 1})
-    form = {"marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "stepping": {}, "counts": {}, "highest_firing": 0}
+    form = {"marking": {"Tray": [5]}, "params": {"p": 5}, "switched_on": {}, "autonomous": {}, "counts": {}, "highest_firing": 0}
     top.append(net)
     NetJson.load_into(net, form)
     top.clear()

@@ -3,10 +3,10 @@
 
 A net is quiescent when no transition is enabled and no firing is under way in it and in
 every net inside it, at any depth. A firing is under way while it is reserved, in flight or
-between tries, and while a function it abandoned has not been told returned. In a net in a
-passive place, or in any net inside that one, enabled transitions do not count, since only
+between tries, and while a function it abandoned has not been told returned. In a driven
+net, or in any net inside it, enabled transitions do not count, since only
 the program fires them. The key is judged from the place the token rests in and the places
-deeper down: a passive place further out changes nothing.
+deeper down: a driven place further out changes nothing.
 
 The key is worked out only when something reads it: the filter of an arc as the search comes
 to a token, a query, and a reader of a state at a place that shows it (``Quiescence.shown``).
@@ -65,8 +65,8 @@ class Read:
 class Quiescence:
     """Functions that work out whether nets are quiescent. A verdict is kept with the net it is
     of, for as long as its count of changes stands (``Net._gen``), which moves with each
-    change in it or in a net inside it, a place that becomes passive or stops being so among
-    them (``KeptAnswers.passive_changed``)."""
+    change in it or in a net inside it, a place whose nets become driven or stop being so
+    among them (``KeptAnswers.driven_changed``)."""
 
     @staticmethod
     def new_piece() -> int:
@@ -85,11 +85,11 @@ class Quiescence:
         """The key of ``token``, which rests in ``place`` or was taken from it, read in the piece
         of work numbered ``piece``: a function that reads external state, or that failed, is
         asked once in it. No function is asked while a firing is under way in one of the
-        token's nets, nor where the place is passive."""
+        token's nets, nor where they are driven."""
         carried = list(Containment.carried(token))
         if any([Quiescence._under_way(inner) for inner in carried]):
             return Verdict(False)
-        if place.stepping == "passive":
+        if place.autonomous is False:
             return Verdict(True)
         return Quiescence._together(carried, piece)
 
@@ -105,7 +105,7 @@ class Quiescence:
 
     @staticmethod
     def _under_way(net: Net) -> bool:
-        """Whether a firing is under way in ``net`` or a net inside it, passive places included."""
+        """Whether a firing is under way in ``net`` or a net inside it, driven ones included."""
         tree = KeptAnswers.tree(net)
         return tree.in_flight or tree.reserved or tree.abandoned
 
@@ -142,7 +142,7 @@ class Quiescence:
     @staticmethod
     def _worked_out(net: Net, piece: int) -> Verdict:
         """The verdict of ``net``: its own transitions in the order declared, then the nets
-        inside it that rest in places other than passive ones, in walk order. The net's part of
+        inside it that are autonomous, in walk order. The net's part of
         the piece of work begins here unless it has begun already."""
         if net._piece < piece:
             KeptAnswers.begin(net, piece=piece)
@@ -169,7 +169,7 @@ class Quiescence:
             below = Quiescence._together([
                 inner for _step, inner in NestedNets._walk_places([
                     place for place in net.places
-                    if not isinstance(place, QuantitativePlace) and NestedNets.holds_nets_in(place) and place.stepping != "passive"
+                    if not isinstance(place, QuantitativePlace) and NestedNets.holds_nets_in(place) and place.autonomous
                 ])
             ], piece)
             if not below.quiescent and below.failed is None:

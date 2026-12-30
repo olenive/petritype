@@ -173,8 +173,8 @@ async def test_a_net_whose_next_choice_ends_a_hold_waits_for_nothing_where_that_
 
 
 @pytest.mark.asyncio
-async def test_a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_reservation():
-    """``Charge``'s next try is due in the net of a passive place, which a run launches
+async def test_a_net_with_a_try_due_in_a_driven_net_waits_for_nothing_beside_a_reservation():
+    """``Charge``'s next try is due in the net of a driven place, which a run launches
     though it fires nothing new there: the net waits for nothing, ``Hold`` reserved
     beside it, until the try has landed."""
     lot = till(20)
@@ -346,7 +346,7 @@ async def test_a_net_waits_for_the_clock_naming_what_is_due_when_and_where(shape
 
 @pytest.mark.asyncio
 async def test_a_run_given_an_instant_that_ends_at_something_late_names_it_at_or_before_the_reading():
-    """A timed transition in a passive place's net, which a run does not fire in, comes
+    """A timed transition in a driven place's net, which a run does not fire in, comes
     due by the run's instant: the run moves the clock there and ends, waiting for it."""
     inner = pinging()
     outer = NetOperations.build([Place("Lot", Net, [inner], nested=True, autonomous=False)], exposed=True,
@@ -828,15 +828,15 @@ async def test_a_net_held_still_by_an_abandoned_function_that_keeps_its_token_ha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["nothing is enabled in it", "its place is passive"])
-async def test_a_net_held_still_waits_for_nothing_where_nothing_in_it_is_enabled_or_its_place_is_passive(why: str):
+@pytest.mark.parametrize("why", ["nothing is enabled in it", "it is driven"])
+async def test_a_net_held_still_waits_for_nothing_where_nothing_in_it_is_enabled_or_its_place_is_driven(why: str):
     gate = Gate()
     ticking = NetOperations.build([
         Place("P", int, [] if why == "nothing is enabled in it" else [1]), Place("Q", int),
         Transition("Tick", same, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "Q")]),
     ], exposed=True)
     net = NetOperations.build([
-        Place("Shelf", Net, [ticking], nested=True, stepping="passive" if why == "its place is passive" else "inner_first"),
+        Place("Shelf", Net, [ticking], nested=True, autonomous=why != "it is driven"),
         Place("Go", int, [1]), Place("Spent", int),
         Transition("Read", gate.function, inputs=[Arcs.read("shelf", "Shelf"), Arcs.take("go", "Go")],
                    outputs=[Arcs.output("n", "Spent")]),

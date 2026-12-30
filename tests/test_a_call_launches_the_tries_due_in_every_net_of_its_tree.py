@@ -42,6 +42,7 @@ from petritype import runtime
 from petritype.core.firings import Flights, Launching
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import Gates, counted, double
 from tests.test_runner_owner import Harness
+from firing_helpers import after_its_turn
 
 construct = NetOperations.build
 UTC = datetime.timezone.utc
@@ -394,8 +395,7 @@ async def test_a_run_s_land_phase_lands_every_net_before_it_launches_a_try_due(w
 def two_tills(gates: Gates):
     """The loaded net: ``Again``, on a thread at ``gates``, of two tries two seconds
     apart, from ``Retry``; ``Work``, on a thread at ``gates``; and in a token at
-    ``Tills`` a net whose ``Again``, the same but a second apart, comes first in the
-    net's choice."""
+    ``Tills`` a net whose ``Again``, the same but a second apart, has the first turn."""
 
     @petri_net(name="two-tills")
     def tills() -> Net:
@@ -403,12 +403,12 @@ def two_tills(gates: Gates):
             Place("Retry", int, [2]), Place("Out", int),
             again(gates.function, 1, inline=False, output="Out"),
         ])
-        return construct([
+        return after_its_turn(construct([
             Place("Tills", Net, [inner], nested=True), Place("Retry", int, [4]), Place("WorkIn", int, [5]),
             Place("Done", int),
             again(gates.function, 2, inline=False, output="Done"),
             Transition("Work", gates.function, inputs=[Arcs.take("x", "WorkIn")], outputs=[Arcs.output("y", "Done")]),
-        ])
+        ]))
 
     return tills
 

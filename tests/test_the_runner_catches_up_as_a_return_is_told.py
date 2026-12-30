@@ -16,6 +16,7 @@ import pytest
 from petritype import Arcs, ManualTime, Net, NetOperations, Place, Transition, petri_net
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import Gates
 from tests.test_runner_owner import Harness, result
+from firing_helpers import after_its_turn
 
 NINE = datetime.datetime(2026, 12, 20, 9, 0, tzinfo=datetime.timezone.utc)
 
@@ -44,11 +45,11 @@ def kiln_and_tills(gates: Gates, slow: Slow):
             Transition("Charge", gates.function, inputs=[Arcs.take("x", "Orders")],
                        outputs=[Arcs.output("y", "Paid")], tries=2),
         ])
-        return NetOperations.build([
+        return after_its_turn(NetOperations.build([
             Place("Tills", Net, [inner], nested=True), Place("Jobs", int, [5]), Place("Done", int),
             Transition("Slow", slow.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")],
                        real_time_limit=5),
-        ])
+        ]))
 
     return kiln
 

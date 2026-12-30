@@ -89,7 +89,7 @@ class Kiln:
         or a launch of the net inside, whose own these are."""
         calls: dict[str, Callable[[], Awaitable[Any]]] = {
             "fire": lambda: NetOperations.fire(self.outer),
-            "turn": lambda: NestedNets.take_turn(self.outer, "ahead"),
+            "turn": lambda: NestedNets.take_turn(self.outer, "behind"),
             "step": lambda: NetOperations.step(self.net),
             "launch": lambda: NetOperations.launch(self.net, "Dry"),
             **{name: lambda mode=mode: Runner.run(RunContext(net=self.outer, mode=mode)) for name, mode in RUNS.items()},
@@ -186,7 +186,7 @@ def test_the_net_whose_firing_it_was_told_of_has_had_its_turn(call: str, kind: t
         Transition("Dry", lambda pot: pot, inline=True, inputs=[Arcs.take("pot", "Rack")],
                    outputs=[Arcs.output("pot", "Shelf")]),
     ]) for _ in range(2)]
-    outer = NetOperations.build([Place("Ring", Net, list(kilns), nested=True, stepping="take_turns")], exposed=True)
+    outer = NetOperations.build([Place("Ring", Net, list(kilns), nested=True)], exposed=True)
     calls: dict[str, Callable[[], Awaitable[Any]]] = {
         "fire": lambda: NetOperations.fire(outer),
         **{name: lambda mode=mode: Runner.run(RunContext(net=outer, mode=mode), stop_after_n_firings=1)

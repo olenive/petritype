@@ -193,8 +193,8 @@ class HeldBackBy(BaseModel):
       ``amount``, that the transition would ``use`` so, as ``FreeTokenWaiting`` has them;
     - ``"thread"``: ``holder``, the first firing that has a thread;
     - ``"not_fired_here"``: the run launches nothing new in the net it is in, and ``why``:
-      ``"around"``, a net around the run's net or beside it; ``"passive"``, inside a passive
-      place; ``"held_still"``, a net held still for a transition that waits;
+      ``"around"``, a net around the run's net or beside it; ``"driven"``, a driven net or one
+      inside it; ``"held_still"``, a net held still for a transition that waits;
     - ``"outranked"``: ``outranker``, of higher priority;
     - ``"abandoned_function"``: ``holder``, the firing whose function, abandoned, has not
       returned, so that nothing launches in the tree;
@@ -208,7 +208,7 @@ class HeldBackBy(BaseModel):
     kind: Literal["held_net", "token", "thread", "not_fired_here", "outranked", "abandoned_function", "switched_off"]
     holder: Optional[WaitingHolder] = None
     next_try_at: Optional[datetime.datetime] = None
-    why: Optional[Literal["around", "passive", "held_still"]] = None
+    why: Optional[Literal["around", "driven", "held_still"]] = None
     outranker: Optional[Outranker] = None
     token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None
@@ -382,8 +382,8 @@ class Waits:
         - a net held still by a transition that waits, as the next step of the net
           around would hold it (``Firable._holding``): a hold that step ends is
           counted as ended, though a turn before it would still find it;
-        - a try due by the clock's reading in any net of the tree, the nets of
-          passive places included, but where its net is held still or the try
+        - a try due by the clock's reading in any net of the tree, driven
+          ones included, but where its net is held still or the try
           fails as it would launch (``Flights.launch_due_in``).
 
         A guard, a filter, a priority or a timing that raises raises here, as the
@@ -575,8 +575,8 @@ class Waits:
         """What ``net`` waits for on the clock, whatever is reserved: ``stuck`` where
         given; else, with nothing ``in_flight`` in its tree, what a run on a clock that moves
         wakes for first, the first thing due later than the clock's reading in the net
-        or a net its deep step enters, a try or a deadline between tries in a passive
-        place's net too (``TimedTransitions.earliest``), or a recheck in a net its step
+        or a net its deep step enters, a try or a deadline between tries in a driven
+        net too (``TimedTransitions.earliest``), or a recheck in a net its step
         enters that comes sooner (``KeptAnswers.recheck_first``), which makes no net
         waiting on its own. ``None`` where nothing is. The words say what is due at an
         instant later than the clock's reading, and what has been due since one at or
@@ -589,7 +589,7 @@ class Waits:
         if due is None:
             if in_flight:
                 return None
-            found = TimedTransitions.earliest(net, after=reading, passive=True)
+            found = TimedTransitions.earliest(net, after=reading, driven=True)
             if found is None:
                 return None
             recheck = KeptAnswers.recheck_first(net, after=reading)
@@ -808,15 +808,15 @@ class Waits:
         in a token that a firing of ``net``, at ``path`` from the net asked, holds, it
         or the nets its deep step enters, in walk order: a firing in flight or reserved
         that reads it, or whose abandoned function keeps it (``HeldTokens.holds``). A
-        passive place's nets are not looked at, nor a subnet a firing holds at a port."""
+        driven net is not looked at, nor a subnet a firing holds at a port."""
         holds: dict[tuple[PlaceKey, int], tuple[str, FiringTokenIds]] = {}
         for transition, firing_ids in net._reading:
             for pair in HeldTokens.holds(firing_ids):
                 holds.setdefault(pair, (transition, firing_ids))
-        rules = {place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)}
+        driven = {place.name for place in net.places if getattr(place, "autonomous", None) is False}
         still = NestedNets.held_subnets(net)
         for step, inner in NestedNets.walk(net):
-            if rules[step.place] == "passive" or step.place in still:
+            if step.place in driven or step.place in still:
                 continue
             holder = None if step.is_subnet or step.token is None else holds.get((step.place, step.token))
             if holder is None:
@@ -989,7 +989,7 @@ class Outstanding:
         """What is due in ``among`` or a net inside it (``KeptAnswers.every_due``) that the run
         waits for (``of``): by its instant and the reading; what waits in a held net
         (``Waits.held_kinds``); and, for a run given no instant, later, in a net it fires in or,
-        a try or a deadline between tries, in a passive place's, with the rechecks that come
+        a try or a deadline between tries, in a driven one, with the rechecks that come
         sooner than all of those."""
         later: list[_Next] = []
         asked_again: list[_Next] = []
@@ -1010,7 +1010,7 @@ class Outstanding:
                 if named:
                     Outstanding._add_due(look, due)
             elif look.until is None and not in_flight and not held:
-                if due.kind in ("try", "deadline") or not NestedNets.in_passive(due.net, look.net):
+                if due.kind in ("try", "deadline") or not NestedNets.in_driven(due.net, look.net):
                     (asked_again if due.kind == "recheck" else later).append(due)
         if later:
             first = min(due.at for due in later)
@@ -1143,11 +1143,11 @@ class Outstanding:
     def _enabled(look: _Look, net: Net, path: tuple[PathStep, ...], held: tuple[HeldBackBy, ...]) -> None:
         """What rests on what is enabled in ``net``: that the net is held (``Waits.held_itself``,
         ``Waits.held``); and each transition that waits for a token in use or an amount being
-        read, in a net the run fires in or one held so. A net of a passive place is not looked
+        read, in a net the run fires in or one held so. A driven net is not looked
         at, nor one that a firing inside the run's net has with its token, or holds at a port."""
         itself = net is look.net
         if not itself and (
-            KeptAnswers.quiet(net) or NestedNets.in_passive(net, look.net) or Containment.way(look.net, net) is None
+            KeptAnswers.quiet(net) or NestedNets.in_driven(net, look.net) or Containment.way(look.net, net) is None
             or any(Waits.way_down(look.net, side) is not None for side, *_how in EncapsulatedNets._held_at_ports(net))
         ):
             return
@@ -1236,14 +1236,14 @@ class Outstanding:
         return found
 
     @staticmethod
-    def _not_fired(look: _Look, net: Net) -> Optional[Literal["around", "passive", "held_still"]]:
+    def _not_fired(look: _Look, net: Net) -> Optional[Literal["around", "driven", "held_still"]]:
         """Why the run launches nothing new in ``net``, but for a firing that holds it; ``None``
         where it does."""
         if net is not look.net:
             if Waits.way_down(look.net, net) is None:
                 return "around"
-            if NestedNets.in_passive(net, look.net):
-                return "passive"
+            if NestedNets.in_driven(net, look.net):
+                return "driven"
         return None if net._inside is None or Firable.holding_it(net) is None else "held_still"
 
     @staticmethod

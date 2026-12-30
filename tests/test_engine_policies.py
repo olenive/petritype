@@ -1,8 +1,8 @@
 """The engine's scheduling settings, as the library's own drivers honour them
 (``NetOperations.fire`` naming none, the sequential ``Runner``): the
-round-robin tie-break (``tie_break="round_robin"``), and the stepping rule of a
-place that holds nets (``stepping``), shown here at one level. The rules themselves
-are in ``tests/test_stepping_rules.py``, the protocol runner's side in
+round-robin tie-break (``tie_break="round_robin"``), and the turns of a net and the nets
+inside it, shown here at one level. ``tests/test_nets_launch_in_turn.py`` and
+``tests/test_the_turns_of_nets_inside.py`` have the turns themselves, the protocol runner's side is in
 ``tests/test_runner_protocol_gaps.py``.
 """
 
@@ -128,12 +128,12 @@ class TestRoundRobin:
         copy.deepcopy, copy.copy, lambda net: net.model_copy(), NestedNets.duplicate,
         lambda net: pickle.loads(pickle.dumps(net)),
     ], ids=["deepcopy", "copy", "model_copy", "NestedNets.duplicate", "pickle"])
-    def test_a_duplicate_starts_its_turns_afresh_and_the_original_keeps_its_cursors(self, duplicate):
+    def test_a_duplicate_starts_its_turns_afresh_and_the_original_keeps_its_own(self, duplicate):
         net = shared_input(["A", "B", "C"], tie_break="round_robin")
         assert run(deep_steps(net, 2)) == ["A", "B"]
-        assert (net._last_pick, net._ring_cursor) == (1, net.net_id)
+        assert (net._last_pick, net._last_turn) == (1, net.net_id)
         other = duplicate(net)
-        assert (other._last_pick, other._ring_cursor) == (None, None), "neither cursor is copied"
+        assert (other._last_pick, other._last_turn) == (None, None), "neither is copied"
         assert run(deep_steps(other, 1)) == ["A"], "the round robin starts at the first declared"
         assert run(deep_steps(net, 1)) == ["C"], "the original goes on after B"
 
@@ -178,7 +178,7 @@ class TestRoundRobin:
         assert shared_input(["A"]).tie_break == "first_declared"
 
 
-# --- one level of nets, outer first and take turns -------------------------------------------
+# --- one level of nets ------------------------------------------------------------------------
 
 
 def tick(x: int) -> int:
@@ -207,11 +207,10 @@ def keep_time(clock: int) -> int:
     return clock + 1
 
 
-def clockwork(boxes, live_outer: bool = True, stepping=None, **kwargs) -> Net:
-    """A shelf of boxes holding counters under ``stepping`` (the default when
-    ``None``), and, when ``live_outer``, an outer ``Tick`` that can always fire (it
+def clockwork(boxes, live_outer: bool = True, **kwargs) -> Net:
+    """A shelf of boxes holding counters, and, when ``live_outer``, an outer ``Tick`` that can always fire (it
     takes the clock token and puts it back)."""
-    nodes = [Place("Shelf", Box, list(boxes), nested=True, stepping=stepping)]
+    nodes = [Place("Shelf", Box, list(boxes), nested=True)]
     if live_outer:
         nodes += [
             Place("Clock", int, [0]),
@@ -235,13 +234,8 @@ def up(token: int, place: str = "Shelf") -> InnerFiring:
 
 class TestOneLevel:
 
-    def test_outer_first_starves_an_inner_net_under_a_live_outer_net(self):
-        net = clockwork([box("a", [1, 2])], stepping="outer_first")
-        assert run(deep_steps(net, 5)) == ["Tick"] * 5
-        assert net.place_named("Shelf").tokens[0].counter.place_named("High").tokens == [], "starved"
-
-    def test_take_turns_gives_the_inner_net_its_turn(self):
-        net = clockwork([box("a", [1, 2])], stepping="take_turns")
+    def test_an_inner_net_has_its_turn_under_a_net_that_can_always_fire(self):
+        net = clockwork([box("a", [1, 2])])
         fired = run(deep_steps(net, 6))
         assert fired == ["Tick", up(1), "Tick", up(1), "Tick", "Tick"]
         assert net.place_named("Shelf").tokens[0].counter.place_named("High").tokens == [2, 3]
@@ -250,40 +244,36 @@ class TestOneLevel:
         assert FiringCounts.by_transition(counter) == {"Up": Counts(reserved=2, launched=2, landed=2)}
 
     def test_two_live_inner_nets_alternate(self):
-        under = {}
-        for stepping in ("outer_first", "take_turns"):
-            net = clockwork([box("a", [1, 2, 3]), box("b", [4, 5, 6])], live_outer=False, stepping=stepping)
-            under[stepping] = [fired.path[0].token for fired in run(deep_steps(net, 6))]
-        assert under["outer_first"] == [1] * 3 + [2] * 3
-        assert under["take_turns"] == [1, 2] * 3
+        net = clockwork([box("a", [1, 2, 3]), box("b", [4, 5, 6])], live_outer=False)
+        assert [fired.path[0].token for fired in run(deep_steps(net, 6))] == [1, 2] * 3
 
-    def test_quiescence_is_the_same_and_the_turn_starts_after_the_last(self):
+    def test_a_net_at_rest_goes_on_after_the_last_turn_once_there_is_work(self):
         # Declared exposed, so that the program reaches the counters' ports: an encapsulated net
         # shields the nets inside it.
-        net = clockwork([box("a", [1]), box("b", [2])], live_outer=False, stepping="take_turns", exposed=True)
+        net = clockwork([box("a", [1]), box("b", [2])], live_outer=False, exposed=True)
         first, second = (b.counter for b in net.place_named("Shelf").tokens)
         assert run(deep_steps(net, 3)) == [up(1), up(2), None]
-        assert net._ring_cursor == second.net_id, "the cursor: the member that fired last"
+        assert net._last_turn == second.net_id, "the member that fired last"
         NestedNets.put(first, "Low", [7])
         NestedNets.put(second, "Low", [8])
         assert run(deep_steps(net, 1)) == [up(1)], "round from after b: the outer net, then a"
 
-    def test_the_cursor_is_forgotten_by_a_load_and_a_gone_net_starts_the_round_at_the_outer_net(self):
-        net = clockwork([box("a", [1, 2])], stepping="take_turns", exposed=True)
+    def test_the_last_turn_is_forgotten_by_a_load_and_a_gone_net_starts_the_round_at_the_outer_net(self):
+        net = clockwork([box("a", [1, 2])], exposed=True)
         assert run(deep_steps(net, 2)) == ["Tick", up(1)]
         NestedNets.take(net, "Shelf", 1)  # the box is gone
         assert run(deep_steps(net, 1)) == ["Tick"]
-        net = clockwork([box("a", [1, 2])], stepping="take_turns")
+        net = clockwork([box("a", [1, 2])])
         run(deep_steps(net, 1))
         net.forget_cursors()
-        assert net._ring_cursor is None and run(deep_steps(net, 1)) == ["Tick"]
+        assert net._last_turn is None and run(deep_steps(net, 1)) == ["Tick"]
 
     def test_a_member_s_turn_is_a_deep_step_and_only_the_net_it_fires_in_counts_it(self):
         def holder(label: str, inner_boxes) -> Box:
             return Box(label=label, counter=NetOperations.build([
                 Place("Inside", Box, list(inner_boxes), nested=True),
             ]))
-        net = clockwork([holder("outer box", [box("inner box", [1])])], stepping="take_turns")
+        net = clockwork([holder("outer box", [box("inner box", [1])])])
         middle = net.place_named("Shelf").tokens[0].counter
         assert [member.step for member in NestedNets.members(net)] == [PathStep("Shelf", 1, "counter")]
         assert run(deep_steps(net, 3)) == [
@@ -294,13 +284,10 @@ class TestOneLevel:
         assert FiringCounts.of_net(middle) == Counts(), "the net between does not count it"
         assert FiringCounts.by_transition(net) == {"Tick": Counts(reserved=2, launched=2, landed=2)}
 
-    def test_the_rule_of_the_place_the_nets_stand_in_governs_them(self):
-        for stepping, order in (("outer_first", [1, 1, 2, 2]), ("take_turns", [1, 2, 1, 2])):
-            middle = NetOperations.build([
-                Place("Inside", Box, [box("a", [1, 2]), box("b", [3, 4])], nested=True, stepping=stepping),
-            ])
-            net = clockwork([Box(label="holder", counter=middle)], live_outer=False)
-            assert [fired.path[1].token for fired in run(deep_steps(net, 4))] == order, stepping
+    def test_a_net_inside_gives_the_nets_inside_it_their_turns(self):
+        middle = NetOperations.build([Place("Inside", Box, [box("a", [1, 2]), box("b", [3, 4])], nested=True)])
+        net = clockwork([Box(label="holder", counter=middle)], live_outer=False)
+        assert [fired.path[1].token for fired in run(deep_steps(net, 4))] == [1, 2, 1, 2]
 
     def test_a_failing_inner_firing_took_its_turn(self):
         def explode(x: int) -> int:
@@ -310,36 +297,25 @@ class TestOneLevel:
             Transition("Up", explode, inputs=[Arcs.take("x", "Low")], outputs=[Arcs.output("high", "High")]),
             Place("High", int),
         ])
-        net = clockwork([Box(label="f", counter=fragile)], stepping="take_turns")
+        net = clockwork([Box(label="f", counter=fragile)])
         assert run(deep_steps(net, 1)) == ["Tick"]
         with pytest.raises(TransitionFailedError):
             run(deep_steps(net, 1))
-        assert net._ring_cursor == fragile.net_id
+        assert net._last_turn == fragile.net_id
         assert run(deep_steps(net, 1)) == ["Tick"]
 
-    def test_an_outer_first_firing_leaves_the_ring_s_cursor_where_it_is(self):
-        net = clockwork([box("a", [1, 2]), box("b", [3, 4])], live_outer=False, stepping="outer_first")
-        assert run(deep_steps(net, 1)) == [up(1)]
-        assert net._ring_cursor is None, "no ring turn yet"
-        net.place_named("Shelf").stepping = "take_turns"
-        assert run(deep_steps(net, 2)) == [up(1), up(2)], "the ring starts at the net, then goes round"
-        net = clockwork([box("a", [1])], stepping="outer_first")
-        assert run(deep_steps(net, 1)) == ["Tick"] and net._ring_cursor == net.net_id
-        net.place_named("Shelf").stepping = "take_turns"
-        assert run(deep_steps(net, 1)) == [up(1)], "after the outer net: the box"
-
     def test_execute_net_and_the_sequential_runner_honour_it(self):
-        net = clockwork([box("a", [1, 2])], stepping="take_turns")
+        net = clockwork([box("a", [1, 2])])
         fired = run(fire_and_land(net, times=4))
         twice = Counts(reserved=2, launched=2, landed=2)
         assert fired == 4 and FiringCounts.by_transition(net) == {"Tick": twice}
         assert FiringCounts.by_transition(net.place_named("Shelf").tokens[0].counter) == {"Up": twice}
-        net = clockwork([box("a", [1, 2])], stepping="take_turns")
+        net = clockwork([box("a", [1, 2])])
         summary = run(Runner.run(RunContext(net=net), stop_after_n_firings=4))
         assert summary.transition_counts == {"Tick": twice}, "the inner firings are the counter's"
         assert summary.counts == Counts(reserved=4, launched=4, landed=4), "and the run's"
         assert FiringCounts.by_transition(net.place_named("Shelf").tokens[0].counter) == {"Up": twice}
-        net = clockwork([box("a", [1, 2]), box("b", [3])], live_outer=False, stepping="take_turns")
+        net = clockwork([box("a", [1, 2]), box("b", [3])], live_outer=False)
         summary = run(Runner.run(RunContext(net=net)))
         assert summary.quiesced and summary.transition_counts == {}
         assert summary.counts == Counts(reserved=3, launched=3, landed=3), "the run's counts are every depth's"
@@ -348,6 +324,6 @@ class TestOneLevel:
 
     def test_the_setting_is_checked(self):
         with pytest.raises(ValueError):
-            clockwork([], stepping="interleaved")
+            Place("Shelf", Box, nested=True, autonomous="sometimes")
         with pytest.raises(TypeError):
-            NetOperations.build([], deep_policy="outer_first")
+            NetOperations.build([], deep_policy="interleaved")

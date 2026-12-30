@@ -30,7 +30,7 @@ request, reads the squads (``Dismiss`` takes the oldest), and produces one line 
 ``pending``, last.
 
 The template is registered, so a squad has a saved form and ``Barracks`` is
-serializable through it, as the ``stepping-rules`` net registers its own.
+serializable through it, as the ``turns`` net registers its own.
 """
 
 from pydantic import BaseModel

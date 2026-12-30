@@ -23,7 +23,7 @@ NINE = datetime.datetime(2026, 12, 23, 9, tzinfo=datetime.timezone.utc)
 MINUTE = datetime.timedelta(minutes=1)
 MODES = pytest.mark.parametrize("mode", list(ExecutionMode), ids=[mode.value for mode in ExecutionMode])
 LIMITS = pytest.mark.parametrize("limit", [None, 0], ids=["to its end", "at its limit"])
-WHERE = ["the net run", "a net inside", "a passive net inside"]
+WHERE = ["the net run", "a net inside", "a driven net inside"]
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ class Kitchen:
         }
         self.net = nets[WHERE[0]] = NetOperations.build(
             [*nodes[WHERE[0]], *more, Place("Post", str),
-             *(SubnetPlace(where, net, stepping="passive" if "passive" in where else "inner_first")
+             *(SubnetPlace(where, net, autonomous="driven" not in where)
                for where, net in nets.items())],
             exposed=True, clock=Clock.simulated(NINE, rate=1, source=self.source),
         )

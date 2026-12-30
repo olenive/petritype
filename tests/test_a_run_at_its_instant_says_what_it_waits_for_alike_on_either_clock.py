@@ -4,7 +4,7 @@ rules/firing.md 4). On a clock that stands still it goes round by round until a 
 changes nothing; on one that moves, its round at the instant is its last, and it then
 asks whether a round more would launch something: counting priority and the order
 things came due, a hold the next step of the net around ends (rules/nets-inside-nets.md
-21), a try due now in the nets it fires in and in those of passive places, and a timed
+21), a try due now in the nets it fires in and in those of driven places, and a timed
 transition due. It names what came due by its instant and did not launch, the instant at
 or before the clock's reading; with nothing left due it ends as a limit ends it where a
 round more would launch something, and else says what it waits for; and an error a guard, a priority or a
@@ -31,10 +31,9 @@ from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
     MODES, NINE, Declined, Listened, clock_of, declined_once, placed, tokens,
 )
 
-WHERE = ["its own net", "a subnet", "a passive place"]
+WHERE = ["its own net", "a subnet", "a driven place"]
 CLOCKS = [False, True]
 CLOCK_IDS = ["stands still", "moves"]
-STEPPING = ["inner_first", "take_turns", "outer_first"]
 NOW = datetime.timedelta(0)
 
 
@@ -172,7 +171,7 @@ def test_a_net_a_reserved_firing_reads_launches_nothing_at_the_instant(mode: Exe
 # --- 3: a net held by a waiting transition, a hold the next step ends ------------------------------------------
 
 
-def held_box(stepping: str, moving: bool, source: Listened) -> tuple[Net, Net, threading.Event]:
+def held_box(moving: bool, source: Listened) -> tuple[Net, Net, threading.Event]:
     """``Ship`` takes a box and the order. The box's ``Work``, on a thread, waits on the
     gate; once it is in flight ``Ship`` waits for the box and for the order ``Check``,
     reserved, reads, and holds the box still. Its ``Note`` is enabled once held."""
@@ -190,26 +189,23 @@ def held_box(stepping: str, moving: bool, source: Listened) -> tuple[Net, Net, t
                    inline=True),
     ], exposed=True)
     outer = NetOperations.build([
-        *checked(), Place("Boxes", Net, [box], nested=True, stepping=stepping), Place("Shipped", int),
+        *checked(), Place("Boxes", Net, [box], nested=True), Place("Shipped", int),
         Transition("Ship", ship, inputs=[Arcs.take("box", "Boxes"), Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("shipped", "Shipped")], inline=True),
     ], exposed=True, clock=clock_of(moving, source))
     return outer, box, gate
 
 
-@pytest.mark.parametrize("stepping", STEPPING)
 @pytest.mark.parametrize("moving", CLOCKS, ids=CLOCK_IDS)
 @pytest.mark.parametrize("mode", MODES)
-def test_a_hold_the_next_step_of_the_net_around_ends_counts_as_a_launch_to_come(
-    mode: ExecutionMode, moving: bool, stepping: str,
-):
+def test_a_hold_the_next_step_of_the_net_around_ends_counts_as_a_launch_to_come(mode: ExecutionMode, moving: bool):
     """``Work`` lands only as the run's round ends. ``Ship`` then waits only for the
     reservation, so the next step of the net around ends its hold on the box, whose
     ``Note`` then launches: on a clock that stands still the run goes on and fires it,
     and waits for ``Check``'s launch; on one that moves it ends as a limit ends it, the
     next call to fire ``Note``, and never says it is at rest."""
     source = Listened(NINE)
-    outer, box, gate = held_box(stepping, moving, source)
+    outer, box, gate = held_box(moving, source)
 
     async def go() -> Any:
         assert (await NetOperations.fire(outer, "Check")).reserved
@@ -250,8 +246,8 @@ def test_a_try_due_at_once_after_the_rounds_last_landing_launches_in_that_round(
 
 @pytest.mark.parametrize("moving", CLOCKS, ids=CLOCK_IDS)
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come(mode: ExecutionMode, moving: bool):
-    """``Charge``, in a passive place's net and on a thread, declines its first try as
+def test_a_try_due_at_once_in_a_driven_net_counts_as_a_launch_to_come(mode: ExecutionMode, moving: bool):
+    """``Charge``, in a driven place's net and on a thread, declines its first try as
     the run lands it, its next due at once. On a clock that stands still the run
     launches that try and it lands; on one that moves the run ends naming the try, due by
     its instant, though a round more would launch it. The run on a clock that moves said the net
@@ -272,7 +268,7 @@ def test_a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come(mode: Exe
         Transition("Charge", declining, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
                    tries=2, wait_between_tries=Timings.after(NOW), real_time_limit=600),
     ], exposed=True)
-    outer = placed(inner, "a passive place", clock_of(moving, source))
+    outer = placed(inner, "a driven place", clock_of(moving, source))
 
     async def go() -> Any:
         assert not (await NetOperations.fire(inner, "Charge")).reserved
@@ -362,14 +358,14 @@ def test_a_timed_transition_due_at_the_instant_that_cannot_launch_is_named_besid
 
 @pytest.mark.parametrize("moving", CLOCKS, ids=CLOCK_IDS)
 @pytest.mark.parametrize("mode", MODES)
-def test_a_timed_transition_due_at_the_instant_in_a_passive_net_is_named_as_the_clock(
+def test_a_timed_transition_due_at_the_instant_in_a_driven_net_is_named_as_the_clock(
     mode: ExecutionMode, moving: bool,
 ):
-    """``Ring`` is due at nine in a passive place's net, where the run fires nothing:
+    """``Ring`` is due at nine in a driven place's net, where the run fires nothing:
     the run waits for the clock, ``Ring`` due since nine, on either clock. On a clock
     that moves the run said the net quiesced."""
     inner = NetOperations.build(ringing(), exposed=True)
-    outer = placed(inner, "a passive place", clock_of(moving, Listened(NINE)))
+    outer = placed(inner, "a driven place", clock_of(moving, Listened(NINE)))
     summary = asyncio.run(at_nine(outer, mode))
     assert ended(summary) == (False, "clock")
     waiting = summary.waiting

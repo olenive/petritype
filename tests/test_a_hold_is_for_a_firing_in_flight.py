@@ -73,7 +73,7 @@ def carrying(work: Net, depth: int) -> Net:
 
 
 def around(carried: Net, *places: Place, eat: Optional[Transition] = None, more: tuple = ()) -> Net:
-    """``Dock -(Eat)-> Gone``, ``Dock`` passive, so that only the program drives the
+    """``Dock -(Eat)-> Gone``, ``Dock`` driven, so that only the program drives the
     worker."""
     eat = eat if eat is not None else Transition(
         "Eat", lambda m: 1, inputs=[Arcs.take("m", "Dock")], outputs=[Arcs.output("n", "Gone")],
@@ -339,7 +339,7 @@ async def test_a_wait_for_a_token_a_reserved_firing_reads_holds_nothing():
 
 
 def lifting(gate: threading.Event, moving: bool) -> tuple[Net, Net]:
-    """The box, on ``Boxes``, inner first, has ``Work`` in flight on a thread, which
+    """The box, on ``Boxes``, has ``Work`` in flight on a thread, which
     waits on ``gate``, and ``Note``, enabled. ``Ship`` takes the box and the order
     ``Check``, reserved, reads; it waits for both, and a choice holds the box still.
     ``Release``, inline, opens the gate and waits until ``Work``'s thread has ended, so

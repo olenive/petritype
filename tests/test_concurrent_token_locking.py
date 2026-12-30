@@ -1402,7 +1402,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
 
 
 def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyncio.Event, asyncio.Event]:
-    """The net around ``post_count`` posts in a passive place, the first of which the
+    """The net around ``post_count`` posts in a driven place, the first of which the
     program will step, its transition function waiting for ``release`` once ``filing``
     is set. ``Look`` reads a post once, before anything else; ``Grab`` takes one;
     ``seen`` is what ``Look`` was handed."""
@@ -1541,7 +1541,7 @@ def sweep(yard: list[Net]) -> int:
 
 @pytest.mark.parametrize("busy", [[0], [0, 1]], ids=["one it would not take", "and one it would take"])
 def test_a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take(busy):
-    """Workers with 1, 3 and 2 jobs in a passive yard, a firing of ``Work`` reserved,
+    """Workers with 1, 3 and 2 jobs in a driven yard, a firing of ``Work`` reserved,
     taking a job, in the first, and in the second where it is ``busy`` too.
     ``Sweep``'s reset arc has a filter over all that returns the workers with two jobs
     to do: its filter is handed no carrier in use, so it cannot say it would not take
@@ -1590,7 +1590,7 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_t
 def a_busy_post_and_others(
     count: int, *more: Union[Place, Transition],
 ) -> tuple[Net, Net, Callable[[], Awaitable[Firing]], asyncio.Event]:
-    """The net around ``count`` posts in a passive place, with ``Look``, which reads a
+    """The net around ``count`` posts in a driven place, with ``Look``, which reads a
     post, its transition function waiting for ``release``, and ``more`` places and
     transitions; and a call that fires the first post's ``File``, its transition
     function waiting for ``release`` too, once it has begun."""

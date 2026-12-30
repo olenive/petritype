@@ -105,14 +105,6 @@ _Carried = tuple[tuple["Net", int], ...]
 _Kept = Optional[tuple[dict[str, KeyValue], _Carried]]
 _Entry = tuple[Any, Optional[dict[str, KeyValue]], _Carried]
 
-# How the nets in a place take their turns beside the net around them, one rule per
-# place that holds nets (``Place.stepping``, ``NestedNets``): the nets fire
-# until they are at rest before the net around them (``"inner_first"``, the default),
-# in turn with it (``"take_turns"``), only once it and its turn-takers have nothing to
-# fire (``"outer_first"``), or only when the program steps them (``"passive"``).
-# The names are the protocol's (PROTOCOL.md §12.3).
-Stepping = Literal["inner_first", "take_turns", "outer_first", "passive"]
-
 # The types whose values never change, so that a transition function is handed such a
 # token itself (``Copies``): exactly these, a subclass being free to carry attributes of
 # its own, and ``Shared``, which holds what the designer has said a function leaves
@@ -631,8 +623,8 @@ class HeldByFiringError(PetritypeError, ValueError):
     or to fire one of its transitions by name, while its firing held the net
     (``EncapsulatedNets``): setting a parameter (``NetParams.set``,
     ``NestedNets.set_param``), the runtime's ``SetParam``, ``SwitchOn``, ``SwitchOff``
-    and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, and a place's stepping
-    rule (``Place.stepping``). Refused on every net a firing holds, exposed or encapsulated. Also a transition function's whole-state
+    and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, and whether a place's nets
+    are autonomous (``Place.autonomous``). Refused on every net a firing holds, exposed or encapsulated. Also a transition function's whole-state
     act (``NetJson.import_marking``, ``NetJson.load_into``) on a net it holds or a net
     inside one. The program, its drivers and the runner keep all of them on every net.
     A transition function of the same tree meets ``ReadOnlyError`` first on every net
@@ -973,7 +965,7 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
     Attributes:
         what: The part: the place whose entry it is, or else ``"a saved form"``,
-            ``"marking"``, ``"params"``, ``"built_with"``, ``"switched_on"``, ``"stepping"`` or
+            ``"marking"``, ``"params"``, ``"built_with"``, ``"switched_on"``, ``"autonomous"`` or
             ``"counts"``.
         act: What was refused, in a few words: the load, of the net or of a subnet place.
     """
@@ -987,8 +979,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
 class IncompleteSaveError(PetritypeError, KeyError):
     """A saved form that does not give its marking, every parameter its net declares, in
-    ``built_with`` too where it has one, the switch of every transition, the stepping rule of
-    every place that has one, an entry for every subnet place and the number of every
+    ``built_with`` too where it has one, the switch of every transition, whether the nets of
+    every place that holds nets are autonomous, an entry for every subnet place and the number of every
     quantitative place, or a subnet place's entry with no template
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
@@ -999,7 +991,7 @@ class IncompleteSaveError(PetritypeError, KeyError):
             outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
             form, under ``"params"`` the parameters, under ``"built_with"`` those it does not
             say the value built with of, under ``"switched_on"`` the transitions, under
-            ``"stepping"`` the places that have a stepping rule, under ``"marking"`` the subnet
+            ``"autonomous"`` the places that hold nets, under ``"marking"`` the subnet
             places and under ``"numbers"`` the quantitative places, in the order declared, each
             where any is.
         act: What was refused, in a few words: the load.
@@ -2230,7 +2222,7 @@ class _Refusals:
             )
         else:
             what = (
-                "its parameters, switches, tie-break, stepping rules, selector and firing by name stay with "
+                "its parameters, switches, tie-break, autonomous places, selector and firing by name stay with "
                 "the program and the runner. Make the change from the program or the runner, between "
                 "firings, or give the net a transition of its own that makes it."
             )
@@ -2296,7 +2288,7 @@ class _Refusals:
             return type(refusal), refusal.holder == "in_flight"
         if isinstance(refusal, _ParamUnfitForArc):
             return _ParamUnfitForArc, None
-        if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "stepping", "counts"):
+        if isinstance(refusal, MalformedSaveError) and refusal.what in ("params", "switched_on", "autonomous", "counts"):
             return type(refusal), refusal.what
         return type(refusal), None
 
@@ -3060,53 +3052,44 @@ def _place_fixed_words(kind: str, place: Any, attribute: str, act: str) -> str:
     )
 
 
-def _change_stepping(place: Any, holds_nets: bool, rule: Any, assign: Callable[[], None]) -> None:
-    """``assign`` ``rule`` as the stepping rule of ``place``, refused as a setting is
+def _change_autonomous(place: Any, holds_nets: bool, autonomous: Any, assign: Callable[[], None]) -> None:
+    """``assign`` whether the nets of ``place`` are ``autonomous``, refused as a setting is
     (``NetParams.set``): to whoever may change nothing in its net; with ``ValueError`` for
-    what is no rule, and for any on a place that holds no nets; and while a firing holds
-    its net. Which nets a deep step of its net enters may then have changed
-    (``KeptAnswers.unsettle``). A place in no net yet is only held to the rules there are."""
+    what is neither ``True`` nor ``False``, and for either on a place that holds no nets; and
+    while a firing holds its net. Which nets are members of its net's round may then have
+    changed (``KeptAnswers.unsettle``). A place in no net yet is only held to the values there
+    are."""
     name = place.__dict__.get("name")
-    act = f"changing the stepping rule of place {name!r}"
+    act = f"changing whether the nets of place {name!r} are autonomous"
     net = None if place._net is None else _NETS_BY_ID.get(place._net)
     from petritype.core.outside_writes import OutsideWrites  # the module imports this one
     if net is not None and not OutsideWrites.judges(net):
         EncapsulatedNets.ensure_controls(net, act)
     if not holds_nets:
-        if rule is not None:
-            raise ValueError(_no_stepping_words(name))
-    elif rule not in get_args(Stepping):
-        *rules, last = (repr(each) for each in get_args(Stepping))
-        raise ValueError(f"{act} is refused: {rule!r} is no stepping rule; it is one of {', '.join(rules)} and {last}")
+        if autonomous is not None:
+            raise ValueError(_holds_no_nets_words(name))
+    elif not isinstance(autonomous, bool):
+        raise ValueError(f"{act} is refused: {autonomous!r} is neither True nor False")
     found = [] if net is None else list(OutsideWrites.held(net, act, knob=True))
     if net is not None and found:
         raise OutsideWrites.refusal(net, found)
-    before = place.__dict__.get("stepping")
+    before = place.__dict__.get("autonomous")
     assign()
-    if holds_nets:
-        BaseModel.__setattr__(place, "autonomous", rule != "passive")
     if net is not None:
-        if (before == "passive") != (rule == "passive"):
-            KeptAnswers.passive_changed(net, place)
+        if before != autonomous:
+            KeptAnswers.driven_changed(net, place)
         KeptAnswers.unsettle(net)
 
 
-def _with_autonomous(values: Any) -> Any:
-    """The fields ``values`` of a place, where ``autonomous`` is false exactly where the
-    stepping rule is ``"passive"``, whichever of the two is given."""
-    if isinstance(values, dict) and values.get("autonomous") is False:
-        return {**values, "stepping": "passive"}
-    if isinstance(values, dict) and values.get("stepping") == "passive":
-        return {**values, "autonomous": False}
-    return values
+def _holds_no_nets_words(name: Any) -> str:
+    return (
+        f"Place {name!r} holds no nets, so it cannot say whether they are autonomous; autonomous applies to a place built "
+        f"with nested=True."
+    )
 
 
-def _no_stepping_words(name: Any) -> str:
-    return f"Place {name!r} holds no nets, so it has no stepping rule; stepping applies to a nested place."
-
-
-def _stepping_deleted_words(place: Any) -> str:
-    return f"the stepping rule of place {place.__dict__.get('name')!r} cannot be deleted from it; assign another"
+def _autonomous_deleted_words(place: Any) -> str:
+    return f"autonomous cannot be deleted from place {place.__dict__.get('name')!r}; assign True or False"
 
 
 def _owned_words(kind: str, place: Any, owner: int, net: Optional["Net"], name: Callable[["Net"], str]) -> str:
@@ -3247,7 +3230,7 @@ class ReadOnlyTokens(Sequence[Any]):
 
 # The order in which the faults of a place are told: its limits, then its keys, and last the
 # tokens it is built with.
-_PLACE_ORDER = ("name", "type", "capacity", "minimum", "keys", "nested", "stepping", "autonomous", "port", "group", "tokens")
+_PLACE_ORDER = ("name", "type", "capacity", "minimum", "keys", "nested", "autonomous", "port", "group", "tokens")
 
 
 class Place(PositionalArgsBaseModel):
@@ -3266,16 +3249,14 @@ class Place(PositionalArgsBaseModel):
 
     ``nested`` declares that its tokens hold inner nets (``NestedNets``): every
     token must be a ``Net`` or implement ``__petritype_nets__``, which
-    is checked when tokens are seeded, deposited or injected. The engine then runs
-    the inner nets as part of running the outer one, in the order the place's
-    ``stepping`` rule gives (``Stepping``): ``"inner_first"`` (the default)
-    before the outer net's own transitions, ``"take_turns"`` in turn with them,
-    ``"outer_first"`` once the outer net has nothing to fire, and ``"passive"``
-    never, so that only the program steps them. A place that
-    holds no nets has no rule: its ``stepping`` is ``None``, and giving it one is
-    an error. The rule may be changed by assigning ``stepping``, from the next deep
-    step on, by whoever may set a parameter of the net (``NetParams.set``); a save
-    keeps it.
+    is checked when tokens are seeded, deposited or injected. ``autonomous``,
+    ``True`` unless given, says whether those nets fire on their own: the engine then
+    runs them as part of running the outer net, which launches in turn with them
+    (``NestedNets``). With ``autonomous=False`` they are **driven**: only the program
+    fires them and the nets inside them. A place that holds no nets has none to say it
+    of: its ``autonomous`` is ``None``, and giving it either value is an error. It may be
+    changed by assigning ``autonomous``, by whoever may set a parameter of the net
+    (``NetParams.set``); a save keeps it.
 
     ``keys`` declares the keys the place works out from each token
     (``petritype.core.keys``): a sequence of field names of the token's type, each
@@ -3292,7 +3273,7 @@ class Place(PositionalArgsBaseModel):
     and no other, by the pair ``Port(subnet place, name)``. The place stays the
     net's own, with its one list of tokens and its ids, minted by this net,
     whichever net looks at it. A port is an ordinary place or a nested one; its
-    keys and its stepping rule are this net's to declare.
+    keys and whether its nets are autonomous are this net's to declare.
 
     ``group`` names the group the place is in, or is ``None`` for none
     (``Net.groups``): a label on parts of a net that only drawings
@@ -3307,7 +3288,7 @@ class Place(PositionalArgsBaseModel):
     the place then only fills until it reaches it. A port declares its limits in
     the net that owns it.
     """
-    _keyword_only: ClassVar[frozenset[str]] = frozenset({"capacity", "minimum", "autonomous"})
+    _keyword_only: ClassVar[frozenset[str]] = frozenset({"capacity", "minimum"})
 
     name: PlaceNodeName
     type: Any  # Temporarily accept any value
@@ -3317,13 +3298,12 @@ class Place(PositionalArgsBaseModel):
         default_factory=ReadOnlyTokens,
     )
     nested: bool = False
-    stepping: Optional[Stepping] = None
+    autonomous: Optional[StrictBool] = None
     keys: Optional[dict[str, Key]] = None
     port: bool = False
     group: Optional[str] = None
     capacity: Optional[StrictInt] = None
     minimum: StrictInt = 0
-    autonomous: Optional[StrictBool] = None
 
     if TYPE_CHECKING:
         # The constructor as it is at runtime (PositionalArgsBaseModel); ``keys`` also
@@ -3335,14 +3315,13 @@ class Place(PositionalArgsBaseModel):
             type: Any,
             tokens: Iterable[Any] = ...,
             nested: bool = False,
-            stepping: Optional[Stepping] = None,
+            autonomous: Optional[StrictBool] = None,
             keys: Optional[Union[dict[str, Union[Key, Callable[[Any], Any]]], list[str], tuple[str, ...]]] = None,
             port: bool = False,
             group: Optional[str] = None,
             *,
             capacity: Optional[StrictInt] = None,
             minimum: StrictInt = 0,
-            autonomous: Optional[StrictBool] = None,
         ) -> None: ...
 
     @model_validator(mode="wrap")
@@ -3352,7 +3331,6 @@ class Place(PositionalArgsBaseModel):
         (``_declared_keys``), and a place is refused with every fault it has at once: its
         name, its type, its limits, its keys, its other settings, and then its tokens."""
         found: list[Fault] = []
-        values = _with_autonomous(values)
         if isinstance(values, dict) and values.get("keys") is not None:
             declared, unfit = _declared_keys(values["keys"], values.get("type"), values.get("name"))
             values = {**values, "keys": declared}
@@ -3424,9 +3402,7 @@ class Place(PositionalArgsBaseModel):
         if name in _PLACE_FIXED:
             raise AttributeError(_place_fixed_words("place", self, name, "set on it"))
         if name == "autonomous":
-            name, value = "stepping", "inner_first" if value is True else "passive" if value is False else value
-        if name == "stepping":
-            _change_stepping(self, self.nested, value, lambda: super(Place, self).__setattr__(name, value))
+            _change_autonomous(self, self.nested, value, lambda: super(Place, self).__setattr__(name, value))
             return
         super().__setattr__(name, value)
 
@@ -3435,8 +3411,8 @@ class Place(PositionalArgsBaseModel):
             raise AttributeError(_tokens_words(self.__dict__.get("name"), "'tokens' cannot be deleted"))
         if name in _PLACE_FIXED:
             raise AttributeError(_place_fixed_words("place", self, name, "deleted from it"))
-        if name == "stepping":
-            raise AttributeError(_stepping_deleted_words(self))
+        if name == "autonomous":
+            raise AttributeError(_autonomous_deleted_words(self))
         super().__delattr__(name)
 
     def __copy__(self) -> Self:
@@ -3484,18 +3460,16 @@ class Place(PositionalArgsBaseModel):
             *Faults.met(_ensure_named, place.name, "a place", at=at["name"]), *Place._type_faults(place, at),
             *Place._limit_faults(place, at),
         ]
-        if (place.stepping is not None or place.autonomous is not None) and not place.nested:
-            found.append(Fault(ValueError(_no_stepping_words(place.name)), at["stepping"], of=frozenset(("nested",))))
+        if place.autonomous is not None and not place.nested:
+            found.append(Fault(ValueError(_holds_no_nets_words(place.name)), at["autonomous"], of=frozenset(("nested",))))
         if place.nested and QUIESCENT in (place.keys or {}):
             found.append(Fault(ValueError(
                 f"place {place.name!r} declares a key {QUIESCENT!r}, a name that the library keeps at a place that holds "
                 f"nets; give the key another name"
             ), at["keys"], of=frozenset(("nested",))))
         found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
-        if place.nested and place.stepping is None:
-            place.stepping = "inner_first"
         if place.nested and place.autonomous is None:
-            BaseModel.__setattr__(place, "autonomous", True)
+            place.autonomous = True
         place.tokens._place = place.name
         if not any(fault.about == "type" for fault in found):
             unfit = Place._token_faults(place, at["tokens"])
@@ -3608,7 +3582,7 @@ class Place(PositionalArgsBaseModel):
 class QuantitativePlace(BaseModel):
     """A quantitative place: a place that holds one number in place of tokens, a stock, a
     level or a balance: ``QuantitativePlace("Water", "real", 1.5, capacity=2.0)``. It has no
-    token type, ids, keys or stepping rule, and holds no net.
+    token type, ids or keys, and holds no net.
 
     ``kind`` is ``"whole"``, a whole number of 64 bits, signed, or ``"real"``, a finite
     64-bit float; an ``int`` serves for a real where a float holds it exactly. ``amount``
@@ -6352,13 +6326,13 @@ class Net(BaseModel):
     a priority, a timing, a key function, a selector and a placement function change
     no net at all (``ReadOnlyError``, ``Questions``), and a placement function reads
     none either (``NotCarriedError``). Reading
-    and stepping stay allowed to everyone, and the whole-state acts to the program.
+    and firing stay allowed to everyone, and the whole-state acts to the program.
     A place's tokens, ``params`` and ``switched_off`` are read-only to a program
     (``ReadOnlyTokens``, ``ReadOnlyParams``, a frozenset), so the rule holds through
     the library's own functions, the runtime's commands and the runner.
 
     JSON form: a net dumps (in JSON mode) as, and validates from, its saved form
-    ``{template, marking, params, built_with?, switched_on, stepping, counts}``
+    ``{template, marking, params, built_with?, switched_on, autonomous, counts}``
     (``petritype.core.serialisation``), so a pydantic token type with a ``Net`` field has the JSON form
     of a nested token (PROTOCOL.md §12.5) with no further work; validating one
     needs the template registered. A deep copy of a net is a new net with its
@@ -6367,8 +6341,7 @@ class Net(BaseModel):
     Deep stepping: ``NetOperations.fire`` naming none (so the sequential ``Runner``
     and the protocol runner's ``step`` too) makes one deep step, which fires at most
     one transition in this net or in a net inside its
-    tokens or its subnet places, in the order each such place's ``stepping`` rule
-    gives (``NestedNets``, PROTOCOL.md §12.3).
+    tokens or its subnet places, each in its turn (``NestedNets``, PROTOCOL.md §12.3).
 
     Subnet places: ``places`` may hold ``SubnetPlace`` entries beside the
     ``Place`` ones, each holding a net of its own for this net's whole
@@ -6534,11 +6507,10 @@ class Net(BaseModel):
     # index of the tie-break's last pick in this net, whichever it is, or
     # None before its first. Kept in memory only: neither saved nor copied.
     _last_pick: Optional[int] = PrivateAttr(default=None)
-    # The ring's cursor (``NestedNets``): the member of this net's ring whose turn
-    # last fired something, a failure included, as its ``net_id`` (this net's own
-    # for its own turn), or None before the first. Moved by ring turns only, kept in
-    # memory only: neither saved nor copied.
-    _ring_cursor: Optional[int] = PrivateAttr(default=None)
+    # The member of this net's round (``NestedNets``) that last took a turn, as its
+    # ``net_id`` (this net's own for its own turn), or None before the first. A fire by
+    # name and a step leave it. Kept in memory only: neither saved nor copied.
+    _last_turn: Optional[int] = PrivateAttr(default=None)
     # Which token classes this net has judged frozen, and which not (``Copies``):
     # each class is judged once per net, since the library keeps no state of its own.
     # Kept in memory only: a pickle leaves it out.
@@ -6647,7 +6619,7 @@ class Net(BaseModel):
             "title": cls.__name__,
             "description": "A net in its saved form: the template that rebuilds it, its marking by "
                            "place, its parameters, what it was built with where they differ, its "
-                           "transition switches, the stepping rule of each place that holds nets, "
+                           "transition switches, whether the nets of each place that holds nets are autonomous, "
                            "each transition's landed and failed firings and the highest number the "
                            "net has given a firing (PROTOCOL.md §12.5).",
             "type": "object",
@@ -6657,8 +6629,8 @@ class Net(BaseModel):
                 "params": {"type": "object"},
                 "built_with": {"type": "object"},
                 "switched_on": {"type": "object", "additionalProperties": {"type": "boolean"}},
-                "stepping": {
-                    "type": "object", "additionalProperties": {"type": "string", "enum": list(get_args(Stepping))},
+                "autonomous": {
+                    "type": "object", "additionalProperties": {"type": "boolean"},
                 },
                 "counts": {
                     "type": "object",
@@ -6673,7 +6645,7 @@ class Net(BaseModel):
                 },
                 "highest_firing": {"type": "integer", "minimum": 0},
             },
-            "required": ["marking", "params", "switched_on", "stepping"],
+            "required": ["marking", "params", "switched_on", "autonomous"],
         }
 
     def __deepcopy__(self, memo=None):
@@ -6685,7 +6657,7 @@ class Net(BaseModel):
         it and nothing observes it, no transition landed last and its record holds
         what a restore tells (``_told_as_loaded``), and it goes by a clock of its own
         that starts as a copy of the one the original goes by (``NetClocks``). It
-        keeps every parameter, switch, stepping rule and landed and failed count, and counts as
+        keeps every parameter, switch, autonomous place and landed and failed count, and counts as
         reserved and launched their sum (``FiringCounts``). A firing reserved or in
         flight, which a copy cannot carry, is as if never made, its tokens in their
         places in the copy, each where it was among the others (``_unmade``); so is a
@@ -6725,7 +6697,7 @@ class Net(BaseModel):
             place._net = copy.net_id
         _Writers.field(copy, "last_landed", None)
         copy._last_pick = None
-        copy._ring_cursor = None
+        copy._last_turn = None
         copy._holds = []
         copy._taken_from = None
         copy._reading = []
@@ -6835,7 +6807,7 @@ class Net(BaseModel):
             place._net = self.net_id
         _Writers.field(self, "last_landed", None)
         self._last_pick = None
-        self._ring_cursor = None
+        self._last_turn = None
         self._holds = []
         self._taken_from = None
         self._reading = []
@@ -6992,14 +6964,14 @@ class Net(BaseModel):
         return events
 
     def forget_cursors(self) -> None:
-        """Start the round-robin tie-break and the ring of the deep step afresh, as
+        """Start the round-robin tie-break and the turns of this net's round afresh, as
         a freshly built net does. Loading a saved form does this: the cursors are
         kept in memory only. A transition function is refused this on a net it
         holds, or a net inside one, with ``HeldByFiringError``, as it is the
         tie-break."""
         EncapsulatedNets.ensure_not_by_its_holder(self, "forgetting its cursors", _CURSOR_WHY)
         self._last_pick = None
-        self._ring_cursor = None
+        self._last_turn = None
 
     def _topology_key(self) -> tuple:
         return (id(self), len(self.places), len(self.transitions))
@@ -7076,7 +7048,7 @@ class Net(BaseModel):
         declaration order (subnet places among them) and then the transitions.
 
         A group is a named set of places and transitions of this net that only
-        drawings read: firing, stepping, token ids, saving and the events are
+        drawings read: firing, token ids, saving and the events are
         those of the same net with no groups. A node is in one group or none, a
         group holds no group, and a name may hold any character. A subnet's
         groups are its own, read from it (``subnet(name).groups``), and a port's
@@ -7157,7 +7129,7 @@ class SubnetPlace(PositionalArgsBaseModel):
     """A subnet place: a place of the net that holds one net of its own, its
     **subnet**, given when the net is built and kept for the net's whole life.
 
-    ``SubnetPlace("Level 3", build_level(), stepping="inner_first")``. The
+    ``SubnetPlace("Level 3", build_level())``. The
     subnet is a separate net, with its own marking, token ids, parameters and
     log, and the net around it reaches it only through its **port places**: the
     places its own definition marks ``Place(..., port=True)``. An arc of
@@ -7168,11 +7140,11 @@ class SubnetPlace(PositionalArgsBaseModel):
     list whichever net looks, and its ids are minted by the subnet. The subnet
     place itself holds no tokens, and no arc may name it.
 
-    ``stepping`` is the place's stepping rule (``Stepping``), as for a place
-    whose tokens carry nets: a deep step of the outer net counts the subnet as
-    one net at this place's position. The rule may be changed by assigning ``stepping``,
-    and a save keeps it, as a place's. A port's own stepping rule, if it is a nested
-    place, is the subnet's to give.
+    ``autonomous``, ``True`` unless given, says whether the subnet fires on its own, in
+    turn with the outer net, as for a place whose tokens carry nets (``Place``): it is a
+    member of the outer net's round at this place's position. It may be changed by assigning
+    ``autonomous``, and a save keeps it. A port that is a nested place says it of its own
+    nets, in the subnet.
 
     The subnet may be any built net. Built through a template (``Templates``)
     it carries the template's name, and the outer net can then be saved,
@@ -7186,9 +7158,8 @@ class SubnetPlace(PositionalArgsBaseModel):
 
     name: PlaceNodeName
     subnet: Net
-    stepping: Stepping = "inner_first"
-    group: Optional[str] = None
     autonomous: StrictBool = True
+    group: Optional[str] = None
     # The ``net_id`` of the net the subnet place belongs to (``Place._net``).
     _net: Optional[int] = PrivateAttr(default=None)
 
@@ -7198,9 +7169,8 @@ class SubnetPlace(PositionalArgsBaseModel):
             self,
             name: PlaceNodeName,
             subnet: Net,
-            stepping: Stepping = "inner_first",
-            group: Optional[str] = None,
             autonomous: StrictBool = True,
+            group: Optional[str] = None,
         ) -> None: ...
 
     @model_validator(mode="wrap")
@@ -7212,7 +7182,6 @@ class SubnetPlace(PositionalArgsBaseModel):
         borders: a net hands tokens to a subnet of its subnet by a transition of its
         own, through a port of its own. Every fault is told at once."""
         found: list[Fault] = []
-        values = _with_autonomous(values)
         if isinstance(values, dict):
             name, last = values.get("name"), len(cls.model_fields)
             if "port" in values:
@@ -7236,17 +7205,15 @@ class SubnetPlace(PositionalArgsBaseModel):
         if name in _SUBNET_PLACE_FIXED:
             raise AttributeError(_place_fixed_words("subnet place", self, name, "set on it"))
         if name == "autonomous":
-            name, value = "stepping", "inner_first" if value is True else "passive" if value is False else value
-        if name == "stepping":
-            _change_stepping(self, True, value, lambda: super(SubnetPlace, self).__setattr__(name, value))
+            _change_autonomous(self, True, value, lambda: super(SubnetPlace, self).__setattr__(name, value))
             return
         super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
         if name in _SUBNET_PLACE_FIXED:
             raise AttributeError(_place_fixed_words("subnet place", self, name, "deleted from it"))
-        if name == "stepping":
-            raise AttributeError(_stepping_deleted_words(self))
+        if name == "autonomous":
+            raise AttributeError(_autonomous_deleted_words(self))
         super().__delattr__(name)
 
     def __copy__(self) -> Self:
@@ -9448,7 +9415,7 @@ class HeldTokens:
       transition function are refused, with ``HeldByFiringError`` naming the
       firing, a removal or a replacement of a token being read, and any write into
       or run of a net such a token carries, or a net inside one (``held_still``);
-      deep stepping passes over such a net. So what a firing read is still true
+      no round of a net around gives such a net a turn. So what a firing read is still true
       when it lands."""
 
     @staticmethod
@@ -14836,11 +14803,11 @@ class KeptAnswers:
             KeptAnswers.wake_runs(net)
 
     @staticmethod
-    def passive_changed(net: Net, place: Union[Place, "SubnetPlace"]) -> None:
-        """``place`` of ``net`` became passive or stopped being so: whether a net is quiescent
+    def driven_changed(net: Net, place: Union[Place, "SubnetPlace"]) -> None:
+        """The nets of ``place`` of ``net`` became driven or stopped being so: whether a net is quiescent
         turns on it (``Quiescence``), for ``net`` and each net around it, at any depth, and for the
         nets of the tokens of ``place`` itself. The transitions that read the key of such a token
-        are marked, and nothing else is: the rule changes no other answer. Told before
+        are marked, and nothing else is: it changes no other answer. Told before
         ``unsettle``, which wakes the runs asleep."""
         marked: list[tuple[Net, tuple[str, ...]]] = []
 
@@ -15341,7 +15308,7 @@ class KeptAnswers:
 
     @staticmethod
     def _every(net: Net) -> list[Net]:
-        """``net`` and every net inside it, at any depth, passive places included."""
+        """``net`` and every net inside it, at any depth, driven ones included."""
         found = [net]
         seen = {id(net)}
         at = 0
@@ -15659,7 +15626,7 @@ class KeptAnswers:
         """``net`` and the nets its deep step enters now (``NestedNets.members``), at any
         depth, that have a transition that reads external state in or below them, in the
         order the tree is walked (``depth_first``). A net its step passes over, held by a
-        firing or in a passive place, is left out: no choice of ``net`` asks it again, so
+        firing or driven, is left out: no choice of ``net`` asks it again, so
         a recheck there wakes no one, and a wait at a transition function's return does
         not end over and over for it."""
         return KeptAnswers.depth_first(
@@ -15715,7 +15682,7 @@ class KeptAnswers:
         switched off, and its deadline (``Retries``), neither for a firing whose cancel was
         asked, on the clock of the tree in whole
         milliseconds since the Unix epoch. Every net inside is looked in, whether or not a
-        step of the net around enters it: one in a passive place, one a firing holds
+        round of the net around gives it a turn: a driven one, one a firing holds
         still, and one a token taken by a firing reserved or in flight carries. In
         the order the tree is walked (``depth_first`` over
         ``_inside``); within a net, the due instants of timed transitions in the order
@@ -15792,7 +15759,7 @@ class KeptAnswers:
     @staticmethod
     def inside(net: Net) -> Iterator[tuple[PathStep, Net]]:
         """Yield ``(step, inner)`` for every net one level inside ``net``, in walk order
-        (``NestedNets.walk``), passive places and nets held still included, and in each
+        (``NestedNets.walk``), driven nets and nets held still included, and in each
         place that holds nets, after the tokens at rest there, the tokens a firing
         reserved or in flight took from it (``_taken``), whose step says where the
         token was taken from."""
@@ -16492,7 +16459,7 @@ class TimedTransitions:
             raise refusal
 
     @staticmethod
-    def earliest(net: Net, after: int, passive: bool = False, fires: bool = True) -> Optional["_Next"]:
+    def earliest(net: Net, after: int, driven: bool = False, fires: bool = True) -> Optional["_Next"]:
         """What is first due later than ``after`` (``_Next``): the due instant of a
         timed transition noted enabled, ``"due"``, or the deadline, ``"deadline"``, or
         the next try, ``"try"``, of a firing between tries (``Retries``), in ``net`` or
@@ -16504,13 +16471,12 @@ class TimedTransitions:
         net by net in that order, each net's by firing id (``Flights.launch_due_in``).
         Then what its choice fires, a timed transition: of
         the nets, the first in the order a deep step comes to them
-        (``NestedNets.in_step_order``), its inner-first places before the net's own
-        turn, a take-turns ring from its cursor and its outer-first places last; of
+        (``NestedNets.in_step_order``), each net's round from where it resumes; of
         that net's own, the one its choice takes (``_chosen_first``), by priority and
         then the net's tie-break. A selector is not asked: where one chooses, this is
         the one the order gives. With ``after`` the clock's reading: what the net
-        waits for. With ``passive``, what a run waits for: the tries and deadlines in
-        the nets of passive places too, at any depth, which a run launches and fails
+        waits for. With ``driven``, what a run waits for: the tries and deadlines in
+        driven nets too, at any depth, which a run launches and fails
         though it fires nothing there, but for a net a firing holds (``members``). Without
         ``fires``, the tries and deadlines alone, which asks no function of a designer's."""
 
@@ -16520,7 +16486,7 @@ class TimedTransitions:
         entered = KeptAnswers.depth_first(
             net,
             lambda current: (
-                (member.net for member in NestedNets.lively_members(current, passive)) if NestedNets.any_nested(current)
+                (member.net for member in NestedNets.lively_members(current, driven)) if NestedNets.any_nested(current)
                 else ()
             ),
             enters,
@@ -16530,7 +16496,7 @@ class TimedTransitions:
         swept: list[tuple[tuple[int, int, int, int], _Next]] = []
         fired: list[_Next] = []
         for walked, current in enumerate(entered):
-            if fires and (not passive or not NestedNets.in_passive(current, net)):
+            if fires and (not driven or not NestedNets.in_driven(current, net)):
                 TimedTransitions.settled(current)
                 for transition in current.transitions:
                     state = current._timed.get(transition.name)
@@ -18316,17 +18282,13 @@ class _Writers:
         KeptAnswers.everything(net)
 
     @staticmethod
-    def set_stepping(net: Net, stepping: Mapping[str, Stepping]) -> None:
-        """Give each place of ``net`` named in ``stepping``, which has a stepping rule, the rule
-        given there. Which nets a deep step enters may then have changed (``KeptAnswers.unsettle``)."""
+    def set_autonomous(net: Net, autonomous: Mapping[str, bool]) -> None:
+        """Say of the nets of each place of ``net`` named in ``autonomous``, which holds nets,
+        whether they are, marking what turns on it (``KeptAnswers.driven_changed``)."""
         for place in net.places:
-            if place.name in stepping:
-                before = getattr(place, "stepping", None)
-                BaseModel.__setattr__(place, "stepping", stepping[place.name])
-                BaseModel.__setattr__(place, "autonomous", stepping[place.name] != "passive")
-                if (before == "passive") != (stepping[place.name] == "passive"):
-                    KeptAnswers.passive_changed(net, typing.cast(Union[Place, SubnetPlace], place))
-        KeptAnswers.unsettle(net)
+            if place.name in autonomous and getattr(place, "autonomous", None) != autonomous[place.name]:
+                BaseModel.__setattr__(place, "autonomous", autonomous[place.name])
+                KeptAnswers.driven_changed(net, typing.cast(Union[Place, SubnetPlace], place))
 
     @staticmethod
     def field(net: Net, name: str, value: Any) -> None:
@@ -19743,7 +19705,7 @@ class EncapsulatedNets:
       around is loaded as a whole. The knobs of a net inside stay with the
       program. Which net a net is inside is ``Containment``'s to say.
     - **Knobs and firing by name.** Setting a parameter, a transition's switch or a
-      place's stepping rule, and firing by name (``Fire``) stay with the program, its drivers and
+      place's ``autonomous``, and firing by name (``Fire``) stay with the program, its drivers and
       the runner. A transition function of the net around a net, while its firing
       holds the net, is refused them with ``HeldByFiringError`` (``ensure_controls``),
       on an encapsulated net and on one declared exposed alike: ``exposed`` exposes the
@@ -19761,7 +19723,7 @@ class EncapsulatedNets:
       command). The program, its drivers, the runner and a viewer keep all three.
       While a firing holds the net, the program is refused a press of its controls
       too, until the firing lands, as its knobs (``ensure_press``).
-    - **Stepping.** A transition function fires or steps no net of its tree, and none
+    - **Firing.** A transition function fires or steps no net of its tree, and none
       it took or read with its token, nor a net inside one (``ensure_not_driven``): a
       carried net fires on its own turn. It reads a net it holds, and steps a net it
       built.
@@ -20552,15 +20514,13 @@ class EncapsulatedNets:
 
 @dataclass(frozen=True, eq=False)
 class Member:
-    """One net in a place of a net, as a deep step of that net comes to it: where
-    it is (``step``, one level down from that net), the net, and the stepping rule
-    of its place. Passive state, listed by ``NestedNets.members``; where it stands
-    holds for the deep step it was listed in, since nothing around it moves until
-    something fires and the step ends there."""
+    """One net in a place of a net, as the round of that net comes to it: where it is
+    (``step``, one level down from that net) and the net. Listed by ``NestedNets.members``;
+    where it stands holds for the choice it was listed in, since nothing around it moves
+    until something fires and the choice ends there."""
 
     step: PathStep
     net: "Net"
-    stepping: Stepping
 
 
 class NestedNets:
@@ -20572,10 +20532,9 @@ class NestedNets:
     dict[str, Net]`` naming the nets it holds. A ``SubnetPlace``
     holds one net, its subnet, for the outer net's whole life. The outer net then:
 
-    - runs the inner nets as part of running itself, in the order the places' stepping
-      rules give (below): by one **deep step** at a time (``NetOperations.fire`` naming
-      none), or, in a concurrent run, by rounds that launch in every one of them
-      (``petritype.runtime``);
+    - runs the inner nets as part of running itself, in turn with its own transitions
+      (below): by one **deep step** at a time (``NetOperations.fire`` naming none), or, in a
+      concurrent run, by rounds that launch in every one of them (``petritype.runtime``);
     - gathers their events into its own log as ``Nested`` records (``drain``), with
       the path to the net they happened in and the net's stable ``net_id``;
     - lets an outer transition function reach inside the tokens it holds (``put``,
@@ -20586,43 +20545,32 @@ class NestedNets:
       only coupling: the one place a net shares is a port, with its own subnet,
       and no inner transition sees the outer net.
 
-    A subnet is one net at its place's position in walk order, under its place's
-    rule, and its path step names the place alone, ``PathStep("Level 3")``. While
-    a firing of the outer net that touches one of a subnet's ports is in flight
-    (launched and not yet landed), the subnet takes no turn (``members``), and
-    the program cannot step or change it (``subnet_scope``).
+    A subnet is one net at its place's position in walk order, and its path step names the
+    place alone, ``PathStep("Level 3")``. While a firing of the outer net that touches one of
+    a subnet's ports is in flight (launched and not yet landed), the subnet takes no turn
+    (``members``), and the program cannot step or change it (``subnet_scope``).
 
-    One deep step of a net fires at most one transition, in that net or anywhere
-    below it (PROTOCOL.md §12.3). It tries three bands in this order and stops at
-    the first firing, or failure, it comes to:
+    **Turns** (``rules/nets-inside-nets.md`` 23). Each net has a **round**, whose members are
+    the net itself and the autonomous nets directly inside it: the net first, then the nets in
+    walk order, which is places in declaration order, a place's tokens oldest first, a token's
+    nets in the order it gives them. A driven net, one in a place with ``autonomous=False``, is
+    no member: only the program fires it and the nets inside it.
 
-    1. every net in a place whose rule is ``"inner_first"`` (the default), in walk
-       order: a deep step of that net;
-    2. the **ring**: the net itself and every net in a place whose rule is
-       ``"take_turns"``, in walk order, starting after the member that fired last
-       and going round once. The net's own turn is one firing chosen by its own
-       selector; any other member's turn is a deep step of that net;
-    3. every net in a place whose rule is ``"outer_first"``, in walk order: a deep
-       step of that net.
+    One deep step of a net fires at most one transition, in that net or anywhere below it
+    (PROTOCOL.md §12.3). It goes round the members once and stops at the first firing, or
+    failure, it comes to. The net's own turn is one firing chosen by its own selector or
+    tie-break; the turn of a net inside is a deep step of that net, by its own round. A member
+    that can launch and reserve nothing is passed over.
 
-    A ``"passive"`` place is in no band: only the program steps its nets. **Walk
-    order** is places in declaration order, a place's tokens oldest first, a
-    token's nets in their declared order. A member's turn is a
-    deep step of its own, so every level follows the rules of its own places, and
-    one deep step still fires at most one transition in the whole tree.
+    The round resumes after the member that last took a turn, which each net keeps
+    (``Net._last_turn``): the one whose turn last launched or reserved a firing, one that failed
+    too. A ``fire`` that names a transition and a ``step`` of the net take no turn; the step of
+    a net in a concurrent run's round is its own turn. With no such member (a fresh net, a
+    loaded one, a copy), or once it has left the round (its token taken, or its place's nets
+    driven), the round begins with the net itself. It is kept in memory only.
 
-    The ring's **cursor** is the member whose turn last fired something, the net's
-    own ``net_id`` for its own turn: a ring turn moves it, a failed firing as well
-    as one that landed, and a firing in the other two bands leaves it where it
-    is. So does what the program asks for itself, a ``fire`` that names a
-    transition or a ``step`` of the net; a launch step of a concurrent run's round
-    is the net's own turn. With no cursor (a fresh net, a loaded one, a copy) or
-    one naming a net no longer in the ring (its token taken, or moved to a place
-    with another rule), the ring starts at the net itself. Each net keeps its own,
-    in memory only.
-
-    A net is quiescent deep when it and every net in its places whose rule is not
-    passive are at rest, at every depth: a deep step finds nothing to fire.
+    A net has nothing to fire when a deep step of it finds nothing: it and every autonomous
+    net inside it, at every depth.
 
     A path is a tuple of ``PathStep`` values, one per level, outermost first, and
     a firing inside an inner net is told as an ``InnerFiring``: the path to the
@@ -20677,8 +20625,7 @@ class NestedNets:
 
     @staticmethod
     def holds_nets_in(place: Union[Place, "SubnetPlace", QuantitativePlace]) -> bool:
-        """Whether ``place`` holds nets, so has a stepping rule: a subnet place, or
-        a place whose tokens carry nets."""
+        """Whether ``place`` holds nets: a subnet place, or a place whose tokens carry nets."""
         return isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.nested)
 
     @staticmethod
@@ -20686,7 +20633,7 @@ class NestedNets:
         """Yield ``(step, inner)`` for every inner net one level down, in walk order
         (places in declaration order, a place's tokens oldest first, a token's nets
         in their declared order, a subnet place's subnet as one net at its place's
-        position), passive places included. The step is as the marking stands now.
+        position), driven ones included. The step is as the marking stands now.
         The nets of tokens in a subnet's ports are the subnet's, one level further
         down."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
@@ -20816,54 +20763,52 @@ class NestedNets:
                 return (step, *found[0]), found[1]
         return None
 
-    # --- deep stepping (the stepping rule of each place) ---
+    # --- the turns of a round ---
 
     @staticmethod
-    def members(net: Net, passive: bool = False) -> list[Member]:
-        """Every net in a place of this net that deep stepping enters, in walk
-        order, each with its place's rule: a passive place's nets are left out, not
-        looked at, unless ``passive``, and so are the nets of a token a firing of this net holds
+    def members(net: Net, driven: bool = False) -> list[Member]:
+        """Every net in a place of this net that is a member of its round now, in walk
+        order: a driven place's nets are left out, not looked at, unless ``driven``, and so are
+        the nets of a token a firing of this net holds
         (``HeldTokens``), which no inner firing may touch meanwhile, and the subnet of
         a subnet place one of whose ports a transition of this net with a firing
         reserved or in flight has an arc on, other than an inhibitor arc
         (``held_subnets``): until that firing ends, the subnet takes no turn."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
-        return NestedNets._members_of(net, passive, None)
+        return NestedNets._members_of(net, driven, None)
 
     @staticmethod
-    def lively_members(net: Net, passive: bool = False) -> list[Member]:
+    def lively_members(net: Net, driven: bool = False) -> list[Member]:
         """Those of ``members`` that keep anything of their tree (``Within.lively``): each with
         something timed, reading external state or a firing in or below it among them."""
         lively = Within.lively(net)
-        found = NestedNets._members_of(net, passive, lively)
+        found = NestedNets._members_of(net, driven, lively)
         if net._check and lively is not None:
             KeptAnswers.agrees(
                 net, "the nets of its places that something is due in", [member.step for member in found],
-                [member.step for member in NestedNets._members_of(net, passive, None)
+                [member.step for member in NestedNets._members_of(net, driven, None)
                  if KeptAnswers.tree(member.net) != _BLANK],
             )
         return found
 
     @staticmethod
-    def _members_of(net: Net, passive: bool, among: Optional[Sequence[_Carrier]]) -> list[Member]:
+    def _members_of(net: Net, driven: bool, among: Optional[Sequence[_Carrier]]) -> list[Member]:
         """``members``, of the nets ``among`` names alone where given."""
-        rules = {
-            place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)
+        entered = {
+            place.name: place for place in net.places
+            if not isinstance(place, QuantitativePlace) and NestedNets.holds_nets_in(place) and (driven or place.autonomous)
         }
-        if not rules:
+        if not entered:
             return []
         held = {pair for _transition, firing_ids in net._reading for pair in HeldTokens.holds(firing_ids)}
         still = NestedNets.held_subnets(net)
         return [
-            Member(step, inner, rules[step.place])
+            Member(step, inner)
             for step, inner in (
-                NestedNets._walk_places([
-                    place for place in net.places if passive or rules.get(place.name) != "passive"
-                ])
-                if among is None else [(carrier.step, carrier.inner) for carrier in among]
+                NestedNets._walk_places(entered.values()) if among is None
+                else [(carrier.step, carrier.inner) for carrier in among if carrier.step.place in entered]
             )
-            if (passive or rules[step.place] != "passive") and (step.place, step.token) not in held
-            and step.place not in still
+            if (step.place, step.token) not in held and step.place not in still
         ]
 
     @staticmethod
@@ -20909,9 +20854,8 @@ class NestedNets:
         return [each for each in Retries.under_way(net) if each[0] in touching]
 
     @staticmethod
-    def in_passive(net: Net, within: Net) -> bool:
-        """Whether ``net`` sits inside a ``"passive"`` place of ``within`` at any
-        depth, so that a run on ``within`` launches nothing in ``net``."""
+    def in_driven(net: Net, within: Net) -> bool:
+        """Whether ``net`` is driven, or inside a net that is, in ``within`` at any depth, so that a run on ``within`` launches nothing in ``net``."""
         inner, seen = net, {id(net)}
         while inner is not within:
             inside = inner._inside
@@ -20919,45 +20863,42 @@ class NestedNets:
             if inside is None or outer is None or id(outer) in seen:
                 return False
             place = outer.place_named(inside[1])
-            if place is not None and NestedNets.holds_nets_in(place) and place.stepping == "passive":
+            if place is not None and NestedNets.holds_nets_in(place) and not place.autonomous:
                 return True
             seen.add(id(outer))
             inner = outer
         return False
 
     @staticmethod
-    def _groups(net: Net, members: Sequence[Member]) -> tuple[list[Member], list[Optional[Member]], list[Member]]:
-        """The three groups this net gives the turn to, in that order, of its ``members``:
-        the inner-first ones, its ring and the outer-first ones. The ring is this net
-        itself, ``None``, and its take-turns members in walk order, from the one after the
-        cursor; with no cursor, from this net itself. A cursor that names no member names a
-        net that is held, whose place in the ring it still marks, or one that has left
-        (``_after_a_held_net``)."""
-        ring: list[Optional[Member]] = [None, *(member for member in members if member.stepping == "take_turns")]
-        cursor = net._ring_cursor
-        start = 0 if cursor is None else next((
-            at + 1 for at, member in enumerate(ring) if (net if member is None else member.net).net_id == cursor
+    def round_of(net: Net, members: Sequence[Member]) -> list[Optional[Member]]:
+        """The round of ``net``, of itself, ``None``, and ``members``, in the order they have
+        their turns now: from the one after the member that last took a turn, or from the net
+        itself where none has or that one has left. One that is held, so not among
+        ``members``, still marks its place in the round (``_after_a_held_net``)."""
+        order: list[Optional[Member]] = [None, *members]
+        last = net._last_turn
+        if last is None:
+            return order
+        start = next((
+            at + 1 for at, member in enumerate(order) if (net if member is None else member.net).net_id == last
         ), None)
         if start is None:
-            start = NestedNets._after_a_held_net(net, ring, cursor)
-        return (
-            [member for member in members if member.stepping == "inner_first"],
-            ring[start:] + ring[:start],
-            [member for member in members if member.stepping == "outer_first"],
-        )
+            start = NestedNets._after_a_held_net(net, order, last)
+        return order[start:] + order[:start]
 
     @staticmethod
-    def _after_a_held_net(net: Net, ring: Sequence[Optional[Member]], cursor: int) -> int:
-        """Where in ``ring`` the turns of ``net`` go on after the net ``cursor`` names, which
+    def _after_a_held_net(net: Net, order: Sequence[Optional[Member]], last: int) -> int:
+        """Where in ``order`` the turns of ``net`` go on after the net ``last`` names, which
         is not in it: after the members that come before that net in walk order, where it
-        still rests in a take-turns place and so is held, or from ``net`` itself, at 0,
+        still rests in an autonomous place and so is held, or from ``net`` itself, at 0,
         where it has left."""
         before: set[int] = set()
         for _step, inner in NestedNets._walk_places([
-            place for place in net.places if NestedNets.holds_nets_in(place) and place.stepping == "take_turns"
+            place for place in net.places
+            if not isinstance(place, QuantitativePlace) and NestedNets.holds_nets_in(place) and place.autonomous
         ]):
-            if inner.net_id == cursor:
-                return 1 + sum([member is not None and member.net.net_id in before for member in ring])
+            if inner.net_id == last:
+                return 1 + sum([member is not None and member.net.net_id in before for member in order])
             before.add(inner.net_id)
         return 0
 
@@ -20965,22 +20906,14 @@ class NestedNets:
     def turns(
         net: Net, part: Literal["ahead", "behind"],
     ) -> list[Member]:
-        """The members whose turn falls in one part of this net's round, in the
-        order they are tried. ``"ahead"`` are the turns before the net's own: the
-        inner-first members, then the ring's members after the cursor.
-        ``"behind"`` are the turns after it: the rest of the ring, then the
-        outer-first members. A firing in flight holds none of them back.
-
-        The ring is as ``_groups`` gives it: after this net's own turn, every
-        take-turns member comes before its next; after the member at ``k``, those
-        after ``k`` come before it and those up to ``k`` after it; with no cursor, or
-        one that names a net that has left, all of them come after it."""
+        """The nets inside whose turn falls in one part of this net's round, in the order they
+        have it: ``"ahead"`` of the net's own turn or ``"behind"`` it (``round_of``). After this
+        net's own turn, every other member comes ahead of its next; with no turn taken yet, all
+        of them come behind it. A firing in flight holds none of them back."""
         EncapsulatedNets.ensure_may_read(net, "reading the turns of its round")
-        inner_first, ring, outer_first = NestedNets._groups(net, NestedNets.members(net))
-        own = ring.index(None)
-        if part == "ahead":
-            return inner_first + [member for member in ring[:own] if member is not None]
-        return [member for member in ring[own + 1:] if member is not None] + outer_first
+        order = NestedNets.round_of(net, NestedNets.members(net))
+        own = order.index(None)
+        return [member for member in (order[:own] if part == "ahead" else order[own + 1:]) if member is not None]
 
     @staticmethod
     def in_step_order(net: Net, enters: Callable[[Net], bool]) -> list[Net]:
@@ -21013,18 +20946,15 @@ class NestedNets:
 
     @staticmethod
     def took_own_turn(net: Net) -> None:
-        """This net took its own turn in its ring: the next round starts after it.
-        Its own choice counts as the turn, whatever comes of the firing: a deep step's, or
+        """This net took its own turn in its round, which resumes after it. Its own choice
+        counts as the turn, whatever comes of the firing: a deep step's, or
         a launch step's of a concurrent run, never a ``step`` the program asks for."""
-        net._ring_cursor = net.net_id
+        net._last_turn = net.net_id
 
     @staticmethod
     def took_turn(net: Net, member: Member) -> None:
-        """``member`` of this net took its turn and fired, or failed: the ring's
-        cursor moves to it if it is in the ring, and stays where it is for a
-        member of the other two bands."""
-        if member.stepping == "take_turns":
-            net._ring_cursor = member.net.net_id
+        """``member`` of this net's round took its turn: the round resumes after it."""
+        net._last_turn = member.net.net_id
 
     @staticmethod
     async def take_turn(net: Net, part: Literal["ahead", "behind"]) -> Optional[InnerFiring]:
@@ -21037,7 +20967,7 @@ class NestedNets:
         its failure is told to the observers and the log. A firing of a transition that
         waits for its launch is reserved. ``NetOperations.fire`` hands back a ``Firing``,
         which a program can wait for. The events of the launch are drained into this net's
-        log, the ring's cursor moves as ``took_turn`` says, and the firing is counted, and
+        log, the round resumes after that member, and the firing is counted, and
         named in ``last_landed``, by the net it happens in alone (``FiringCounts``). What
         an observer attached with
         ``stop_on_failure`` raised goes on out of the call, as out of
@@ -21109,7 +21039,7 @@ class NestedNets:
         part: Optional[Literal["ahead", "behind"]] = None,
     ) -> bool:
         """Whether a net that deep stepping enters below this one, at any depth, has
-        a transition that can fire now (passive places left out); with ``part``,
+        a transition that can fire now (driven nets left out); with ``part``,
         only the members of that part of this net's round (``turns``) and the
         nets below them."""
         EncapsulatedNets.ensure_may_read(net, "reading whether a net inside it can fire")
@@ -21398,7 +21328,7 @@ class NestedNets:
         The block is outside the subnet (``EncapsulatedNets``): an encapsulated subnet takes
         tokens only at its ports, and takes none from the program at all unless
         ``net`` and every net around it is declared exposed, an encapsulated net
-        shielding the nets inside it; stepping the subnet and reading it are not
+        shielding the nets inside it; firing the subnet and reading it are not
         writes. Called on a net a firing holds, the block holds the subnet for its
         transition function too: the subnet's knobs are the function's to read and not
         to set, and since the subnet is a net inside the one the function holds, it
@@ -21472,7 +21402,7 @@ class NestedNets:
     def duplicate(token: Any) -> Any:
         """A copy of a nested token whose inner nets are new nets: a deep copy,
         which gives every net in it its own ``net_id`` (same markings,
-        parameters, switches and stepping rules; nothing shared with the original). One in
+        parameters, switches and autonomous places; nothing shared with the original). One in
         which a key of a token cannot be read is refused as a restore is, with
         ``KeyFailedError``, or ``TypeMismatchError`` where the token is in a net that
         another token carries. The
@@ -21651,7 +21581,7 @@ class _FaultyParts:
         if isinstance(place, Place):
             kept.setdefault("type", Any)
             if "nested" in faulty:
-                kept.pop("stepping", None)
+                kept.pop("autonomous", None)
         try:
             made: Any = next(each for each in (Place, QuantitativePlace, SubnetPlace) if isinstance(place, each))(**kept)
         except Exception:  # what is left of it is no place
@@ -28413,8 +28343,8 @@ class NetOperations:
         no room for another firing, is not asked again, and one whose guard or filter
         raises has no time. On a real clock it is real time; on a simulated clock, the
         real time it takes is this divided by the clock's rate, and a clock that stands
-        still comes to it only by ``advance``. A net held by a firing, or in a passive
-        place, is not looked at. Beside it, ``RealTimeLimits`` gives the earliest
+        still comes to it only by ``advance``. A net held by a firing, or a driven
+        one, is not looked at. Beside it, ``RealTimeLimits`` gives the earliest
         real-time limit of a firing in flight."""
         EncapsulatedNets.ensure_may_read(net, "reading when it looks again")
         KeptAnswers.ask_rechecked(net)
@@ -28681,7 +28611,7 @@ class NetOperations:
         asked again, from its asking until it is next asked, whatever changes meanwhile,
         but not while it is switched off or has no room for another firing, the net-time deadline of a firing in flight or between
         tries, and the next try of a firing between tries whose transition is
-        switched on, neither for a firing whose cancel was asked (``KeptAnswers.due``). Every net inside counts, a passive place's
+        switched on, neither for a firing whose cancel was asked (``KeptAnswers.due``). Every net inside counts, a driven one
         and one a firing holds still among them, so it may come before what a run
         waits for (``waiting``); and it may be before the clock's reading: that thing
         is late, or held up. It never blocks and starts nothing; a program that draws
@@ -28698,7 +28628,7 @@ class NetOperations:
         would launch something as things stand, as a run reads it before it ends
         (``rules/time.md`` 20): in it, or in a net its deep step enters, a net held still counted free
         where the next step of the net around would let it go, or a try due in any net
-        of its tree no firing holds still, a passive place's included; or where none of
+        of its tree no firing holds still, a driven one included; or where none of
         the kinds holds: nothing enabled, reserved or due, or only firings in flight.
         Where a firing holds ``net`` itself and something in it is enabled or reserved, that firing
         (``HeldWaiting``), since nothing launches there meanwhile; else the first of the
@@ -30221,10 +30151,9 @@ class NetOperations:
         ``OutrankedError``; ``TokensBeingReadError`` or ``CarrierBusyError``, waiting
         for a free token; ``WaitingForThreadError``. The caller may ask again.
 
-        Naming none, it launches the net's choice, one deep step: the turns ahead of
-        its own (inner-first places, then the ring after its cursor), its selector's
-        choice, then the turns behind, by the stepping rules of its places
-        (``NestedNets``). Where the turn falls to a net inside, that firing is launched
+        Naming none, it launches the net's choice, one deep step: the first member of its
+        round, from where the round resumes, that can launch, the net itself by its
+        selector's choice (``NestedNets``). Where the turn falls to a net inside, that firing is launched
         there, its handle's ``path`` the way down. ``None``
         when nothing can launch now, which is no error, and does not say that the nets
         inside have finished: a transition function may still run there. Refused only while
@@ -30328,7 +30257,7 @@ class NetOperations:
         turn by the net's selector or tie-break, each as many times as its
         auto-concurrency and its tokens allow, within the thread limit
         (``threads``, as for ``fire``). Nothing in the nets inside it launches, and whose
-        turn it is among the net and its take-turns nets stays as it was (``NestedNets``),
+        turn it is among the members of its round stays as it was (``NestedNets``),
         as for a ``fire`` that names a transition. Nothing
         lands while it launches; inline transition functions run as they launch and land in launch
         order before it returns. With ``wait`` it returns once every firing it launched

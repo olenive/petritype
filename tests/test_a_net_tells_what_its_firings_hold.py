@@ -650,19 +650,19 @@ def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("stepping, counted", [("inner_first", True), ("passive", False)])
-def test_a_net_in_a_place_that_takes_no_turn_sets_no_time_to_look_again(stepping, counted):
+@pytest.mark.parametrize("autonomous", [True, False])
+def test_a_net_in_a_place_that_takes_no_turn_sets_no_time_to_look_again(autonomous):
     inner = NetOperations.build([
         Place("Sky", int, [1]), Place("Seen", int),
         Transition("Look", lambda x: x, inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")],
                    reads_external_state=ExternalState(recheck_every=datetime.timedelta(minutes=1))),
     ])
-    net = NetOperations.build([Place("Shelf", Net, [inner], nested=True, stepping=stepping)],
+    net = NetOperations.build([Place("Shelf", Net, [inner], nested=True, autonomous=autonomous)],
                               clock=Clock.simulated(ONE_INSTANT))
     TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a minute
     minute = datetime.timedelta(minutes=1)
     assert NetOperations.recheck_in(inner) == minute
-    assert NetOperations.recheck_in(net) == (minute if counted else None), "only a net a step of the net enters counts"
+    assert NetOperations.recheck_in(net) == (minute if autonomous else None), "only a net a step of the net enters counts"
 
 
 # --- what is in flight in a tree, for the heartbeat -----------------------------------------

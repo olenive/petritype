@@ -113,7 +113,7 @@
            "serializable": true
           }
          ],
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Level 2",
@@ -136,7 +136,7 @@
            "serializable": true
           }
          ],
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Outside",

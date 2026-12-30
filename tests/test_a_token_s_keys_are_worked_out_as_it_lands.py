@@ -256,12 +256,12 @@ def recorded_tanks(asked: list):
 
 
 def recorded_port(asked: list, fails: AbstractSet[str], on_a_thread: bool = False):
-    """The factory of the port of ``TestAChangeInACarriedNet``, its places stepped
-    inner first, with a second crate in its bay."""
+    """The factory of the port of ``TestAChangeInACarriedNet``, its nets
+    autonomous, with a second crate in its bay."""
     @petri_net(name="port")
     def factory() -> Net:
         outer, _inner, bay = TestAChangeInACarriedNet.port(
-            asked, loads=True, fails=fails, on_a_thread=on_a_thread, stepping="inner_first",
+            asked, loads=True, fails=fails, on_a_thread=on_a_thread, autonomous=True,
         )
         NestedNets.put(bay, "Crates", [2])
         return outer
@@ -1108,7 +1108,7 @@ def yard_of_bays(
     fails: AbstractSet[str], *, breaks: bool = False, on_a_thread: bool = True, observed: bool = False,
     retried: bool = False,
 ):
-    """The factory of a net whose ``Yards``, stepped inner first, holds a bay keyed by
+    """The factory of a net whose ``Yards`` holds a bay keyed by
     its crates, a key in ``fails`` raising. The bay's ``Load`` moves its one crate
     out, on a thread or inline; with ``breaks`` its function raises, so the crate is
     put back. ``observed``: an observer that stops on failure raises as a landing is
@@ -1139,7 +1139,7 @@ def yard_of_bays(
                        **({"tries": 2, "wait_between_tries": Timings.after(MINUTE)} if retried else {})),
         ], exposed=True)
         net = NetOperations.build([
-            Place("Yards", Net, [bay], nested=True, stepping="inner_first", keys={"crates": Key(crates, kind=int)}),
+            Place("Yards", Net, [bay], nested=True, keys={"crates": Key(crates, kind=int)}),
         ], exposed=True)
         if observed:
             NetOperations.observe(net, at_a_landing, inside=True, stop_on_failure=True)
@@ -1496,7 +1496,7 @@ class TestAChangeInACarriedNet:
     @staticmethod
     def port(
         asked: list, loads: bool = False, fails: AbstractSet[str] = frozenset(), on_a_thread: bool = False,
-        stepping: str = "passive",
+        autonomous: bool = False,
     ) -> tuple[Net, Net, Net]:
         """A port whose ``Yards`` holds a yard whose ``Bays`` holds a bay, each place
         that holds nets keyed by the crates inside, at any depth, a place in ``fails``
@@ -1514,11 +1514,11 @@ class TestAChangeInACarriedNet:
 
         bay = Templates.build("keys-port-bay-thread" if on_a_thread else "keys-port-bay-loads" if loads else "keys-port-bay")
         inner = NetOperations.build([
-            Place("Bays", Net, [bay], nested=True, stepping=stepping, keys={"crates": counted("Bays")}),
+            Place("Bays", Net, [bay], nested=True, autonomous=autonomous, keys={"crates": counted("Bays")}),
             Place("Crates", int),
         ], exposed=True)
         outer = NetOperations.build([
-            Place("Yards", Net, [inner], nested=True, stepping=stepping, keys={"crates": counted("Yards")}),
+            Place("Yards", Net, [inner], nested=True, autonomous=autonomous, keys={"crates": counted("Yards")}),
         ], exposed=True)
         return outer, inner, bay
 
@@ -1586,7 +1586,7 @@ class TestAChangeInACarriedNet:
 
     def test_a_deep_step_of_the_net_around_asks_once_as_it_ends(self):
         asked: list = []
-        outer, inner, bay = self.port(asked, loads=True, stepping="inner_first")
+        outer, inner, bay = self.port(asked, loads=True, autonomous=True)
         NestedNets.put(bay, "Crates", [2])
         del asked[:]
         run(NetOperations.fire(outer))
@@ -1715,7 +1715,7 @@ class TestARun:
     launch, its input, as a program's call does, and a key that fails there ends it
     as a failed firing ends it: it launches nothing more, lands what is in flight and
     raises the key's error, the change standing and the token resting without keys.
-    The port of ``TestAChangeInACarriedNet``, its places stepped inner first."""
+    The port of ``TestAChangeInACarriedNet``, its nets autonomous."""
 
     @pytest.mark.parametrize("mode", MODES)
     def test_each_change_asks_each_carrier_once_and_no_read_asks(self, mode):
@@ -1723,7 +1723,7 @@ class TestARun:
         change; a concurrent run launches it in its launch phase and lands it in its
         land phase, two changes."""
         asked: list = []
-        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first")
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, autonomous=True)
         NestedNets.put(bay, "Crates", [2])
         del asked[:]
         run(Runner.run(RunContext(net=outer, mode=mode)))
@@ -1749,7 +1749,7 @@ class TestARun:
         asked: list = []
         fails: set[str] = set()
         failing = "Bays" if depth == 1 else "Yards"
-        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first", fails=fails)
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, autonomous=True, fails=fails)
         on_a_clock(outer, clock)
         NestedNets.put(bay, "Crates", [2])
         fails.add(failing)
@@ -1780,7 +1780,7 @@ class TestARun:
     def test_where_two_carriers_fail_the_inner_s_error_ends_the_run_and_the_outer_s_is_noted(self):
         asked: list = []
         fails: set[str] = set()
-        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first", fails=fails)
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, autonomous=True, fails=fails)
         fails.update({"Bays", "Yards"})
         del asked[:]
         with pytest.raises(KeyFailedError) as raised:
@@ -1815,7 +1815,7 @@ class TestARun:
                        inline=True),
         ], exposed=True)
         net = NetOperations.build([
-            Place("Tanks", Net, [tank], nested=True, stepping="inner_first", keys={"level": Key(level, kind=float)}),
+            Place("Tanks", Net, [tank], nested=True, keys={"level": Key(level, kind=float)}),
         ], exposed=True)
         del asked[:]
         with pytest.raises(KeyFailedError) as raised:

@@ -103,7 +103,7 @@ def bay_form(marking: Any, **parts: Any) -> dict:
 
 def bin_form(template: str = "Bin", marking: Any = None) -> dict:
     """The form of a bin, written out: building one is counted (``BUILT``)."""
-    return {"template": template, "marking": marking or {}, "params": {}, "switched_on": {"Work": True}, "stepping": {}}
+    return {"template": template, "marking": marking or {}, "params": {}, "switched_on": {"Work": True}, "autonomous": {}}
 
 
 def yard_form(marking: Any, **parts: Any) -> dict:
@@ -130,7 +130,7 @@ def every_fault() -> dict:
         },
         "params": {"speed": "fast"},
         "switched_on": {"Pick": "yes", "Open": True, "Call": True},
-        "stepping": {"North": "inner_first", "Crates": "passive", "South": "inner_first"},
+        "autonomous": {"North": True, "Crates": False, "South": True},
     }
 
 
@@ -251,7 +251,7 @@ def test_a_form_saved_from_another_template_is_told_alone_and_none_of_its_names(
 
 def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     net = yard()
-    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}  # it leaves out its parameters, switches and stepping rules too
+    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}  # it leaves out its parameters, switches and autonomous places too
     refusal = refused(lambda: Questions.ask("guard", "Pick", lambda: NetJson.load_into(net, wrong)))
     assert kinds(refusal) == ["ReadOnlyError"]
 
@@ -273,7 +273,7 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
 
 
 @pytest.mark.parametrize("saved, words", [
-    (7, "a saved net is an object with marking, params, switched_on, stepping and counts, not int"),
+    (7, "a saved net is an object with marking, params, switched_on, autonomous and counts, not int"),
     ({"marking": []}, "a marking is an object of place name to list of tokens, not list"),
     ({"marking": {"Shelf": 5}}, "the tokens of 'Shelf' must be a list, not int"),
     ({"marking": {"North": {}}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
@@ -283,8 +283,8 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     ({"marking": {"North": [{**bay_form({}), "template": ["Bay"]}]}}, "a saved net names the template that rebuilds it"),
     ({"params": []}, "params must be an object"),
     ({"switched_on": []}, "switched_on must be an object of transition name to boolean"),
-    ({"stepping": []},
-     'stepping must be an object of place name to "inner_first", "take_turns", "outer_first" or "passive"'),
+    ({"autonomous": []},
+     'autonomous must be an object of place name to boolean'),
     ({"counts": []}, 'counts must be an object of transition name to {"landed": n, "failed": n}'),
     ({"counts": {"Pick": 3}}, 'counts must be an object of transition name to {"landed": n, "failed": n}, not 3 for \'Pick\''),
 ])
@@ -307,9 +307,9 @@ def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
 def test_a_template_that_is_no_text_is_malformed_whether_a_template_built_the_net_or_not(make, template):
     """And it is told with what else is wrong, since the form may be of no other template."""
     net = make()
-    form = {**NetJson.save(net), "template": template, "marking": {"Rack": ["x"]}, "stepping": 3}
+    form = {**NetJson.save(net), "template": template, "marking": {"Rack": ["x"]}, "autonomous": 3}
     refusal = refused(lambda: NetJson.load_into(net, form))
-    assert [getattr(each, "what", None) for each in told(refusal)] == ["template", None, "stepping"]
+    assert [getattr(each, "what", None) for each in told(refusal)] == ["template", None, "autonomous"]
     assert kinds(refusal) == ["MalformedSaveError", "TypeMismatchError", "MalformedSaveError"]
     assert net.place("Rack").tokens == [1]
 
@@ -328,11 +328,11 @@ def test_a_failed_firing_names_a_malformed_form_s_error():
 def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
     refusal = refused(lambda: NetJson.load_into(yard(), {
         "marking": with_subnets(yard(), {"Shelf": 5}), "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True},
-        "stepping": {"North": "passive", "Crates": 0, "South": None}, "counts": {"Pick": {}, "Open": {}},
+        "autonomous": {"North": False, "Crates": 0, "South": None}, "counts": {"Pick": {}, "Open": {}},
         "highest_firing": "x",
     }))
     assert [each.what for each in told(refusal)] == [
-        "Shelf", "params", "switched_on", "switched_on", "stepping", "stepping", "counts", "counts",
+        "Shelf", "params", "switched_on", "switched_on", "autonomous", "autonomous", "counts", "counts",
         "highest_firing",
     ]
 
@@ -343,16 +343,16 @@ def test_the_error_that_a_token_or_a_key_met_is_its_reasons_cause():
     assert refusal.expected is int and refusal.found is str
 
 
-def test_malformed_switches_stepping_rules_and_counts_are_three_reasons_in_the_words_each_the_first_three_of_many():
+def test_malformed_switches_autonomous_places_and_counts_are_three_reasons_in_the_words_each_the_first_three_of_many():
     names = [f"Pick {number}" for number in range(4)]
     net = NetOperations.build([
         Place("In", int), *(Transition(name, lambda n: None, inputs=[Arcs.take("n", "In")]) for name in names),
         *(Place(f"Bins {number}", Net, nested=True) for number in range(4)),
     ])
-    stepping = {f"Bins {number}": "no" for number in range(4)}
-    saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "stepping": stepping, "counts": dict.fromkeys(names, 1)}
+    autonomous = {f"Bins {number}": "no" for number in range(4)}
+    saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "autonomous": autonomous, "counts": dict.fromkeys(names, 1)}
     said = str(refused(lambda: NetJson.load_into(net, saved))).split("; also, ")
-    assert [each.split(" must")[0].split()[-1] for each in said] == ["switched_on"] * 3 + ["stepping"] * 3 + ["counts"] * 3
+    assert [each.split(" must")[0].split()[-1] for each in said] == ["switched_on"] * 3 + ["autonomous"] * 3 + ["counts"] * 3
     assert said[2].endswith("\"no\" for 'Pick 2', and 1 more") and said[5].endswith("\"no\" for 'Bins 2', and 1 more")
     assert said[8].endswith("1 for 'Pick 2', and 1 more")
 

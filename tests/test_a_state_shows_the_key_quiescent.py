@@ -11,6 +11,7 @@ from petritype import Arcs, Filters, Key, KeyFailedError, Net, NetOperations, Pl
 from petritype.core.keys import Keys
 from petritype.runner.protocol import ErrorCode
 from petritype.runner.translate import Tokens
+from firing_helpers import after_its_turn
 from scrapped_cars import QUIESCENT, Counted, Yard, external
 from tests.test_runner_owner import Harness, result
 
@@ -26,9 +27,9 @@ def crush(car: Net) -> int:
 def two_lots() -> Net:
     """``Cars``, where ``Crush`` filters on the key, and ``Shed``, where nothing does. A fire that leaves
     the choice to the net drains the first car."""
-    return Yard.yard(Yard.car(1), Yard.car(0), crush=crush, more=(
+    return after_its_turn(Yard.yard(Yard.car(1), Yard.car(0), crush=crush, more=(
         Place("Shed", Net, [Yard.car(0)], nested=True, keys={"plate": Key(lambda car: 7, kind=int)}), Place("Labels", int, [7]),
-    ), keys={"plate": Key(lambda car: 7, kind=int)}, stepping="inner_first", params={"finished": True})
+    ), keys={"plate": Key(lambda car: 7, kind=int)}, params={"finished": True}))
 
 
 def test_a_state_shows_the_key_only_where_an_arc_filters_on_it():
@@ -107,7 +108,7 @@ async def test_a_connection_s_filter_reads_the_key_and_no_line_tells_that_it_has
 
 @petri_net(name="plated yard")
 def plated_yard() -> Net:
-    return Yard.yard(Yard.car(1, **external(VALVE)), crush=crush, stepping="outer_first", params={"wanted": 7},
+    return Yard.yard(Yard.car(1, **external(VALVE)), crush=crush, params={"wanted": 7},
                      filter=Filters.equal("plate", 9), keys={"plate": Key(lambda car: 7, kind=int)})
 
 
@@ -168,7 +169,7 @@ async def test_a_port_shows_the_key_in_the_state_of_the_net_whose_own_arc_filter
 
 @petri_net(name="valve yard")
 def valve_yard() -> Net:
-    return Yard.yard(Yard.car(1, **external(VALVE)), crush=crush, stepping="outer_first")
+    return Yard.yard(Yard.car(1, **external(VALVE)), crush=crush)
 
 
 def of_tokens(tokens: list[dict]) -> bool:
@@ -205,7 +206,7 @@ async def test_a_token_whose_own_keys_failed_still_has_the_key():
             raise ValueError("the plate fell off")
         return 7
 
-    yard = Yard.yard(Yard.car(1), keys={"plate": Key(plate, kind=int)}, filter=Filters.not_equal("quiescent", True), stepping="passive")
+    yard = Yard.yard(Yard.car(1), keys={"plate": Key(plate, kind=int)}, filter=Filters.not_equal("quiescent", True), autonomous=False)
     cars = yard.place("Cars")
     [car] = cars.tokens
     assert Tokens.keys(yard, cars, car, Keys.kept_at(cars, 0, car)) == {"plate": 7, "quiescent": True}

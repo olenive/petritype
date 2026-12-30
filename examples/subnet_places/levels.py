@@ -155,8 +155,8 @@ def levels() -> Net:
     and reset; it records its events, so ``journey`` can drain them."""
     return NetOperations.build([
         Place("Door", Hero, [Hero(name=name, xp=0, fought=False) for name in HEROES]),
-        SubnetPlace("Level 1", level(reward=1), stepping="take_turns"),
-        SubnetPlace("Level 2", level(reward=2), stepping="take_turns"),
+        SubnetPlace("Level 1", level(reward=1)),
+        SubnetPlace("Level 2", level(reward=2)),
         Place("Outside", Hero),
         Transition(
             "Enter", enters,
@@ -179,7 +179,7 @@ def levels() -> Net:
     ], record_events=True)
 
 
-# --- stepping ---------------------------------------------------------------------------------
+# --- firing -----------------------------------------------------------------------------------
 
 
 async def step(world: Net) -> Optional[Union[str, InnerFiring]]:

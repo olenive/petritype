@@ -1312,7 +1312,7 @@ def test_a_due_try_does_not_launch_inside_a_carried_net_read_by_a_firing():
     asyncio.run(go())
 
 
-def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its_deadline():
+def test_a_run_launches_a_due_try_inside_a_driven_subnet_and_fails_one_past_its_deadline():
     from petritype import SubnetPlace
 
     script = Script("fail", "charge")
@@ -1342,7 +1342,7 @@ def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its
         inner_firing = await NetOperations.fire(inner, "Work")
         assert inner_firing is not None and inner_firing.between_tries
 
-        # The run fires nothing in the passive subnet, but its try is the firing carrying on.
+        # The run fires nothing in the driven subnet, but its try is the firing carrying on.
         summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
         assert summary.quiesced and summary.counts.landed == 1
         assert inner_firing.outcome is not None and inner_firing.outcome.landed and len(script.handed) == 2
@@ -1350,7 +1350,7 @@ def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its
 
     asyncio.run(go())
 
-    # A passed deadline inside a passive subnet still fails during a run on the outer net.
+    # A passed deadline inside a driven subnet still fails during a run on the outer net.
     deadline_inner = NetOperations.build(
         [
             Place("In", int, [7]),

@@ -79,7 +79,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -159,7 +159,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {},
         "highest_firing": 0
        }
@@ -222,7 +222,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -274,7 +274,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -325,7 +325,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -372,7 +372,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -448,7 +448,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {},
         "highest_firing": 0
        }
@@ -505,7 +505,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -553,7 +553,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -629,7 +629,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {},
         "highest_firing": 0
        }

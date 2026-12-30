@@ -56,7 +56,7 @@ async def started(h: Harness, net: str, moving: bool, until: int, *, threads: in
 async def test_a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock(
     reserved: bool, mode: Optional[str],
 ):
-    """``Ping``, due 4 seconds past nine in a passive place's net, where no run fires:
+    """``Ping``, due 4 seconds past nine in a driven place's net, where no run fires:
     on a clock that moves the net stops ``until_reached``, and on one that stands still
     ``waiting``, at the instant ``Ping`` is due, with the same fields. A ``"24/7"`` net
     stops there too, on either clock; on one that stands still it idled, running on."""
@@ -251,7 +251,7 @@ async def test_a_started_net_with_a_firing_in_flight_names_a_try_due_that_waits_
 
 
 async def test_a_started_net_with_a_firing_in_flight_names_what_a_net_no_run_fires_in_left_due():
-    """``Ping``, in a passive place's net, which ``Mix``'s landing would not launch:
+    """``Ping``, in a driven place's net, which ``Mix``'s landing would not launch:
     the reason is ``until_reached`` still, since a firing is in flight."""
     held = Held()
     found = await stopped_in_flight(held, busy(held, *lot_nodes(False)()), threads=4)

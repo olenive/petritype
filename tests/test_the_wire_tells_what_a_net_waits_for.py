@@ -152,7 +152,7 @@ async def test_a_started_net_whose_try_waits_for_its_switch_stops_waiting_for_it
 
 
 def lot_nodes(reserved: bool) -> Any:
-    """``Ping``, every 4 seconds, in the net of a passive place, which no run fires in;
+    """``Ping``, every 4 seconds, in the net of a driven place, which no run fires in;
     with ``reserved``, ``Hold`` beside it."""
     def nodes() -> list[Any]:
         inner = NetOperations.build([
@@ -230,15 +230,15 @@ async def test_a_state_reads_what_the_net_waits_for_which_moves_no_stamp():
 
 
 def lot_with_a_till() -> list[Any]:
-    """``Charge``, as in ``till_nodes``, in the net of a passive place, and ``Hold``."""
+    """``Charge``, as in ``till_nodes``, in the net of a driven place, and ``Hold``."""
     return [
         Place("Lot", Net, [NetOperations.build(till_nodes(), exposed=True)], nested=True, autonomous=False),
         *hold_nodes(),
     ]
 
 
-async def test_a_state_carries_no_waiting_where_a_try_is_due_in_a_passive_net():
-    """``Charge``'s next try is due in the net of a passive place, which a run launches
+async def test_a_state_carries_no_waiting_where_a_try_is_due_in_a_driven_net():
+    """``Charge``'s next try is due in the net of a driven place, which a run launches
     though it fires nothing new there: the state carries no ``waiting``, ``Hold``
     reserved beside it, and a started net launches the try, then stops waiting for
     ``Hold``'s launch (``rules/time.md`` 20)."""

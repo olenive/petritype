@@ -172,11 +172,11 @@ class Crate(BaseModel):
         return {"left": self.left, "right": self.right}
 
 
-def build_shelf(boxes: list[Box], stepping=None, record_events: bool = True, **options) -> Net:
-    """An outer net with nothing of its own to fire: ``Shelf`` holds boxes, under
-    ``stepping`` (the default when ``None``)."""
+def build_shelf(boxes: list[Box], autonomous: bool = True, record_events: bool = True, **options) -> Net:
+    """An outer net with nothing of its own to fire: ``Shelf`` holds boxes, whose
+    nets are ``autonomous`` or not."""
     return NetOperations.build([
-        Place("Shelf", Box, boxes, nested=True, stepping=stepping),
+        Place("Shelf", Box, boxes, nested=True, autonomous=autonomous),
     ], record_events=record_events, **options)
 
 
@@ -238,11 +238,11 @@ class TestDeclaringNestedTokens:
         with pytest.raises(TypeError, match="dict of str to Net"):
             Place("Shelf", Liar, [Liar()], nested=True)
 
-    def test_a_stepping_rule_needs_a_place_that_holds_nets(self):
-        with pytest.raises(ValueError, match="holds no nets, so it has no stepping rule"):
+    def test_only_a_place_that_holds_nets_says_whether_they_are_autonomous(self):
+        with pytest.raises(ValueError, match="holds no nets, so it cannot say whether they are autonomous"):
             Place("Shelf", Box, autonomous=False)
-        assert Place("Shelf", Box).stepping is None
-        assert Place("Shelf", Box, nested=True).stepping == "inner_first", "the default"
+        assert Place("Shelf", Box).autonomous is None
+        assert Place("Shelf", Box, nested=True).autonomous is True, "the default"
 
     def test_every_net_has_its_own_net_id(self):
         a, b = build_counter([]), build_counter([])
@@ -265,28 +265,20 @@ class TestRunningInnerNets:
         # Each firing is counted by the net it fired in, and by no net around it.
         assert FiringCounts.of_net(shelf) == Counts()
 
-    @pytest.mark.parametrize("stepping", ["outer_first", "inner_first"])
-    def test_order_is_the_rule_s_then_place_token_net_order_repeated(self, stepping):
+    def test_the_order_is_the_net_and_then_place_token_and_net_order_repeated(self):
         crate = Crate(left=build_counter([1]), right=build_counter([2, 3]))
         shelf = NetOperations.build([
             Place("Seed", int, [0]),
             Transition("Own", tick, inputs=[Arcs.take("x", "Seed")], outputs=[Arcs.output("done", "Done")]),
             Place("Done", int),
-            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping=stepping),
-            Place("Crates", Crate, [crate], nested=True, stepping=stepping),
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True),
+            Place("Crates", Crate, [crate], nested=True),
         ], record_events=True)
         run(fire_and_land(shelf, times=None))
-        inside = [
-            (at("Shelf", 2, "counter"), "Up"),
-            (at("Shelf", 2, "counter"), "Up"),
-            (at("Crates", 3, "left"), "Up"),
-            (at("Crates", 3, "right"), "Up"),
-            (at("Crates", 3, "right"), "Up"),
+        assert firings(shelf.drain_events()) == [
+            ((), "Own"), (at("Shelf", 2, "counter"), "Up"), (at("Crates", 3, "left"), "Up"), (at("Crates", 3, "right"), "Up"),
+            (at("Shelf", 2, "counter"), "Up"), (at("Crates", 3, "right"), "Up"),
         ]
-        own = [((), "Own")]
-        # Outer first, the old default: the net's own firing first. Inner first, the
-        # default: every inner net at rest before it.
-        assert firings(shelf.drain_events()) == (own + inside if stepping == "outer_first" else inside + own)
 
     def test_the_runner_fires_inner_firings_and_quiesces_on_them(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1, 2]))])
@@ -315,8 +307,8 @@ class TestRunningInnerNets:
         assert tokens(tokens(shelf, "Shelf")[0].inner, "High") == [2, 3]
         assert FiringCounts.by_transition(tokens(shelf, "Shelf")[0].inner) == {"Up": Counts(reserved=2, launched=2, landed=2)}
 
-    def test_a_passive_place_leaves_its_nets_unfired_until_the_program_steps_them(self):
-        """A transition function steps no net it took, so a net in a passive
+    def test_a_driven_place_leaves_its_nets_unfired_until_the_program_steps_them(self):
+        """A transition function steps no net it took, so a net in a driven
         place fires only when the program steps it; ``Open`` then takes the
         box."""
         def open_box(box: Box) -> Box:
@@ -609,10 +601,10 @@ class TestObservability:
         def crushing(crush: bool) -> bool:
             return crush
 
-        # Outer first, so that the crush comes before the counter can count the 5;
+        # The net's own turn is the first, so the crush comes before the counter can count the 5;
         # declared exposed, so that the program reaches the counter's port.
         shelf = NetOperations.build([
-            Place("Shelf", Box, [Box(label="a", inner=build_counter([1]))], nested=True, stepping="outer_first"),
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1]))], nested=True),
             Transition("Crush", crush, guard=Guards.function(crushing), inputs=[Arcs.take("box", "Shelf")]),
         ], params={"crush": False}, record_events=True, exposed=True)
         box = tokens(shelf, "Shelf")[0]
@@ -679,7 +671,7 @@ def _policy(policy: str) -> Net:
 class TestTheJourney:
 
     @pytest.mark.parametrize("policy", ["first_declared", "last_declared", "round_robin", "random:1", "random:2", "random:3"])
-    def test_plain_stepping_delivers_every_passenger_to_arrived(self, policy):
+    def test_the_city_s_own_choices_deliver_every_passenger_to_arrived(self, policy):
         city = _policy(policy)
         if not policy.startswith("random:"):
             assert {net.tie_break for net in (city, *(inner for _step, inner in NestedNets.walk(city)))} == {policy}

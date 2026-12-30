@@ -38,7 +38,7 @@ class Docks:
                     raise RuntimeError(f"the {name} key broke")
             return 1
 
-        return Place(name, Net, [net], nested=True, stepping="inner_first", keys={"boxes": Key(boxes, kind=int)})
+        return Place(name, Net, [net], nested=True, keys={"boxes": Key(boxes, kind=int)})
 
     def factory(self):
         async def pack(box: int) -> int:

@@ -400,7 +400,7 @@ library answers it (since 2026-12-21), a reading (§4). It is absent where a
 run that went on would launch something (since 2026-12-22): in the net, or in a
 net its deep step enters (§12.3), a net held still counted free where the next
 step of the net around would let it go, or a try due in any net of the tree no
-firing holds still, a passive place's included, unless all of it waits for a
+firing holds still, a driven one included, unless all of it waits for a
 thread as below; a net a firing holds launches nothing, so its own state says
 what is due there, or which firing holds back what is enabled or reserved
 there; and where none of these holds. For a net inside that a firing holds
@@ -413,7 +413,7 @@ any other, since neither launches until that firing lets go (since
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order whose cancel was not asked (§5.2), to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
 | `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
-| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try, or deadline of a firing between tries or in flight (in flight since 2026-12-29, unless its function returned in time), but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a driven one included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try, or deadline of a firing between tries or in flight (in flight since 2026-12-29, unless its function returned in time), but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
 | `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too, the first of several to take hold (§12.3), as `clock` names it too |
@@ -461,10 +461,10 @@ once per generation and lays it out.
   subnet place (which holds no tokens), whether tokens of this place have a
   JSON form (decides whether `inject` and `get_token` with `kind: "json"` can
   work); `nested?`, `true` when tokens of this place may hold nets of their
-  own (§12); `stepping?`, present exactly on a place that holds nets (a
-  nested place or a subnet place), the rule by which deep stepping fires the
-  nets in it, one of `"inner_first"`, `"take_turns"`, `"outer_first"` and
-  `"passive"` (§12.3); `port?`, `true` on a place that the net's definition
+  own (§12); `autonomous?`, present exactly on a place that holds nets (a
+  nested place or a subnet place), `true` where its nets launch in turn with
+  the net around them and `false` where they are driven, fired by the program
+  alone (§12.3); `port?`, `true` on a place that the net's definition
   marks as a port (§12.7), where a net not declared exposed takes tokens from
   outside (`exposed?`, below), in the net's own topology, whichever net it
   is: a subnet, whose ports the net around it reaches by its arcs, a net a
@@ -489,7 +489,7 @@ once per generation and lays it out.
   viewer already has the token's colour. `group?`, the name of the group the
   place is in, present only when it is in one (`groups?`, below; since
   2026-11-21). A subnet place, which holds a net of its own and no tokens, is
-  `{name, type_name, subnet: true, ports, stepping, group?}`, with its port
+  `{name, type_name, subnet: true, ports, autonomous, group?}`, with its port
   places listed in `ports` (§12.7). A **quantitative place**, which holds one
   number in place of tokens (`rules/quantitative-places.md`), is `{name,
   quantity, port?, capacity?, minimum?, absolute_tolerance?,
@@ -782,7 +782,7 @@ once per generation and lays it out.
   transitions, so each group it lists has a member. A group is
   a named set of places and transitions of one net, set in the net's
   definition, that only drawings read. It has no effect on how the net runs:
-  firing, stepping, token ids, saving and every notification are those of
+  firing, token ids, saving and every notification are those of
   the same net with no groups. A place, a subnet place or a transition is in
   at most one group, named by its `group?`, and may be in none; a group holds
   no group; a group's name is unique among its net's groups and may hold any
@@ -1480,7 +1480,7 @@ request when it arrives.
   `kind`: `"held_net"`, the firing `holder` holds its net; `"token"`, `holder`
   uses the `token`, or reads of the `amount`, that the transition would `use` so;
   `"thread"`, `holder` has it; `"not_fired_here"`, the run fires nothing new in
-  its net, and `why`, `"passive"`, `"held_still"` or `"around"`; `"outranked"`,
+  its net, and `why`, `"driven"`, `"held_still"` or `"around"`; `"outranked"`,
   with `outranked_by` (§5.2); `"abandoned_function"`, that of `holder` has not
   returned; `"switched_off"`. `holder`, `token`, `amount` and `use` are as in a
   `waiting`, and `next_try_at` is when a `holder` between tries is tried again.
@@ -2190,8 +2190,10 @@ enforces that by its own means (§13.4).
   a driving request may carry `viewer` and `request_number`, and is
   refused `overtaken` where a later one was applied first (§3, §6.7);
   the error of a write refused for several reasons tells the others in
-  `data` (§3); a saved net gives `stepping` and `highest_firing` and may give
-  `built_with` (§12.5); and a net may hold quantitative places: a place's
+  `data` (§3); a place that holds nets carries `autonomous`, true or false, in
+  place of `stepping`, and its nets launch in turn with the net around them or
+  are driven (§5.1, §12.3), and a saved net gives `autonomous` (§12.5); a saved
+  net gives `highest_firing` and may give `built_with` (§12.5); and a net may hold quantitative places: a place's
   `quantity`, `absolute_tolerance` and `relative_tolerance`, an arc's `amount` and its limits, `runs`
   `"none"` with no `real_time_limit`, `amount` in place of the `arc` of
   `as_much_as_fits` (§5.1), a level in a marking (§5.3), `amounts` on a
@@ -2359,12 +2361,10 @@ enforces that by its own means (§13.4).
     the first step below the loaded net, where version 1's started with the
     loaded net's name, and the empty list `[]` names the loaded net, which
     version 1 named by its name alone.
-  - **Stepping** (§5.1, §12.3). Every place that holds nets carries
-    `stepping`, the default `inner_first` included, in place of `passive`,
-    which version 2 never writes. Deep stepping follows each place's rule,
-    inner first by default. Version 1's runtimes fired the outer net's
-    choice first by default, and had an interleaved deep-step policy beside
-    it, which version 2 replaced with the rules.
+  - **Which net fires next** (§5.1, §12.3). Every place that holds nets carries
+    `stepping`, a rule for when its nets fire beside the net around them.
+    Version 1's runtimes fired the outer net's choice first unless told
+    otherwise. Version 4 has turns, and `autonomous`, in place of the rules.
   - **Subnet places** (§12.7). A place may be a subnet place. Its entry in
     `topology.places` has no `serializable`, and its marking entry is
     `{subnet, ports}`, with no `count` or `tokens` of its own. The net
@@ -2570,7 +2570,7 @@ in modules of their own.
 | `shop` | Py `examples/arcs_on_empty_places/shop.py`; Rs `petritype/examples/shop/net.rs` | `07` | a survey arc of least 0 on a place usually empty; two outputs by name; a `"24/7"` net's `start`, `idle`, `inject` while running and `stop`; numbered requests of two viewers: overtaken, repeated, refused without taking a number, malformed, and after a `reset` |
 | `traffic-light` | Py `examples/arcs_on_empty_places/traffic_light.py`; Rs `petritype/examples/traffic_light/net.rs` | `08` | a reset arc of least 0, a read arc, a guard on two arcs; controls and `press`, one that fires answered at launch and one refused; a place filled with its token's colour; `Hold`, which waits for its launch: reserved by a `fire`, a fire control and a `step` beside a launch, holding the light it reads so that a run stops `waiting` for its launch, a state says so, launched with a value by `launch` and by a launch control, each landing with a note; `not_reserved` three ways and on a press |
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
-| `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
+| `turns` | Py `tests/protocol_nets/turns.py`; Rs `nets.rs` | `10` | the turns of nets over two levels, and a driven net; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
 | `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs out of its real-time limit, read from a source of real time of the net's own that the function moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async transition function (`runs` `"async"`), launched with no change of `threads` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned`; a `reset` of a running net with a firing reserved |
 | `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose stamp moves at each of the reservation's lines |
@@ -2671,8 +2671,8 @@ the list counted from 0.
 ### 12.2 Discovering inner nets
 
 - `topology.places[]` carries `nested: true` on a place whose tokens may hold
-  nets and `subnet: true` on a subnet place (§12.7), and on both `stepping`,
-  the place's stepping rule (§12.3).
+  nets and `subnet: true` on a subnet place (§12.7), and on both `autonomous`
+  (§12.3).
 - A token that holds nets carries `nets` wherever a token entry is given in
   full (`get_state`, `get_place_tokens`, `get_token`, `query`): a list, in
   the token's own order, of `{name, nested_id, path, template?, marking_stamp, count}`: the
@@ -2722,58 +2722,39 @@ the list counted from 0.
   stamp of the net around it only when it changes a port place, which
   that net sees too (§12.7). The `count` and `marking_stamp` of a token's
   `nets[]` and of a `subnet` are readings (§4).
-- **Stepping rules.** Every place that holds nets, a nested place or a
-  subnet place, has one stepping rule. The net's definition gives it, the
-  program may change it, the topology shows it as the place's `stepping`
-  (§5.1), and no request changes it; a net injected has the rules its
-  saved form gives (§12.5). The rule says when the nets in the place fire, measured
-  against the net around them:
+- **Autonomous and driven nets.** Every place that holds nets, a nested place or
+  a subnet place, says whether its nets are autonomous. The net's definition
+  gives it, true unless it says otherwise, the program may change it, the
+  topology shows it as the place's `autonomous` (§5.1), and no request changes
+  it; a net injected has what its saved form gives (§12.5). An autonomous net
+  launches in turn with the net around it. A net in a place whose `autonomous`
+  is false is **driven**: only the program fires it, and the nets inside it.
+- **Turns.** Each net `N` has a **round**, whose members are `N` itself and the
+  autonomous nets directly inside it: `N` first, then those nets in **walk
+  order**, which is places in declaration order, a place's tokens oldest first,
+  and a token's nets in the order it gives them; a subnet place counts as one
+  net, its subnet, at its place's position. A port place is a place of its
+  subnet, so the nets of its tokens are members of the subnet's round.
 
-  | `stepping` | the nets in this place |
-  |---|---|
-  | `inner_first` (the default) | fire until they have nothing to launch before the net around them fires |
-  | `take_turns` | fire in turn with the net around them and with the nets of its other take-turns places |
-  | `outer_first` | fire only when the net around them and its turn-takers have nothing to fire |
-  | `passive` | are never entered by deep stepping; the program alone steps them |
+  A deep step of `N` fires at most one transition, in `N` or in a net below it.
+  It goes round the members once and stops at the first that fires. `N`'s turn
+  is one firing chosen by `N`'s own selector among its firable transitions that
+  can launch (§6.3); the turn of a net inside is a deep step of that net, by its
+  own round. A member that can launch and reserve nothing is passed over and
+  keeps its place. A firing in flight in `N` or in a net below it holds no turn
+  back.
 
-- **One deep step.** A deep step of a net `N` fires at most one transition,
-  in `N` or in a net below it. It tries, in this order, and stops at the
-  first that fires:
-
-  1. every net in a place of `N` whose rule is `inner_first`, in walk
-     order: a deep step of that net;
-  2. the ring of `N`: `N` itself, then every net in a place of `N` whose
-     rule is `take_turns`, in walk order. The ring starts after the member
-     that fired last and goes round once. `N`'s turn is one firing chosen by
-     `N`'s own selector among its firable transitions that can launch (§6.3); another member's
-     turn is a deep step of that net;
-  3. every net in a place of `N` whose rule is `outer_first`, in walk
-     order: a deep step of that net.
-
-  Nets in a `passive` place are never tried. A firing in flight in `N` or in
-  a net below it holds no turn back. **Walk order** is places in
-  declaration order, a place's tokens oldest first, and a token's nets in
-  their declared order; a subnet place counts as one net, its subnet, at its
-  place's position. A port place is a place of its subnet, so the nets of
-  its tokens are reached by the subnet's deep step, under the rule the
-  subnet gives that place. **The ring's cursor** is kept by each net, in
-  memory only: the member that fired last is the member whose turn last
-  fired something. Only a turn in the ring moves the cursor, a turn whose
-  firing failed as well as one whose firing landed; a `step`, and a `fire`
-  that names its transition, are no turn; a firing of a net in an
-  `inner_first` or `outer_first` place leaves it where it is. The cursor
-  follows the net, not its token, in both runtimes: a net whose token is
-  taken and put back into a take-turns place of `N` is still in the ring,
-  at its token's new position in walk order, and the ring goes on after
-  it. When no member has fired yet, or that member has left the ring, its
-  token consumed without being put back or put into a place that is not a
-  take-turns place of `N`, the ring starts at `N` (stated since
-  2026-11-22). `load` and `reset` start every ring afresh. Since the rule
-  belongs to a place, it applies at every level: when a net's deep step
-  comes, it follows the rules of that net's own places.
+  The round resumes after the member that last took a turn, which each net
+  keeps in memory only. A member has taken its turn once a firing was launched
+  or reserved in it, also one that fails. A `step`, and a `fire` that names its
+  transition, take no turn. The round follows the net, not its token: a net whose
+  token moved to another autonomous place of `N` is still a member, at its
+  token's new position in walk order. When no member has taken a turn, or the
+  one that last did has left the round, its token consumed or its nets driven,
+  the round begins with `N` itself. `load` and `reset` start every round afresh.
 - **Driving.** Inner nets are live. A `fire` naming no transition, and each
   turn of a running net, make one deep step of the outer net; a `step` launches
-  only the outer net's own transitions (§6.3). The stepping rule decides only
+  only the outer net's own transitions (§6.3). The turns decide only
   which net fires next; within a net the selector, the tie-break included, is
   the net's own. A `fire` whose firing is in an inner net is answered at launch,
   or with `wait` once that firing has ended, as for a firing of the outer net
@@ -2782,11 +2763,11 @@ the list counted from 0.
   firing runs. The F and the log entry carry the firing's `path` and
   `nested_id`; the answer's
   `marking_stamp` is the outer net's. A net is **quiescent deep** when it and
-  every net in its places whose rule is not `passive` are at rest, at every
+  every autonomous net inside it are at rest, at every
   depth; the outer net's quiescence is that. `execution_stopped {reason:
   "no_enabled_transitions"}` means it and, besides, that the net waits for
-  nothing (§5 `waiting`), and nothing else (§6.3). A net in a `passive` place fires only when the program
-  steps it; a transition function whose firing took or read its token steps no
+  nothing (§5 `waiting`), and nothing else (§6.3). A driven net fires only when the program
+  fires it; a transition function whose firing took or read its token steps no
   net it carries.
 - **A launch inside.** A `launch` addressed to an inner net launches a
   reservation of that net, encapsulated or exposed alike, as the program
@@ -2797,8 +2778,8 @@ the list counted from 0.
 - **A firing in flight at a port.** While an outer firing that touches a
   port place (its transition has an arc on it, input or output, other than
   an inhibitor arc, which holds nothing) is in flight, launched and not yet
-  `landed` or `failed`, the subnet behind that port takes no turn: deep
-  stepping skips it wherever its turn would come. Several firings may be in
+  `landed` or `failed`, the subnet behind that port takes no turn: a round
+  passes over it wherever its turn would come. Several firings may be in
   flight across the tree, so the lines of two firings may interleave; each
   names its firing and, inside `nested`, its net.
 - **A net held still.** While a transition that is firable waits for a token
@@ -2939,7 +2920,7 @@ each inner net, that net's state:
            "params": {"seats": 2, "capacity": 6},
            "switched_on": {"Sit": true, "Stand": true, "Go To Door": true,
                            "Go To Door From Standing": true, "Close Doors": true, "Clear Announcement": true},
-           "stepping": {},
+           "autonomous": {},
            "counts": {"Sit": {"landed": 2, "failed": 0}, "Go To Door": {"landed": 3, "failed": 1}},
            "highest_firing": 7}}
 ```
@@ -2954,9 +2935,9 @@ each inner net, that net's state:
   another token: the save is refused and names it. A quantitative place's entry is its number, `"Vat": 1.5`
   (§2), with what firings had taken back in it. `params` are the inner net's parameters by name, a length
   as its seconds and an instant as its text, as `set_param` takes them,
-  `switched_on` its transition switches, `stepping` the stepping rule
-  (§12.3) of each subnet place and each place that holds nets, in the order
-  declared (since 2026-12-25), and `counts` the landed and failed firings of
+  `switched_on` its transition switches, `autonomous` whether the nets
+  (§12.3) of each subnet place and each place that holds nets are, in the order
+  declared, and `counts` the landed and failed firings of
   each transition that has any (§5.2); a loaded net's launched are their
   sum. A loaded net numbers its tokens afresh.
 - `highest_firing` is the highest number the net has given a firing, 0 for
@@ -2974,7 +2955,7 @@ each inner net, that net's state:
   set; a net or a subnet built otherwise refuses the form.
 - A place missing from `marking` loads empty, and without `counts` every count
   is zero; nothing but those and `highest_firing` may be left out: `params`, and `built_with` where
-  given, give every parameter, `switched_on` every transition and `stepping`
+  given, give every parameter, `switched_on` every transition and `autonomous`
   every subnet place and place that holds nets, each `{}` where there is
   none, and `marking` every subnet place (§12.7) and quantitative place. A form that leaves one
   out, an unknown name, key or template, or a value that does not decode is
@@ -2989,7 +2970,7 @@ each inner net, that net's state:
   (§12.3).
 - An inner net may hold subnet places of its own (§12.7). In its `marking`,
   a subnet place's entry is a list of one: its subnet in this same form,
-  `{template, marking, params, built_with?, switched_on, stepping, counts,
+  `{template, marking, params, built_with?, switched_on, autonomous, counts,
   highest_firing}`.
   A port place's tokens are written once, in the subnet's `marking`. A
   subnet built
@@ -3043,14 +3024,14 @@ own. In this section the outer net is the net that holds the subnet place,
 at whatever depth, and the loaded net is the one the process loaded.
 
 - **Topology.** In the outer net's `topology.places[]`, a subnet place is
-  `{name, type_name, subnet: true, ports, stepping, group?}`. `type_name` is
+  `{name, type_name, subnet: true, ports, autonomous, group?}`. `type_name` is
   the name of the template that built the subnet, or `""` when it was built
   without one. `ports` lists its port places in the subnet's declaration
   order, each with the fields that place has in the subnet's own topology
   (§5.1) apart from `port` and `group`: a port is drawn in
   its subnet place's box and goes where the box goes, and a group it is in
   is its subnet's, shown in the subnet's own topology (§5.1, since
-  2026-11-21). `stepping` is the place's stepping rule (§12.3), and `group`
+  2026-11-21). `autonomous` is `false` where the subnet is driven (§12.3), and `group`
   the outer net's group the subnet place is in, when it is in one. In the
   subnet's own topology, which `get_state` addressed to the subnet returns,
   each port place carries `port: true`, as the port places of every net do
@@ -3063,7 +3044,7 @@ at whatever depth, and the loaded net is the one the process loaded.
               {"name": "Level 3", "type_name": "Level", "subnet": true,
                "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": false},
                          {"name": "Exit Hall", "type_name": "Hero", "serializable": false}],
-               "stepping": "inner_first"}],
+               "autonomous": true}],
    "transitions": [{"name": "Enter", "detail": {"function_name": "move", "signature": "(hero: Hero) -> PassOn[Hero]"},
                     "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0, "auto_concurrency": 1,
                     "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": false}],
@@ -3325,7 +3306,7 @@ at whatever depth, and the loaded net is the one the process loaded.
     every net around the subnet is declared exposed, both ways land, the
     subnet's port allowing it.
   - **Knobs and firing by name** (setting a parameter, a transition's switch
-    or a place's stepping rule, and firing a
+    or whether a place's nets are autonomous, and firing a
     transition by name) stay with the program, its drivers and the runner,
     on every net. A transition function of the net around a net that marks
     a port is refused them while it holds the net, whether the net is
@@ -3349,7 +3330,7 @@ at whatever depth, and the loaded net is the one the process loaded.
     inside it: a carried net fires on its own turn. A changed carrier is a
     new token, which carries the net on under a new id; a net lands in at
     most one token per firing, never one resting in a place. Reading, and
-    stepping by the program, stay allowed.
+    a step by the program, stay allowed.
   - **Whole-state acts**, loading or importing a marking, restoring,
     duplicating, resetting and saving, stay allowed for the program and for the
     runner's `load` and `reset`: they replace the state as a whole and are
@@ -3487,9 +3468,9 @@ implement this section.
   key of this name, true or false, which the runtime works out: true when no
   transition is enabled and no firing is reserved, in flight or between tries,
   and no abandoned function still running, in every net the token carries, at
-  any depth. Enabled transitions do not count in a net in a `"passive"` place,
+  any depth. Enabled transitions do not count in a driven net
   or in any net inside it. This is judged from the token's own place and the
-  places deeper down, and a passive place further out changes nothing. Where a guard, a filter or
+  places deeper down, and a driven place further out changes nothing. Where a guard, a filter or
   a binding function fails as this is worked out and its answer is needed, the
   key is false and nothing fails (`failure_inside`, §5.2).
   - A filter, a `query` and `distinct` may name it at any place that holds

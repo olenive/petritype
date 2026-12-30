@@ -88,7 +88,7 @@ def test_next_due_tells_the_earliest_instant_in_the_whole_tree_and_none_when_not
         Transition("Slow", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "R")],
                    timing=Timings.after(9 * SECOND)),
     ], clock=Clock.simulated(NINE))
-    assert NetOperations.next_due(outer) == at(4), "a net in a passive place counts"
+    assert NetOperations.next_due(outer) == at(4), "a net in a driven place counts"
     assert NetOperations.next_due(NetOperations.build([Place("P", int)], clock=Clock.simulated(NINE))) is None
 
 
@@ -407,12 +407,9 @@ def changing_as_it_ends(monkeypatch, *outside: list[str]) -> None:
     monkeypatch.setattr(runtime, "_at_rest", changing)
 
 
-@pytest.mark.parametrize("stepping", ["inner_first", "take_turns", "outer_first"])
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_about_to_end_asks_no_external_state_again_in_a_net_inside_its_round_entered(
-    mode, stepping, monkeypatch,
-):
-    """``Look`` is in a net inside, which the run's round enters by its stepping rule.
+def test_a_run_about_to_end_asks_no_external_state_again_in_a_net_inside_its_round_entered(mode, monkeypatch):
+    """``Look`` is in a net inside, which the run's round enters.
     The sky clears as the run works out why it ends: it ends on its round's answer,
     launching nothing, and ``Look`` is asked once (until 2026-12-21 it was asked again
     as the run ended, and the run went on at once to launch it)."""
@@ -424,7 +421,7 @@ def test_a_run_about_to_end_asks_no_external_state_again_in_a_net_inside_its_rou
                    inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")], inline=True,
                    reads_external_state=ExternalState(what="the sky")),
     ])
-    outer = NetOperations.build([Place("Units", Net, [inner], nested=True, stepping=stepping)],
+    outer = NetOperations.build([Place("Units", Net, [inner], nested=True)],
                                 clock=Clock.simulated(NINE))
     changing_as_it_ends(monkeypatch, sky)
     summary = asyncio.run(Runner.run(RunContext(outer, mode=mode)))
@@ -658,7 +655,7 @@ def test_until_on_a_clock_that_moves_ends_on_its_last_rounds_answers(mode, monke
 
 def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_is_due_in_a_net_no_step_enters():
     """``next_due`` and ``advance`` count the whole tree; what the net waits for counts
-    the nets a step enters. The run advances to the passive net's due instant, cannot
+    the nets a step enters. The run advances to the driven net's due instant, cannot
     advance past it, and ends there, saying it waits for the clock."""
     inner = pinging(Clock.real(), every=4 * SECOND)
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, autonomous=False)],
@@ -755,5 +752,5 @@ def test_a_due_instant_holds_advance_whatever_holds_the_transition_up():
     assert NetOperations.now(outer) == at(4)
     with pytest.raises(DueFirstError):
         NetOperations.advance(outer, by=SECOND)
-    asyncio.run(NetOperations.fire(inner))  # the program steps the passive net's own
+    asyncio.run(NetOperations.fire(inner))  # the program steps the driven net's own
     assert NetOperations.advance(outer, by=SECOND) == at(5)

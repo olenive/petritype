@@ -525,7 +525,7 @@ def test_the_failure_told_is_that_of_the_piece_of_work():
 
 @petri_net(name="broken yard")
 def broken_yard() -> Net:
-    lot = NetOperations.build([Place("Bay", Net, [broken()], nested=True, port=True, stepping="take_turns")], exposed=True)
+    lot = NetOperations.build([Place("Bay", Net, [broken()], nested=True, port=True)], exposed=True)
     return Yard.yard(Yard.trailer_in(broken()), crush=crush, more=(SubnetPlace("Garage", lot), Transition(
         "Crush in the bay", lambda car: 1, inline=True, inputs=[Arcs.take("car", Port("Garage", "Bay"), filter=QUIESCENT)],
         outputs=[Arcs.output("scrap", "Scrap")],
@@ -564,8 +564,8 @@ GUARD = Counted()
 @petri_net(name="clock yard")
 def clock_yard() -> Net:
     """``Wind`` changes the yard, and nothing in the car."""
-    return Yard.yard(Yard.car(1, **external(GUARD)), crush=crush, stepping="passive", more=(
-        Place("Shed", Net, [Yard.car(1, **external(GUARD))], nested=True, stepping="outer_first"),
+    return Yard.yard(Yard.car(1, **external(GUARD)), crush=crush, autonomous=False, more=(
+        Place("Shed", Net, [Yard.car(1, **external(GUARD))], nested=True),
         Place("Key", int, [1, 1]),
         Transition("Wind", drain, inline=True, inputs=[Arcs.take("oil", "Key")], outputs=[Arcs.output("scrap", "Scrap")]),
         Transition("Sell", lambda car: 1, inline=True, inputs=[Arcs.take("car", "Shed", filter=QUIESCENT)],

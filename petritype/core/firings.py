@@ -3089,10 +3089,10 @@ class Launching:
         due_by: Optional[int] = None,
         in_a_run: bool = False,
     ) -> Optional[_Flight | Firing]:
-        """One deep step of ``net``, the old one-at-a-time step: the turns ahead of its
-        own (its inner-first places, then the ring after its cursor), its own selector's
-        choice among what it offers (``Firable.offer``), then the turns behind (the rest
-        of the ring, then its outer-first places), each net by its own rules. What a fire
+        """One deep step of ``net``: the members of its round in turn, from where the round
+        resumes (``NestedNets.round_of``), until one launches: the turns ahead of its own, its own
+        selector's choice among what it offers (``Firable.offer``), then the turns behind, each
+        net inside by its own round. What a fire
         that names no transition does, and a sequential run each round; a concurrent run
         launches otherwise (``petritype.runtime``). A turn
         inside launches there and hands back the firing's handle, its path the way down: its
@@ -3149,7 +3149,7 @@ class Launching:
         into: Optional[list[_Flight]] = None,
     ) -> Optional[_Flight]:
         """The net's own turn: its selector's choice among the transitions it offers,
-        launched with its transition function started, its ring's cursor moved to it;
+        launched with its transition function started, its round resuming after it;
         ``None`` when it offers nothing. A net held still makes no choice. ``net`` is
         noted in ``begun`` as its choice begins (``KeptAnswers.begin``); one noted there
         already, whose reading a run's fuse check began just before, goes on with that
@@ -3171,7 +3171,7 @@ class Launching:
                 Firable._hold(net, offer)
             if not offer.offered:
                 return None
-            cursors = (net._last_pick, net._ring_cursor)
+            cursors = (net._last_pick, net._last_turn)
             transition = Selection.pick(net, offer.offered)
             if before_launch is not None:
                 before_launch(net, transition)
@@ -3182,7 +3182,7 @@ class Launching:
                 )
             except ThreadUnavailableError:
                 # The choice is put back, so that it is the next one offered.
-                net._last_pick, net._ring_cursor = cursors
+                net._last_pick, net._last_turn = cursors
                 if not thread_limit.refused:
                     raise
                 ThreadLimits._refused(net, True)
@@ -3212,11 +3212,11 @@ class Launching:
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
         (``NestedNets.turns``): the first member whose deep step launches. Its
-        transition function is not waited for (``choice``). The ring's
-        cursor moves to the member, a failed firing as well, and the member's events are
+        transition function is not waited for (``choice``). The round
+        resumes after the member, a failed firing as well, and the member's events are
         gathered into ``net``'s log. Its handle is handed back, its path the way down from
         ``net``. What no firing catches, which an inline function raises once its firing has
-        failed (``Flights._end_and_raise``), goes on out of the call, the cursor moved and
+        failed (``Flights._end_and_raise``), goes on out of the call, the turn taken and
         the events gathered; and so does what an observer raised as it was told of the firing
         (``choice``). Each net whose
         choice it begins is noted in ``begun`` where given, and ``into``, ``goes_on``,
@@ -3330,7 +3330,7 @@ class Launching:
         in ``begun`` as its step begins (``KeptAnswers.begin``). ``goes_on``, given, is
         asked before each launch, and the step ends once it says no; ``due_by`` is as for
         ``choice``. A step of a run's round, ``in_a_run``, that launches or reserves something
-        is the net's own turn in its ring, however it ends; one the program asks for takes no
+        is the net's own turn in its round, however it ends; one the program asks for takes no
         turn (``NestedNets``).
 
         What the net holds still is brought up to date as the step makes its first offer

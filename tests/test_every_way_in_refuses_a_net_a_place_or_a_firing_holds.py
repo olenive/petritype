@@ -11,7 +11,7 @@ it: a ``SetTokens`` those its place held, a replacement the replaced token's own
 once. A put looks at the nets its tokens carry and at nothing else: a net the program
 took out costs it no look at the place it left.
 
-``Crate`` nets go into ``Store`` nets, whose places hold nets and are passive, so
+``Crate`` nets go into ``Store`` nets, whose places hold nets and are driven, so
 nothing fires but what a test fires. Functions wait at events the test sets."""
 
 import asyncio
@@ -71,7 +71,7 @@ def crate(*items: int) -> Net:
 
 
 def store(*racked: Net, shelved: tuple[Net, ...] = (), template: str = "Store", hold: Any = None) -> Net:
-    """``Racks`` and ``Shelves`` hold nets and ``Pairs`` pairs of them, every one passive.
+    """``Racks`` and ``Shelves`` hold nets and ``Pairs`` pairs of them, every one driven.
     With ``hold``, ``Hold`` takes a crate from ``Racks`` and passes it on to ``Shelves``:
     reserved until launched for ``"reserved"``, else on a thread, running ``hold``."""
     transitions = [] if hold is None else [Transition(

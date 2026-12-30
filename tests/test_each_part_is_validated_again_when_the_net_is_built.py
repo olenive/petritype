@@ -90,7 +90,7 @@ def test_a_capacity_of_0_is_refused_as_the_place_is_created_and_as_the_net_is_bu
 
 
 @pytest.mark.parametrize("changes", [
-    {"capacity": 0, "minimum": -1}, {"capacity": 1, "minimum": 2}, {"name": ""}, {"type": None}, {"stepping": "passive"},
+    {"capacity": 0, "minimum": -1}, {"capacity": 1, "minimum": 2}, {"name": ""}, {"type": None}, {"autonomous": False},
     {"capacity": 1, "tokens": [1, 2]}, {"tokens": [1, "two", 3]}, {"group": ""},
 ])
 def test_a_place_made_around_its_check_is_refused_with_its_own_faults(changes: dict[str, Any]):
@@ -232,7 +232,7 @@ def test_a_quantitative_place_and_a_subnet_place_are_checked_beside_the_rest_too
     gas = behind(QuantitativePlace("Oven", "real", 1.0, capacity=2.0), minimum=3.0)
     assert begins(refused(Place("Oven", int), gas, rack()), "2 places of the net are named 'Oven', one of them a quantitative", "")
     level = NetOperations.build([Place("Lobby", int, port=True)])
-    unsound = around(SubnetPlace("Oven", level), stepping="sometimes")
+    unsound = around(SubnetPlace("Oven", level), autonomous="sometimes")
     assert begins(refused(SubnetPlace("Level", level), unsound, rack()), "subnet places 'Level' and 'Oven' are given the same net", "")
 
 

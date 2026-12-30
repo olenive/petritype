@@ -35,6 +35,7 @@ from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import (
     double,
 )
 from tests.test_runner_owner import Harness, result
+from firing_helpers import after_its_turn
 
 construct = NetOperations.build
 UTC = datetime.timezone.utc
@@ -194,10 +195,10 @@ def busy_tills(source: ManualTime, gates: Gates):
             Transition("Charge", gates.function, inputs=[Arcs.take("x", "Orders")],
                        outputs=[Arcs.output("y", "Paid")], tries=2),
         ])
-        return construct([
+        return after_its_turn(construct([
             Place("Tills", Net, [inner], nested=True), Place("WorkIn", int, [5]), Place("Out", int),
             Transition("Work", gates.function, inputs=[Arcs.take("x", "WorkIn")], outputs=[Arcs.output("y", "Out")]),
-        ])
+        ]))
 
     return busy
 

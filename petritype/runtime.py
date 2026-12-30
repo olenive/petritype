@@ -17,7 +17,7 @@ Layers built so far:
   stop, a real-time limit or a deadline, never on a fixed time. In sequential mode a round
   is one firing, launched and landed. The firings in flight are the nets'
   (``petritype.core.firings``): a run lands every firing in flight in its net and every net
-  inside it, at any depth, whoever launched it, the nets of passive places included, one in
+  inside it, at any depth, whoever launched it, driven nets included, one in
   a net a firing has with its token once that firing has ended, and,
   once every net of it has landed, launches the tries due there too, the earliest due
   first; and a ``Fire`` given as input launches in the input step and lands with the
@@ -59,11 +59,10 @@ Layers built so far:
   inbox command as it is applied, by a put or a load. No run, ``fire`` or ``step`` sweeps
   the marking, which a program changes only through the library.
 - **Nested tokens:** a token of a ``nested`` place holds nets of its own (``NestedNets``),
-  which every loop here runs as part of running the outer net, in the order each place's
-  stepping rule gives (``rules/nets-inside-nets.md`` 23): sequential firing makes one deep
-  step (``NetOperations.fire`` naming none); a concurrent run's round gives each net the
-  turn for a maximal step, and launches in a net's inner-first nets, else in the net itself
-  and its take-turns nets in turn, else in its outer-first nets (``_launch_in``). Firings in
+  which every loop here runs as part of running the outer net, in turn with it unless the
+  place says that they are driven (``rules/nets-inside-nets.md`` 23): sequential firing makes one deep
+  step (``NetOperations.fire`` naming none); a concurrent run's round gives each net a
+  turn for a maximal step (``_launch_in``). Firings in
   different nets, and several in one net inside, may be in flight together, and a function
   that runs keeps no net waiting. Nothing launches in a net of a token an outer firing in
   flight took or reads, nor in the subnet of a subnet place one of whose ports an outer
@@ -1522,8 +1521,8 @@ def _started(net: Net) -> list[_Flight]:
 
 def _started_in_tree(net: Net) -> list[_Flight]:
     """The firings in flight whose transition functions have started (``_started``) in
-    ``net`` and every net inside it, at any depth, whoever launched them, the nets of
-    passive places included: net by net in walk order, a net before the nets inside it
+    ``net`` and every net inside it, at any depth, whoever launched them, driven
+    nets included: net by net in walk order, a net before the nets inside it
     (``Flights.tree``), each net's in launch order."""
     return [flight for each in Flights.tree(net) for flight in _started(each)]
 
@@ -1660,7 +1659,7 @@ def _launch_due(
     until_none_due: bool = False,
 ) -> int:
     """Launch the tries that are due in every net of the tree the run's net is in, that
-    net, every net inside it, the nets of passive places included, and the nets around
+    net, every net inside it, driven ones included, and the nets around
     it, where the run fires nothing new: a try is its firing carrying on, as its landing
     is, and a call launches them so too (``Flights.launch_due``). The earliest due
     first, then from the outermost net down, then the lower firing id
@@ -2037,18 +2036,15 @@ class _Launches:
     more: Callable[[], bool]
     due_by: Optional[int]
     begun: list[Net]
-    # The firings the round chose so far, reservations included, and those of them it launched.
+    # The firings the round chose so far, reservations included.
     chosen: int = 0
-    launched: int = 0
-    # By a net's ``net_id``: the first of its groups that launched something in the round (``_launch_in``) ...
-    group: dict[int, Literal["inner first", "its turns"]] = field(default_factory=dict)
-    # ... the timed transitions the round chose there, each once a round ...
+    # By a net's ``net_id``: the timed transitions the round chose there, each once a round ...
     timed: dict[int, set[str]] = field(default_factory=dict)
     # ... and its count of changes as it was found, with all inside it, to have nothing to launch.
     nothing: dict[int, int] = field(default_factory=dict)
-    # By a net's ``net_id``, the nets in its places the run enters, as the round first came to it: nothing lands
-    # in the launch phase, so none is added, and one a launch takes or holds is passed over (``_net_held``).
-    members: dict[int, list[Member]] = field(default_factory=dict)
+    # By a net's ``net_id``, its round (``NestedNets.round_of``) as the phase first came to it: nothing lands in the
+    # launch phase, so no member is added, and one a launch takes or holds is passed over (``_net_held``).
+    order: dict[int, list[Optional[Member]]] = field(default_factory=dict)
     # The nets held still that the pass came to, and those a step of it let go of (``rules/nets-inside-nets.md`` 21).
     passed_over: set[int] = field(default_factory=set)
     let_go: set[int] = field(default_factory=set)
@@ -2060,7 +2056,7 @@ def _launch_new(
 ) -> int:
     """The launch phase of a concurrent run's round: new firings in the run's net and in
     every net inside it where the run fires, each net a maximal step at a time
-    (``Launching.maximal_step``), in the turns of the stepping rules (``_launch_in``). It
+    (``Launching.maximal_step``), in turn (``_launch_in``). It
     goes over the nets again until nothing more launches, since a launch may let another
     transition launch, in a later step, and a step may let go of a net held still that the
     pass had come to. Nothing is awaited, so nothing lands meanwhile and no firing fails: an
@@ -2084,36 +2080,24 @@ def _launch_new(
 
 
 def _launch_in(phase: _Launches, net: Net) -> None:
-    """The turn of ``net`` in a pass of the launch phase. It gives the turn to three groups
-    in order (``rules/nets-inside-nets.md`` 23, ``NestedNets._groups``): the nets of its
-    inner-first places; itself and the nets of its take-turns places, one after another
-    from the one after the last that launched; and the nets of its outer-first places. A
-    later group launches only where the earlier have launched nothing in the round,
-    whichever pass it was in; a firing reserved is no launch. A firing in flight holds no
-    net back.
+    """The turn of ``net`` in a pass of the launch phase: each member of its round, itself and
+    the nets in its autonomous places, has a turn (``rules/nets-inside-nets.md`` 23), in the
+    order its round had as the phase first came to it (``NestedNets.round_of``), which every
+    pass keeps. A firing in flight holds no net back.
 
     A net that launched nothing, nor any net inside it, is not entered again in the round
     until something changes in it, so its functions are not asked again."""
     since = net._gen
     chosen, passed_over = phase.chosen, len(phase.passed_over)
     if NestedNets.any_nested(net):
-        members = phase.members.get(net.net_id)
-        if members is None:
-            members = phase.members[net.net_id] = NestedNets.members(net)
-        inner_first, ring, outer_first = NestedNets._groups(net, members)
-        for member in inner_first:
-            _launch_inside(phase, net, member, "inner first")
-        if phase.group.get(net.net_id) == "inner first":
-            return
-        for member in ring:
+        order = phase.order.get(net.net_id)
+        if order is None:
+            order = phase.order[net.net_id] = NestedNets.round_of(net, NestedNets.members(net))
+        for member in order:
             if member is None:
                 _own_step(phase, net)
             else:
-                _launch_inside(phase, net, member, "its turns")
-        if phase.group.get(net.net_id) == "its turns":
-            return
-        for member in outer_first:
-            _launch_inside(phase, net, member, None)
+                _launch_inside(phase, net, member)
     else:
         _own_step(phase, net)
     if phase.chosen == chosen:
@@ -2122,14 +2106,12 @@ def _launch_in(phase: _Launches, net: Net) -> None:
             phase.nothing[net.net_id] = net._gen
 
 
-def _launch_inside(
-    phase: _Launches, net: Net, member: Member, group: Optional[Literal["inner first", "its turns"]],
-) -> None:
-    """The turn of ``member``, a net in a place of ``net`` (``_launch_in``), of the group
-    ``group``, ``None`` for the last. One held still (``Firable.holding_it``) is passed
+def _launch_inside(phase: _Launches, net: Net, member: Member) -> None:
+    """The turn of ``member``, a net in a place of ``net`` (``_launch_in``). One held still
+    (``Firable.holding_it``) is passed
     over, with the nets inside it, and so is one that a firing ``net`` launched in the
-    round holds (``_net_held``). A turn that launched or reserved something
-    moves the ring's cursor to the member, whatever came of it, and its events are gathered
+    round holds (``_net_held``). Where it launched or reserved something, the round of ``net``
+    resumes after the member, whatever came of it, and its events are gathered
     into the log of ``net``. So does what no firing catches, which an inline function raises once its
     firing has failed, as it leaves the turn (``Launching.turn``)."""
     inner = member.net
@@ -2140,7 +2122,7 @@ def _launch_inside(
         return
     if _net_held(inner):
         return
-    chosen, launched = phase.chosen, phase.launched
+    chosen = phase.chosen
     try:
         _launch_in(phase, inner)
     except BaseException as error:
@@ -2151,8 +2133,6 @@ def _launch_inside(
     NestedNets.drain(net)
     if phase.chosen > chosen:
         NestedNets.took_turn(net, member)
-    if group is not None and phase.launched > launched:
-        phase.group.setdefault(net.net_id, group)
 
 
 def _own_step(phase: _Launches, net: Net) -> None:
@@ -2160,14 +2140,13 @@ def _own_step(phase: _Launches, net: Net) -> None:
     transitions (``Launching.maximal_step``), a timed transition once a round."""
     if not phase.more():
         return
-    ctx, launched = phase.ctx, phase.launched
+    ctx = phase.ctx
     assert ctx.thread_limit is not None
     timed = phase.timed.setdefault(net.net_id, set())
     held = frozenset().union(*net._holding.values())
 
     def after(flight: _Flight) -> None:
         phase.chosen += 1
-        phase.launched += not flight.reserved
         if flight.transition.timing is not None:
             timed.add(flight.transition.name)
         if flight.observer_error is not None:
@@ -2178,8 +2157,6 @@ def _own_step(phase: _Launches, net: Net) -> None:
         begun=phase.begun, goes_on=phase.more, due_by=phase.due_by, in_a_run=True,
     )
     phase.let_go.update(held.difference(*net._holding.values()))
-    if phase.launched > launched:
-        phase.group.setdefault(net.net_id, "its turns")
 
 
 def _launches_left(ctx: RunContext, limit: Optional[int], at_start: int) -> Optional[int]:
@@ -2311,7 +2288,7 @@ async def _at_rest(
 
     On a clock that moves, a net that waits for the clock is not at rest. Without
     ``until`` the run sleeps until the next due instant of a timed transition in a
-    net its step enters, or of a try in such a net or a passive place's
+    net its step enters, or of a try in such a net or a driven one
     (``TimedTransitions.earliest``), or a recheck there if sooner, and goes on; with
     nothing timed due later it ends. With ``until`` it sleeps until the next such due
     instant or recheck, or ``until`` if sooner, and goes on; once the clock reads
@@ -2354,7 +2331,7 @@ async def _at_rest(
         return _ends(ctx, maps, begun, stuck, read, until, reading, outermost)
     if until is not None and reading >= until:
         return None  # the next round, at ``until``, is the run's last (``_until_reached``)
-    waits = TimedTransitions.earliest(net, after=reading, passive=True)
+    waits = TimedTransitions.earliest(net, after=reading, driven=True)
     recheck = KeptAnswers.earliest(net, after=reading)
     if until is not None:
         wakes = [until, *(() if waits is None else (waits.at,)), *(() if recheck is None else (recheck,))]
@@ -2665,8 +2642,8 @@ async def _wait_for_a_change(
     next round waits for (``Flights.until_any_returns_or_starts``), or a firing there
     fails, which ends the run (``Flights.watch``), at once if one has; a real-time limit
     or a net-time deadline of one passes; input arrives in ``ctx.inbox``;
-    the net's clock reads the due instant of a timed transition, or of a try, the
-    nets of passive places' included, that the last round found not yet due
+    the net's clock reads the due instant of a timed transition, or of a try, one in a
+    driven net included, that the last round found not yet due
     (``TimedTransitions.earliest``), or ``at``; for a run that
     ``ctx.stop`` ends, the stop is set, or a transition that reads external state is due
     to be asked again (``KeptAnswers.earliest``), when the net's clock reads its instant; or one of
@@ -2681,7 +2658,7 @@ async def _wait_for_a_change(
     token or at a port, reserved or launched, and whoever fires it (``Flights._holds_now``),
     and as the net enters another tree: the next round learns what that firing waits for. A
     run that would choose, ``chooses``, looks again as anything changes in its tree, a token, a
-    parameter, a switch or a stepping rule, whoever changes it (``KeptAnswers.wake_runs``); a
+    parameter, a switch or whether nets are autonomous, whoever changes it (``KeptAnswers.wake_runs``); a
     change that gives it nothing costs one round. A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
@@ -2736,7 +2713,7 @@ async def _wait_for_a_change(
     if recheck is not None and reading >= recheck:
         ctx._rechecked_at = recheck
         return
-    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True, fires=chooses)
+    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, driven=True, fires=chooses)
     wake = min((each for each in (recheck, timed.at if timed is not None else None, at, *ends) if each is not None),
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
@@ -2845,7 +2822,7 @@ class Runner:
         does.
 
         A run lands every firing in flight in its net and in every net inside it, at
-        any depth, whoever launched it, the nets of passive places included, where
+        any depth, whoever launched it, driven nets included, where
         it launches nothing new: one in flight as it starts, and one the program
         launches while it goes. It waits for such a firing as for one of its own,
         waking as its transition function returns and at its real-time limit or

@@ -149,7 +149,7 @@ class TestPortsShown:
         outer = await (await loaded(field, "field")).state()
         assert places(outer["topology"])["Field"] == {
             "name": "Field", "type_name": "Net", "serializable": True, "nested": True,
-            "stepping": "inner_first",
+            "autonomous": True,
         }
 
     @pytest.mark.asyncio
@@ -848,8 +848,8 @@ class TestTolerantReading:
         raw = {
             "places": [
                 {"name": "Field", "type_name": "Unit", "serializable": True, "nested": True,
-                 "stepping": "inner_first", "shade": "olive"},
-                {"name": "Hangar", "type_name": "Hangar", "subnet": True, "stepping": "inner_first",
+                 "autonomous": True, "shade": "olive"},
+                {"name": "Hangar", "type_name": "Hangar", "subnet": True, "autonomous": True,
                  "ports": [{"name": "Bay", "type_name": "Unit", "serializable": True, "depth": 2}], "doors": 2},
             ],
             "transitions": [{"name": "Hand Over", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,

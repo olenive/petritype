@@ -796,7 +796,7 @@ class Topologies:
             type_name=TypeNames.of(place.type),
             serializable=Serializable.place_type(place.type),
             nested=True if place.nested else None,
-            stepping=place.stepping if place.nested else None,
+            autonomous=place.autonomous if place.nested else None,
             port=True if port else None,
             capacity=place.capacity,
             minimum=place.minimum or None,
@@ -976,10 +976,10 @@ class Topologies:
     @staticmethod
     def of(net: Net) -> wire.Topology:
         """The net's shape. A place whose tokens hold nets carries ``nested`` and its
-        ``stepping`` rule, the default included (§12.3). A subnet place is listed
+        ``autonomous``, true or false (§12.3). A subnet place is listed
         with its template's name as ``type_name`` (``""`` when its subnet was built
         without one), its ``ports`` in the subnet's order, as the subnet's own
-        topology lists them without ``port``, and its ``stepping`` (§12.7). Each
+        topology lists them without ``port``, and its ``autonomous`` (§12.7). Each
         port place of the net carries ``port``, whichever net it is: the loaded
         net, a net a token carries or a subnet. An arc on a port names the subnet
         place as its ``place`` and the port as its ``port``. Each arc carries its
@@ -1053,7 +1053,7 @@ class Topologies:
                         Topologies.quantitative_place(port) if isinstance(port, QuantitativePlace) else Topologies.place(net, port)
                         for port in place.ports
                     ],
-                    stepping=place.stepping,
+                    autonomous=place.autonomous,
                     group=place.group,
                 )
                 if isinstance(place, SubnetPlace)

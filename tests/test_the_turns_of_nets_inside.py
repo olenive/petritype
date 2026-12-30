@@ -1,24 +1,16 @@
-"""The stepping rule per place (PROTOCOL.md §12.3, ``NestedNets``).
+"""The turns of a net and the nets inside it, beside firings in flight
+(``rules/nets-inside-nets.md`` 20 to 23, ``NestedNets``).
 
-Each place that holds nets has one rule, ``stepping``: inner first (the default),
-take turns, outer first, or passive. A deep step tries three bands, the
-inner-first nets, then the ring of the net and its take-turns nets, then the
-outer-first nets, and a member's turn is a deep step of its own, so every level
-follows the rules of its own places. These tests are the bands on one net, two
-levels with rules of their own, the ring and its cursor, the default, a net that
-never comes to rest, the in-flight rule of outer first, the concurrent runtime,
-the fuse and the build error. They follow the Rust core's ``tests/stepping.rs``
-case for case, so the two runtimes step alike. ``tests/test_engine_policies.py``
-holds the evidence that one level of take turns steps as the interleaved policy it
-replaced did, and that outer first steps as the old default did.
-"""
+``tests/test_nets_launch_in_turn.py`` has the order of turns itself, under the names that Rust
+shares. These tests are one deep step, two levels, a round that goes on after a net that is held
+or has left, what is kept in memory, functions that run meanwhile, the concurrent runtime and the
+fuse. ``tests/test_engine_policies.py`` shows one level beside the round-robin tie-break."""
 
 import asyncio
 import copy
 import datetime
 import re
 import threading
-from typing import Optional
 
 import pytest
 
@@ -64,14 +56,6 @@ def worker(jobs: int, inline: bool = False) -> Net:
         Place("Done", int),
         Transition("Work", pass_on, inline=inline, inputs=[Arcs.take("n", "Todo")],
                    outputs=[Arcs.output("done", "Done")]),
-    ])
-
-
-def spinner() -> Net:
-    """An inner net that never comes to rest: ``Spin`` puts back what it takes."""
-    return NetOperations.build([
-        Place("Wheel", int, [0]),
-        Transition("Spin", spin, inputs=[Arcs.take("n", "Wheel")], outputs=[Arcs.output("wheel", "Wheel")]),
     ])
 
 
@@ -125,15 +109,15 @@ def story(net: Net, n: int, names: dict[int, str]) -> list[str]:
 
 
 def office(
-    stepping: Optional[str], inbox: int, jobs: int, inline: bool = False, forward=pass_on, **options,
+    inbox: int, jobs: int, inline: bool = False, forward=pass_on, autonomous: bool = True, **options,
 ) -> tuple[Net, Net]:
     """An outer net with ``inbox`` jobs of its own (``Inbox -Forward-> Outbox``) and a
-    ``Desk`` under ``stepping`` (the default when ``None``) holding one worker with
+    ``Desk``, whose nets are ``autonomous`` or not, holding one worker with
     ``jobs``; and the worker. The transition functions are on threads unless
     ``inline``; ``forward`` is Forward's transition function."""
     desk_worker = worker(jobs, inline)
     net = NetOperations.build([
-        Place("Desk", Net, [desk_worker], nested=True, stepping=stepping),
+        Place("Desk", Net, [desk_worker], nested=True, autonomous=autonomous),
         Place("Inbox", int, list(range(inbox))),
         Place("Outbox", int),
         Transition("Forward", forward, inline=inline, inputs=[Arcs.take("n", "Inbox")],
@@ -142,132 +126,65 @@ def office(
     return net, desk_worker
 
 
-# --- the default -----------------------------------------------------------------------------
+# --- one deep step ---------------------------------------------------------------------------
 
 
-class TestTheDefault:
+class TestADeepStep:
 
-    def test_the_default_is_inner_first(self):
-        net, desk_worker = office(None, 2, 2)
-        assert net.place_named("Desk").stepping == "inner_first"
-        assert story(net, 5, {desk_worker.net_id: "worker"}) == ["worker", "worker", "outer", "outer", "-"], (
-            "the inner net that can fire goes before the outer transition that can"
-        )
-
-    def test_inner_first_fires_one_transition_a_deep_step(self):
-        net, desk_worker = office("inner_first", 0, 5)
+    def test_it_fires_one_transition(self):
+        net, desk_worker = office(0, 5)
         fired = run(deep_step(net))
         assert fired == InnerFiring((PathStep("Desk", 1, ""),), "Work")
         assert todo(desk_worker) == 4, "one firing, not a run to rest"
         assert FiringCounts.by_transition(desk_worker) == {"Work": Counts(reserved=1, launched=1, landed=1)}
         assert FiringCounts.of_net(net) == Counts(), "the firing is the worker's"
 
-    def test_an_inner_net_that_never_rests_stops_the_net_around_it_under_inner_first_only(self):
-        def build(stepping):
-            wheel = spinner()
-            net = NetOperations.build([
-                Place("Desk", Net, [wheel], nested=True, stepping=stepping),
-                Place("Inbox", int, [1]),
-                Place("Outbox", int),
-                Transition(
-                    "Forward", pass_on,
-                    inputs=[Arcs.take("n", "Inbox")],
-                    outputs=[Arcs.output("outbox", "Outbox")],
-                ),
-            ])
-            return net, {wheel.net_id: "spinner"}
+    def test_a_driven_net_does_not_count_among_what_can_fire(self):
+        net, desk_worker = office(1, 5, autonomous=False)
+        assert story(net, 2, {}) == ["outer", "-"]
+        assert not NestedNets.any_enabled(net) and todo(desk_worker) == 5
 
-        net, names = build("inner_first")
-        assert story(net, 20, names) == ["spinner"] * 20, "the outer net never fires"
-        assert FiringCounts.of_transition(net, "Forward") == Counts()
-        net, names = build("take_turns")
-        assert story(net, 4, names) == ["outer", "spinner", "spinner", "spinner"], (
-            "the outer net has its turn, and then nothing left to fire"
-        )
-        assert FiringCounts.of_transition(net, "Forward") == Counts(reserved=1, launched=1, landed=1)
-
-
-# --- the bands -------------------------------------------------------------------------------
-
-
-def bands(exposed: bool = False):
-    """One net with a place of each rule, declared in the opposite order to the
-    bands': ``Late`` (outer first) holding a worker with one job, ``Ring`` (take
-    turns) one with two, ``Early`` (inner first) one with two, and ``Shelf``
-    (passive) one with five; and three jobs of its own. ``exposed`` declares it exposed,
-    so that the program reaches the workers' ports."""
-    late, ring, early, shelf = worker(1), worker(2), worker(2), worker(5)
-    net = NetOperations.build([
-        Place("Late", Net, [late], nested=True, stepping="outer_first"),
-        Place("Ring", Net, [ring], nested=True, stepping="take_turns"),
-        Place("Early", Net, [early], nested=True, stepping="inner_first"),
-        Place("Shelf", Net, [shelf], nested=True, autonomous=False),
-        Place("Inbox", int, [0, 1, 2]),
-        Place("Outbox", int),
-        Transition("Forward", pass_on, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("outbox", "Outbox")]),
-    ], exposed=exposed)
-    names = {late.net_id: "late", ring.net_id: "ring", early.net_id: "early", shelf.net_id: "shelf"}
-    return net, names
-
-
-class TestTheBands:
-
-    def test_a_deep_step_tries_inner_first_then_the_ring_then_outer_first(self):
-        net, names = bands(exposed=True)  # exposed, so that the program hands the workers more below
-        assert story(net, 9, names) == [
-            # The inner-first net until it is at rest.
-            "early", "early",
-            # The ring, from the net itself: it and the take-turns net in turn,
-            # until both are at rest.
-            "outer", "ring", "outer", "ring", "outer",
-            # Then the outer-first net, and nothing: the shelf is passive.
-            "late", "-",
-        ]
-        assert not NestedNets.any_enabled(net), "quiescent deep: the passive shelf does not count"
-        assert todo(nets_in(net, "Shelf")[0]) == 5
-
-        # Work everywhere again: each band in its order, the ring going on after
-        # the net itself, which took its last turn.
-        for place in ("Early", "Late"):
-            NestedNets.put(nets_in(net, place)[0], "Todo", [9])
-        NestedNets.put(net, "Inbox", [9])
-        assert story(net, 4, names) == ["early", "outer", "late", "-"]
-
-    def test_the_turns_without_the_net_s_own_take_the_bands_alone(self):
+    def test_the_turns_without_the_net_s_own_go_round_the_nets_inside(self):
+        """``take_turn`` fires in one of them, ahead of the net's own turn or behind it."""
         async def landed(net: Net) -> None:
             """The firing a turn launched has ended: a turn answers at launch."""
             await NetOperations.until_returned(net)
             await NetOperations.catch_up(net)
 
-        net, names = bands()
+        a, b, shelf = worker(2), worker(1), worker(5)
+        net = NetOperations.build([
+            Place("Pool", Net, [a, b], nested=True), Place("Shelf", Net, [shelf], nested=True, autonomous=False),
+            Place("Inbox", int, [0, 1, 2]),
+            Transition("Forward", pass_on, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("outbox", "Outbox")]),
+            Place("Outbox", int),
+        ])
+        names = {a.net_id: "a", b.net_id: "b"}
+        assert run(NestedNets.take_turn(net, "ahead")) is None, "no turn taken yet: the net's own is the first"
         order = []
-        while True:
-            fired = run(NestedNets.take_turn(net, "ahead")) or run(NestedNets.take_turn(net, "behind"))
-            if fired is None:
-                break
+        while (fired := run(NestedNets.take_turn(net, "ahead")) or run(NestedNets.take_turn(net, "behind"))) is not None:
             order.append(names[NestedNets.resolve(net, fired.path).net_id])
             run(landed(net))
-        assert order == ["early", "early", "ring", "ring", "late"]
+        assert order == ["a", "b", "a"]
         assert len(net.place_named("Inbox").tokens) == 3, "Forward never fired"
+        assert todo(shelf) == 5, "a driven net has no turn"
 
 
 # --- two levels ------------------------------------------------------------------------------
 
 
-def two_levels(outer: str, middle: str):
-    """An outer net that can always fire, with a ``Yard`` under ``outer`` holding a
-    middle net, which has two jobs of its own and a ``Held`` place under ``middle``
-    holding a worker with two."""
+def two_levels():
+    """An outer net that can always fire, with a ``Yard`` holding a middle net, which has two
+    jobs of its own and a ``Held`` place holding a worker with two."""
     bottom = worker(2)
     middle_net = NetOperations.build([
         Place("Todo", int, [0, 1]),
         Place("Done", int),
-        Place("Held", Net, [bottom], nested=True, stepping=middle),
+        Place("Held", Net, [bottom], nested=True),
         Transition("Work", pass_on, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("done", "Done")]),
     ])
     net = NetOperations.build([
         Place("Wheel", int, [0]),
-        Place("Yard", Net, [middle_net], nested=True, stepping=outer),
+        Place("Yard", Net, [middle_net], nested=True),
         Transition("Spin", spin, inputs=[Arcs.take("n", "Wheel")], outputs=[Arcs.output("wheel", "Wheel")]),
     ])
     return net, {middle_net.net_id: "middle", bottom.net_id: "bottom"}
@@ -275,26 +192,18 @@ def two_levels(outer: str, middle: str):
 
 class TestTwoLevels:
 
-    def test_each_level_follows_the_rules_of_its_own_places(self):
-        # The outer net takes turns with the middle one, whose turn is its own deep
-        # step: the bottom net first, inner first, until it rests.
-        net, names = two_levels("take_turns", "inner_first")
+    def test_each_level_goes_by_a_round_of_its_own(self):
+        net, names = two_levels()
         assert story(net, 10, names) == [
-            "outer", "bottom", "outer", "bottom", "outer", "middle", "outer", "middle", "outer", "outer",
+            "outer", "middle", "outer", "bottom", "outer", "middle", "outer", "bottom", "outer", "outer",
         ]
-        # The middle net goes first, inner first, and takes turns with the bottom
-        # one; the outer net fires only once both are at rest.
-        net, names = two_levels("inner_first", "take_turns")
-        assert story(net, 6, names) == ["middle", "bottom", "middle", "bottom", "outer", "outer"]
-        # Outer first above and inner first below: the outer net can always fire,
-        # so neither inner net ever has a turn.
-        net, names = two_levels("outer_first", "inner_first")
-        assert story(net, 4, names) == ["outer"] * 4
 
     def test_a_firing_two_levels_down_is_told_by_its_path_and_counted_by_its_own_net_alone(self):
-        net, _names = two_levels("inner_first", "inner_first")
+        net, _names = two_levels()
         middle = nets_in(net, "Yard")[0]
         bottom = nets_in(middle, "Held")[0]
+        for inner in (net, middle):  # so that the turn falls to the net two levels down
+            NestedNets.took_own_turn(inner)
         fired = run(deep_step(net))
         assert fired == InnerFiring((PathStep("Yard", 2, ""), PathStep("Held", 3, "")), "Work")
         assert FiringCounts.by_transition(bottom) == {"Work": Counts(reserved=1, launched=1, landed=1)}
@@ -305,27 +214,28 @@ class TestTwoLevels:
         )
 
     def test_a_firing_inside_leaves_the_last_landed_of_the_nets_around_it(self):
-        net, _names = two_levels("take_turns", "inner_first")
+        net, _names = two_levels()
         middle = nets_in(net, "Yard")[0]
         bottom = nets_in(middle, "Held")[0]
         assert run(deep_step(net)) == "Spin" and net.last_landed == "Spin"
+        NestedNets.took_own_turn(middle)
         fired = run(deep_step(net))
         assert isinstance(fired, InnerFiring) and fired.transition == "Work"
         assert (net.last_landed, middle.last_landed, bottom.last_landed) == ("Spin", None, "Work")
 
 
-# --- the ring --------------------------------------------------------------------------------
+# --- where a round goes on -------------------------------------------------------------------
 
 
 def carousel():
-    """An outer net that can always fire, a take-turns ``Ring`` of two workers with
-    three jobs each, and an inner-first ``Pen`` that ``Shelve`` can move them to
-    (switched off: shelving is the test's to do, by name)."""
+    """An outer net that can always fire, a ``Ring`` of two workers with three jobs each, and a
+    ``Pen``, whose nets are driven, that ``Shelve`` can move them to (switched off: shelving is
+    the test's to do, by name)."""
     a, b = worker(3), worker(3)
     net = NetOperations.build([
         Place("Wheel", int, [0]),
-        Place("Ring", Net, [a, b], nested=True, stepping="take_turns"),
-        Place("Pen", Net, nested=True),
+        Place("Ring", Net, [a, b], nested=True),
+        Place("Pen", Net, nested=True, autonomous=False),
         Transition("Spin", spin, inputs=[Arcs.take("n", "Wheel")], outputs=[Arcs.output("wheel", "Wheel")]),
         Transition("Shelve", lambda net: net, inputs=[Arcs.take("net", "Ring")], outputs=[Arcs.output("pen", "Pen")]),
     ])
@@ -334,7 +244,7 @@ def carousel():
 
 
 def shelve(net: Net) -> None:
-    """Fire ``Shelve`` by name, which is no turn: the front of the ring to the pen."""
+    """Fire ``Shelve`` by name, which is no turn: the first of the workers to the pen."""
     NetOperations.switch_off(net, "Spin")
     NetOperations.switch_on(net, "Shelve")
     try:
@@ -345,24 +255,23 @@ def shelve(net: Net) -> None:
         NetOperations.switch_on(net, "Spin")
 
 
-class TestTheRing:
+class TestWhereARoundGoesOn:
 
-    def test_the_ring_starts_at_the_net_and_goes_on_after_whoever_fired(self):
+    def test_it_begins_with_the_net_and_goes_on_after_whoever_fired(self):
         net, names = carousel()
         assert story(net, 6, names) == ["outer", "a", "b", "outer", "a", "b"], (
             "the net itself first, then each member after the last to fire"
         )
 
-    def test_a_member_that_moved_to_a_place_with_another_rule_has_left_the_ring(self):
+    def test_a_net_that_moved_to_a_driven_place_has_left_the_round(self):
         net, names = carousel()
         assert story(net, 2, names) == ["outer", "a"]
-        # ``a`` fired last. Move it to the inner-first pen: the ring has nowhere to
-        # go on from but the start, and ``a`` now goes before everyone.
+        # ``a`` fired last. Moved to the pen it is no member, so the round begins with the net itself.
         shelve(net)
-        assert story(net, 5, names) == ["a", "a", "outer", "b", "outer"]
+        assert story(net, 5, names) == ["outer", "b", "outer", "b", "outer"]
         assert len(nets_in(net, "Ring")) == 1
 
-    def test_a_firing_by_name_leaves_the_cursor_where_it_is(self):
+    def test_a_firing_by_name_takes_no_turn(self):
         net, names = carousel()
         assert story(net, 2, names) == ["outer", "a"]
         run(NetOperations.fire(net, "Spin", wait=True))
@@ -384,7 +293,7 @@ class TestTheRing:
             assert spun.transition == "Spin" and spun.outcome is not None and spun.outcome.landed
         assert story(net, 3, names) == after
 
-    def test_a_failed_turn_moves_the_cursor_and_a_set_rule_keeps_it(self):
+    def test_a_turn_whose_firing_failed_is_taken(self):
         def fail(n: int) -> int:
             raise RuntimeError("boom")
         failing = NetOperations.build([
@@ -394,17 +303,13 @@ class TestTheRing:
         ])
         # The worker's one transition fails and puts its token back, and could fail
         # for ever, beside an outer net with work.
-        net, _ = office("take_turns", 3, 0, exposed=True)
+        net, _ = office(3, 0, exposed=True)
         NestedNets.take(net, "Desk", 1)
         NestedNets.put(net, "Desk", [failing])
         assert run(deep_step(net)) == "Forward"
         with pytest.raises(TransitionFailedError):
             run(deep_step(net))
-        assert net._ring_cursor == failing.net_id
-        # The failure was the worker's turn, so the next is the net's. A rule set
-        # meanwhile, and set back, leaves the cursor where it was.
-        for stepping in ("outer_first", "take_turns"):
-            net.place_named("Desk").stepping = stepping
+        assert net._last_turn == failing.net_id
         assert run(deep_step(net)) == "Forward"
         with pytest.raises(TransitionFailedError):
             run(deep_step(net))
@@ -441,14 +346,13 @@ class TestANetThatIsHeld:
                 holds, first, second = "Inspect", "car 1", "car 2"
                 net = NetOperations.build([
                     Place("Cars", Net, [NetOperations.build(jobs_of(name, told)) for name in (first, second)],
-                          nested=True, stepping="take_turns"),
+                          nested=True),
                     *weigh, Transition("Inspect", waits, inputs=[Arcs.read("thing", "Cars")]),
                 ])
             else:
                 holds, first, second = "Deliver", "A", "B"
                 net = NetOperations.build([
-                    *[SubnetPlace(name, NetOperations.build([Place("Door", str, port=True), *jobs_of(name, told)]),
-                                  stepping="take_turns") for name in (first, second)],
+                    *[SubnetPlace(name, NetOperations.build([Place("Door", str, port=True), *jobs_of(name, told)])) for name in (first, second)],
                     Place("Parcels", str, ["parcel"]), *weigh,
                     Transition("Deliver", delivers, inputs=[Arcs.take("parcel", "Parcels")],
                                outputs=[Arcs.output("parcel", Port("A", "Door"))]),
@@ -476,7 +380,7 @@ class TestANetThatIsHeld:
 
             cars = [NetOperations.build(jobs_of(name, told)) for name in ("car 1", "car 2", "car 3")]
             net = NetOperations.build([
-                Place("Cars", Net, cars, nested=True, stepping="take_turns"),
+                Place("Cars", Net, cars, nested=True),
                 Place("Loads", int, list(range(5))),
                 Transition("Weigh", lambda load: told.append("Weigh"), inline=True, inputs=[Arcs.take("load", "Loads")]),
                 Transition("Inspect", waits, inputs=[
@@ -496,22 +400,22 @@ class TestANetThatIsHeld:
         run(main())
 
 
-@Templates.template("Stepping Rules Worker")
+@Templates.template("Turns Worker")
 def stamped_worker() -> Net:
     return worker(3)
 
 
-@Templates.template("Stepping Rules Carousel")
+@Templates.template("Turns Carousel")
 def stamped_carousel() -> Net:
-    """``Spin`` can always fire, beside a take-turns ``Desk`` holding a worker."""
+    """``Spin`` can always fire, beside a ``Desk`` holding a worker."""
     return NetOperations.build([
         Place("Wheel", int, [0]),
-        Place("Desk", Net, [stamped_worker()], nested=True, stepping="take_turns"),
+        Place("Desk", Net, [stamped_worker()], nested=True),
         Transition("Spin", spin, inputs=[Arcs.take("n", "Wheel")], outputs=[Arcs.output("wheel", "Wheel")]),
     ])
 
 
-class TestTheCursorIsNeitherSavedNorCopied:
+class TestWhoseTurnItIsIsNeitherSavedNorCopied:
 
     def test_a_duplicate_and_a_restored_net_start_their_rounds_afresh(self):
         net = stamped_carousel()
@@ -519,48 +423,37 @@ class TestTheCursorIsNeitherSavedNorCopied:
         duplicate = copy.deepcopy(net)
         restored = NetJson.restore(NetJson.save(net))
         for other, what in ((duplicate, "duplicated"), (restored, "restored")):
-            assert other._ring_cursor is None, what
+            assert other._last_turn is None, what
             assert run(deep_step(other)) == "Spin", f"{what}: the round starts afresh"
-        # The original keeps its cursor in memory: the worker's turn.
+        # The original goes on: the worker's turn.
         fired = run(deep_step(net))
         assert isinstance(fired, InnerFiring) and fired.transition == "Work"
         assert todo(nets_in(net, "Desk")[0]) == 2
 
-    def test_a_rule_changed_since_the_build_is_saved(self):
-        net = stamped_carousel()
-        net.place_named("Desk").stepping = "passive"
-        saved = NetJson.save(net)
-        assert saved["stepping"] == {"Desk": "passive"}
-        assert NetJson.restore(saved).place_named("Desk").stepping == "passive", "not the template's"
 
-
-# --- outer first and a transition function in flight -----------------------------------------
+# --- a transition function in flight ----------------------------------------------------------
 
 
 class TestATransitionFunctionInFlight:
 
-    @pytest.mark.parametrize("stepping, goes", [
-        ("inner_first", True), ("take_turns", True), ("outer_first", True), ("passive", False),
-    ])
-    def test_no_rule_holds_a_net_back_for_a_transition_function_in_flight_around_it(self, stepping, goes):
+    def test_no_net_is_held_back_for_a_transition_function_in_flight_around_it(self):
         gate = threading.Event()
 
         def held(n: int) -> int:
             gate.wait(5)
             return n
 
-        net, _ = office(stepping, 1, 1, forward=held)
+        net, _ = office(1, 1, forward=held)
         forward = run(NetOperations.fire(net, "Forward"))  # in flight while its transition function runs
         fired = run(NestedNets.take_turn(net, "ahead")) or run(NestedNets.take_turn(net, "behind"))
-        assert (fired is not None) == goes, stepping
+        assert fired is not None
         assert forward.outcome is None, "in flight all the while"
         gate.set()
         run(NetOperations.wait(net, [forward]))
 
-    def test_a_fire_naming_none_fires_an_outer_first_net_beside_a_firing_in_flight_once_the_net_has_nothing(self):
-        """The net's own firing in flight holds nothing back (``rules/nets-inside-nets.md``
-        23): what holds an outer-first net back is work of the net around it that can
-        launch now, here ``Also``'s."""
+    def test_a_fire_naming_none_goes_round_beside_a_firing_in_flight(self):
+        """The net's own firing in flight holds nothing back: ``Also`` and the net inside
+        launch in turn beside it."""
         gate = threading.Event()
 
         def held(n: int) -> int:
@@ -569,24 +462,24 @@ class TestATransitionFunctionInFlight:
 
         inner = worker(2)
         net = NetOperations.build([
-            Place("Desk", Net, [inner], nested=True, stepping="outer_first"),
-            Place("Inbox", int, [0]), Place("Tray", int, [0]), Place("Outbox", int),
+            Place("Desk", Net, [inner], nested=True),
+            Place("Inbox", int, [0]), Place("Tray", int, [0, 1]), Place("Outbox", int),
             Transition("Forward", held, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("out", "Outbox")]),
             Transition("Also", pass_on, inline=True, inputs=[Arcs.take("n", "Tray")],
                        outputs=[Arcs.output("out", "Outbox")]),
         ])
         forward = run(NetOperations.fire(net, "Forward"))
-        fired = [run(NetOperations.fire(net, wait=True)) for _ in range(4)]
-        assert [None if each is None else each.transition for each in fired] == ["Also", "Work", "Work", None]
+        fired = [run(NetOperations.fire(net, wait=True)) for _ in range(5)]
+        assert [None if each is None else each.transition for each in fired] == ["Also", "Work", "Also", "Work", None]
         assert forward.outcome is None and todo(inner) == 0
         gate.set()
         run(NetOperations.wait(net, [forward]))
 
-    def test_the_concurrent_runtime_fires_a_take_turns_and_an_outer_first_net_beside_a_transition_function(self):
-        """``Slow``'s function waits for a gate that only the ring's worker opens, so
+    def test_the_concurrent_runtime_fires_two_nets_inside_beside_a_transition_function(self):
+        """``Slow``'s function waits for a gate that only the worker in ``Ring`` opens, so
         the run ends only if that worker fires while ``Slow`` is in flight; it then
-        stays in flight until ``Fast``, that worker's firing and the late worker's, which
-        is outer first, have landed."""
+        stays in flight until ``Fast``, that worker's firing and the late worker's
+        have landed."""
         gate = {}
 
         async def slow(n: int) -> int:
@@ -604,8 +497,8 @@ class TestATransitionFunctionInFlight:
             Transition("Open", opening, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("done", "Done")]),
         ])
         net = NetOperations.build([
-            Place("Late", Net, [worker(1)], nested=True, stepping="outer_first"),
-            Place("Ring", Net, [opener], nested=True, stepping="take_turns"),
+            Place("Late", Net, [worker(1)], nested=True),
+            Place("Ring", Net, [opener], nested=True),
             Place("Fast In", int, [0]),
             Place("Slow In", int, [0]),
             Place("Out", int),
@@ -639,7 +532,7 @@ class TestATransitionFunctionInFlight:
 
     def test_a_token_an_outer_transition_function_holds_is_not_stepped_while_the_function_runs(self):
         """``Inspect`` takes the box and waits for a gate the opener opens; the box's
-        counter, in the ring before the opener, does not fire until ``Inspect`` has
+        counter, whose turn comes before the opener's, does not fire until ``Inspect`` has
         landed and passed the box on back to the shelf."""
         gate = {}
 
@@ -658,8 +551,8 @@ class TestATransitionFunctionInFlight:
         ])
         box = worker(2)
         net = NetOperations.build([
-            Place("Shelf", Net, [box], nested=True, stepping="take_turns"),
-            Place("Ring", Net, [opener], nested=True, stepping="take_turns"),
+            Place("Shelf", Net, [box], nested=True),
+            Place("Ring", Net, [opener], nested=True),
             Place("Ticket", int, [0]),
             Place("Clock", int, [0]),
             Place("Out", int),
@@ -708,35 +601,26 @@ def concurrent_story(net: Net):
 
 class TestTheRuntime:
 
-    @pytest.mark.parametrize("stepping, expected, left", [
-        ("inner_first", "WWFFF", 0),
-        ("take_turns", "FWFWF", 0),
-        ("outer_first", "FFFWW", 0),
-        ("passive", "FFF", 2),
-    ])
+    @pytest.mark.parametrize("autonomous, expected, left", [(True, "FWFWF", 0), (False, "FFF", 2)])
     @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on threads"])
-    def test_the_concurrent_runtime_follows_each_rule(self, stepping, expected, left, inline):
+    def test_the_concurrent_runtime_goes_by_turns(self, autonomous, expected, left, inline):
         """Inline, each round lands what it launched, so the story is fixed. On
-        threads no net waits for a transition function that runs, so the rule fixes who
+        threads no net waits for a transition function that runs, so turns fix who
         launches first, and the next launches depend on whose function has returned."""
-        net, desk_worker = office(stepping, 3, 2, inline=inline)
+        net, desk_worker = office(3, 2, inline=inline, autonomous=autonomous)
         launched, landed, summary = concurrent_story(net)
-        if inline or stepping == "passive":
+        if inline or not autonomous:
             assert launched == expected and landed == expected
         else:
-            assert launched[0] == expected[0], "the group the rule puts first"
-            if stepping == "take_turns":
-                assert launched[:2] == "FW", "the outer net's turn, then the ring's, in one round"
+            assert launched[:2] == "FW", "the outer net's turn, then the worker's, in one round"
             assert sorted(launched) == sorted(landed) == sorted(expected)
         assert summary.quiesced
         assert todo(desk_worker) == left
         assert len(net.place_named("Inbox").tokens) == 0
 
-    @pytest.mark.parametrize("stepping, expected", [
-        ("inner_first", "WWFFF"), ("take_turns", "FWFWF"), ("outer_first", "FFFWW"), ("passive", "FFF"),
-    ])
-    def test_the_sequential_runtime_follows_each_rule(self, stepping, expected):
-        net, desk_worker = office(stepping, 3, 2, record_events=True)
+    @pytest.mark.parametrize("autonomous, expected", [(True, "FWFWF"), (False, "FFF")])
+    def test_the_sequential_runtime_goes_by_turns(self, autonomous, expected):
+        net, desk_worker = office(3, 2, autonomous=autonomous, record_events=True)
         summary = run(Runner.run(RunContext(net=net)))
         letters = "".join("W" if inside else "F" for inside, _transition in landings(net.drain_events()))
         assert letters == expected and summary.quiesced
@@ -744,15 +628,13 @@ class TestTheRuntime:
         assert summary.transition_counts == {"Forward": Counts(reserved=outer, launched=outer, landed=outer)}
         assert FiringCounts.of_net(desk_worker) == Counts(reserved=inner, launched=inner, landed=inner)
 
-    @pytest.mark.parametrize("stepping, blamed", [
-        ("inner_first", "'Work' (in the net of token 1 of place 'Desk')"),
-        ("take_turns", "'Work' (in the net of token 1 of place 'Desk')"),
-        ("outer_first", "'Forward'"), ("passive", "'Forward'"),
+    @pytest.mark.parametrize("autonomous, blamed", [
+        (True, "'Work' (in the net of token 1 of place 'Desk')"), (False, "'Forward'"),
     ])
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
-    def test_the_fuse_blames_what_the_rule_would_try_next(self, stepping, blamed, mode):
+    def test_the_fuse_blames_the_one_whose_turn_is_next(self, autonomous, blamed, mode):
         """Inline in a concurrent run, which waits for no function on a thread."""
-        net, _ = office(stepping, 3, 3, inline=mode is ExecutionMode.CONCURRENT)
+        net, _ = office(3, 3, inline=mode is ExecutionMode.CONCURRENT, autonomous=autonomous)
         ctx = RunContext(net=net, mode=mode, error_after_n_firings=1)
         with pytest.raises(TooManyFiringsError, match=re.escape(f"transition {blamed} was about to launch")):
             run(Runner.run(ctx))
@@ -763,8 +645,8 @@ class TestTheRuntime:
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
 class TestAFiringTheRunLaunchedInside:
-    """A sequential run waits for every try of a firing it launched in an inner-first
-    place, so the net around fires once the firing has ended, or while it is between tries
+    """The turn is the box's. A sequential run waits for every try of a firing it launched in a
+    net inside, so the net around fires once the firing has ended, or while it is between tries
     and none is due. A concurrent run waits for no function that runs
     (rules/nets-inside-nets.md 23): the net around fires in its next round."""
 
@@ -791,7 +673,7 @@ class TestAFiringTheRunLaunchedInside:
                        **({"wait_between_tries": Timings.after(datetime.timedelta(seconds=wait))} if declines else {})),
         ], exposed=True)
         net = NetOperations.build([
-            Place("Boxes", Net, [box], nested=True, stepping="inner_first"), Place("Asks", int, [1]),
+            Place("Boxes", Net, [box], nested=True), Place("Asks", int, [1]),
             Transition("Release", lambda x: released.set(), inputs=[Arcs.take("x", "Asks")], inline=True),
         ], exposed=True, clock=Clock.simulated(datetime.datetime(2026, 12, 23, 9, tzinfo=datetime.timezone.utc)))
 
@@ -801,6 +683,7 @@ class TestAFiringTheRunLaunchedInside:
                 told.append((type(inner).__name__, inner.transition))
 
         NetOperations.observe(net, hears)
+        NestedNets.took_own_turn(net)
         return net, told
 
     @staticmethod
@@ -831,22 +714,12 @@ class TestAFiringTheRunLaunchedInside:
         assert told == [("Launched", "Work"), *(release + failed if mode is ExecutionMode.CONCURRENT else failed + release)]
 
 
-# --- the build error -------------------------------------------------------------------------
+# --- a change of who is driven ---------------------------------------------------------------
 
 
-class TestTheSetting:
+class TestAChange:
 
-    def test_a_place_that_holds_no_nets_has_no_rule(self):
-        with pytest.raises(ValueError, match="'Inbox' holds no nets, so it has no stepping rule"):
-            Place("Inbox", int, stepping="inner_first")
-
-    def test_the_four_names_and_no_other(self):
-        for name in ("inner_first", "take_turns", "outer_first", "passive"):
-            assert Place("Desk", Net, nested=True, stepping=name).stepping == name
-        with pytest.raises(ValueError):
-            Place("Desk", Net, nested=True, stepping="interleaved")
-
-    def test_changing_stepping_from_passive_invalidates_cached_quietness(self):
+    def test_a_net_made_autonomous_is_looked_at_again(self):
         from petritype import SubnetPlace
 
         inner = NetOperations.build(
@@ -858,9 +731,9 @@ class TestTheSetting:
             exposed=True,
         )
         outer = NetOperations.build([SubnetPlace("Sub", inner, autonomous=False)], exposed=True)
-        # First fire settles outer._quiet = True while Sub is passive.
+        # First fire settles outer._quiet = True while Sub is driven.
         assert run(NetOperations.fire(outer)) is None
-        outer.place_named("Sub").stepping = "inner_first"
+        outer.place_named("Sub").autonomous = True
         fired = run(NetOperations.fire(outer))
         assert fired is not None and fired.outcome is not None and fired.outcome.landed
         assert inner.place("Out").tokens == [1]

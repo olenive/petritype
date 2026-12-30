@@ -19,7 +19,7 @@ def topology() -> dict:
 
 
 def subnet_place() -> dict:
-    return {"name": "Hangar", "type_name": "", "subnet": True, "ports": [], "stepping": "inner_first"}
+    return {"name": "Hangar", "type_name": "", "subnet": True, "ports": [], "autonomous": True}
 
 
 def counts() -> dict:
@@ -139,7 +139,7 @@ ALWAYS_SENT = {
                                               "switched_off_when_failed"],
     ),
     "a topology": (wire.Topology, topology, ["places", "transitions", "arcs", "tie_break"]),
-    "a subnet place": (wire.TopologySubnetPlace, subnet_place, ["name", "type_name", "subnet", "ports", "stepping"]),
+    "a subnet place": (wire.TopologySubnetPlace, subnet_place, ["name", "type_name", "subnet", "ports", "autonomous"]),
     "a state's transition": (
         wire.TransitionState, transition_state, ["switched_on", "enabled", "enabling_degree",
                                                  "waiting_for_free_token", "firable", "waiting_for_thread",

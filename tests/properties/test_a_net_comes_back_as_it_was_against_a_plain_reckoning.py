@@ -3,7 +3,7 @@ with and what it was set to since (``rules/from-outside.md`` 6, 10, 15).
 
 ``Rack`` has one transition for each of ``pumps`` and a place for spares where ``label`` is
 given. A drawn rack is a net of its own, carried by a token of a yard, and the subnet of the
-yard, built with values drawn. Then parameters and the stepping rules of the yard's two places
+yard, built with values drawn. Then parameters, and whether the nets of the yard's two places are autonomous,
 that hold nets are set, and the yard or a rack replaced by a
 restore of its save, a duplicate or a pickle, in an order drawn. The reckoning is two dicts a
 rack, and the rules of the yard: the shape is worked out from the first, the values are the second, and a save says
@@ -72,9 +72,8 @@ REMAKES: dict[str, Callable[[Net], Net]] = {
 WHERE = ("yard", "subnet", "carried")
 PARTS = st.fixed_dictionaries(VALUES)
 SETTINGS = st.sampled_from(sorted(VALUES)).flatmap(lambda name: st.tuples(st.sampled_from(WHERE), st.just(name), VALUES[name]))
-RULES = ("inner_first", "take_turns", "outer_first", "passive")
-STEPPING = st.tuples(st.sampled_from(["Racks", "Rack"]), st.sampled_from(RULES))
-STEPS = st.lists(st.one_of(SETTINGS, STEPPING, st.sampled_from(sorted(REMAKES))), max_size=8)
+DRIVING = st.tuples(st.sampled_from(["Racks", "Rack"]), st.booleans())
+STEPS = st.lists(st.one_of(SETTINGS, DRIVING, st.sampled_from(sorted(REMAKES))), max_size=8)
 
 
 def subnet_of(outer: Net) -> Net:
@@ -87,8 +86,8 @@ def nets(outer: Net) -> dict[str, Net]:
     return {"yard": outer, "subnet": subnet_of(outer), "carried": outer.place("Racks").tokens[0]}
 
 
-def ensure_as_reckoned(outer: Net, built: dict[str, dict], present: dict[str, dict], rules: dict[str, str]) -> None:
-    assert NetJson.save(outer)["stepping"] == {place.name: place.stepping for place in outer.places} == rules
+def ensure_as_reckoned(outer: Net, built: dict[str, dict], present: dict[str, dict], autonomous: dict[str, bool]) -> None:
+    assert NetJson.save(outer)["autonomous"] == {place.name: place.autonomous for place in outer.places} == autonomous
     for where, net in nets(outer).items():
         saved = NetJson.save(net)
         assert net.built_with == built[where] and net.params == present[where]
@@ -105,22 +104,22 @@ def test_a_net_with_any_parameters_set_after_its_build_comes_back_with_its_shape
     NestedNets.put(outer, "Racks", [made("Rack", **carried)])
     built = {"yard": whole, "subnet": whole, "carried": carried}
     present = {where: dict(values) for where, values in built.items()}
-    rules = {"Racks": "passive", "Rack": "inner_first"}
+    autonomous = {"Racks": False, "Rack": True}
     for step in steps:
         if isinstance(step, str):
             outer = REMAKES[step](outer)
         elif len(step) == 2:
-            place, rule = step
-            next(each for each in outer.places if each.name == place).stepping = rule
-            rules[place] = rule
+            place, given_now = step
+            next(each for each in outer.places if each.name == place).autonomous = given_now
+            autonomous[place] = given_now
         else:
             where, name, value = step
             NestedNets.set_param(nets(outer)[where], name, value)
             present[where][name] = value
-        ensure_as_reckoned(outer, built, present, rules)
+        ensure_as_reckoned(outer, built, present, autonomous)
     for remake in REMAKES.values():
         remade = remake(outer)
-        ensure_as_reckoned(remade, built, present, rules)
+        ensure_as_reckoned(remade, built, present, autonomous)
         assert NetJson.save(remade) == NetJson.save(outer)
 
 

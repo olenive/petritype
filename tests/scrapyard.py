@@ -58,7 +58,7 @@ class Scrapyard:
     @staticmethod
     def build(
         cars: list[Car], *more: Any, operators: int = 1, crush: Optional[Callable] = None,
-        declared: Optional[Mapping[str, Any]] = None, stepping: Any = "take_turns", **options: Any,
+        declared: Optional[Mapping[str, Any]] = None, autonomous: bool = True, **options: Any,
     ) -> Net:
         """The yard with ``cars``. ``Crush`` may fire as often at once as there are
         ``operators``; ``declared`` is what it declares besides, and ``crush`` another
@@ -70,7 +70,7 @@ class Scrapyard:
             return Results(scrap=car.params["name"], operator=operator)
 
         return NetOperations.build([
-            Place("Cars", Net, [car.net for car in cars], nested=True, stepping=stepping),
+            Place("Cars", Net, [car.net for car in cars], nested=True, autonomous=autonomous),
             Place("Operators", str, [f"operator {n + 1}" for n in range(operators)]),
             Place("Scrap", str),
             Transition("Crush", crush or crushes, outputs=[Arcs.output("scrap", "Scrap"), Arcs.output("operator", "Operators")], **{

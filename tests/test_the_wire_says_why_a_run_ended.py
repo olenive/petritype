@@ -65,7 +65,7 @@ async def test_a_run_that_reached_its_until_does_not_name_what_is_due_later():
 
 
 def lot() -> list[Any]:
-    """``Ping``, due after 4 seconds, in the net of a passive place."""
+    """``Ping``, due after 4 seconds, in the net of a driven place."""
     inner = NetOperations.build([
         Place("Pings", int, [1]),
         Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")], inline=True,
@@ -93,7 +93,7 @@ async def test_something_due_that_the_run_does_not_fire_is_named_with_why(until:
     [step] = ping["path"]
     assert step["place"] == "Lot" and ping["nested_id"]
     assert (ping["kind"], ping["what"], ping["transition"], ping["at"]) == ("clock", "fire", "Ping", at(4))
-    assert ping["held_back_by"] == [{"kind": "not_fired_here", "why": "passive"}]
+    assert ping["held_back_by"] == [{"kind": "not_fired_here", "why": "driven"}]
     assert stopped(lines)["waiting"]["transition"] == "Ping" and "next_due" in stopped(lines)
 
 

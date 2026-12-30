@@ -169,7 +169,7 @@ def test_a5_it_fires_in_the_nets_inside_its_net(where: str, mode: ExecutionMode)
 
 @MODES
 @pytest.mark.parametrize("asked_of", ["the car", "the yard"])
-def test_a6_it_ends_at_what_is_due_in_the_net_of_a_passive_place(asked_of: str, mode: ExecutionMode):
+def test_a6_it_ends_at_what_is_due_in_the_net_of_a_driven_place(asked_of: str, mode: ExecutionMode):
     yard = Yard()
     radio = NetOperations.build(yard.timer("Tune", 3))
     yard.park([], [Place("Radios", Net, [radio], nested=True, autonomous=False)])

@@ -18,6 +18,7 @@ import pytest
 
 from petritype import Arcs, Net, NetOperations, Place, Results, Timings, Transition, petri_net
 from tests.test_runner_owner import Harness, methods, result
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,14 +49,14 @@ class Yard(Harness):
                            wait_between_tries=Timings.after(datetime.timedelta(minutes=1)) if fails else None),
                 Transition("Drain oil", lambda oil: None, inline=True, inputs=[Arcs.take("oil", "Oil")]),
             ], exposed=True)
-            return NetOperations.build([
+            return after_its_turn(NetOperations.build([
                 Place("Cars", Net, [car], nested=True),
                 Place("Operators", str, [f"operator {n}" for n in range(operators)], port=True),
                 Transition("Crush", crush, inline=True,
                            inputs=[Arcs.take("car", "Cars"), Arcs.take("operator", "Operators")],
                            outputs=[Arcs.output("operator", "Operators")]),
                 Transition("Lunch", lambda operator: None, inline=True, inputs=[Arcs.take("operator", "Operators")]),
-            ])
+            ]))
 
         super().__init__(scrapyard)
 
@@ -173,7 +174,7 @@ async def test_a_started_net_waits_for_the_firing_it_launched_inside():
     assert story(lines) == ["answer 3", "Remove radio launched"]
     await h.at_the_gate()
     assert story(await h.send("get_state", land=False)) == ["answer 4"]
-    order = ["Drain oil", "Crush", "Lunch", "Lunch"]
+    order = ["Crush", "Lunch", "Lunch"]
     assert story(await h.let_go()) == [
         "Remove radio landed", *(f"{name} {moment}" for name in order for moment in ("launched", "landed")),
         "execution_stopped",

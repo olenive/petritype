@@ -183,12 +183,12 @@ def filling(fill: bool) -> bool:
 
 @petri_net(name="boxes", description="Boxes holding counters")
 def boxes(exposed: bool = False) -> Net:
-    """Outer first, so that ``Fill``, once its guard lets it, fires before the
-    counters it reaches into. ``exposed`` declares it exposed, so that the runner
+    """``Fill`` fires in the net's own turn, once its guard lets it, and reaches into
+    the counters. ``exposed`` declares it exposed, so that the runner
     reaches the counters' ports: an encapsulated net shields the nets inside it."""
     return NetOperations.build([
-        Place("Shelf", Box, [seed_box("a", [1]), seed_box("b", [2])], nested=True, stepping="outer_first"),
-        Place("Spare", Box, [seed_box("c", [])], nested=True, stepping="outer_first", port=True),
+        Place("Shelf", Box, [seed_box("a", [1]), seed_box("b", [2])], nested=True),
+        Place("Spare", Box, [seed_box("c", [])], nested=True, port=True),
         Transition(
             "Fill", fill, guard=Guards.function(filling),
             inputs=[Arcs.take("box", "Shelf", reaches=("Low",))],
@@ -319,7 +319,6 @@ class TestReadsWhileHeld:
                     Box,
                     [seed_box("first", [1]), seed_box("second", [2])],
                     nested=True,
-                    stepping="outer_first",
                 ),
                 Place("Done", int),
                 Transition(
@@ -386,7 +385,6 @@ class TestReadsWhileHeld:
                     [seed_box("alpha", [1]), seed_box("beta", [2])],
                     keys=("label",),
                     nested=True,
-                    stepping="outer_first",
                 ),
                 Place("Done", int),
                 Transition(
@@ -443,14 +441,12 @@ class TestReadsWhileHeld:
                     Box,
                     [seed_box("a", [1]), seed_box("b", [2])],
                     nested=True,
-                    stepping="outer_first",
                 ),
                 Place(
                     "Spare",
                     Box,
                     [seed_box("c", [3])],
                     nested=True,
-                    stepping="outer_first",
                 ),
                 Place("Done", int),
                 Transition(
@@ -507,7 +503,7 @@ class TestAddressing:
         assert by_id["marking_stamp"] == 0
         assert by_id["topology"]["places"][0] == {"name": "Low", "type_name": "int", "serializable": True, "port": True}
         assert result(await harness.send("get_state"))["topology"]["places"][0] == {
-            "name": "Shelf", "type_name": "Box", "serializable": True, "nested": True, "stepping": "outer_first",
+            "name": "Shelf", "type_name": "Box", "serializable": True, "nested": True, "autonomous": True,
         }
 
     async def test_fire_fires_inner_nets_in_order_and_stamps_are_per_net(self):
@@ -741,17 +737,15 @@ class TestInnerNetRecords:
                     "Trash",
                     Box,
                     [seed_box("a", []), seed_box("b", []), seed_box("c", [])],
-                    nested=True,
-                    stepping="outer_first",
+                    nested=True, autonomous=False,
                 ),
                 Place(
                     "Keep",
                     Box,
                     [seed_box("keeper", [])],
-                    nested=True,
-                    stepping="outer_first",
+                    nested=True, autonomous=False,
                 ),
-                Place("Moved", Box, [], nested=True, stepping="outer_first"),
+                Place("Moved", Box, [], nested=True, autonomous=False),
                 Place("Log", str),
                 SubnetPlace("Sub", subnet),
                 Transition(
@@ -810,9 +804,9 @@ class TestInnerNetRecords:
         @petri_net(name="inflight-read")
         def inflight_read() -> Net:
             net = NetOperations.build([
-                Place("Inbox", Box, [seed_box("a", [])], nested=True, stepping="outer_first"),
-                Place("Shelf", Box, [seed_box("r", [])], nested=True, stepping="outer_first"),
-                Place("Other", Box, [seed_box("b", [3])], nested=True, stepping="outer_first"),
+                Place("Inbox", Box, [seed_box("a", [])], nested=True),
+                Place("Shelf", Box, [seed_box("r", [])], nested=True),
+                Place("Other", Box, [seed_box("b", [3])], nested=True),
                 Place("Out", str),
                 Transition(
                     "Fail", fail_slowly,
@@ -862,7 +856,7 @@ class TestInnerNetRecords:
         })
         def dying_boxes() -> Net:
             return NetOperations.build([
-                Place("Trash", Box, [seed_box("a", [])], nested=True, stepping="outer_first"),
+                Place("Trash", Box, [seed_box("a", [])], nested=True),
                 Place("Shelf", Box, [seed_box("b", []), seed_box("c", [])], nested=True),
                 Place("Log", str),
                 Transition("Discard", discard, inputs=[Arcs.take("box", "Trash")], outputs=[Arcs.output("log", "Log")]),
@@ -1010,7 +1004,7 @@ class TestNamesAndDepth:
         while answer := result(await harness.send("fire", {"wait": True}))["firings"]:
             [firing] = answer
             firings.append((firing["transition"], firing.get("path")))
-        assert firings == [("Up", deep_path), ("Up", middle_path), ("Ring", None)], "inner first, the default, at both levels"
+        assert firings == [("Ring", None), ("Up", middle_path), ("Up", deep_path)], "each net before the nets inside it"
         counts = {}
         for name, params in (("outer", {}), ("middle", {"path": middle_path}), ("deep", {"path": deep_path})):
             state = result(await harness.send("get_state", params))
@@ -1023,7 +1017,7 @@ class TestNamesAndDepth:
             "deep": (once, "Up", {"Up": once}),
         }, "each net counts its own firings under their own names, and none of the nets inside it"
         log = result(await harness.send("get_log", {"path": middle_path}))["entries"]
-        assert [entry.get("path") for entry in log] == [deep_path, middle_path], "a net's log holds the nets inside it"
+        assert [entry.get("path") for entry in log] == [middle_path, deep_path], "a net's log holds the nets inside it"
         wrong = await harness.send("get_state", {"path": [*middle_path, step("Inside", "999", "inner")]})
         assert error(wrong) == "unknown_net" and message(wrong).startswith("step 1 of the path:")
 

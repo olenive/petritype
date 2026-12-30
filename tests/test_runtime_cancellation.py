@@ -299,7 +299,7 @@ class TestACancelledFiringIsAFailedFiring:
     async def test_a_cancelled_firing_inside_a_net_within_is_that_nets_failure_and_moves_the_ring(self):
         started = asyncio.Event()
         inner = _slow_net(started, {'cancelled': False})
-        outer = NetOperations.build([Place('Ring', Net, [inner], nested=True, stepping='take_turns')])
+        outer = NetOperations.build([Place('Ring', Net, [inner], nested=True)])
         run = asyncio.ensure_future(Runner.run(RunContext(net=outer)))
         await started.wait()
         run.cancel()
@@ -309,7 +309,7 @@ class TestACancelledFiringIsAFailedFiring:
         assert FiringCounts.of_net(inner) == Counts(reserved=1, launched=1, failed=1)
         assert FiringCounts.of_net(outer) == Counts()
         # A failed firing moves the ring's cursor to its member, a cancelled one too.
-        assert outer._ring_cursor == inner.net_id
+        assert outer._last_turn == inner.net_id
 
 
 def _thread_net(release: threading.Event, calls: list) -> Net:

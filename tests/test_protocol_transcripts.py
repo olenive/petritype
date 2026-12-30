@@ -88,7 +88,7 @@ NET_MODULES = {
     "wildlife": "tests.protocol_nets.wildlife",
     "shop": "tests.protocol_nets.shop",
     "traffic-light": "tests.protocol_nets.traffic_light",
-    "stepping-rules": "tests.protocol_nets.stepping_rules",
+    "turns": "tests.protocol_nets.turns",
     "levels": "tests.protocol_nets.levels",
     "groups": "tests.protocol_nets.groups",
     "workshop": "tests.protocol_nets.workshop",
@@ -109,7 +109,7 @@ NET_MODULES = {
 # The process-mode transcripts: a running net, whose lines arrive after the response;
 # the nested-net one, whose example module and templates must import in the process; the
 # two over the arcs that accept an empty place, whose example modules must too; the
-# stepping rules, whose net runs and whose templates must import; the subnet places; and
+# turns, whose net runs and whose templates must import; the subnet places; and
 # the groups, whose topology the process serves as the owner does; and the failed
 # firings, the ports seen from outside, the subnet inside a token's net and the names
 # with any character, whose nets hold a subnet place each; the keyed arcs that choose
@@ -128,7 +128,7 @@ NET_MODULES = {
 # JSON gives; and why each run ended.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
-    "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
+    "09_subnet_places.json", "10_turns.json", "11_groups.json", "12_failures.json",
     "13_ports_from_outside.json", "14_subnet_in_a_token.json", "15_odd_names.json", "16_same_key_guard.json",
     "17_read_arcs.json", "18_ports_on_a_token.json", "19_encapsulated_nets.json", "20_arc_order.json",
     "21_arc_order_running.json", "22_inhibitor_arcs_and_weights.json", "23_filters_and_optional_keys.json",

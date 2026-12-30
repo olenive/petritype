@@ -5,7 +5,7 @@ it lands nothing that has returned, fails nothing out of time and tells no aband
 function that has returned. That is every write (a put, a take of the oldest, a removal,
 a replacement, a set of a place's tokens, from the program, through a run context's inbox
 or by a control), a save, a duplicate, a load, and every setting (a parameter, a switch, a
-stepping rule, a clock act), and the same requests over the protocol runner's wire. So a
+place's autonomous, a clock act), and the same requests over the protocol runner's wire. So a
 firing out of time stays in flight, its tokens taken, until such a call; a refused write
 changes nothing; and a load stays refused while it is in flight. No test here sleeps: real
 time is a source moved by hand, the clock stands still, and transition functions wait on
@@ -295,7 +295,7 @@ def test_a_refused_write_changes_nothing_and_the_firing_out_of_time_stays_in_fli
 WHOLE: dict[str, Callable[[Net], Any]] = {
     "a load of a marking": lambda net: NetJson.import_marking(net, {"Orders": [5]}),
     "a load of a saved form": lambda net: NetJson.load_into(
-        net, {"marking": {"Orders": [5]}, "params": {"heat": 3}, "switched_on": {"Cook": True}, "stepping": {}},
+        net, {"marking": {"Orders": [5]}, "params": {"heat": 3}, "switched_on": {"Cook": True}, "autonomous": {}},
     ),
     "a new clock": lambda net: NetOperations.set_clock(net, Clock.simulated(NINE + MINUTE)),
 }
@@ -335,8 +335,8 @@ def switched(net: Net) -> None:
     NetOperations.switch_on(net, "Cook")
 
 
-def stepping(net: Net) -> None:
-    net.place_named("Trays").stepping = "outer_first"
+def driven(net: Net) -> None:
+    net.place_named("Trays").autonomous = False
 
 
 SETTINGS: dict[str, Callable[[Net], Any]] = {
@@ -344,7 +344,7 @@ SETTINGS: dict[str, Callable[[Net], Any]] = {
     "a SetParam": lambda net: drained(net, SetParam("heat", 2)),
     "a switch off and on": switched,
     "a SwitchOff and a SwitchOn": lambda net: drained(net, SwitchOff("Cook"), SwitchOn("Cook")),
-    "a stepping rule": stepping,
+    "a place's autonomous": driven,
     "the clock's rate": lambda net: NetOperations.set_clock_rate(net, 0.5),
 }
 

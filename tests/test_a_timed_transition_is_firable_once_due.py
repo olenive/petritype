@@ -396,13 +396,14 @@ def test_late_things_go_in_the_order_they_came_due():
     ]
 
 
-def test_a_net_inside_late_on_the_trees_clock_is_chosen_by_a_deep_step_in_due_order():
+def test_a_net_inside_late_on_the_trees_clock_fires_in_its_turn_for_the_instant_it_was_due():
     source = ManualTime(NINE)
     inner = NetOperations.build(looping("Ping", "P", Timings.after(4 * SECOND)))
     outer = NetOperations.build([
         Place("Dock", Net, [inner], nested=True, port=True), *looping("Own", "O", Timings.after(9 * SECOND)),
     ], clock=Clock.simulated(NINE, rate=1, source=source))
     source.move_on(20 * SECOND)
-    first = asyncio.run(NetOperations.fire(outer))
-    assert first is not None and (first.transition, first.due_at) == ("Ping", at(4))
+    first, second = (asyncio.run(NetOperations.fire(outer)) for _ in range(2))
+    assert first is not None and (first.transition, first.due_at) == ("Own", at(9))
+    assert second is not None and (second.transition, second.due_at) == ("Ping", at(4))
     assert NestedNets.any_nested(outer)

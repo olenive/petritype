@@ -327,13 +327,13 @@ class TestFixedAtBuild:
             delattr(place, field)
         assert getattr(place, field) == before and net.place_named("Lobby") is place
 
-    def test_a_places_stepping_is_still_assigned_and_its_group_is_not(self):
+    def test_whether_a_place_s_nets_are_autonomous_is_still_assigned_and_its_group_is_not(self):
         """A group is part of a net's definition, as a transition's is: the net's
         groups and its drawing read it."""
         net = world()
         place = net.place_named("Shelf")
-        place.stepping = "passive"
-        assert place.stepping == "passive"
+        place.autonomous = False
+        assert place.autonomous is False
         for each in (place, net.place_named("Level")):
             with pytest.raises(AttributeError, match="so 'group' cannot be set on it"):
                 each.group = "Store"

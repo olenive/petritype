@@ -3,7 +3,7 @@ and 27, ``rules/nets-inside-nets.md`` 22): a fire that leaves the choice to the 
 as it launches there, a wait asked of a net serves a firing of any net of its tree, and a
 run that fires one firing at a time waits for the firing it launched inside.
 
-The net is the scrapyard (``tests/scrapyard.py``), its place of cars inner first. The
+The net is the scrapyard (``tests/scrapyard.py``), and the turn is the car's. The
 function of a car's ``Remove radio`` runs on a thread, says that it has begun, and waits at
 a gate that the test opens. Each test is named as the Rust library's test of the same case
 is."""
@@ -22,6 +22,7 @@ from petritype import (
 )
 from petritype.core.firings import Firing
 from tests.scrapyard import Car, Scrapyard, lunch, tow
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,11 +68,11 @@ def car(radio: Radio, **remove: Any) -> Net:
 
 def yard(inside: Net, *more: Any, operators: int = 1, clock: Optional[Clock] = None) -> Net:
     """The scrapyard with the net ``inside`` in its place of cars, on a clock that stands
-    still unless given."""
-    return Scrapyard.build(
-        [Car(inside, asyncio.Event())], *more, operators=operators, stepping="inner_first",
+    still unless given. The turn is the car's."""
+    return after_its_turn(Scrapyard.build(
+        [Car(inside, asyncio.Event())], *more, operators=operators,
         clock=clock or Clock.simulated(NINE),
-    )
+    ))
 
 
 def tries_twice() -> dict[str, Any]:
@@ -175,6 +176,7 @@ async def test_a_firing_inside_that_waits_for_its_launch_is_handed_back_reserved
 
 
 async def test_the_net_around_fires_while_a_function_of_a_net_inside_runs():
+    """``Crush`` waits for the car and holds it still, until no operator is left."""
     radio = Radio()
     net = yard(car(radio), *lunch([]), operators=2)
     names = []
@@ -182,7 +184,7 @@ async def test_the_net_around_fires_while_a_function_of_a_net_inside_runs():
         firing = await asyncio.wait_for(NetOperations.fire(net), 4)
         names.append(None if firing is None else firing.transition)
         await radio.at_the_gate()
-    assert names == ["Remove radio", "Drain oil", "Lunch", "Lunch", None]
+    assert names == ["Remove radio", "Lunch", "Lunch", "Drain oil", None]
     told = telling(net)
     radio.gate.set()
     await NetOperations.until_returned(net)
@@ -366,7 +368,7 @@ async def test_a_run_that_fires_one_firing_at_a_time_waits_for_the_firing_it_lau
     assert told == ["Remove radio launched"]
     radio.gate.set()
     await asyncio.wait_for(running, 5)
-    order = ["Remove radio", "Drain oil", "Crush", "Lunch", "Lunch"]
+    order = ["Remove radio", "Crush", "Lunch", "Lunch"]
     assert told == [f"{name} {moment}" for name in order for moment in ("launched", "landed")]
 
 
@@ -405,7 +407,7 @@ async def test_a_run_that_fires_one_firing_at_a_time_goes_on_once_the_net_it_lau
         Transition("Tow", lambda towed: PassOn(towed), inline=True, inputs=[Arcs.take("towed", Port("Yard", "Cars"))],
                    outputs=[Arcs.output("road", "Road", passes_on="towed")]),
     ], exposed=True)
-    told = telling(held)
+    told = telling(after_its_turn(held))
     running = asyncio.ensure_future(Runner.run(RunContext(held, mode=ExecutionMode.SEQUENTIAL)))
     await radio.at_the_gate()
     assert told == ["Remove radio launched"]

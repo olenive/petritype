@@ -365,16 +365,13 @@ def test_of_timed_transitions_due_together_in_one_net_the_one_its_choice_takes_i
 
 
 # A timed transition of a net inside, ``Ping``, and one of the net around, ``Pong``, due at one
-# instant: the one in the net a deep step comes to first is named. Each case: where the net inside
-# is and its place's stepping rule, whether the net around's own turn comes first (an unnamed fire
-# of its ``Go``, which moves its ring's cursor to itself), and who is first.
-IN_TWO_NETS: dict[str, tuple[str, Optional[str], bool, tuple[tuple[str, ...], str]]] = {
-    "a subnet, stepped inner first by default": ("a subnet", None, False, (("Desk",), "Ping")),
-    "a subnet stepped inner first": ("a subnet", "inner_first", False, (("Desk",), "Ping")),
-    "a place of nets, stepped inner first by default": ("a place of nets", None, False, (("Tills",), "Ping")),
-    "a subnet taking turns, its ring not yet turned": ("a subnet", "take_turns", False, ((), "Pong")),
-    "a subnet taking turns, after the net around's own turn": ("a subnet", "take_turns", True, (("Desk",), "Ping")),
-    "a subnet stepped outer first": ("a subnet", "outer_first", False, ((), "Pong")),
+# instant: the one in the net whose turn comes first is named. Each case: where the net inside
+# is, whether the net around has had its turn (an unnamed fire of its ``Go``), and who is first.
+IN_TWO_NETS: dict[str, tuple[str, bool, tuple[tuple[str, ...], str]]] = {
+    "a subnet, no turn taken yet": ("a subnet", False, ((), "Pong")),
+    "a subnet, after the net around's turn": ("a subnet", True, (("Desk",), "Ping")),
+    "a place of nets, no turn taken yet": ("a place of nets", False, ((), "Pong")),
+    "a place of nets, after the net around's turn": ("a place of nets", True, (("Tills",), "Ping")),
 }
 
 
@@ -385,13 +382,10 @@ def test_of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_f
     mode: ExecutionMode, moving: bool, case: str,
 ):
     """A run's first launch at that instant is the one named."""
-    where, stepping, turned, first = IN_TWO_NETS[case]
+    where, turned, first = IN_TWO_NETS[case]
     source = ManualTime(NINE)
     inner = pinging("Ping")
-    rule: dict[str, Any] = {} if stepping is None else {"stepping": stepping}
-    held: Any = SubnetPlace("Desk", inner, **rule) if where == "a subnet" else Place(
-        "Tills", Net, [inner], nested=True, **rule,
-    )
+    held: Any = SubnetPlace("Desk", inner) if where == "a subnet" else Place("Tills", Net, [inner], nested=True)
     net = NetOperations.build(
         [held, *pings("Pong"), *(go_once() if turned else [])], exposed=True,
         clock=Clock.simulated(NINE, rate=1 if moving else 0, source=source),
@@ -405,16 +399,18 @@ def test_of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_f
     assert launches_at_ten(net, mode, moving, source)[0] == first
 
 
-@pytest.mark.parametrize("stepping", ["inner_first", "outer_first"])
-def test_of_rechecks_due_together_in_two_nets_the_one_in_the_net_a_step_comes_to_first_is_named(stepping: str):
+@pytest.mark.parametrize("turned", [False, True])
+def test_of_rechecks_due_together_in_two_nets_the_one_in_the_net_a_step_comes_to_first_is_named(turned: bool):
     """``Look`` in a subnet and ``Look`` in the net around are asked again at one instant,
-    sooner than what is due: the one in the net a deep step comes to first is named, as
+    sooner than what is due: the one in the net whose turn comes first is named, as
     the run asks the nets in that order."""
     inner = looking(5, 20)
-    net = NetOperations.build([SubnetPlace("Desk", inner, stepping=stepping), *looks(5, 20)], exposed=True,
+    net = NetOperations.build([SubnetPlace("Desk", inner), *looks(5, 20), *(go_once() if turned else [])], exposed=True,
                               clock=Clock.simulated(NINE))
+    if turned:
+        assert asyncio.run(NetOperations.fire(net)).transition == "Go"  # type: ignore[union-attr]
     summary = asyncio.run(Runner.run(RunContext(net)))
-    said = WHERE["a subnet"] if stepping == "inner_first" else ""
+    said = WHERE["a subnet"] if turned else ""
     assert words(summary.waiting) == f"{HEAD}transition 'Look' is due to be asked again at {at(5)}{said}"
 
 

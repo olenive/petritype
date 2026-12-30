@@ -23,6 +23,7 @@ from petritype import (
 from petritype.runner.owner import Beat
 from tests.protocol_nets.workshop import workshop
 from tests.test_runner_owner import ISO_NOW, NOW, Harness, methods, result
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -384,11 +385,11 @@ def lobby(inner: Gate, outer: Gate):
             Place("Lobby", str, ["key"], port=True), Place("Seen", int),
             Transition("Peek", peek, inputs=[Arcs.read("x", "Lobby")], outputs=[Arcs.output("y", "Seen")]),
         ])
-        return NetOperations.build([
+        return after_its_turn(NetOperations.build([
             SubnetPlace("Level", level), Place("Out", int),
             Transition("Look", look, inputs=[Arcs.read("x", Port("Level", "Lobby"))],
                        outputs=[Arcs.output("y", "Out")]),
-        ])
+        ]))
 
     return factory
 
@@ -399,7 +400,7 @@ async def test_a_port_token_names_the_firings_of_both_nets_that_hold_it_wherever
     h = Harness(lobby(inner, outer), real_time=source)
     await h.loaded("lobby")
     level = result(await h.send("get_state"))["marking"]["places"]["Level"]["subnet"]["nested_id"]
-    await h.send("fire", land=False)  # the net's choice, the subnet's turn first
+    await h.send("fire", land=False)  # the subnet's turn
     await inner.is_entered()
     source.move_on(timedelta(milliseconds=1))  # launched a millisecond later on the net's clock
     await h.send("fire", {"transition": "Look"}, land=False)

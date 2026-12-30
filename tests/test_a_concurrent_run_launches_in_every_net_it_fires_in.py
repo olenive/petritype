@@ -2,7 +2,7 @@
 the run fires, each net a maximal step in its turn, net after net until nothing more
 launches; between its first launch of a new firing and its last nothing lands and nothing
 fails; and firings land net by net, a net before the nets inside it (``rules/firing.md``
-4). A stepping rule orders launches and makes no net wait for a function that is running
+4). The nets launch in turn, and no net waits for a function that is running
 (``rules/nets-inside-nets.md`` 23).
 
 Transition functions here are inline, or async at a gate that an event of the run opens,
@@ -51,8 +51,8 @@ def bench(*transitions: Transition, tokens=(1, 2), places=(), **options) -> Net:
     )
 
 
-def holding(name: str, net: Net, stepping: str = "take_turns") -> SubnetPlace:
-    return SubnetPlace(name, net, stepping=stepping)
+def holding(name: str, net: Net, autonomous: bool = True) -> SubnetPlace:
+    return SubnetPlace(name, net, autonomous=autonomous)
 
 
 def said(event, path=()) -> Optional[str]:
@@ -108,13 +108,12 @@ async def run(net: Net, mode: ExecutionMode = ExecutionMode.CONCURRENT, until=No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stepping", ["inner_first", "take_turns", "outer_first"])
-async def test_firings_in_two_nets_inside_are_in_flight_together(stepping):
+async def test_firings_in_two_nets_inside_are_in_flight_together():
     """Each function returns only once the other net's firing has launched."""
     gates = {"launched WA#1": asyncio.Event(), "launched WB#1": asyncio.Event()}
     net = bench(tokens=(), places=[
-        holding("Ring A", bench(work("WA", until(gates["launched WB#1"]), inline=False), tokens=[1]), stepping),
-        holding("Ring B", bench(work("WB", until(gates["launched WA#1"]), inline=False), tokens=[1]), stepping),
+        holding("Ring A", bench(work("WA", until(gates["launched WB#1"]), inline=False), tokens=[1])),
+        holding("Ring B", bench(work("WB", until(gates["launched WA#1"]), inline=False), tokens=[1])),
     ])
     story = told(net, gates)
     assert (await run(net)).quiesced
@@ -122,12 +121,11 @@ async def test_firings_in_two_nets_inside_are_in_flight_together(stepping):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stepping", ["inner_first", "take_turns", "outer_first"])
-async def test_two_firings_of_one_net_inside_are_in_flight_together(stepping):
+async def test_two_firings_of_one_net_inside_are_in_flight_together():
     gates = {"launched WA#2": asyncio.Event()}
     net = bench(tokens=(), places=[holding("Ring A", bench(
         work("WA", until(gates["launched WA#2"]), inline=False, auto_concurrency=2),
-    ), stepping)])
+    ))])
     story = told(net, gates)
     assert (await run(net)).quiesced
     assert story == ["launched WA#1", "launched WA#2", "landed WA#1", "landed WA#2"]
@@ -208,7 +206,7 @@ async def test_what_a_launch_alone_lets_launch_does_in_the_same_round_net_after_
 
 
 @pytest.mark.asyncio
-async def test_the_net_and_its_take_turns_nets_go_on_after_the_one_that_launched_last():
+async def test_the_net_and_its_nets_go_on_after_the_one_that_launched_last():
     """A limit of one launch a run shows whose turn is next."""
     net = bench(work("Own"), places=[holding("Ring A", bench(work("WA"))), holding("Ring B", bench(work("WB")))])
     story = told(net)
@@ -242,44 +240,24 @@ async def test_a_net_inside_whose_step_launched_before_the_run_s_fuse_blew_has_h
 
 
 @pytest.mark.asyncio
-async def test_a_net_launches_in_the_round_after_a_slow_firing_was_launched_in_its_inner_first_nets():
-    """``WA``'s function returns only once ``Own`` has landed: ``Own`` launches in the next
-    round, not in the one that launched ``WA``, and waits for nothing that runs. The
-    take-turns net goes with it."""
+async def test_a_net_launches_beside_a_slow_firing_that_the_round_launched_before_its_turn():
+    """``WA``'s function returns only once ``Own`` has landed: ``Own`` and ``WB`` launch in the round
+    that launched ``WA``, and wait for nothing that runs."""
     gates = {"landed Own#1": asyncio.Event()}
     net = bench(work("Own"), tokens=[1], places=[
-        holding("Ring A", bench(work("WA", until(gates["landed Own#1"]), inline=False), tokens=[1]), "inner_first"),
+        holding("Ring A", bench(work("WA", until(gates["landed Own#1"]), inline=False), tokens=[1])),
         holding("Ring B", bench(work("WB"), tokens=[1])),
     ])
+    NestedNets.took_own_turn(net)
     story: list[str] = told(net, gates)
     await run(net, inbox=Rounds(story))
-    assert story[:7] == [
-        "round", "launched WA#1", "round", "launched Own#1", "launched WB#1", "landed Own#1", "landed WB#1",
-    ]
-    assert [words for words in story[7:] if words != "round"] == ["landed WA#1"]
+    assert story[:6] == ["round", "launched WA#1", "launched WB#1", "launched Own#1", "landed Own#1", "landed WB#1"]
+    assert [words for words in story[6:] if words != "round"] == ["landed WA#1"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("busy", ["the net around", "its take-turns net"])
-async def test_an_outer_first_net_launches_in_the_round_after_a_slow_firing_was_launched_before_its_turn(busy):
-    """``Slow`` returns only once the outer-first net's ``WC`` has landed."""
-    gates = {"landed WC#1": asyncio.Event()}
-    slow = work("Slow", until(gates["landed WC#1"]), inline=False)
-    late = holding("Ring C", bench(work("WC"), tokens=[1]), "outer_first")
-    net = bench(slow, tokens=[1], places=[late]) if busy == "the net around" else bench(
-        tokens=(), places=[late, holding("Ring B", bench(slow, tokens=[1]))],
-    )
-    story: list[str] = told(net, gates)
-    await run(net, inbox=Rounds(story))
-    assert story[:5] == ["round", "launched Slow#1", "round", "launched WC#1", "landed WC#1"]
-    assert [words for words in story[5:] if words != "round"] == ["landed Slow#1"]
-
-
-@pytest.mark.asyncio
-async def test_with_inline_functions_each_group_fires_all_it_can_before_the_next_as_one_firing_at_a_time_does():
-    """What an inline firing puts out rests at the end of its round, so the work it
-    enables inside goes before the net around. Concurrently and one firing at a time the
-    same firings happen, and each group's before the next group's."""
+async def test_with_inline_functions_the_same_firings_happen_as_one_firing_at_a_time():
+    """In each round every net with work has a turn."""
     def chain(name: str) -> Net:
         return NetOperations.build([
             Place("In", int, [1, 2]), Place("Mid", int), Place("Out", int),
@@ -289,29 +267,24 @@ async def test_with_inline_functions_each_group_fires_all_it_can_before_the_next
 
     async def fired(mode: ExecutionMode) -> list[str]:
         net = bench(work("Own"), places=[
-            holding("Late", chain("Late"), "outer_first"), holding("Early", chain("Early"), "inner_first"),
-            holding("Ring", chain("Ring")), holding("Also early", chain("Also")), holding("Idle", chain("Idle"), "passive"),
+            holding("A", chain("A")), holding("B", chain("B")), holding("Idle", chain("Idle"), autonomous=False),
         ])
-        net.place_named("Also early").stepping = "inner_first"
         story = told(net)
         assert (await run(net, mode)).quiesced
         return [words.removeprefix("landed ") for words in story if words.startswith("landed")]
 
     one_at_a_time, together = await fired(ExecutionMode.SEQUENTIAL), await fired(ExecutionMode.CONCURRENT)
-    groups = [{"Early", "Also"}, {"Own", "Ring"}, {"Late"}]
-    for story in (one_at_a_time, together):
-        at = [next(k for k, names in enumerate(groups) if words.split("#")[0].rstrip("12") in names) for words in story]
-        assert at == sorted(at), story
-    assert sorted(one_at_a_time) == sorted(together) and len(together) == 18
+    assert [words.rstrip("12").split("#")[0].rstrip("12") for words in one_at_a_time[:6]] == ["Own", "A", "B"] * 2
+    assert together[:3] == ["Own#1", "A1#1", "B1#1"]
+    assert sorted(one_at_a_time) == sorted(together) and len(together) == 10
 
 
 @pytest.mark.asyncio
-async def test_a_firing_reserved_in_an_inner_first_net_is_no_launch_and_holds_nothing_back():
+async def test_a_firing_reserved_in_a_net_inside_is_no_launch_and_holds_nothing_back():
     """The net inside reserves ``WA``, which waits for its launch: the net around launches
-    in the same round."""
-    net = bench(work("Own"), tokens=[1], places=[
-        holding("Ring A", bench(work("WA", waits_for_launch=True), tokens=[1]), "inner_first"),
-    ])
+    in the same round, after it."""
+    net = bench(work("Own"), tokens=[1], places=[holding("Ring A", bench(work("WA", waits_for_launch=True), tokens=[1]))])
+    NestedNets.took_own_turn(net)
     story: list[str] = told(net)
     await run(net, inbox=Rounds(story))
     assert story[:3] == ["round", "launched Own#1", "landed Own#1"]
@@ -408,9 +381,9 @@ async def test_a_key_that_a_launch_inside_makes_unreadable_ends_the_run_once_eve
         return token.place("In").tokens[0]
 
     net = NetOperations.build([
-        Place("Ring A", Net, [bench(work("WA"), tokens=[1])], nested=True, stepping="take_turns",
+        Place("Ring A", Net, [bench(work("WA"), tokens=[1])], nested=True,
               keys={"first": Key(first_waiting, kind=int)}),
-        Place("Ring B", Net, [bench(work("WB"), tokens=[1])], nested=True, stepping="take_turns"),
+        Place("Ring B", Net, [bench(work("WB"), tokens=[1])], nested=True),
     ])
     story = told(net)
     with pytest.raises(KeyFailedError):
@@ -438,10 +411,10 @@ async def test_a_key_that_a_launch_inside_makes_unreadable_ends_the_run_though_t
 
 @pytest.mark.asyncio
 async def test_the_limit_on_launches_is_asked_before_each_launch_in_the_order_the_nets_are_visited():
-    """Two inner-first nets of two tokens, and a limit of two: one launch in each, where a
+    """Two nets of two tokens, and a limit of two: one launch in each, where a
     run that launched one firing inside a round gave both to ``Ring A``."""
     net = bench(tokens=(), places=[
-        holding("Ring A", bench(work("WA")), "inner_first"), holding("Ring B", bench(work("WB")), "inner_first"),
+        holding("Ring A", bench(work("WA"))), holding("Ring B", bench(work("WB"))),
     ])
     story = told(net)
     summary = await run(net, stop=2)
@@ -481,7 +454,7 @@ async def test_a_run_s_fuse_blows_at_the_launch_that_passes_it_in_whichever_net(
     """Three launches allowed: ``WB``'s second is one more, named with its net, and
     ``WA``'s, launched in the same round, lands as the run ends."""
     net = bench(tokens=(), places=[
-        holding("Ring A", bench(work("WA")), "inner_first"), holding("Ring B", bench(work("WB")), "inner_first"),
+        holding("Ring A", bench(work("WA"))), holding("Ring B", bench(work("WB"))),
     ])
     story = told(net)
     with pytest.raises(TooManyFiringsError, match="'WB'.*'Ring B'"):
@@ -530,7 +503,7 @@ async def test_a_run_s_last_round_launches_in_a_net_inside_only_what_was_due_by_
 @pytest.mark.asyncio
 async def test_with_one_thread_a_net_whose_work_waits_for_it_has_nothing_to_launch():
     """``WA`` has the only thread. ``Ring B``'s work waits for it, which holds nothing
-    back: ``Own``, inline, launches in the next round, though both nets are inner first,
+    back: ``Own``, inline, launches in the same round,
     and ``WA`` returns only once ``Own`` has landed."""
     landed = threading.Event()
 
@@ -539,17 +512,18 @@ async def test_with_one_thread_a_net_whose_work_waits_for_it_has_nothing_to_laun
         return x
 
     net = bench(work("Own"), tokens=[1], places=[
-        holding("Ring A", bench(work("WA", held, inline=False)), "inner_first"),
-        holding("Ring B", bench(work("WB", inline=False), tokens=[1]), "inner_first"),
+        holding("Ring A", bench(work("WA", held, inline=False))),
+        holding("Ring B", bench(work("WB", inline=False), tokens=[1])),
     ])
+    NestedNets.took_own_turn(net)
     NetOperations.observe(net, lambda event, _path, _net: landed.set() if said(event) == "landed Own#1" else None)
     story: list[str] = told(net)
     await run(net, threads=1, inbox=Rounds(story))
-    assert story[:5] == ["round", "launched WA#1", "round", "launched Own#1", "landed Own#1"]
-    told_of = [words for words in story[5:] if words != "round"]
+    assert story[:4] == ["round", "launched WA#1", "launched Own#1", "landed Own#1"]
+    told_of = [words for words in story[4:] if words != "round"]
     assert told_of == [
         "landed WA#1", "launched WA#2", "landed WA#2", "launched WB#1", "landed WB#1",
-    ], "one at a time, the first net first while it has work"
+    ], "one at a time, WA's net first, since the last turn was that of the net around"
 
 
 # --- what happens beside a function that runs in a net inside -------------------------------------------
@@ -580,10 +554,9 @@ async def beside(opens: str, net_of: Callable[[Callable], Net], meanwhile=None, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stepping", ["inner_first", "take_turns"])
-async def test_the_net_around_lands_and_launches_again_while_a_function_inside_runs(stepping):
+async def test_the_net_around_lands_and_launches_again_while_a_function_inside_runs():
     story = await beside("landed Own#3", lambda function: bench(work("Own"), tokens=[1, 2, 3], places=[
-        holding("Ring A", bench(work("Slow", function, inline=False), tokens=[1]), stepping),
+        holding("Ring A", bench(work("Slow", function, inline=False), tokens=[1])),
     ]))
     assert story[-1] == "landed Slow#1" and story.count("landed Own#3") == 1
 
@@ -642,7 +615,7 @@ async def test_a_try_launches_as_it_comes_due_while_a_function_inside_runs():
 
 
 @pytest.mark.asyncio
-async def test_a_passive_net_and_a_net_held_at_a_port_launch_nothing_and_their_neighbour_does():
+async def test_a_driven_net_and_a_net_held_at_a_port_launch_nothing_and_their_neighbour_does():
     """``Enter`` has an arc on a port of ``Ring A``, which launches nothing until it
     lands, though its firing in flight there lands meanwhile."""
     gates = {name: asyncio.Event() for name in ("launched Enter#1", "landed WB#2", "landed WA#1")}
@@ -652,7 +625,7 @@ async def test_a_passive_net_and_a_net_held_at_a_port_launch_nothing_and_their_n
         Place("Out", int), Place("Go", int),
         Transition("Enter", until(gates["landed WA#1"]), inputs=[Arcs.take("x", "Go")],
                    outputs=[Arcs.output("y", Port("Ring A", "In"))]),
-        holding("Ring A", held), holding("Ring B", bench(work("WB"))), holding("Idle", idle, "passive"),
+        holding("Ring A", held), holding("Ring B", bench(work("WB"))), holding("Idle", idle, autonomous=False),
     ], exposed=True)
     story = told(net, gates)
     ctx = RunContext(net, mode=ExecutionMode.CONCURRENT, inbox=asyncio.Queue())
@@ -666,14 +639,14 @@ async def test_a_passive_net_and_a_net_held_at_a_port_launch_nothing_and_their_n
     assert FiringCounts.of_net(idle) == Counts() and FiringCounts.of_net(held).landed == 3
 
 
-def garage(function: Callable, stepping: str = "take_turns") -> tuple[Net, Net]:
+def garage(function: Callable) -> tuple[Net, Net]:
     """A yard with a car whose net has three jobs for ``Sit``, and ``Drive``, which needs
     ``Key``'s token beside a car and sells the car, which it passes on nowhere; and that
     car."""
     car = NetOperations.build([Place("In", int, [1, 2, 3]), Place("Out", Any), work("Sit", function, inline=False)])
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Place("Yard", Net, [car], nested=True, stepping=stepping), Place("Sold", int),
+        Place("Yard", Net, [car], nested=True), Place("Sold", int),
         work("Key"),
         Transition("Drive", lambda key, car: 1, inline=True, inputs=[Arcs.take("key", "Out"), Arcs.take("car", "Yard")],
                    outputs=[Arcs.output("price", "Sold")]),
@@ -702,12 +675,12 @@ async def test_a_step_of_the_net_around_holds_a_net_still_that_a_firing_of_the_r
 @pytest.mark.asyncio
 @pytest.mark.parametrize("depth", [0, 1])
 async def test_a_net_let_go_of_by_a_step_launches_in_the_same_round_though_its_turn_came_before(depth):
-    """The car, inner first, is held as ``Drive`` waits for it. ``Drive`` is switched off
+    """The car is held as ``Drive`` waits for it. ``Drive`` is switched off
     in the round that lands ``Sit``: the car, whose turn comes first, is passed over, the
     net's own step lets go of it, and it launches in that round; so too where the yard is
     itself in a net."""
     gate = asyncio.Event()
-    yard, car = garage(until(gate), "inner_first")
+    yard, car = garage(until(gate))
     net = NetOperations.build([holding("Town", yard)], exposed=True) if depth else yard
     story: list[str] = told(net)
     ctx = RunContext(net, mode=ExecutionMode.CONCURRENT, inbox=Rounds(story))

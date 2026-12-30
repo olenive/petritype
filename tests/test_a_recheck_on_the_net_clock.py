@@ -320,7 +320,7 @@ def test_a_recheck_due_in_a_net_no_step_enters_holds_the_clock_of_the_tree():
     ask(inner)
     with pytest.raises(DueFirstError) as due:
         NetOperations.advance(outer, by=datetime.timedelta(minutes=1))
-    assert due.value.net == f"#{inner.net_id}", "a passive place's net is looked in"
+    assert due.value.net == f"#{inner.net_id}", "a driven place's net is looked in"
     assert NetOperations.advance(outer) == NINE + 30 * SECOND
 
 
@@ -712,14 +712,14 @@ def test_how_long_until_a_recheck_asks_first_so_it_is_never_unknown_for_want_of_
 
 
 def test_how_long_until_a_recheck_asks_the_nets_a_step_enters_and_no_other():
-    skies = {name: Sky() for name in ("entered", "passive")}
+    skies = {name: Sky() for name in ("entered", "driven")}
     inner = {name: watching(sky, Clock.real()) for name, sky in skies.items()}
     outer = NetOperations.build([
         Place("Shelf", Net, [inner["entered"]], nested=True),
-        Place("Store", Net, [inner["passive"]], nested=True, autonomous=False),
+        Place("Store", Net, [inner["driven"]], nested=True, autonomous=False),
     ], clock=Clock.simulated(NINE))
     assert NetOperations.recheck_in(outer) == 30 * SECOND
-    assert (skies["entered"].asked, skies["passive"].asked) == (1, 0)
+    assert (skies["entered"].asked, skies["driven"].asked) == (1, 0)
 
 
 def test_how_long_until_a_recheck_passes_over_a_transition_whose_guard_fails():

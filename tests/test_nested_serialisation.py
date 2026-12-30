@@ -167,7 +167,7 @@ class TestSavedForm:
             "built_with": {"seats": 2, "capacity": 6},
             "switched_on": {"Sit": True, "Stand": False, "Go To Door": True, "Go To Door From Standing": True,
                         "Close Doors": True, "Clear Announcement": True},
-            "stepping": {},
+            "autonomous": {},
             "counts": {},
             "highest_firing": 0,
         }
@@ -202,7 +202,7 @@ class TestSavedForm:
             params={"tags": ["initial"], "config": {"nested": [1, 2]}},
         )
         saved_params = {"tags": ["loaded"], "config": {"nested": [3, 4]}}
-        saved = {"marking": {"In": [1]}, "params": saved_params, "switched_on": {}, "stepping": {}}
+        saved = {"marking": {"In": [1]}, "params": saved_params, "switched_on": {}, "autonomous": {}}
         NetJson.load_into(net, saved)
 
         # Mutate the input dictionary and its nested containers after load_into.
@@ -227,7 +227,7 @@ class TestSavedForm:
                 "params": {"items": ["a"], "meta": {"k": "loaded"}},
                 "built_with": {"items": [], "meta": {"k": "v"}},
                 "switched_on": {},
-                "stepping": {},
+                "autonomous": {},
             }
             restored = NetJson.restore(saved)
             saved["params"]["items"].append("b")
@@ -255,7 +255,7 @@ class TestSavedForm:
                 "params": {"seats": 2, "capacity": 6},
                 "switched_on": {"Sit": True, "Stand": True, "Go To Door": True, "Go To Door From Standing": True,
                             "Close Doors": True, "Clear Announcement": True},
-                "stepping": {},
+                "autonomous": {},
                 "counts": {},
                 "highest_firing": 0,
             },
@@ -284,7 +284,7 @@ class TestSavedForm:
 
 
 async def to_departure(city):
-    """Plain stepping until the bus has left the depot: boarding, settling, the
+    """Fires of the engine's own choice until the bus has left the depot: boarding, settling, the
     doors closing and ``Depart Depot``, ten firings from the seed."""
     while await step(city) != "Depart Depot":
         pass

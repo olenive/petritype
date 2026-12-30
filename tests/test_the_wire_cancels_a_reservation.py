@@ -18,6 +18,7 @@ from petritype import Arcs, ControlSpec, Net, NetOperations, PassOn, Place, Subn
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from tests.test_runner_owner import AT_REST, Harness, methods, result
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -240,11 +241,11 @@ async def test_a_cancel_in_a_net_a_firing_holds_is_held_by_firing_and_the_reserv
 
     @petri_net(name="cart")
     def cart():
-        return NetOperations.build([
+        return after_its_turn(NetOperations.build([
             Place("Here", Net, [build_kiln("Carried")], nested=True), Place("There", Net, nested=True),
             Transition("Move", move, inputs=[Arcs.take("crate", "Here")],
                        outputs=[Arcs.output("out", "There", passes_on="crate")]),
-        ])
+        ]))
 
     h = Harness(cart)
     await h.loaded("cart", threads=4)

@@ -163,7 +163,7 @@ def test_p4_a_run_that_reached_its_instant_says_so(left: Optional[float], mode: 
 
 @MODES
 @pytest.mark.parametrize("until", [10, 4], ids=["before its instant", "at its instant"])
-def test_p5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire_it(until: float, mode: ExecutionMode):
+def test_p5_what_is_due_in_a_driven_net_is_named_with_why_the_run_does_not_fire_it(until: float, mode: ExecutionMode):
     till = NetOperations.build([
         *fire("Ring", timing=Timings.after(4 * MINUTE)), *fire("Chime", timing=Timings.after(4 * MINUTE)),
     ])
@@ -172,7 +172,7 @@ def test_p5_what_is_due_in_a_passive_net_is_named_with_why_the_run_does_not_fire
     assert told(summary) == (("instant_reached", "waiting") if until == 4 else ("waiting",), [
         ("fire", "Ring", None, 4, ["Tills"], ["not_fired_here"]), ("fire", "Chime", None, 4, ["Tills"], ["not_fired_here"]),
     ])
-    assert {by.why for each in summary.waits_for for by in each.held_back_by} == {"passive"}
+    assert {by.why for each in summary.waits_for for by in each.held_back_by} == {"driven"}
 
 
 @MODES
@@ -731,7 +731,7 @@ def test_p27_a_later_timer_counts_as_waited_for_only_where_no_instant_was_given(
 @MODES
 @pytest.mark.parametrize("horizon", [None, up_to(6)], ids=["any instant", "up to what is due"])
 def test_p27_at_something_due_around_everything_due_by_then_is_named(horizon: Any, mode: ExecutionMode):
-    """In the yard, in the car beside, and in a passive place of the car's own."""
+    """In the yard, in the car beside, and in a driven place of the car's own."""
     yard = Yard()
     radio = NetOperations.build(yard.timer("Tune", 6))
     yard.park(
@@ -743,7 +743,7 @@ def test_p27_at_something_due_around_everything_due_by_then_is_named(horizon: An
         ("fire", "Ring", None, 6, [], ["not_fired_here"]), ("fire", "Polish", None, 6, ["Cars"], ["not_fired_here"]),
         ("fire", "Tune", None, 6, ["Cars", "Radios"], ["not_fired_here"]),
     ])
-    assert [each.held_back_by[0].why for each in summary.waits_for] == ["around", "around", "passive"]
+    assert [each.held_back_by[0].why for each in summary.waits_for] == ["around", "around", "driven"]
     assert [each.path[0].token for each in summary.waits_for[1:]] == [1, 2]
 
 
@@ -883,10 +883,12 @@ def test_naming_every_held_net_asks_each_guard_there_once_and_a_net_with_none_no
         for car in (1, 2)
     ]
     net = net_of(
-        Place("Cars", Net, cars, nested=True, stepping="inner_first"), Place("Looks", int, [1]),
+        Place("Cars", Net, cars, nested=True), Place("Looks", int, [1]),
         Transition("Look", look, inputs=[Arcs.read("cars", "Cars", list_of="all"), Arcs.take("x", "Looks")],
                    waits_for_launch=True),
     )
+    for car in () if held else cars:  # washed and waxed, so that nothing is enabled there
+        asyncio.run(NetOperations.step(car, wait=True))
     summary = run(net, mode, None, *([(net, "Look")] if held else []))
     assert sorted(asked) == [("wash 1", 1), ("wash 2", 1), ("wax 1", 1), ("wax 2", 1)]
     assert [each.kind for each in summary.waits_for] == (["launch", "held", "held"] if held else ["launch"])

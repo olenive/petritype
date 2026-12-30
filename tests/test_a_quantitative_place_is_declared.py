@@ -92,7 +92,7 @@ def test_an_empty_name_is_refused():
     )
 
 
-@pytest.mark.parametrize("word", ["type", "tokens", "nested", "stepping", "keys", "filter"])
+@pytest.mark.parametrize("word", ["type", "tokens", "nested", "autonomous", "keys", "filter"])
 def test_it_has_nothing_of_a_token_place(word):
     with pytest.raises(TypeError, match=word):
         QuantitativePlace("Keg", "real", **{word: None})

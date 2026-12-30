@@ -605,7 +605,7 @@ class TestTheConcurrentRuntime:
             firing_ids=firing_ids,
         )
         assert firing_ids.read == [("Barracks", token_id) for token_id in ids(net, "Barracks")]
-        # Held until the firing lands, and deep stepping passes over the squads meanwhile.
+        # Held until the firing lands, and no round gives the squads a turn meanwhile.
         HeldTokens._hold(net, "Call", firing_ids)
         places = MapPlaceNames.to_places(net)
         assert HeldTokens.by_place(net, places) == {id(places["Barracks"]): set(ids(net, "Barracks"))}

@@ -144,15 +144,15 @@ def test_a_run_at_rest_looks_again(build: Callable[[], Net], change: Callable[[N
 
 
 @MODES
-def test_a_stepping_rule_assigned_wakes_it(mode: ExecutionMode, waits):
+def test_nets_made_autonomous_wake_it(mode: ExecutionMode, waits):
     async def go() -> None:
         bakery = Bakery()
-        bakery.net.place_named("Proof").stepping = "passive"
+        bakery.net.place_named("Proof").autonomous = False
         NestedNets.put(bakery.proof, "Cold", [1])
         run = bakery.goes_on(mode)
         await asleep(waits, run)
         assert held(bakery.proof, "Cold") == [1]
-        bakery.net.place_named("Proof").stepping = "inner_first"
+        bakery.net.place_named("Proof").autonomous = True
         await asleep(waits, run)
         assert held(bakery.proof, "Risen") == [1]
         await bakery.ends(run)

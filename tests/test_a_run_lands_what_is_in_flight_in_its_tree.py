@@ -1,14 +1,14 @@
 """A run lands every firing in flight in its net and in every net inside it, at any
-depth, whoever launched it, the nets of passive places included (``firing.md`` 4,
+depth, whoever launched it, the nets of driven places included (``firing.md`` 4,
 ``nets-inside-nets.md`` 22). It waits for such a firing as for one of its own: it is
 not at rest while one is in flight, it wakes as its transition function returns and
 at its real-time limit or deadline, and fails it then. A failure it lands ends it
 with that failure as its error. The program's handle tells the outcome afterwards.
-Where a run launches is unchanged: nothing in the nets of passive places, and no
+Where a run launches is unchanged: nothing in the nets of driven places, and no
 reservation.
 
-A harbour: ``Yard`` holds ships and is passive; each ship is a net with ``Inspect``;
-the harbour's ``Unload`` moves a ship from ``Yard`` to ``Docked``, also passive. The
+A harbour: ``Yard`` holds ships and is driven; each ship is a net with ``Inspect``;
+the harbour's ``Unload`` moves a ship from ``Yard`` to ``Docked``, also driven. The
 program fires ``Inspect`` inside a ship without waiting, then runs the harbour.
 
 Transition functions are async and gated by events, and time moves only when a test
@@ -87,8 +87,8 @@ def ship(function: Any = at_once, checks: tuple[int, ...] = (1,), template: str 
 
 
 def harbour(*ships: Net, clock: Optional[Clock] = None, extra: tuple = ()) -> Net:
-    """The yard, passive, whose ``Unload`` moves the oldest free ship to ``Docked``,
-    passive too; ``extra`` parts are added to it."""
+    """The yard, driven, whose ``Unload`` moves the oldest free ship to ``Docked``,
+    driven too; ``extra`` parts are added to it."""
     return NetOperations.build([
         Place("Yard", Net, list(ships), nested=True, autonomous=False),
         Place("Docked", Net, nested=True, autonomous=False),
@@ -122,7 +122,7 @@ def tokens(net: Net, place: str) -> list:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_run_waits_for_a_firing_the_program_launched_in_a_passive_net_lands_it_and_goes_on(mode):
+async def test_a_run_waits_for_a_firing_the_program_launched_in_a_driven_net_lands_it_and_goes_on(mode):
     gate = Gate()
     first = ship(gate.function)
     net = harbour(first)
@@ -269,7 +269,7 @@ async def test_run_indefinitely_lands_a_firing_inside_and_ends_on_one_that_fails
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_run_lands_a_firing_two_levels_deep_and_its_events_reach_the_net_around(mode):
-    """A crate in a passive hold of a ship in the yard: the program fires ``Seal`` in
+    """A crate in a driven hold of a ship in the yard: the program fires ``Seal`` in
     the crate; the run waits, lands it, then unloads the ship. The landing is told to an
     observer of the harbour with the way down to the crate."""
     gate = Gate()
@@ -298,9 +298,9 @@ async def test_a_run_lands_a_firing_two_levels_deep_and_its_events_reach_the_net
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stepping", ["passive", "inner_first"])
+@pytest.mark.parametrize("autonomous", [False, True])
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, stepping):
+async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, autonomous):
     """The harbour's office is a subnet; the program fires ``File`` there. The run lands
     it whether or not its steps enter the office, and a failure there ends it."""
     for fails in (False, True):
@@ -309,7 +309,7 @@ async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, stepp
             Place("Forms", int, [1]), Place("Filed", int),
             Transition("File", gate.function, inputs=[Arcs.take("x", "Forms")], outputs=[Arcs.output("y", "Filed")]),
         ], template="Office")
-        net = harbour(extra=(SubnetPlace("Office", office, stepping=stepping),))
+        net = harbour(extra=(SubnetPlace("Office", office, autonomous=autonomous),))
         firing = await NetOperations.fire(office, "File")
         assert firing is not None
         await asyncio.wait_for(gate.started.wait(), 5)
@@ -425,9 +425,9 @@ async def test_an_idle_run_that_goes_on_wakes_for_a_firing_the_program_launches_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_run_still_launches_nothing_in_a_passive_net_where_it_lands(mode):
+async def test_a_run_still_launches_nothing_in_a_driven_net_where_it_lands(mode):
     """The ship has two checks; the program fires ``Inspect`` once. The run lands it, and
-    though ``Inspect`` is enabled again it launches nothing there: the nets of passive
+    though ``Inspect`` is enabled again it launches nothing there: the nets of driven
     places count for no rest."""
     gate = Gate()
     first = ship(gate.function, checks=(1, 2))

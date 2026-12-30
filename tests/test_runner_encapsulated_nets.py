@@ -767,8 +767,8 @@ class TestHowTheTextOfAFailureNamesANet:
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
             f"setting parameter 'speed' on net 'Tuned Post' (nested_id {await nested_id(connection, post)}) is "
-            "refused: a transition function of the net around it holds the net, and its parameters, switches, tie-break, stepping "
-            "rules, selector and firing by name stay with the program and the runner. Make the change from the "
+            "refused: a transition function of the net around it holds the net, and its parameters, switches, tie-break, autonomous "
+            "places, selector and firing by name stay with the program and the runner. Make the change from the "
             "program or the runner, between firings, or give the net a transition of its own that makes it."
         )
         assert said == [

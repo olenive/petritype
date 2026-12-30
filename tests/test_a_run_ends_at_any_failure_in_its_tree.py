@@ -10,7 +10,7 @@ started ends nothing. The protocol runner's started net stops the same way.
 
 A bell tower: ``Ring`` takes a rope and rings, switched off so that the run leaves it to
 the program, which switches it on and fires it; ``Toll`` takes a bell and tolls;
-``Bless`` takes a candle and waits for its launch. A harbour: ships in a passive
+``Bless`` takes a candle and waits for its launch. A harbour: ships in a driven
 ``Yard``, each with ``Inspect``.
 
 The source of real time is moved only by the test (``ManualTime``) and the clock
@@ -119,7 +119,7 @@ def ship(function: Any = snap, template: str = "Ship", **inspecting: Any) -> Net
 
 
 def harbour(source: ManualTime, *ships: Net, extra: tuple = ()) -> Net:
-    """Ships in a passive ``Yard``; nothing of the harbour's own is enabled."""
+    """Ships in a driven ``Yard``; nothing of the harbour's own is enabled."""
     return NetOperations.build([
         Place("Yard", Net, list(ships), nested=True, autonomous=False),
         Place("Docked", Net, nested=True, autonomous=False),
@@ -250,8 +250,8 @@ async def test_an_inline_failure_ends_a_run_that_ends_and_what_is_in_flight_land
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_failure_the_programs_wait_lands_in_a_passive_net_ends_the_run(mode):
-    """``Inspect`` in a ship in the passive yard, launched by the program, fails, and
+async def test_a_failure_the_programs_wait_lands_in_a_driven_net_ends_the_run(mode):
+    """``Inspect`` in a ship in the driven yard, launched by the program, fails, and
     the program's wait lands it while the run sleeps."""
     source, gate = ManualTime(NINE), Gate(fails=True)
     first = ship(gate.function)
@@ -275,7 +275,7 @@ async def test_a_failure_the_programs_wait_lands_in_a_passive_net_ends_the_run(m
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_failure_two_levels_deep_ends_the_run(mode):
-    """A crate in the passive hold of a ship in the yard: the program fires ``Seal`` in
+    """A crate in the driven hold of a ship in the yard: the program fires ``Seal`` in
     the crate, inline, and it fails."""
     source = ManualTime(NINE)
     crate = NetOperations.build([

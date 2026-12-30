@@ -25,6 +25,7 @@ from petritype import (
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from tests.test_runner_owner import Harness, methods, result
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -497,11 +498,11 @@ async def test_a_launch_in_a_net_a_firing_holds_is_refused_held_by_firing_and_th
 
     @petri_net(name="carrier")
     def carrier():
-        return NetOperations.build([
+        return after_its_turn(NetOperations.build([
             Place("Here", Net, [counter_net("Desk")], nested=True), Place("There", Net, nested=True),
             Transition("Move", move, inputs=[Arcs.take("crate", "Here")],
                        outputs=[Arcs.output("out", "There", passes_on="crate")]),
-        ])
+        ]))
 
     h = Harness(carrier)
     await h.loaded("carrier", threads=4)
@@ -545,7 +546,7 @@ async def test_a_launch_in_a_net_held_still_is_net_held_naming_the_net_around_as
     await h.loaded("stall", threads=4)
     outer = h.owner._loaded.outer.net
     [inside] = outer.place("Here").tokens
-    # The program drives the net inside, which no wire request steps: a passive place.
+    # The program drives the net inside, which no wire request steps: a driven place.
     await NetOperations.fire(inside, "Approve")
     await NetOperations.fire(inside, "Work")
     assert await NetOperations.fire(outer) is None, "Move waits for the token, holding the net inside still"
@@ -575,10 +576,10 @@ async def test_a_launch_in_a_net_inside_is_judged_by_the_thread_limit_of_the_loa
             Transition("Approve", counter, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
                        waits_for_launch=True),
         ], template="Desk")
-        return NetOperations.build([
+        return after_its_turn(NetOperations.build([
             Place("Desks", Net, [inside], nested=True), Place("Jobs", str, ["j"]), Place("Done", str),
             Transition("Work", work, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
-        ])
+        ]))
 
     h = Harness(crowd)
     await h.loaded("crowd", threads=1)

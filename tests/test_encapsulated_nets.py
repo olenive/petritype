@@ -952,7 +952,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
                 entered.set()
                 await gate.wait()
 
-            # A letter waits in the post, which its passive place leaves to the program,
+            # A letter waits in the post, which its driven place leaves to the program,
             # so that the press of ``File`` fires once the firing has landed.
             unit = post(steps=True, inbox=("Waiting",))
             net = construct([
@@ -1157,7 +1157,7 @@ class TestWhatElseATransitionFunctionLeavesToTheProgram:
 def sorting_office(sacks: Optional[list] = None, branch: Optional[Net] = None, exposed: bool = False,
                    template: Optional[str] = "Test Office") -> Net:
     """A sorting office: ``Desk``, a port; ``Sacks``, a port of nets at rest
-    (passive) holding ``sacks``; and ``Branch``, a subnet place holding ``branch``;
+    (driven) holding ``sacks``; and ``Branch``, a subnet place holding ``branch``;
     a new post each by default. ``exposed`` declares the office exposed."""
     return construct([
         Place("Desk", str, port=True),
@@ -1699,7 +1699,7 @@ class TestATransitionFunctionReplacesTheNetOfATokenItTook:
         net = depot()
         [before] = net.place_named("Couriers").token_ids
         old = tokens(net, "Couriers")[0].round
-        run(net, firings=2)  # Restart, then the new round's File, the round stepped inner first
+        run(net, firings=2)  # Restart, then the new round's File, the round having the first turn
         [courier] = tokens(net, "Couriers")
         assert courier.name == "Ada" and net.place_named("Couriers").token_ids != [before], "a new token"
         new = courier.round

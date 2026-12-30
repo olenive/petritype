@@ -1,8 +1,7 @@
-"""A take-turns member whose inline transition function raises what no firing catches
+"""A net inside whose inline transition function raises what no firing catches
 has had its turn, as one whose function on a thread raised the same: the firing fails,
-the error leaves the call, and the ring's cursor moves to the member, so the next turn
-is the next member's. Before, the cursor stayed where it was, and the next call gave the
-same member its turn again. A run's own step left so was the net's turn as well; a step the
+the error leaves the call, and the next turn
+is the next member's. A run's own step left so was the net's turn as well; a step the
 program asks for never is one."""
 
 import asyncio
@@ -38,7 +37,7 @@ CALLS: dict[str, Callable[[Net], Any]] = {
 @pytest.mark.parametrize("call", list(CALLS))
 def test_the_next_turn_is_the_next_members_after_one_left_by_what_no_firing_catches(call: str, inline: bool):
     first, second = member("A", inline=inline, exits=True), member("B", inline=inline, exits=False)
-    outer = NetOperations.build([Place("Ring", Net, [first, second], nested=True, stepping="take_turns")])
+    outer = NetOperations.build([Place("Ring", Net, [first, second], nested=True)])
 
     async def go() -> None:
         try:
@@ -58,7 +57,7 @@ def test_the_next_turn_is_the_next_members_after_one_left_by_what_no_firing_catc
 
 def ringed(*, inline: bool) -> tuple[Net, Net]:
     """A net whose own step launches ``A``, inline, which returns, then ``B``, which raises
-    ``SystemExit``, inline or on a thread, and whose take-turns place holds ``M``, a member
+    ``SystemExit``, inline or on a thread, and whose place of nets holds ``M``, a member
     with nothing to fire until the test puts a token in its ``In``; and that member."""
     def b(x: int) -> int:
         raise SystemExit("B was switched off")
@@ -69,7 +68,7 @@ def ringed(*, inline: bool) -> tuple[Net, Net]:
     ], exposed=True)
     outer = NetOperations.build([
         Place("InA", int, [1]), Place("OutA", int), Place("InB", int, [2]), Place("OutB", int),
-        Place("Ring", Net, [inner], nested=True, stepping="take_turns"),
+        Place("Ring", Net, [inner], nested=True),
         Transition("A", lambda x: x, inline=True, inputs=[Arcs.take("x", "InA")], outputs=[Arcs.output("y", "OutA")]),
         Transition("B", b, inline=inline, inputs=[Arcs.take("x", "InB")], outputs=[Arcs.output("y", "OutB")]),
     ], exposed=True)

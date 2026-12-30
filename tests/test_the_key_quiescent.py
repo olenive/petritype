@@ -92,7 +92,7 @@ def test_a_transition_that_is_switched_off_does_not_count():
 async def test_an_enabled_transition_in_a_driven_place_does_not_count(deeper: bool):
     gate = Gate()
     worked = Yard.car(1, gate)
-    yard = Yard.yard(Yard.trailer_in(worked) if deeper else worked, stepping="passive")
+    yard = Yard.yard(Yard.trailer_in(worked) if deeper else worked, autonomous=False)
     try:
         assert enabled(worked, "Drain oil") and Yard.quiescent(yard) == [True] and enabled(yard)
         firing = await NetOperations.fire(worked, "Drain oil")
@@ -105,34 +105,34 @@ async def test_an_enabled_transition_in_a_driven_place_does_not_count(deeper: bo
 
 
 @pytest.mark.asyncio
-async def test_a_passive_place_further_out_does_not_change_the_key():
+async def test_a_driven_place_further_out_does_not_change_the_key():
     """The key is judged from the place in which the token stands and the places deeper down."""
     yard = Yard.yard(Yard.car())
     town = NetOperations.build([Place("Yards", Net, [yard], nested=True, autonomous=False)], exposed=True)
     assert Yard.quiescent(yard) == [False] and not enabled(yard)
-    assert Yard.quiescent(town, "Yards") == [True], "the yard's own place is passive"
+    assert Yard.quiescent(town, "Yards") == [True], "the yard's own place is driven"
     await Runner.run_to_completion(RunContext(net=yard))
     assert Yard.crushed(yard) == 1
-    town.place("Yards").stepping = "take_turns"
+    town.place("Yards").autonomous = True
     assert Yard.quiescent(town, "Yards") == [True] and Yard.quiescent(yard) == []
 
 
-def test_the_key_follows_a_place_that_changes_its_stepping_rule():
+def test_the_key_follows_a_place_whose_nets_become_driven():
     yard = Yard.yard(Yard.car())
-    for rule, answer in (("passive", True), ("take_turns", False), ("inner_first", False), ("passive", True)):
-        yard.place("Cars").stepping = rule
-        assert Yard.quiescent(yard) == [answer] and enabled(yard) is answer
+    for driven in (True, False, True):
+        yard.place("Cars").autonomous = not driven
+        assert Yard.quiescent(yard) == [driven] and enabled(yard) is driven
     car = Yard.trailer_in(Yard.car())
     yard = Yard.yard(car)
     assert not enabled(yard)
-    for rule, answer in (("passive", True), ("take_turns", False), ("passive", True)):
-        car.place("Hitch").stepping = rule
-        assert Yard.quiescent(yard) == [answer] and enabled(yard) is answer
+    for driven in (True, False, True):
+        car.place("Hitch").autonomous = not driven
+        assert Yard.quiescent(yard) == [driven] and enabled(yard) is driven
     trailer = Yard.trailer_in(Yard.car())
     yard = Yard.yard(Yard.trailer_in(Yard.trailer_in(trailer)))
-    for rule, answer in (("take_turns", False), ("passive", True), ("take_turns", False)):
-        trailer.place("Hitch").stepping = rule
-        assert Yard.quiescent(yard) == [answer] and enabled(yard) is answer
+    for driven in (False, True, False):
+        trailer.place("Hitch").autonomous = not driven
+        assert Yard.quiescent(yard) == [driven] and enabled(yard) is driven
 
 
 @pytest.mark.asyncio
@@ -140,7 +140,7 @@ def test_the_key_follows_a_place_that_changes_its_stepping_rule():
 async def test_a_net_deeper_down_counts(where: str):
     worked = Yard.car(1)
     car = Yard.trailer_in(worked) if where == "a trailer" else NetOperations.build(
-        [SubnetPlace("Engine", worked, stepping="take_turns")], exposed=True,
+        [SubnetPlace("Engine", worked)], exposed=True,
     )
     yard = Yard.yard(car)
     assert Yard.quiescent(yard) == [False] and not enabled(yard)
@@ -263,21 +263,19 @@ async def test_a_key_that_rests_on_external_state_is_asked_again_in_each_piece_o
     assert not enabled(yard) and valve.asked() == 1
     assert Yard.quiescent(yard) == [False] and valve.asked() == 2, "each query is a reading of its own"
     valve.says = False
-    yard.place("Cars").stepping = "inner_first"
+    yard.place("Cars").autonomous = True
     assert await NetOperations.fire(yard) is not None
     assert Yard.crushed(yard) == 1 and valve.asked() == 1, "the car's own choice and the key are one piece of work"
 
 
 @pytest.mark.counts_calls
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rule", ["inner_first", "take_turns", "outer_first"])
 @MODES
-async def test_a_round_asks_a_function_that_reads_external_state_once(rule: Any, mode: ExecutionMode):
-    """The round that finds nothing to launch, and the end that reads it, ask the car's guard once,
-    whichever of the car and the yard comes first."""
+async def test_a_round_asks_a_function_that_reads_external_state_once(mode: ExecutionMode):
+    """The round that finds nothing to launch, and the end that reads it, ask the car's guard once."""
     valve = Counted(True)
     yard = Yard.yard(
-        Yard.car(1, **external(valve)), stepping=rule,
+        Yard.car(1, **external(valve)),
         filter=Filters.all_of(Filters.equal("quiescent", True), Filters.function(lambda car: False, name="never")),
     )
     NetOperations.switch_off(yard.place("Cars").tokens[0], "Drain oil")
@@ -321,14 +319,14 @@ def test_an_enabling_degree_follows_a_key_that_rests_on_external_state():
     assert degree() == 2
 
 
-def test_a_timed_transition_follows_the_stepping_rule_of_a_place():
+def test_a_timed_transition_counts_until_its_net_is_driven():
     yard = Yard.yard(Yard.car(), timing=Timings.after(MINUTE))
     NetOperations.switch_off(yard, "Crush")
     NetOperations.switch_on(yard, "Crush")
     assert NetOperations.next_due(yard) is None
-    yard.place("Cars").stepping = "passive"
+    yard.place("Cars").autonomous = False
     assert NetOperations.next_due(yard) == NINE + MINUTE
-    yard.place("Cars").stepping = "take_turns"
+    yard.place("Cars").autonomous = True
     assert NetOperations.next_due(yard) is None
 
 
@@ -436,16 +434,16 @@ async def test_an_arc_on_a_port_of_a_subnet_reads_the_key():
     that reads external state among what it follows."""
     valve = Counted(True)
     car = Yard.car(1, **external(valve))
-    lot = NetOperations.build([Place("Cars", Net, [car], nested=True, port=True, stepping="take_turns")], exposed=True)
+    lot = NetOperations.build([Place("Cars", Net, [car], nested=True, port=True)], exposed=True)
     yard = NetOperations.build([
-        SubnetPlace("Lot", lot, stepping="take_turns"), Place("Scrap", int),
+        SubnetPlace("Lot", lot), Place("Scrap", int),
         Transition("Crush", lambda car: 1, inline=True, inputs=[Arcs.take("car", Port("Lot", "Cars"), filter=QUIESCENT)],
                    outputs=[Arcs.output("scrap", "Scrap")]),
     ], exposed=True, clock=Clock.simulated(NINE))
     assert not enabled(yard)
-    lot.place("Cars").stepping = "passive"
+    lot.place("Cars").autonomous = False
     assert enabled(yard)
-    lot.place("Cars").stepping = "take_turns"
+    lot.place("Cars").autonomous = True
     assert not enabled(yard)
     for says in (False, True):
         valve.says = says
@@ -476,6 +474,6 @@ def crush(car: Net) -> int:
 
 def simple() -> Net:
     return NetOperations.build([
-        Place("Cars", Net, [Yard.car()], nested=True, stepping="take_turns"), Place("Scrap", int),
+        Place("Cars", Net, [Yard.car()], nested=True), Place("Scrap", int),
         Transition("Crush", crush, inline=True, inputs=[Arcs.take("car", "Cars", filter=QUIESCENT)], outputs=[Arcs.output("scrap", "Scrap")]),
     ], exposed=True, clock=Clock.simulated(NINE))

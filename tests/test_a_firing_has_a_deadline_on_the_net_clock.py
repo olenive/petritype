@@ -794,7 +794,7 @@ def test_a_run_does_not_end_on_a_firing_in_flight_and_its_deadline_is_reached_on
 
 
 def test_a_run_given_until_waits_for_a_firing_in_a_net_no_step_enters_and_does_not_advance_to_its_deadline():
-    """The program fires the passive net's own ``Work``. The run lands it, so it is not
+    """The program fires the driven net's own ``Work``. The run lands it, so it is not
     at rest while ``Work`` is in flight and moves no clock; only the holder's advance
     reaches the deadline, which fails ``Work`` and ends the run with that failure (since
     2026-12-14; the run ended at once, waiting for the clock)."""
@@ -804,7 +804,7 @@ def test_a_run_given_until_waits_for_a_firing_in_a_net_no_step_enters_and_does_n
                                 clock=Clock.simulated(NINE))
 
     async def go() -> None:
-        await NetOperations.fire(inner, "Work")  # the program fires the passive net's own
+        await NetOperations.fire(inner, "Work")  # the program fires the driven net's own
         await gate.entered_by(1)
         run = asyncio.ensure_future(Runner.run(RunContext(outer), until=NINE + HOUR))
         await turns()

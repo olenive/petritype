@@ -391,7 +391,7 @@ def board(passenger: str, vehicle: Vehicle) -> PassOn[Vehicle]:
     NestedNets.put(vehicle.cabin, "Door", [passenger])
     return PassOn(vehicle)
 
-Place("Depot", Vehicle, [Vehicle(name="Bus 7", cabin=cabin)], nested=True, stepping="outer_first")
+Place("Depot", Vehicle, [Vehicle(name="Bus 7", cabin=cabin)], nested=True)
 Transition("Board Depot", board,
            inputs=[Arcs.take("passenger", "Platform"),
                    Arcs.take("vehicle", "Depot", reaches=("Door",))],
@@ -402,10 +402,15 @@ Transition("Enter", moves, inputs=[Arcs.take("hero", "Door")],
            outputs=[Arcs.output("hero", Port("Level 1", "Lobby"), passes_on="hero")])
 ```
 
-The default `stepping="inner_first"` gives the inner nets the first
-turn. Other choices are `"outer_first"`, `"take_turns"` and `"passive"`,
-which leaves the inner nets for your program to run. A net rests in one
-place at a time. To put a copy in another, use
+A net and the nets directly inside it launch in turn: the net itself
+first, then each net inside. With `autonomous=False` a place's nets are
+**driven**: only your program fires them. Where one net must wait for
+another, say so with an arc. To let a net inside finish first, filter on
+the key `quiescent`, below. To let the net around finish first, give it a
+transition of the lowest priority that puts a "go on" token into the net
+inside, which that net needs.
+
+A net rests in one place at a time. To put a copy in another, use
 `NestedNets.duplicate(token)`.
 A transition that only passes a token on moves it while a function runs
 in the net it carries. To wait for that work, put

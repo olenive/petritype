@@ -1,15 +1,16 @@
-"""A save writes the stepping rule of each subnet place and each place that holds nets, and a
-load sets it (``rules/from-outside.md`` 10 and 13, ``rules/nets-inside-nets.md`` 23): in the net
-itself, in a subnet at every depth and in a net a token carries. A form that leaves one out, that
-gives one to a place that has none, or that gives what is no rule is refused with every reason,
-and nothing changes. A marking alone gives none. A copy, a duplicate and a pickle keep them."""
+"""A save says of each subnet place and each place that holds nets whether its nets are autonomous
+or driven, and a load sets it (``rules/from-outside.md`` 10 and 13, ``rules/nets-inside-nets.md`` 1):
+in the net itself, in a subnet at every depth and in a net a token carries. A form that leaves one
+out, that says it of a place that holds no nets, or that gives what is neither true nor false is
+refused with every reason, and nothing changes. A marking alone does not say. A copy, a duplicate
+and a pickle keep it."""
 
 import asyncio
 import copy
 import json
 import pickle
 from functools import partial
-from typing import Any, Callable, Iterator, get_args
+from typing import Any, Callable, Iterator
 
 import pytest
 from pydantic import BaseModel
@@ -19,11 +20,8 @@ from petritype import (
     Templates, Transition, TypeMismatchError, petri_net,
 )
 from petritype.core.events import Resynced
-from petritype.core.net_components import Stepping
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
-
-RULES = get_args(Stepping)
 
 
 class Cart(BaseModel):
@@ -55,14 +53,14 @@ def theatre() -> Net:
     """A subnet place, a place that holds nets and a place that holds none."""
     return NetOperations.build([
         SubnetPlace("Stage", Templates.build("Stage")), Place("Queue", int, port=True),
-        Place("Props", Net, [Templates.build("Stage")], nested=True, stepping="take_turns"),
+        Place("Props", Net, [Templates.build("Stage")], nested=True, autonomous=False),
     ], template="Theatre")
 
 
 def town() -> Net:
     """A ``Theatre`` in a subnet place, and one in a token."""
     return NetOperations.build([
-        Place("Carts", Cart, [Cart(show=Templates.build("Theatre"))], nested=True, stepping="outer_first", port=True),
+        Place("Carts", Cart, [Cart(show=Templates.build("Theatre"))], nested=True, port=True),
         SubnetPlace("Theatre", Templates.build("Theatre")), Place("Square", int, [1]),
         Transition("Ring", rings, inputs=[Arcs.take("n", "Square")]),
     ], template="Town")
@@ -84,14 +82,14 @@ NETS: dict[tuple, Callable[[Net], Any]] = {
     ("marking", "Theatre", 0): lambda net: net.subnet("Theatre"),
     ("marking", "Carts", 0, "show"): lambda net: net.place("Carts").tokens[0].show,
 }
-# Each place of a town that holds nets, by its net and its name, with the rule its definition gives.
+# Each place of a town that holds nets, by its net and its name, and whether its definition makes them autonomous.
 PLACES = {
-    "a place that holds nets": ((), "Carts", "outer_first"),
-    "a subnet place": ((), "Theatre", "inner_first"),
-    "a subnet place of a subnet": (("marking", "Theatre", 0), "Stage", "inner_first"),
-    "a place that holds nets of a subnet": (("marking", "Theatre", 0), "Props", "take_turns"),
-    "a subnet place of a net a token carries": (("marking", "Carts", 0, "show"), "Stage", "inner_first"),
-    "a place that holds nets of a net a token carries": (("marking", "Carts", 0, "show"), "Props", "take_turns"),
+    "a place that holds nets": ((), "Carts", True),
+    "a subnet place": ((), "Theatre", True),
+    "a subnet place of a subnet": (("marking", "Theatre", 0), "Stage", True),
+    "a place that holds nets of a subnet": (("marking", "Theatre", 0), "Props", False),
+    "a subnet place of a net a token carries": (("marking", "Carts", 0, "show"), "Stage", True),
+    "a place that holds nets of a net a token carries": (("marking", "Carts", 0, "show"), "Props", False),
 }
 WHERE = pytest.mark.parametrize("at, name, declared", PLACES.values(), ids=PLACES)
 
@@ -102,21 +100,21 @@ def form_at(form: dict, at: tuple) -> dict:
     return form
 
 
-def assign(net: Any, place: str, rule: str) -> None:
-    next(each for each in net.places if each.name == place).stepping = rule
+def assign(net: Any, place: str, autonomous: bool) -> None:
+    next(each for each in net.places if each.name == place).autonomous = autonomous
 
 
-def rules(net: Net) -> dict[tuple, Any]:
-    """The rule of every place of ``PLACES`` in ``net``, a town."""
+def autonomous(net: Net) -> dict[tuple, Any]:
+    """Whether the nets of every place of ``PLACES`` are, in ``net``, a town."""
     return {
-        (at, name): next(each for each in NETS[at](net).places if each.name == name).stepping
+        (at, name): next(each for each in NETS[at](net).places if each.name == name).autonomous
         for at, name, _declared in PLACES.values()
     }
 
 
-def changed_town(at: tuple, name: str, rule: str) -> Net:
+def changed_town(at: tuple, name: str, given: bool) -> Net:
     net = town()
-    assign(NETS[at](net), name, rule)
+    assign(NETS[at](net), name, given)
     return net
 
 
@@ -124,42 +122,43 @@ def as_text(form: dict) -> dict:
     return json.loads(json.dumps(form))
 
 
-def test_a_save_gives_the_rule_of_each_place_that_has_one_in_the_order_declared():
+def test_a_save_says_it_of_each_place_that_holds_nets_in_the_order_declared():
     form = NetJson.save(town())
-    assert list(form) == ["template", "marking", "params", "switched_on", "stepping", "counts", "highest_firing"]
-    assert list(form["stepping"].items()) == [("Carts", "outer_first"), ("Theatre", "inner_first")]
+    assert list(form) == ["template", "marking", "params", "switched_on", "autonomous", "counts", "highest_firing"]
+    assert list(form["autonomous"].items()) == [("Carts", True), ("Theatre", True)]
     for at in list(NETS)[1:]:
-        assert list(form_at(form, at)["stepping"].items()) == [("Stage", "inner_first"), ("Props", "take_turns")]
-        assert form_at(form, at)["marking"]["Stage"][0]["stepping"] == {}, "a net with no such place gives an empty one"
-        assert form_at(form, at)["marking"]["Props"][0]["stepping"] == {}
+        assert list(form_at(form, at)["autonomous"].items()) == [("Stage", True), ("Props", False)]
+        assert form_at(form, at)["marking"]["Stage"][0]["autonomous"] == {}, "a net with no such place gives an empty one"
+        assert form_at(form, at)["marking"]["Props"][0]["autonomous"] == {}
 
 
-@pytest.mark.parametrize("rule", RULES)
+@pytest.mark.parametrize("changed", [False, True])
 @WHERE
-def test_a_changed_rule_comes_back_in_a_new_net_and_in_one_that_lives(at: tuple, name: str, declared: str, rule: str):
-    net = changed_town(at, name, rule)
-    expected = {**rules(town()), (at, name): rule}
-    assert rules(net) == expected
+def test_a_save_keeps_which_nets_are_driven(at: tuple, name: str, declared: bool, changed: bool):
+    """In a new net, and in one that lives, whose nets there were the other way."""
+    given = declared is not changed
+    net = changed_town(at, name, given)
+    expected = {**autonomous(town()), (at, name): given}
+    assert autonomous(net) == expected
     form = as_text(NetJson.save(net))
-    assert form_at(form, at)["stepping"][name] == rule
-    assert rules(NetJson.restore(form)) == expected
-    other = next(each for each in RULES if each not in (rule, declared))
-    living = changed_town(at, name, other)
+    assert form_at(form, at)["autonomous"][name] is given
+    assert autonomous(NetJson.restore(form)) == expected
+    living = changed_town(at, name, not given)
     NetJson.load_into(living, form)
-    assert rules(living) == expected and NetJson.save(living) == form
+    assert autonomous(living) == expected and NetJson.save(living) == form
 
 
 def bows(net: Any) -> int:
     return len(net.place("Bowed").tokens)
 
 
-def test_a_loaded_rule_is_the_one_the_next_fire_goes_by():
-    """A net at rest under its old rule is looked at again under the one it is given."""
+def test_the_next_fire_goes_by_what_was_loaded():
+    """A net at rest while its subnet is driven is looked at again once a load makes it autonomous."""
     def lone() -> Net:
         return NetOperations.build([SubnetPlace("Stage", Templates.build("Stage"), autonomous=False)])
 
     net, waking = lone(), lone()
-    assign(waking, "Stage", "inner_first")
+    assign(waking, "Stage", True)
     fires, keeps_still = NetJson.save(waking), NetJson.save(net)
     assert asyncio.run(NetOperations.fire(net)) is None and bows(net.subnet("Stage")) == 0
     NetJson.load_into(net, fires)
@@ -178,19 +177,19 @@ COPIES: dict[str, Callable[[Net], Net]] = {
 
 @pytest.mark.parametrize("copied", COPIES.values(), ids=COPIES)
 @WHERE
-def test_a_copy_keeps_a_changed_rule_and_its_own(copied: Callable[[Net], Net], at: tuple, name: str, declared: str):
-    net = changed_town(at, name, "passive")
+def test_a_copy_keeps_a_change_and_its_own(copied: Callable[[Net], Net], at: tuple, name: str, declared: bool):
+    net = changed_town(at, name, not declared)
     other = copied(net)
-    assert rules(other) == rules(net) == {**rules(town()), (at, name): "passive"}
+    assert autonomous(other) == autonomous(net) == {**autonomous(town()), (at, name): not declared}
     assert NetJson.save(other) == NetJson.save(net)
-    assign(NETS[at](other), name, "outer_first")
-    assert rules(net)[(at, name)] == "passive", "a change of the copy's is not the original's"
+    assign(NETS[at](other), name, declared)
+    assert autonomous(net)[(at, name)] is not declared, "a change of the copy's is not the original's"
 
 
-def test_a_duplicate_of_a_token_keeps_the_rules_of_the_net_it_carries():
+def test_a_duplicate_of_a_token_keeps_it_of_the_net_it_carries():
     cart = Cart(show=theatre())
-    assign(cart.show, "Stage", "passive")
-    assert NetJson.save(NestedNets.duplicate(cart).show)["stepping"] == {"Stage": "passive", "Props": "take_turns"}
+    assign(cart.show, "Stage", False)
+    assert NetJson.save(NestedNets.duplicate(cart).show)["autonomous"] == {"Stage": False, "Props": False}
 
 
 # --- what refuses a load ---------------------------------------------------------------------
@@ -203,30 +202,30 @@ def refused(load: Callable[[], Any], kind: type, words: str) -> Any:
 
 
 def changed(change: Callable[[dict], Any]) -> dict:
-    """A town's form, every rule passive, changed by ``change``."""
+    """The form of a town each of whose places is the other way than declared, changed by ``change``."""
     net = town()
-    for at, name, _declared in PLACES.values():
-        assign(NETS[at](net), name, "passive")
+    for at, name, declared in PLACES.values():
+        assign(NETS[at](net), name, not declared)
     form = as_text(NetJson.save(net))
     change(form)
     return form
 
 
-def test_a_form_that_leaves_out_the_key_or_a_rule_is_incomplete_and_changes_nothing():
+def test_a_form_that_leaves_out_the_key_or_a_place_is_incomplete_and_changes_nothing():
     inside = ("marking", "Theatre", 0)
     cases: list[tuple[Callable[[dict], Any], str, dict]] = [
-        (lambda form: form.pop("stepping"),
-         "the saved net leaves out 'stepping'; the saved net gives no stepping rule for place 'Carts', 'Theatre'",
-         {(): {"keys": ("stepping",), "stepping": ("Carts", "Theatre")}}),
-        (lambda form: form["stepping"].pop("Theatre"),
-         "the saved net gives no stepping rule for place 'Theatre'", {(): {"stepping": ("Theatre",)}}),
-        (lambda form: form_at(form, inside).pop("stepping"),
-         "in subnet place 'Theatre': the saved net leaves out 'stepping'; "
-         "in subnet place 'Theatre': the saved net gives no stepping rule for place 'Stage', 'Props'",
-         {("Theatre",): {"keys": ("stepping",), "stepping": ("Stage", "Props")}}),
-        (lambda form: form_at(form, inside)["marking"]["Stage"][0].pop("stepping"),
-         "in subnet place 'Theatre': in subnet place 'Stage': the saved net leaves out 'stepping'",
-         {("Theatre", "Stage"): {"keys": ("stepping",)}}),
+        (lambda form: form.pop("autonomous"),
+         "the saved net leaves out 'autonomous'; the saved net does not say whether nets are autonomous in place 'Carts', 'Theatre'",
+         {(): {"keys": ("autonomous",), "autonomous": ("Carts", "Theatre")}}),
+        (lambda form: form["autonomous"].pop("Theatre"),
+         "the saved net does not say whether nets are autonomous in place 'Theatre'", {(): {"autonomous": ("Theatre",)}}),
+        (lambda form: form_at(form, inside).pop("autonomous"),
+         "in subnet place 'Theatre': the saved net leaves out 'autonomous'; "
+         "in subnet place 'Theatre': the saved net does not say whether nets are autonomous in place 'Stage', 'Props'",
+         {("Theatre",): {"keys": ("autonomous",), "autonomous": ("Stage", "Props")}}),
+        (lambda form: form_at(form, inside)["marking"]["Stage"][0].pop("autonomous"),
+         "in subnet place 'Theatre': in subnet place 'Stage': the saved net leaves out 'autonomous'",
+         {("Theatre", "Stage"): {"keys": ("autonomous",)}}),
     ]
     for change, words, missing in cases:
         form, net = changed(change), town()
@@ -236,58 +235,58 @@ def test_a_form_that_leaves_out_the_key_or_a_rule_is_incomplete_and_changes_noth
         assert NetJson.save(net) == NetJson.save(town())
 
 
-def test_many_rules_left_out_are_three_in_the_words_and_all_in_the_fields():
+def test_many_places_left_out_are_three_in_the_words_and_all_in_the_fields():
     names = tuple(f"Stage {number}" for number in range(5))
     net = NetOperations.build([SubnetPlace(name, Templates.build("Stage")) for name in names])
-    form = {**NetJson.save(net), "stepping": {}}
+    form = {**NetJson.save(net), "autonomous": {}}
     refusal = refused(
         lambda: NetJson.load_into(net, form), IncompleteSaveError,
-        "a load is refused: the saved net gives no stepping rule for place 'Stage 0', 'Stage 1', 'Stage 2', and 2 more",
+        "a load is refused: the saved net does not say whether nets are autonomous in place 'Stage 0', 'Stage 1', 'Stage 2', and 2 more",
     )
-    assert refusal.missing == {(): {"stepping": names}}
+    assert refusal.missing == {(): {"autonomous": names}}
 
 
-def test_a_rule_for_a_place_that_has_none_is_told_with_every_other_name_that_is_not_there():
+def test_a_place_that_holds_no_nets_is_told_with_every_other_name_that_is_not_there():
     def change(form: dict) -> None:
-        form["stepping"].update({"Square": "passive", "Attic": "sideways"})
+        form["autonomous"].update({"Square": False, "Attic": "sideways"})
         form["switched_on"]["Sing"] = True
         form["marking"]["Cellar"] = []
-        form_at(form, ("marking", "Theatre", 0))["stepping"]["Queue"] = "passive"
+        form_at(form, ("marking", "Theatre", 0))["autonomous"]["Queue"] = False
 
     form, net = changed(change), town()
     words = (
-        "the net has no transition 'Sing'; the net has no stepping rule for place 'Attic', 'Square'; "
-        "the net has no place 'Cellar'; in subnet place 'Theatre': the net has no stepping rule for place 'Queue'"
+        "the net has no transition 'Sing'; the net holds no nets in place 'Attic', 'Square'; "
+        "the net has no place 'Cellar'; in subnet place 'Theatre': the net holds no nets in place 'Queue'"
     )
     refused(lambda: NetJson.load_into(net, form), KeyError, repr(words))
-    del form["stepping"]["Carts"]
+    del form["autonomous"]["Carts"]
     refusal = refused(
         lambda: NetJson.load_into(net, form), IncompleteSaveError,
-        f"a load is refused: {words}; the saved net gives no stepping rule for place 'Carts'",
+        f"a load is refused: {words}; the saved net does not say whether nets are autonomous in place 'Carts'",
     )
-    assert refusal.missing == {(): {"stepping": ("Carts",)}}
+    assert refusal.missing == {(): {"autonomous": ("Carts",)}}
     assert NetJson.save(net) == NetJson.save(town())
 
 
-SHAPE = 'stepping must be an object of place name to "inner_first", "take_turns", "outer_first" or "passive"'
+SHAPE = "autonomous must be an object of place name to boolean"
 
 
 @pytest.mark.parametrize("given, shown", [
-    ("sideways", '"sideways"'), ("Passive", '"Passive"'), (None, "null"), (True, "true"), (0, "0"), (["passive"], '["passive"]'),
+    ("passive", '"passive"'), ("true", '"true"'), (None, "null"), (1, "1"), (0, "0"), ([True], "[true]"),
 ])
-def test_what_is_no_stepping_rule_is_malformed(given: Any, shown: str):
-    form, net = changed(lambda form: form["stepping"].update(Carts=given)), town()
+def test_what_is_neither_true_nor_false_is_malformed(given: Any, shown: str):
+    form, net = changed(lambda form: form["autonomous"].update(Carts=given)), town()
     for load in (lambda: NetJson.load_into(net, form), lambda: NetJson.restore(form)):
         refusal = refused(load, MalformedSaveError, f"a load is refused: {SHAPE}, not {shown} for 'Carts'")
-        assert (refusal.what, refusal.act, refusal.also) == ("stepping", "a load", ())
+        assert (refusal.what, refusal.act, refusal.also) == ("autonomous", "a load", ())
     assert NetJson.save(net) == NetJson.save(town())
 
 
-@pytest.mark.parametrize("given", [None, [], "passive", 1])
-def test_rules_that_are_no_object_are_malformed_and_not_left_out(given: Any):
-    form, net = changed(lambda form: form.update(stepping=given)), town()
+@pytest.mark.parametrize("given", [None, [], True, 1])
+def test_what_is_no_object_of_places_is_malformed_and_not_left_out(given: Any):
+    form, net = changed(lambda form: form.update(autonomous=given)), town()
     refusal = refused(lambda: NetJson.load_into(net, form), MalformedSaveError, f"a load is refused: {SHAPE}")
-    assert refusal.what == "stepping" and NetJson.save(net) == NetJson.save(town())
+    assert refusal.what == "autonomous" and NetJson.save(net) == NetJson.save(town())
 
 
 def test_every_reason_is_told_at_once_at_every_depth_and_nothing_changes():
@@ -295,9 +294,9 @@ def test_every_reason_is_told_at_once_at_every_depth_and_nothing_changes():
         inside = form_at(form, ("marking", "Theatre", 0))
         form["marking"]["Square"] = ["one"]
         form["switched_on"]["Ring"] = "yes"
-        form["stepping"].update(Carts="sideways", Theatre=3)
+        form["autonomous"].update(Carts="sideways", Theatre=3)
         form["counts"] = 1
-        inside["stepping"].update(Stage="up", Props="down")
+        inside["autonomous"].update(Stage="up", Props="down")
 
     form, net = changed(change), town()
     refusal = refused(
@@ -309,33 +308,33 @@ def test_every_reason_is_told_at_once_at_every_depth_and_nothing_changes():
         f"in subnet place 'Theatre': {SHAPE}, not \"up\" for 'Stage', and 1 more",
     )
     assert [(each.what, each.act) for each in refusal.also] == [
-        ("switched_on", "a load"), ("stepping", "a load"), ("stepping", "a load"), ("counts", "a load"),
-        ("stepping", "a load of subnet place 'Theatre'"), ("stepping", "a load of subnet place 'Theatre'"),
+        ("switched_on", "a load"), ("autonomous", "a load"), ("autonomous", "a load"), ("counts", "a load"),
+        ("autonomous", "a load of subnet place 'Theatre'"), ("autonomous", "a load of subnet place 'Theatre'"),
     ]
     assert NetJson.save(net) == NetJson.save(town())
 
 
-def test_malformed_rules_are_a_kind_of_their_own_of_which_the_words_say_three():
+def test_malformed_places_are_a_kind_of_their_own_of_which_the_words_say_three():
     """Told beside two malformed entries of the marking, none of the four is left to be counted."""
     def change(form: dict) -> None:
         form["marking"].update(Carts=1, Square=2)
-        form["stepping"].update(Carts="up", Theatre="down")
+        form["autonomous"].update(Carts="up", Theatre="down")
 
     refusal = refused(
         lambda: NetJson.load_into(town(), changed(change)), MalformedSaveError,
         "a load is refused: the tokens of 'Carts' must be a list, not int; also, the tokens of 'Square' must be a list, "
         f"not int; also, {SHAPE}, not \"up\" for 'Carts'; also, {SHAPE}, not \"down\" for 'Theatre'",
     )
-    assert [refusal.what, *(each.what for each in refusal.also)] == ["Carts", "Square", "stepping", "stepping"]
+    assert [refusal.what, *(each.what for each in refusal.also)] == ["Carts", "Square", "autonomous", "autonomous"]
 
 
-def test_a_net_a_token_carries_is_refused_for_its_rules():
+def test_a_net_a_token_carries_is_refused_for_them():
     at = ("marking", "Carts", 0, "show")
     for change, words in [
-        (lambda form: form_at(form, at).pop("stepping"),
-         "the saved net leaves out 'stepping'; the saved net gives no stepping rule for place 'Stage', 'Props'"),
-        (lambda form: form_at(form, at)["stepping"].update(Queue="passive"), "the net has no stepping rule for place 'Queue'"),
-        (lambda form: form_at(form, at)["stepping"].update(Stage="up"), f"{SHAPE}, not \"up\" for 'Stage'"),
+        (lambda form: form_at(form, at).pop("autonomous"),
+         "the saved net leaves out 'autonomous'; the saved net does not say whether nets are autonomous in place 'Stage', 'Props'"),
+        (lambda form: form_at(form, at)["autonomous"].update(Queue=False), "the net holds no nets in place 'Queue'"),
+        (lambda form: form_at(form, at)["autonomous"].update(Stage="up"), f"{SHAPE}, not \"up\" for 'Stage'"),
     ]:
         net = town()
         with pytest.raises(ValueError) as raised:
@@ -346,49 +345,49 @@ def test_a_net_a_token_carries_is_refused_for_its_rules():
 
 # --- a marking alone, and what is told -------------------------------------------------------
 
-def test_a_marking_alone_gives_no_rule_and_its_subnets_forms_give_theirs():
+def test_a_marking_alone_does_not_say_and_its_subnets_forms_do():
     net, marking = town(), changed(lambda form: None)["marking"]
     net.import_marking(marking)
-    assert rules(net) == {
-        (at, name): "passive" if at else declared for at, name, declared in PLACES.values()
+    assert autonomous(net) == {
+        (at, name): declared is not bool(at) for at, name, declared in PLACES.values()
     }, "as a switch: the net's own stay, and a subnet's form gives its own"
     del marking["Theatre"]
-    assign(net.subnet("Theatre"), "Stage", "outer_first")
+    assign(net.subnet("Theatre"), "Stage", True)
     net.import_marking(marking)
-    assert rules(net)[(("marking", "Theatre", 0), "Stage")] == "outer_first", "a subnet place left out keeps its rules"
+    assert autonomous(net)[(("marking", "Theatre", 0), "Stage")] is True, "a subnet place left out keeps its own"
 
 
-def test_a_load_that_changes_a_rule_tells_what_any_load_tells():
-    """A change of a rule the program makes tells no event, and a load tells ``Resynced`` of each place."""
+def test_a_load_that_changes_it_tells_what_any_load_tells():
+    """A change that the program makes tells no event, and a load tells ``Resynced`` of each place."""
     def told(act: Callable[[Net], Any]) -> list:
         net, met = town(), []
         NetOperations.observe(net, lambda event, path, _net: met.append((event, len(path))))
         act(net)
         return met
 
-    assert told(lambda net: assign(net, "Theatre", "passive")) == []
+    assert told(lambda net: assign(net, "Theatre", False)) == []
     form = changed(lambda form: None)
     whole = told(lambda net: NetJson.load_into(net, form))
     assert whole == told(lambda net: NetJson.load_into(net, NetJson.save(town())))
     assert whole and all(isinstance(event, Resynced) for event, _depth in whole)
 
 
-def test_the_schema_of_a_net_tells_the_rules_and_asks_for_them():
+def test_the_schema_of_a_net_tells_it_and_asks_for_it():
     schema = Net.model_json_schema()
-    assert schema["properties"]["stepping"] == {
-        "type": "object", "additionalProperties": {"type": "string", "enum": list(RULES)},
+    assert schema["properties"]["autonomous"] == {
+        "type": "object", "additionalProperties": {"type": "boolean"},
     }
-    assert schema["required"] == ["marking", "params", "switched_on", "stepping"]
+    assert schema["required"] == ["marking", "params", "switched_on", "autonomous"]
 
 
 # --- over the wire ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_token_goes_over_the_wire_with_the_rules_of_the_net_it_carries():
+async def test_a_token_goes_over_the_wire_with_which_nets_are_driven():
     @petri_net(name="town")
     def loaded() -> Net:
         net = town()
-        assign(net.place("Carts").tokens[0].show, "Stage", "passive")
+        assign(net.place("Carts").tokens[0].show, "Stage", False)
         return net
 
     owner, sent = Owner(Registry.from_factories([loaded])), []
@@ -404,17 +403,17 @@ async def test_a_token_goes_over_the_wire_with_the_rules_of_the_net_it_carries()
     await send("load", net="town")
     [first] = await tokens()
     got = (await send("get_token", id=first))["result"]["value"]
-    assert got["show"]["stepping"] == {"Stage": "passive", "Props": "take_turns"}
-    got["show"]["stepping"]["Props"] = "outer_first"
+    assert got["show"]["autonomous"] == {"Stage": False, "Props": False}
+    got["show"]["autonomous"]["Props"] = True
     assert (await send("inject", place="Carts", token=got))["result"]["status"] == "injected"
     _first, second = await tokens()
     path = [{"place": "Carts", "token": second, "net": "show"}]
     topology = (await send("get_state", path=path))["result"]["topology"]
-    assert {each["name"]: each["stepping"] for each in topology["places"] if "stepping" in each} == {
-        "Stage": "passive", "Props": "outer_first",
+    assert {each["name"]: each["autonomous"] for each in topology["places"] if "autonomous" in each} == {
+        "Stage": False, "Props": True,
     }
-    del got["show"]["stepping"]["Props"]
+    del got["show"]["autonomous"]["Props"]
     error = (await send("inject", place="Carts", token=got))["error"]
     assert error["code"] == "invalid_token"
-    assert "a load is refused: the saved net gives no stepping rule for place 'Props'" in error["message"]
+    assert "a load is refused: the saved net does not say whether nets are autonomous in place 'Props'" in error["message"]
     assert len(await tokens()) == 2

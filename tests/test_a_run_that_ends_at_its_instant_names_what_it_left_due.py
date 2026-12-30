@@ -143,7 +143,7 @@ def test_a_run_whose_launch_an_abandoned_function_holds_up_ends_at_until_naming_
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_whose_abandoned_function_holds_up_a_try_in_a_passive_net_names_it_beside_a_reservation(
+def test_a_run_whose_abandoned_function_holds_up_a_try_in_a_driven_net_names_it_beside_a_reservation(
     mode: ExecutionMode,
 ):
     source, held = Listened(NINE), Held()

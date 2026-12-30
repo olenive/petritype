@@ -1,7 +1,7 @@
-"""A run launches a try that comes due in the net of a passive place
+"""A run launches a try that comes due in the net of a driven place
 (rules/firing.md 27, rules/nets-inside-nets.md 22). A retry is the same firing
 carrying on, as its landing is: a run launches a due try wherever it lands it, the
-nets of passive places included, at any depth, and fires nothing new there. The try
+nets of driven places included, at any depth, and fires nothing new there. The try
 waits, due, while rule 27 says so: its transition switched off, no thread free for it,
 a function abandoned in the tree, or its net held still. A run sleeps to its due
 instant, and neither ends at rest nor says it does while one is due there or still to
@@ -13,7 +13,7 @@ is; where that is the deadline of a firing held by its switch it says so, as it 
 for one with no deadline. The protocol runner's started net counts them as the run
 does: on a clock that stands still it stops waiting for the clock, and on one that
 moves it runs on to them; requests alone leave such a firing there, a reservation
-passed on into the passive place and launched.
+passed on into the driven place and launched.
 
 ``Till`` is the net of the tries' examples: ``Charge`` takes an order from ``Orders``
 and puts it in ``Paid``, two tries a second apart. The program fires it by name on the
@@ -33,6 +33,7 @@ from petritype import (
 )
 from petritype.core.net_components import Firable
 from tests.test_runner_owner import Harness
+from firing_helpers import after_its_turn
 
 
 def words(waiting: Optional[Waiting]) -> Optional[str]:
@@ -43,7 +44,7 @@ UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 SECOND = datetime.timedelta(seconds=1)
 MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
-SHAPES = ["passive subnet", "passive place of nets", "inside a net in a passive place", "in a passive place inside"]
+SHAPES = ["driven subnet", "driven place of nets", "inside a net in a driven place", "in a driven place inside"]
 
 
 class Declined(Exception):
@@ -97,14 +98,14 @@ def till(
 
 def placed(inner: Net, shape: str, clock: Clock, *more: Any) -> Net:
     """The net around ``inner``, on ``clock``, with ``more`` places and transitions of
-    its own: ``inner`` in a passive subnet place, in a passive place of nets, in a
-    place of a net that sits in a passive place, or in a passive place of a net that
+    its own: ``inner`` in a driven subnet place, in a driven place of nets, in a
+    place of a net that sits in a driven place, or in a driven place of a net that
     sits in a place the step enters."""
-    if shape == "passive subnet":
+    if shape == "driven subnet":
         held: list[Any] = [SubnetPlace("Till", inner, autonomous=False)]
-    elif shape == "passive place of nets":
+    elif shape == "driven place of nets":
         held = [Place("Tills", Net, [inner], nested=True, autonomous=False)]
-    elif shape == "inside a net in a passive place":
+    elif shape == "inside a net in a driven place":
         shop = NetOperations.build([Place("Tills", Net, [inner], nested=True)], exposed=True)
         held = [Place("Shops", Net, [shop], nested=True, autonomous=False)]
     else:
@@ -131,7 +132,7 @@ def landed_second(firing: Any, inner: Net, script: Script) -> None:
     run fires nothing new in the net."""
     assert firing.outcome is not None and firing.outcome.landed and firing.try_number == 2
     assert tokens(inner, "Paid") == [7] and script.handed == [7, 7]
-    assert tokens(inner, "Orders") == [8], "the run fires nothing new in the passive net"
+    assert tokens(inner, "Orders") == [8], "the run fires nothing new in the driven net"
 
 
 async def turns() -> None:
@@ -163,10 +164,10 @@ def test_a_run_launches_a_try_in_a_net_no_step_enters(mode: ExecutionMode, shape
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_passive_net(mode: ExecutionMode):
+def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_driven_net(mode: ExecutionMode):
     script = Script("fail")
     inner = till(script)
-    outer = placed(inner, "passive place of nets", Clock.simulated(NINE))
+    outer = placed(inner, "driven place of nets", Clock.simulated(NINE))
 
     async def go():
         firing = await failed_once(inner)
@@ -187,7 +188,7 @@ def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_pas
 
 @pytest.mark.parametrize("shape", SHAPES)
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_on_a_clock_that_moves_ends_only_after_a_try_due_in_a_passive_net(mode: ExecutionMode, shape: str):
+def test_a_run_on_a_clock_that_moves_ends_only_after_a_try_due_in_a_driven_net(mode: ExecutionMode, shape: str):
     source = ManualTime(NINE)
     script = Script("fail")
     inner = till(script)
@@ -207,11 +208,11 @@ def test_a_run_on_a_clock_that_moves_ends_only_after_a_try_due_in_a_passive_net(
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_that_goes_on_until_stopped_launches_a_try_due_in_a_passive_net(mode: ExecutionMode):
+def test_a_run_that_goes_on_until_stopped_launches_a_try_due_in_a_driven_net(mode: ExecutionMode):
     source = ManualTime(NINE)
     script = Script("fail")
     inner = till(script)
-    outer = placed(inner, "passive subnet", Clock.simulated(NINE, rate=1, source=source))
+    outer = placed(inner, "driven subnet", Clock.simulated(NINE, rate=1, source=source))
 
     async def go():
         firing = await failed_once(inner)
@@ -231,10 +232,10 @@ def test_a_run_that_goes_on_until_stopped_launches_a_try_due_in_a_passive_net(mo
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_wakes_at_the_deadline_of_a_firing_between_tries_in_a_passive_net(mode: ExecutionMode):
+def test_a_run_wakes_at_the_deadline_of_a_firing_between_tries_in_a_driven_net(mode: ExecutionMode):
     source = ManualTime(NINE)
     inner = till(Script("fail"), wait=5 * SECOND, net_time_deadline=Timings.after(SECOND))
-    outer = placed(inner, "passive place of nets", Clock.simulated(NINE, rate=1, source=source))
+    outer = placed(inner, "driven place of nets", Clock.simulated(NINE, rate=1, source=source))
 
     async def go():
         firing = await failed_once(inner)
@@ -254,10 +255,10 @@ def test_a_run_wakes_at_the_deadline_of_a_firing_between_tries_in_a_passive_net(
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_in_a_passive_net_waits_while_its_transition_is_switched_off(mode: ExecutionMode):
+def test_a_try_in_a_driven_net_waits_while_its_transition_is_switched_off(mode: ExecutionMode):
     script = Script("fail")
     inner = till(script)
-    outer = placed(inner, "passive subnet", Clock.simulated(NINE))
+    outer = placed(inner, "driven subnet", Clock.simulated(NINE))
 
     async def go():
         firing = await failed_once(inner)
@@ -278,12 +279,12 @@ def test_a_try_in_a_passive_net_waits_while_its_transition_is_switched_off(mode:
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_in_a_passive_net_waits_while_no_thread_is_free_for_it(mode: ExecutionMode):
+def test_a_try_in_a_driven_net_waits_while_no_thread_is_free_for_it(mode: ExecutionMode):
     script = Script("fail")
     inner = till(script, inline=False)
     gate = Gate()
     outer = placed(
-        inner, "passive place of nets", Clock.simulated(NINE),
+        inner, "driven place of nets", Clock.simulated(NINE),
         Place("Jobs", int, [1]), Place("Done", int),
         Transition("Busy", gate, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")]),
     )
@@ -306,7 +307,7 @@ def test_a_try_in_a_passive_net_waits_while_no_thread_is_free_for_it(mode: Execu
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_in_a_passive_net_waits_while_a_function_abandoned_in_the_tree_runs(mode: ExecutionMode):
+def test_a_try_in_a_driven_net_waits_while_a_function_abandoned_in_the_tree_runs(mode: ExecutionMode):
     source = ManualTime(NINE)
     gate = Gate()
 
@@ -317,7 +318,7 @@ def test_a_try_in_a_passive_net_waits_while_a_function_abandoned_in_the_tree_run
     script = Script("fail")
     inner = till(script)
     outer = placed(
-        inner, "passive subnet", Clock.simulated(NINE, source=source),
+        inner, "driven subnet", Clock.simulated(NINE, source=source),
         Place("Jobs", int, [1]), Place("Done", int),
         Transition(
             "Hang", hang, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")],
@@ -346,7 +347,7 @@ def test_a_try_in_a_passive_net_waits_while_a_function_abandoned_in_the_tree_run
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_in_a_passive_net_waits_while_the_net_is_held_still(mode: ExecutionMode):
+def test_a_try_in_a_driven_net_waits_while_the_net_is_held_still(mode: ExecutionMode):
     script = Script("fail")
     gate = Gate()
     inner = NetOperations.build([
@@ -358,7 +359,7 @@ def test_a_try_in_a_passive_net_waits_while_the_net_is_held_still(mode: Executio
         Transition("Work", gate, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")]),
     ], exposed=True)
     outer = placed(
-        inner, "passive place of nets", Clock.simulated(NINE),
+        inner, "driven place of nets", Clock.simulated(NINE),
         Place("Gone", int),
         Transition("Eat", lambda till: 1, inputs=[Arcs.take("till", "Tills")], outputs=[Arcs.output("gone", "Gone")]),
     )
@@ -403,10 +404,10 @@ async def ended_with(outer: Net, mode: ExecutionMode, source: ManualTime, moving
 # Where each shape's till is, as what a run says of a firing in it names it, innermost first.
 WHERE = {
     "its own net": "",
-    "passive subnet": " (in the net of the subnet place 'Till')",
-    "passive place of nets": " (in the net of token 1 of place 'Tills')",
-    "inside a net in a passive place": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
-    "in a passive place inside": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
+    "driven subnet": " (in the net of the subnet place 'Till')",
+    "driven place of nets": " (in the net of token 1 of place 'Tills')",
+    "inside a net in a driven place": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
+    "in a driven place inside": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
 }
 SWITCH = "firing 1 of transition 'Charge' waits between tries for its transition to be switched on"
 
@@ -431,7 +432,7 @@ def test_a_run_that_ends_says_it_waits_for_the_clock_for_the_next_try_or_the_dea
 ):
     """A firing between tries, its next try due 20 seconds on and, but for ``"try"``,
     its deadline 10 seconds on, its transition switched off for ``"deadline, switched
-    off"``, in the net run or in a passive place's net. A run that ends before either
+    off"``, in the net run or in a driven place's net. A run that ends before either
     says it waits for the clock for the first of the two its transition lets come, as
     ``next_due`` gives it: the try, or the deadline it would sleep to and fail the
     firing at, and where the firing is. Where that is the deadline of a firing held by
@@ -479,7 +480,7 @@ def test_a_run_that_ends_with_a_try_held_by_its_switch_and_no_deadline_says_so_a
     asyncio.run(go())
 
 
-# --- the protocol runner, started beside a firing between tries in a passive place's net ----------------
+# --- the protocol runner, started beside a firing between tries in a driven place's net ----------------
 
 
 TEN = "2026-12-14T09:00:10.000Z"
@@ -494,7 +495,7 @@ DUE: dict[str, tuple[int, Optional[int], str]] = {
 def yard(what: str = "a try") -> Net:
     """``Dock``, a place of nets the step enters, holds a till whose ``Charge`` waits for
     its launch, two tries apart as ``DUE`` says for ``what``, the first declined, with
-    a deadline where it says so; ``Move`` passes the till on to ``Yard``, a passive
+    a deadline where it says so; ``Move`` passes the till on to ``Yard``, a driven
     place."""
     wait, deadline, _words = DUE[what]
     charge: dict[str, Any] = {} if deadline is None else {"net_time_deadline": Timings.after(deadline * SECOND)}
@@ -505,11 +506,11 @@ def yard(what: str = "a try") -> Net:
             inline=True, tries=2, wait_between_tries=Timings.after(wait * SECOND), waits_for_launch=True, **charge,
         ),
     ], template="Till")
-    return NetOperations.build([
+    return after_its_turn(NetOperations.build([
         Place("Dock", Net, [inner], nested=True), Place("Yard", Net, nested=True, autonomous=False),
         Transition("Move", lambda m: PassOn(m), inputs=[Arcs.take("m", "Dock")],
                    outputs=[Arcs.output("m", "Yard", passes_on="m")], inline=True),
-    ])
+    ]))
 
 
 
@@ -550,7 +551,7 @@ def answer(lines: list[dict]) -> dict:
 
 async def parked(h: Harness, entry: str, what: str, moving: bool) -> list[dict]:
     """``entry`` loaded and, by requests alone, ``Charge`` left between tries in the
-    passive place's net: a fire reserves it at ``Dock``, a fire of ``Move`` passes the
+    driven place's net: a fire reserves it at ``Dock``, a fire of ``Move`` passes the
     till on to ``Yard``, and a launch of the reservation there finds its first try
     failed."""
     clock = {"kind": "simulated", "start": "2026-12-14T09:00:00.000Z", "rate": 1 if moving else 0}
@@ -569,7 +570,7 @@ async def test_a_started_net_on_a_clock_that_stands_still_stops_waiting_for_the_
     what: str,
 ):
     """It stopped ``no_enabled_transitions``, counting only what is due in the nets its
-    step enters; the library's run counts the passive place's net too and ends waiting
+    step enters; the library's run counts the driven place's net too and ends waiting
     for the clock, and so does it now, saying so."""
     h = Harness(*yards(), real_time=ManualTime(NINE))
     await parked(h, "yard", what, moving=False)
@@ -596,14 +597,14 @@ async def library_parked_run(net: Net, source: Any = None) -> Any:
         return await Runner.run(RunContext(net))
     run = asyncio.ensure_future(Runner.run(RunContext(net)))
     await turns()
-    assert not run.done(), "the run sleeps for what is due in the passive place's net"
+    assert not run.done(), "the run sleeps for what is due in the driven place's net"
     source.move_on(10 * SECOND)
     return await asyncio.wait_for(run, 5)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("what", list(DUE))
-async def test_a_started_net_on_a_clock_that_moves_runs_on_for_what_is_due_in_a_passive_net_as_the_librarys_run(
+async def test_a_started_net_on_a_clock_that_moves_runs_on_for_what_is_due_in_a_driven_net_as_the_librarys_run(
     what: str,
 ):
     """It stopped ``no_enabled_transitions`` at once, though its wake then launched the
@@ -634,7 +635,7 @@ async def test_a_started_net_on_a_clock_that_moves_runs_on_for_what_is_due_in_a_
 
 
 @pytest.mark.asyncio
-async def test_a_24_7_net_on_a_clock_that_moves_idles_once_the_try_due_in_a_passive_net_has_landed():
+async def test_a_24_7_net_on_a_clock_that_moves_idles_once_the_try_due_in_a_driven_net_has_landed():
     """It idled at once."""
     source = ManualTime(NINE)
     h = Harness(*yards(), real_time=source)

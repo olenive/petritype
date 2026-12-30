@@ -81,7 +81,7 @@ class Yard:
 
     @staticmethod
     def yard(
-        *cars: Any, filter: Optional[Filter] = QUIESCENT, stepping: Any = "take_turns", more: tuple = (), type: Any = Net,
+        *cars: Any, filter: Optional[Filter] = QUIESCENT, autonomous: bool = True, more: tuple = (), type: Any = Net,
         clock: Optional[Clock] = None, crush: Any = None, params: Optional[dict] = None, keys: Any = None, **declared: Any,
     ) -> Net:
         """A yard whose place ``Cars`` holds ``cars``."""
@@ -89,16 +89,16 @@ class Yard:
             return Results(scrap=1)
 
         return NetOperations.build([
-            Place("Cars", type, list(cars), nested=True, stepping=stepping, keys=keys), Place("Scrap", int),
+            Place("Cars", type, list(cars), nested=True, autonomous=autonomous, keys=keys), Place("Scrap", int),
             Transition("Crush", crush or crushes, inline=True, inputs=[Arcs.take("car", "Cars", filter=filter)],
                        outputs=[Arcs.output("scrap", "Scrap")], **declared),
             *more,
         ], params=params or {}, exposed=True, clock=clock or Clock.simulated(NINE))
 
     @staticmethod
-    def trailer_in(car: Net, *trailers: Net, stepping: Any = "take_turns") -> Net:
+    def trailer_in(car: Net, *trailers: Net, autonomous: bool = True) -> Net:
         """A net that does nothing itself, with ``car`` and ``trailers`` in its place ``Hitch``."""
-        return NetOperations.build([Place("Hitch", Net, [car, *trailers], nested=True, stepping=stepping)], exposed=True)
+        return NetOperations.build([Place("Hitch", Net, [car, *trailers], nested=True, autonomous=autonomous)], exposed=True)
 
     @staticmethod
     def quiescent(net: Net, place: str = "Cars") -> list[bool]:

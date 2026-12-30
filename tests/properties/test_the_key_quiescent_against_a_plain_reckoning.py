@@ -23,7 +23,6 @@ from petritype.core.net_components import NetParams
 pytestmark = pytest.mark.property
 
 NINE = datetime.datetime(2026, 12, 30, 9, 0, tzinfo=datetime.timezone.utc)
-RULES = ("inner_first", "take_turns", "outer_first", "passive")
 QUIESCENT = Filters.equal("quiescent", True)
 JOBS = ("Drain", "Book", "Mend")
 
@@ -64,7 +63,7 @@ def plainly_under_way(net: Net) -> bool:
 
 
 def plainly_enabled(net: Net) -> bool:
-    """Whether a job is enabled in ``net`` or a net inside it that rests in no passive place."""
+    """Whether a job is enabled in ``net`` or a net inside it that rests in no driven place."""
     under_way = {
         firing.transition for firing in (*NetOperations.firings_reserved(net), *NetOperations.firings_between_tries(net))
     }
@@ -72,7 +71,7 @@ def plainly_enabled(net: Net) -> bool:
         net.place(f"For {name}").tokens and name not in net.switched_off and name not in under_way for name in JOBS
     )
     return bool(own) or any(
-        plainly_enabled(token) for place in net.places if place.nested and place.stepping != "passive" for token in place.tokens
+        plainly_enabled(token) for place in net.places if place.nested and place.autonomous for token in place.tokens
     )
 
 
@@ -82,9 +81,9 @@ class Story(RuleBasedStateMachine):
         self.nets: list[Net] = []
         for _ in range(cars):
             trailer = works()
-            self.nets += [works(Place("Hitch", Net, [trailer], nested=True, stepping="take_turns")), trailer]
+            self.nets += [works(Place("Hitch", Net, [trailer], nested=True)), trailer]
         self.yard = NetOperations.build([
-            Place("Cars", Net, self.nets[::2], nested=True, stepping="take_turns"),
+            Place("Cars", Net, self.nets[::2], nested=True),
             Place("Road", Net, nested=True, autonomous=False),
             Transition("Leave", lambda car: PassOn(car), inline=True, inputs=[Arcs.take("car", "Cars", filter=QUIESCENT)],
                        outputs=[Arcs.output("road", "Road", passes_on="car")]),
@@ -124,12 +123,12 @@ class Story(RuleBasedStateMachine):
     def open_or_close(self, which: int, open: bool) -> None:
         NetParams.set(self.chosen(which), "open", open)
 
-    @rule(which=st.integers(-1, 3), stepping=st.sampled_from(RULES))
-    def change_the_rule(self, which: int, stepping: Any) -> None:
+    @rule(which=st.integers(-1, 3), autonomous=st.booleans())
+    def change_who_is_driven(self, which: int, autonomous: bool) -> None:
         if which < 0:
-            self.yard.place("Cars").stepping = stepping
+            self.yard.place("Cars").autonomous = autonomous
         else:
-            self.nets[which * 2 % len(self.nets)].place("Hitch").stepping = stepping
+            self.nets[which * 2 % len(self.nets)].place("Hitch").autonomous = autonomous
 
     @rule(name=st.sampled_from(("Leave", "Return")))
     def move(self, name: str) -> None:
@@ -149,7 +148,7 @@ class Story(RuleBasedStateMachine):
         for name in ("Cars", "Road"):
             place = yard.place(name)
             keys[name] = [
-                not plainly_under_way(car) and (place.stepping == "passive" or not plainly_enabled(car)) for car in place.tokens
+                not plainly_under_way(car) and (place.autonomous is False or not plainly_enabled(car)) for car in place.tokens
             ]
             found = [match.token for match in Query.matches(yard, QUIESCENT, places=[name])]
             assert [any(car is each for each in found) for car in place.tokens] == keys[name]

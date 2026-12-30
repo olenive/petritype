@@ -57,8 +57,8 @@ knows of the net: at the load for the nets the factory seeded, at the ``inject``
 that carried its token, at the landing of the firing that produced it, which
 is when its ``enabled`` baseline is taken. The outer one is ``_Loaded.outer`` and every
 method below takes the net it acts on. A firing may be in any net: ``fire``
-naming none and a run's turn make one deep step of the loaded net (§12.3), by the
-stepping rules of its places, as the library takes it. An inner net's notifications go out wrapped in
+naming none and a run's turn make one deep step of the loaded net (§12.3), as the
+library takes it. An inner net's notifications go out wrapped in
 ``nested`` with the inner stamp inside and the loaded net's on the
 wrapper; the engine delivers inner events to the outer log already wrapped as
 ``Nested`` records with the path as it stood. A net that a token a firing took or read carries
@@ -1710,7 +1710,7 @@ class Owner:
         ``inject`` that carried its token, or at the landing of the outer firing that
         produced its token; no ``enabled`` is sent for the baseline itself, and the
         first ``nested`` ``enabled`` reports the first change from it. Every net,
-        passive places' included."""
+        driven ones included."""
         loaded = self._loaded
         if NestedNets.any_nested(loaded.outer.net):
             self._know_inside(loaded.outer.net, ())
@@ -3387,7 +3387,7 @@ class Owner:
                 self._stopped(_reached(waits_for, not waits_for and Waits.first(net) is None), waits_for, out)
                 return
             stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
-        if not still and TimedTransitions.earliest(net, after=ClockStates.reading(clock), passive=True) is not None:
+        if not still and TimedTransitions.earliest(net, after=ClockStates.reading(clock), driven=True) is not None:
             return  # as the library's run sleeps, asking nothing again
         if read:
             found_waiting = Waits.first(net, stuck=stuck, name=self._net_named)
@@ -3543,8 +3543,7 @@ class Owner:
         ``Fire`` is a ``fire`` of the transition it names (``NetOperations.fire``),
         answered at launch with the firing, under ``reserved`` for a transition that
         waits for its launch, or refused with the reason it cannot
-        launch, as ``fire`` is; being no deep step, it leaves every ring's cursor where
-        it is. A ``Launch`` is a ``launch`` (``NetOperations.launch``), and a ``Cancel``
+        launch, as ``fire`` is; it takes no turn. A ``Launch`` is a ``launch`` (``NetOperations.launch``), and a ``Cancel``
         a ``cancel`` (``NetOperations.cancel``), answered and refused likewise, the
         firing a cancel failed under ``firings`` with its end. Any other command goes
         through the engine's command path (``_apply``) as from inside the net, applied

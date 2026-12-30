@@ -8,7 +8,7 @@ for their launch go on in the yard, in the subnet and in a net a token carries, 
 yard. What is given names what is not there or not, leaves out what a saved form must give or
 not, and holds tokens of another type, with a
 key that cannot be read or whose net an arc could reserve no room in, parameters of another
-kind or that are no data, and counts, switches and stepping rules that are malformed. The reckoning is told
+kind or that are no data, and counts, switches and autonomous places that are malformed. The reckoning is told
 what was drawn, reads no refusal of the library's, and writes down each reason as the rule
 words it. The library must tell the same ones, in the same order, change nothing, and ask the
 key function of each number that is one once, or, where a name is not there or left out, nothing.
@@ -39,7 +39,7 @@ Reason = tuple[Any, ...]
 BAD_KEY = -1
 SOUTH = " of subnet place 'South'"
 GIVEN = {"wrong": "x", "bad_key": BAD_KEY, "fits": 7}
-KEYS = ("template", "marking", "params", "switched_on", "stepping")  # what a saved form may leave out whole
+KEYS = ("template", "marking", "params", "switched_on", "autonomous")  # what a saved form may leave out whole
 VALUES = {"fits": 2.5, "kind": "fast", "no data": math.inf}
 
 
@@ -76,14 +76,14 @@ def templates() -> Iterator[None]:
 def side(draw: Any, *left_out: str) -> dict[str, Any]:
     """What is given to the yard or to its subnet, and what the net is. ``left_out`` is what
     a form of it may leave out, beside a parameter, a switch, or all of either or of the
-    stepping rules."""
-    may = ["params", "rate", "switched_on", "Wait", "stepping", *left_out]
+    autonomous places."""
+    may = ["params", "rate", "switched_on", "Wait", "autonomous", *left_out]
     return {
         "tokens": draw(st.lists(st.sampled_from(["fits", "fits", "wrong", "bad_key"]), max_size=3)),
         "capacity": draw(st.sampled_from([None, 1, 2])),
         "rate": draw(st.sampled_from(["fits", "fits", "kind", "no data"])),
         "on": draw(st.booleans()),  # whether the switches given are well formed
-        "steps": draw(st.booleans()),  # and the stepping rules, which the yard alone has
+        "steps": draw(st.booleans()),  # and what is said of the autonomous places, which the yard alone has
         "counts": draw(st.booleans()),  # and the counts
         "absent": draw(st.sampled_from([False, False, False, True])),  # whether a name given is not there
         "left out": draw(st.one_of(st.just([]), st.just([]), st.lists(st.sampled_from(may), unique=True, max_size=3))),
@@ -166,13 +166,13 @@ class Scene:
     # --- the load ---
 
     def form(
-        self, of: dict[str, Any], template: str, marking: dict[str, Any], switches: dict[str, Any], stepping: dict[str, Any],
+        self, of: dict[str, Any], template: str, marking: dict[str, Any], switches: dict[str, Any], autonomous: dict[str, Any],
     ) -> dict[str, Any]:
         """A saved form of the yard or its subnet, without what it is drawn to leave out."""
         given: dict[str, Any] = {
             "template": template, "marking": {**marking, "P": [GIVEN[kind] for kind in of["tokens"]]},
             "params": {"rate": VALUES[of["rate"]]}, "switched_on": {"Wait": of["on"] or "no", **switches},
-            "stepping": stepping,
+            "autonomous": autonomous,
             "counts": {"Wait": {"landed": 1, "failed": 0} if of["counts"] else 1},
         }
         if of["rate"] == "fits":  # a value set since the build, which a form must tell
@@ -185,7 +185,7 @@ class Scene:
             elif each == "Wait":
                 given.get("switched_on", {}).pop("Wait")
             elif each == "Bins":
-                given["stepping"].pop("Bins")
+                given["autonomous"].pop("Bins")
         for each in KEYS:
             if each in of["left out"]:
                 del given[each]
@@ -193,13 +193,13 @@ class Scene:
 
     def run(self) -> None:
         marking: dict[str, Any] = {"Bins": [
-            {"template": name.replace("Short", "Plain"), "marking": {}, "params": {}, "stepping": {},
+            {"template": name.replace("Short", "Plain"), "marking": {}, "params": {}, "autonomous": {},
              "switched_on": {} if name == "Short Bin" else {"Work": True}} for name in self.bins
         ]}
         if self.south_given:
             marking["South"] = [self.form(self.south, "South", {}, {}, {})]
         given = self.form(self.yard, "Yard", marking, {"Tip": True}, {
-            "South": "outer_first" if self.yard["steps"] else "up", "Bins": "take_turns",
+            "South": False if self.yard["steps"] else "up", "Bins": True,
         })
         if self.whole:
             NetJson.load_into(self.net, given)
@@ -210,7 +210,7 @@ class Scene:
 
     def sides(self) -> list[tuple[str, dict[str, Any], bool]]:
         """The act of each net's load, what is given to it, and whether parameters, switches,
-        stepping rules and counts are among it."""
+        autonomous places and counts are among it."""
         yard = [("a load", self.yard, self.whole)]
         given = self.south_given and not (self.whole and "marking" in self.yard["left out"])
         return yard + ([("a load" + SOUTH, self.south, True)] if given else [])
@@ -228,7 +228,7 @@ class Scene:
                 "params": ("rate",) if "params" in without or "rate" in without else (),
                 "switched_on": ("Wait",) if south and "switched_on" in without else ("Wait", "Tip")
                 if "switched_on" in without else ("Wait",) if "Wait" in without else (),
-                "stepping": () if south else ("South", "Bins") if "stepping" in without
+                "autonomous": () if south else ("South", "Bins") if "autonomous" in without
                 else ("Bins",) if "Bins" in without else (),
             }
             if any(parts.values()):
@@ -257,7 +257,7 @@ class Scene:
                 found.append((ParamTypeMismatchError if of["rate"] == "kind" else ParamNotSerializableError, act))
         for act, of, whole in sides:
             found += [(MalformedSaveError, act, "switched_on")] if whole and not of["on"] else []
-            found += [(MalformedSaveError, act, "stepping")] if whole and of is self.yard and not of["steps"] else []
+            found += [(MalformedSaveError, act, "autonomous")] if whole and of is self.yard and not of["steps"] else []
             found += [(MalformedSaveError, act, "counts")] if whole and not of["counts"] else []
         found += [(EncapsulatedNetError,)] if self.around is not None and not self.around_exposed else []
         found += [(PlaceFullError, act) for act, of, _whole in sides if len(of["tokens"]) > (of["capacity"] or 9)]
@@ -313,7 +313,7 @@ class Scene:
         elif kind in (ParamTypeMismatchError, ParamNotSerializableError):
             of["rate"] = "fits"
         elif kind is MalformedSaveError:
-            of[{"switched_on": "on", "stepping": "steps", "counts": "counts"}[which[1]]] = True
+            of[{"switched_on": "on", "autonomous": "steps", "counts": "counts"}[which[1]]] = True
         elif kind is EncapsulatedNetError:
             self.around_exposed = True
         elif kind is PlaceFullError:
@@ -330,7 +330,7 @@ def standing(net: Net) -> list[Any]:
     """What a refused load leaves as it was, in the yard and its subnet."""
     return [
         ([(place.name, place.tokens, place.token_ids) for place in each.places if isinstance(place, Place)],
-         [place.stepping for place in each.places],
+         [getattr(place, "autonomous", None) for place in each.places],
          dict(each.params), set(each.switched_off), each._counts, each._next_firing_id, each.next_token_id)
         for each in (net, net.subnet("South"))
     ]
@@ -350,9 +350,8 @@ def told(scene: Scene) -> list[Reason]:
         found = []
         landed = [place.tokens for place in scene.net.places if place.name == "P" and isinstance(place, Place)]
         assert landed == [[7] * len(scene.yard["tokens"])]
-        rules = {place.name: place.stepping for place in scene.net.places if place.name in ("South", "Bins")}
-        assert rules == ({"South": "outer_first", "Bins": "take_turns"} if scene.whole
-                         else {"South": "inner_first", "Bins": "passive"})
+        autonomous = {place.name: place.autonomous for place in scene.net.places if place.name in ("South", "Bins")}
+        assert autonomous == ({"South": False, "Bins": True} if scene.whole else {"South": True, "Bins": False})
     else:
         assert repr(standing(scene.net)) == before, "a refused load changes nothing"
         found = [scene.as_reckoned(each) for each in (refusal, *getattr(refusal, "also", ()))]

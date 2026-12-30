@@ -623,7 +623,7 @@ async def test_an_inner_firing_lands_in_the_land_phase_after_the_firings_launche
     ], exposed=True)
     outer = NetOperations.build([
         Place("Jobs", int, [1]), Place("Done", int),
-        Place("Desks", Net, [inner], nested=True, stepping="take_turns"),
+        Place("Desks", Net, [inner], nested=True),
         Transition("Slow", slow, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
     ], exposed=True, record_events=True)
     summary = await asyncio.wait_for(Runner.run(RunContext(net=outer, mode=ExecutionMode.CONCURRENT)), 5)

@@ -12,7 +12,7 @@ new bottle a year older, the newest in the rack. Its ``Inspect``, declared after
 reads the bottle at the front of the rack through the port and waits for its launch
 (``waits_for_launch``): reserved, it holds the bottle it reads, which the cellar then
 shows held by the house's firing; launched, it ends, putting nothing anywhere. The
-cellar's net has no transition of its own, so a deep step always comes to ``Age`` while
+cellar's net has no transition of its own, so a fire that leaves the choice to it always comes to ``Age`` while
 the rack holds a bottle. The house is
 declared exposed. Every net not declared exposed is encapsulated, and an encapsulated
 net refuses a write from outside at the pair of a subnet's port and at any place of a

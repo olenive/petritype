@@ -1050,7 +1050,7 @@ async def test_a_net_that_holds_none_still_with_nothing_in_flight_inside_looks_a
     car_2, story = one_car()
     asked: list[str] = []
     declared = {**asking("guard", asked), "priority": -1}
-    yard = Scrapyard.build([car_2], *weigh(story), *lunch(story), operators=2, declared=declared, stepping="passive")
+    yard = Scrapyard.build([car_2], *weigh(story), *lunch(story), operators=2, declared=declared, autonomous=False)
 
     looked: list[str] = []
     looks = Firable._waiting_for_nets
@@ -1132,7 +1132,7 @@ def office(story: list[str]) -> SubnetPlace:
         Place("Calls", int, [1]), Place("Answered", int), Transition(
             "Answer", answers, inline=True, inputs=[Arcs.take("call", "Calls")], outputs=[Arcs.output("answered", "Answered")],
         ),
-    ], exposed=True), stepping="take_turns")
+    ], exposed=True))
 
 
 def where_lunch_leaves_the_bad_operator(kind: str, car: Car, asked: list[str], *more: Any) -> Net:
@@ -1250,7 +1250,7 @@ async def test_the_check_after_the_last_launch_stops_at_the_first_failure_in_the
         raise AssertionError("nobody crushes")
 
     yard = NetOperations.build([
-        Place("Cars", Net, [car_2.net], nested=True, stepping="take_turns"),
+        Place("Cars", Net, [car_2.net], nested=True),
         Place("Operators", str, ["good operator", "bad operator"]), *lunch(story),
         *(Transition(name, crushes, inline=True, **failing(kind, name, "Operators", asked, Arcs.take("car", "Cars")))
           for name, kind in ((first, of_first), (second, of_second))),
@@ -1346,7 +1346,7 @@ def hauling(car: Car, before: list[Any], after: list[Any], *, crush_fails: bool 
         return True
 
     return NetOperations.build([
-        Place("Cars", Net, [car.net], nested=True, stepping="take_turns"),
+        Place("Cars", Net, [car.net], nested=True),
         Place("Operators", str, ["good operator", "bad operator"]), Place("Loads", int, [1]),
         Transition("Haul", hauls, inline=True, inputs=[Arcs.take("operator", "Operators"), Arcs.take("load", "Loads")]),
         *before,
@@ -1624,7 +1624,7 @@ async def test_a_fire_that_fails_as_it_looks_at_what_a_net_inside_holds_was_that
     lands it, and fails; the next fire goes to the office."""
     car_2, story = one_car()
     yard = with_a_bad_operator_left(car_2, *lunch(story))
-    town = NetOperations.build([SubnetPlace("Yard", yard, stepping="take_turns"), office(story)], exposed=True)
+    town = NetOperations.build([SubnetPlace("Yard", yard), office(story)], exposed=True)
     await Scrapyard.busy(car_2)
     with pytest.raises(Broken, match="Crush"):
         await NetOperations.fire(town)

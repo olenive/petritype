@@ -149,7 +149,7 @@ class Opens:
 
 
 def test_a_net_that_comes_to_rest_inside_as_a_run_goes_has_its_firing_landed_by_the_run():
-    """``Make`` puts a ship it builds into ``Fleet``, passive, and the run goes on with
+    """``Make`` puts a ship it builds into ``Fleet``, driven, and the run goes on with
     ``Paint``; meanwhile the program fires ``Inspect`` in the ship. The run lands it,
     since the ship is now in its tree."""
     inspect, paint = Opens(), Opens()

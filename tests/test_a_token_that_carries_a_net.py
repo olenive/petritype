@@ -131,7 +131,7 @@ def city(function, *, does: str = "take", reaches=DOOR_AND_SEATS, vehicle: Optio
          passes_on: Optional[str] = None) -> Net:
     """``Depot`` to ``Away`` by ``Depart``, which takes the vehicle at the depot,
     reaching ``reaches``, or reads it, with the passengers on ``Platform`` and a
-    vehicle in ``Spare`` that it reads. Every place of vehicles is passive, so no
+    vehicle in ``Spare`` that it reads. Every place of vehicles is driven, so no
     cabin fires on its own. The arc to ``Away`` passes on what input arc
     ``passes_on`` took when it is given."""
     inputs = [Arcs.take("vehicle", "Depot", reaches=reaches) if does == "take" else Arcs.read("vehicle", "Depot")]

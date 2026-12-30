@@ -16,7 +16,7 @@ tokens, with two ids, that share it. A transition function is handed copies, so 
 the program that kept the object can change both.
 
 One case for each way in. A ``Crate`` net goes into ``Store`` nets, whose places hold
-nets and are passive, so nothing fires but what a test fires."""
+nets and are driven, so nothing fires but what a test fires."""
 
 import asyncio
 import copy

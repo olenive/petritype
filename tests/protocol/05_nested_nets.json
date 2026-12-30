@@ -99,7 +99,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns",
+         "autonomous": true,
          "port": true
         },
         {
@@ -107,21 +107,21 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Harbour",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Airport",
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Platform@Depot",
@@ -148,7 +148,7 @@
          "type_name": "<label>",
          "serializable": true,
          "nested": true,
-         "stepping": "take_turns"
+         "autonomous": true
         },
         {
          "name": "Arrived",
@@ -1348,7 +1348,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {},
         "highest_firing": 0
        }
@@ -6828,7 +6828,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {
          "Sit": {
           "landed": 2,
@@ -7419,7 +7419,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {
          "Sit": {
           "landed": 2,
@@ -15694,7 +15694,7 @@
        },
        "params": {},
        "switched_on": {},
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -15770,7 +15770,7 @@
         "Go To Door": true,
         "Close Doors": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -15814,7 +15814,7 @@
         "Close Doors": true,
         "Clear Announcement": true
        },
-       "stepping": {}
+       "autonomous": {}
       }
      }
     }
@@ -15906,7 +15906,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {},
         "highest_firing": 0
        }
@@ -17415,7 +17415,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
-        "stepping": {},
+        "autonomous": {},
         "counts": {
          "Close Doors": {
           "landed": 1,

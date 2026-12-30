@@ -21,6 +21,7 @@ from petritype.plotting.rustworkx_to_graphviz import ArcMarks, NodeLabel
 from petritype.runner.protocol import ErrorCode
 from tests.test_a_token_is_moved_while_a_function_runs_in_its_net import Work, deeper, hall, how_many, pass_on, player, tokens
 from tests.test_runner_owner import Harness, result
+from firing_helpers import after_its_turn
 
 NOTHING = Filters.nothing_in_flight_inside()
 
@@ -224,7 +225,7 @@ async def test_it_holds_no_net_still():
 @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
 async def test_a_run_moves_the_token_once_the_work_inside_has_landed(mode):
     work = player(lambda x: x)
-    net = hall(work, moves(), stepping="inner_first", lobby="passive")
+    net = after_its_turn(hall(work, moves(), autonomous=True, lobby=False))
     await asyncio.wait_for(Runner.run(RunContext(net, mode=mode)), 10)
     assert tokens(net, "Lobby") == [work] and tokens(work, "Data") == [1]
 
@@ -298,9 +299,9 @@ def held(x: int) -> int:
 
 @petri_net(name="waiting hall")
 def waiting_hall() -> Net:
-    return hall(player(held), Transition(
+    return after_its_turn(hall(player(held), Transition(
         "Assign", lambda x: PassOn(x), inputs=[Arcs.take("x", "Waiting", filter=NOTHING)],
-        outputs=[Arcs.output("q", "Lobby", passes_on="x")]), stepping="inner_first")
+        outputs=[Arcs.output("q", "Lobby", passes_on="x")]), autonomous=True))
 
 
 @pytest.mark.asyncio

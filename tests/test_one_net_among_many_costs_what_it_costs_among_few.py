@@ -1,7 +1,7 @@
 """A call that reaches one of many nets the tokens of one place carry costs what it
 costs among few: a guard that needs no clock.
 
-The outer net holds ``Depot``, a passive place of vehicles, each carrying one small net
+The outer net holds ``Depot``, a driven place of vehicles, each carrying one small net
 (``Low`` -> ``Up`` -> ``High``), a second such place, ``Yard``, which ``Drive`` moves a
 vehicle to, and ``Beat``, which touches neither. Each call is made on the net of 3 vehicles and
 on that of 3000, reaching the first vehicle of the place, one in the middle and the last,

@@ -8,7 +8,7 @@ change is told once, by the net through which it was made.
 
 These tests are, in turn: takes, reads and surveys, and every way of choosing an
 output, on a port; ids and keys across the border both ways; failure; the in-flight rule;
-stepping under each rule, two subnets with different rules and a subnet in a
+turns, a driven subnet, several subnets and a subnet in a
 subnet; tokens that carry nets in a port; outside input; the events; naming and the
 program's reading and changing; saving, restoring and copying at one and two depths;
 the build errors; the concurrent runtime; the Graphviz symbol; and the example. They
@@ -113,7 +113,7 @@ def level(walk: bool = False, lobby=(), template: Optional[str] = None, hall=())
     return NetOperations.build(nodes, template=template)
 
 
-def world(*nodes, walk: bool = False, lobby=(), door=(), stepping: str = "inner_first", hall=(),
+def world(*nodes, walk: bool = False, lobby=(), door=(), autonomous: bool = True, hall=(),
           exposed: bool = False):
     """A world holding one level as ``Level 3``, with a ``Door`` and a ``Gone`` of
     its own, and the given transitions and arcs. Encapsulated unless ``exposed``: from
@@ -121,7 +121,7 @@ def world(*nodes, walk: bool = False, lobby=(), door=(), stepping: str = "inner_
     the pair."""
     return NetOperations.build([
         Place("Door", Hero, list(door)),
-        SubnetPlace("Level 3", level(walk, lobby, hall=hall), stepping=stepping),
+        SubnetPlace("Level 3", level(walk, lobby, hall=hall), autonomous=autonomous),
         Place("Gone", Hero),
         *nodes,
     ], record_events=True, exposed=exposed)
@@ -648,6 +648,7 @@ def test_a_firing_reserved_on_a_port_holds_its_subnet_still_until_it_ends(end):
     else:
         run(NetOperations.cancel(w, "Enter"))
     assert NestedNets.held_subnets(w) == {}
+    NestedNets.took_own_turn(w)
     assert deep_step(w) == InnerFiring((PathStep("Level 3"),), "Walk")
     with NestedNets.subnet_scope(w, "Level 3"):
         pass
@@ -751,7 +752,7 @@ def test_one_firing_on_ports_of_two_subnets_holds_both_still():
     )
 
 
-# --- stepping ----------------------------------------------------------------------------------
+# --- turns -------------------------------------------------------------------------------------
 
 
 def forward(n: int) -> int:
@@ -772,35 +773,28 @@ def story(net: Net, n: int, names: dict) -> list[str]:
     return [where_fired(deep_step(net), names) for _ in range(n)]
 
 
-def guild(stepping: Optional[str]) -> Net:
+def guild(autonomous: bool = True) -> Net:
     """An outer net with two jobs of its own (``Inbox -Forward-> Outbox``) and, at
     ``Level``, a level whose lobby holds one hero: two inner firings."""
-    subnet = SubnetPlace("Level", level(walk=True, lobby=[hero("Ada")]))
-    if stepping is not None:
-        subnet = SubnetPlace("Level", subnet.subnet, stepping=stepping)
     return NetOperations.build([
-        subnet,
+        SubnetPlace("Level", level(walk=True, lobby=[hero("Ada")]), autonomous=autonomous),
         Place("Inbox", int, [1, 2]),
         Place("Outbox", int),
         Transition("Forward", forward, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("outbox", "Outbox")]),
     ], record_events=True)
 
 
-@pytest.mark.parametrize(("stepping", "expected"), [
-    (None, ["level", "level", "outer", "outer", "-"]),
-    ("inner_first", ["level", "level", "outer", "outer", "-"]),
-    ("take_turns", ["outer", "level", "outer", "level", "-"]),
-    ("outer_first", ["outer", "outer", "level", "level", "-"]),
-    ("passive", ["outer", "outer", "-", "-", "-"]),
+@pytest.mark.parametrize(("autonomous", "expected"), [
+    (True, ["outer", "level", "outer", "level", "-"]), (False, ["outer", "outer", "-", "-", "-"]),
 ])
-def test_a_subnet_steps_under_each_rule(stepping, expected):
-    g = guild(stepping)
-    assert g.place_named("Level").stepping == (stepping or "inner_first")
+def test_a_subnet_has_turns_unless_it_is_driven(autonomous, expected):
+    g = guild(autonomous)
+    assert g.place_named("Level").autonomous is autonomous
     assert story(g, 5, {"Level": "level"}) == expected
 
 
-def test_a_passive_subnet_is_the_programs_to_step():
-    g = guild("passive")
+def test_a_driven_subnet_is_the_programs_to_step():
+    g = guild(autonomous=False)
     until_rest(g)
     g.drain_events()
     with NestedNets.subnet_scope(g, "Level") as inside:
@@ -813,26 +807,23 @@ def test_a_passive_subnet_is_the_programs_to_step():
     ], "told by the subnet, lifted"
 
 
-def test_assigning_stepping_changes_a_subnet_places_rule():
-    g = guild(None)
-    g.place_named("Level").stepping = "outer_first"
-    assert story(g, 5, {"Level": "level"}) == ["outer", "outer", "level", "level", "-"]
+def test_assigning_autonomous_makes_a_subnet_driven():
+    g = guild()
+    g.place_named("Level").autonomous = False
+    assert story(g, 3, {"Level": "level"}) == ["outer", "outer", "-"]
 
 
-def test_two_subnets_with_different_rules_take_their_bands():
+def test_subnets_have_their_turns_in_the_order_their_places_are_declared():
     g = NetOperations.build([
-        # Declared against the bands' order, as the stepping tests do.
-        SubnetPlace("Late", level(walk=True, lobby=[hero("Bo")]), stepping="outer_first"),
-        SubnetPlace("Ring", level(walk=True, lobby=[hero("Cy")]), stepping="take_turns"),
-        SubnetPlace("Early", level(walk=True, lobby=[hero("Ada")])),
+        SubnetPlace("Bo's", level(walk=True, lobby=[hero("Bo")])),
+        SubnetPlace("Cy's", level(walk=True, lobby=[hero("Cy")])),
+        SubnetPlace("Ada's", level(walk=True, lobby=[hero("Ada")])),
         Place("Inbox", int, [1, 2, 3]),
         Place("Outbox", int),
         Transition("Forward", forward, inputs=[Arcs.take("n", "Inbox")], outputs=[Arcs.output("outbox", "Outbox")]),
     ])
-    names = {"Late": "late", "Ring": "ring", "Early": "early"}
-    assert story(g, 10, names) == [
-        "early", "early", "outer", "ring", "outer", "ring", "outer", "late", "late", "-",
-    ]
+    names = {"Bo's": "bo", "Cy's": "cy", "Ada's": "ada"}
+    assert story(g, 10, names) == ["outer", "bo", "cy", "ada"] * 2 + ["outer", "-"]
 
 
 def sit(hero: Hero) -> Hero:
@@ -910,7 +901,7 @@ def test_a_port_may_hold_tokens_that_carry_nets():
         Place("Bench", Net, nested=True, port=True),
     ])
     w = NetOperations.build([
-        # The yard's worker waits for the hire: the yard is passive.
+        # The yard's worker waits for the hire: the yard is driven.
         Place("Yard", Net, [worker], nested=True, autonomous=False),
         SubnetPlace("Workshop", workshop),
         Transition(
@@ -1063,7 +1054,7 @@ def test_saving_and_restoring_a_net_with_a_subnet():
         "marking": {"Lobby": [], "Arena": [hero("Ada").model_dump()], "Exit Hall": []},
         "params": {},
         "switched_on": {"Walk": True, "Out": True},
-        "stepping": {},
+        "autonomous": {},
         "counts": {"Walk": {"landed": 1, "failed": 0}},
         "highest_firing": 1,
     }], "a list of one, the subnet in its saved form, and nothing of the ports outside it"
@@ -1072,7 +1063,7 @@ def test_saving_and_restoring_a_net_with_a_subnet():
     again = NetJson.restore(json.loads(json.dumps(saved)))
     assert NetJson.save(again) == saved
     assert again.subnet("Level 3").net_id != w.subnet("Level 3").net_id
-    assert saved["stepping"] == {"Level 3": "inner_first"} and again.place_named("Level 3").stepping == "inner_first"
+    assert saved["autonomous"] == {"Level 3": True} and again.place_named("Level 3").autonomous is True
     until_rest(again)
     assert names(again, "Gone") == ["Ada", "Bo"]
     assert w.model_dump(mode="json") == saved, "a net dumps as its saved form"
@@ -1167,9 +1158,10 @@ def test_one_net_cannot_stand_in_two_subnet_places():
         NetOperations.build([SubnetPlace("A", shared), SubnetPlace("B", shared)])
 
 
-def test_a_subnet_place_has_a_stepping_rule_of_the_four():
-    with pytest.raises(ValueError):
-        SubnetPlace("Level 3", level(), stepping="sometimes")
+def test_a_subnet_place_is_autonomous_or_not():
+    for other in ("sometimes", None, 1):
+        with pytest.raises(ValueError):
+            SubnetPlace("Level 3", level(), autonomous=other)
 
 
 # --- the concurrent runtime --------------------------------------------------------------------

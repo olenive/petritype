@@ -543,7 +543,7 @@ async def test_the_runner_wakes_for_what_was_due_that_a_request_s_own_firing_hel
         ], exposed=True)
         inners.append(inner)
         return NetOperations.build([
-            Place("Lot", Net, [inner], nested=True, stepping="outer_first"), Place("Peeks", int, [1, 2]),
+            Place("Lot", Net, [inner], nested=True), Place("Peeks", int, [1, 2]),
             Transition("Peek", lambda x, net: None, inputs=[Arcs.take("x", "Peeks"), Arcs.read("net", "Lot")],
                        inline=True, waits_for_launch=True, auto_concurrency=2),
         ], exposed=True)

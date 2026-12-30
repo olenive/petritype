@@ -27,7 +27,7 @@ from petritype import (
 from petritype.core.events import Port
 from petritype.core.waiting import Waits
 from tests.test_runner_owner import NOW, Harness, methods, result
-from tests.firing_helpers import HeldStarts
+from tests.firing_helpers import HeldStarts, after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -413,7 +413,8 @@ async def test_a_read_at_a_port_from_outside_moves_the_subnet_at_each_moment():
 async def test_a_read_at_its_own_port_moves_the_net_around():
     harness, outer, cellar_id = await loaded_house()
     stamp = outer["marking_stamp"]
-    reserved = await harness.send("fire")  # a deep step: the cellar first, its Peek reading its own port
+    after_its_turn(harness.owner._loaded.outer.net)
+    reserved = await harness.send("fire")  # the cellar's turn, its Peek reading its own port
     launched = await harness.send("launch", {"nested_id": cellar_id, "firing": 1})
     for lines, method, moved in ((reserved, "reserved", stamp + 1), (launched, "launched", stamp + 2)):
         [wrapper] = [line["params"] for line in lines if line.get("method") == "nested"
@@ -479,7 +480,7 @@ def b_net() -> Net:
 
 @petri_net(name="nest")
 def nest() -> Net:
-    return NetOperations.build([Place("Bs", Net, [b_net()], nested=True)], exposed=True)
+    return NetOperations.build([Place("Bs", Net, [after_its_turn(b_net())], nested=True)], exposed=True)
 
 
 async def test_a_net_around_a_net_that_fired_is_told_its_entries():

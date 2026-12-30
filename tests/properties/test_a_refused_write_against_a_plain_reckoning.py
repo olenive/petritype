@@ -125,7 +125,7 @@ class Scene:
         self.tokens = [cargo(firings) if self.nested else 7 + at for at, firings in enumerate(self.busy)]
         room = {} if self.capacity is None and not self.minimum else {"capacity": self.capacity, "minimum": self.minimum}
         node = Place("P", Net if self.nested else int, list(self.tokens), port=self.port, nested=self.nested, **room, **(
-            {"stepping": "passive"} if self.nested else {"keys": {"tag": Key(self.tag, kind=int)}}
+            {"autonomous": False} if self.nested else {"keys": {"tag": Key(self.tag, kind=int)}}
         ))
         self.net = NetOperations.build([
             node, Place("Turns", int, [0] * 2), Place("Door", int, [0] * 2, port=True),

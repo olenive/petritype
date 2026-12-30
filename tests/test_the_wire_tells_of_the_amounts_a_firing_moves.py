@@ -14,6 +14,7 @@ from petritype.core.events import Port
 from petritype.runner import protocol as wire
 from tests.test_runner_owner import Harness, result
 from tests.test_the_samples_in_the_protocol_document_are_read import read_notification
+from firing_helpers import after_its_turn
 
 
 def move(name: str, *arcs: Any, function: Any = None, **declared: Any) -> Transition:
@@ -175,14 +176,15 @@ def quay() -> Net:
         waiting("Flush", Arcs.take("rest", "Tank", amount=0.5)),
     ], template="Barge", exposed=True)
     return NetOperations.build([
-        Place("Quay", Net, [barge], nested=True, stepping="inner_first"),
+        Place("Quay", Net, [barge], nested=True),
         move("Lift", Arcs.take("barge", "Quay", cancels_reserved=True), function=lambda barge: None, inline=True, waits_for_launch=True),
     ])
 
 
 def test_a_firing_with_no_transition_function_in_a_net_inside_took_no_time():
-    firing, launching, read = served(
-        quay, ("start", {}), ("launch", {"transition": "Lift"}), ("get_log", {}),
+    _off, firing, _on, _lift, launching, read = served(
+        quay, ("switch_off", {"transition": "Lift"}), ("start", {}), ("switch_on", {"transition": "Lift"}),
+        ("fire", {"transition": "Lift"}), ("launch", {"transition": "Lift"}), ("get_log", {}),
     )
     inner = [line["event"] for lines in (firing, launching) for line in told(lines, "nested")]
     landed = [each["params"] for each in inner if each["method"] == "landed"]
@@ -245,10 +247,10 @@ def tavern() -> Net:
         QuantitativePlace("Keg", "whole", 5, capacity=9, port=True), Place("Malt", str, ["barley"]),
         move("Brew", Arcs.take("malt", "Malt"), Arcs.output("beer", "Keg", amount=2), function=lambda malt: None, inline=True),
     ], template="Cellar")
-    return NetOperations.build([
+    return after_its_turn(NetOperations.build([
         SubnetPlace("Cellar", cellar), waiting("Pour", Arcs.take("beer", Port("Cellar", "Keg"), amount=3)),
         waiting("Look", Arcs.read("beer", Port("Cellar", "Keg"), amount=1), function=lambda beer: None),
-    ])
+    ]))
 
 
 def test_a_change_at_a_port_moves_the_stamps_of_both_nets():

@@ -44,6 +44,7 @@ from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraph
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 from tests.protocol_nets.harbour import ship
 from tests.test_runner_owner import Harness, methods, result
+from firing_helpers import after_its_turn
 
 construct = NetOperations.build
 NOT_ENABLED = Enabling()
@@ -591,6 +592,7 @@ class TestOnTheWire:
         rest and the dock's ``enabled`` as it was, and a ``launch`` by nested id launches it."""
         harness = Harness(dry_dock)
         await harness.loaded("dry dock")
+        dock = harness.owner._loaded.outer.net
 
         def told_outside(lines) -> list[dict]:
             return [line["params"]["transitions"] for line in lines if line.get("method") == "enabled"]
@@ -599,9 +601,11 @@ class TestOnTheWire:
             return [line["params"] for line in lines
                     if line.get("method") == "nested" and line["params"]["event"]["method"] == method]
 
+        after_its_turn(dock)  # so that the ship has this turn, and the next
         assert told_outside(await harness.send("fire", {"wait": True})) == [
             {"Sell": told(0, True, firable=True)}, {"Sell": told(1, firable=True)},
         ], "Stow"
+        after_its_turn(dock)
         lines = await harness.send("fire")
         [reserved] = inside(lines, "reserved")
         assert reserved["event"]["params"]["transition"] == "Settle"

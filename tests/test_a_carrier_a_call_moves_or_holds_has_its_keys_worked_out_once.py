@@ -41,7 +41,7 @@ from petritype import (
 )
 from petritype.core.keys import Key
 from petritype.core.serialisation import Templates
-from tests.firing_helpers import HeldStarts
+from tests.firing_helpers import HeldStarts, after_its_turn
 from tests.test_a_token_s_keys_are_worked_out_as_it_lands import Wire, where
 
 pytestmark = pytest.mark.counts_calls
@@ -922,11 +922,11 @@ def test_a_state_that_lists_a_held_carrier_asks_its_key_once_and_the_landing_tel
 
     @petri_net(name="held-in-a-state")
     def factory() -> Net:
-        return NetOperations.build([
-            Place("Bays", Net, [loading()], nested=True, stepping="inner_first", keys={"crates": keys.counted("Bays")}),
+        return after_its_turn(NetOperations.build([
+            Place("Bays", Net, [loading()], nested=True, keys={"crates": keys.counted("Bays")}),
             Place("Used", int),
             Transition("Leave", leave, inputs=[Arcs.take("bay", "Bays")], outputs=[Arcs.output("out", "Used")]),
-        ], exposed=True)
+        ], exposed=True))
 
     wire = Wire(factory, time)
 

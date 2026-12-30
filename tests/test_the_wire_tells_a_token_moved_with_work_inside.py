@@ -11,6 +11,7 @@ from petritype import Arcs, Net, NetOperations, PassOn, Place, Transition, petri
 from petritype.core.serialisation import Templates
 from tests.test_runner_owner import Harness, result
 from tests.test_the_wire_tells_who_holds_a_net import inside
+from firing_helpers import after_its_turn
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,10 +38,10 @@ def player() -> Net:
 
 @petri_net(name="hall")
 def hall() -> Net:
-    return NetOperations.build([
+    return after_its_turn(NetOperations.build([
         Place("Waiting", Net, [player()], nested=True), Place("Lobby", Net, nested=True),
         Transition("Assign", assign, inputs=[Arcs.take("p", "Waiting")], outputs=[Arcs.output("q", "Lobby", passes_on="p")]),
-    ])
+    ]))
 
 
 @pytest.fixture(autouse=True)

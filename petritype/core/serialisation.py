@@ -17,7 +17,7 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "marking": {"Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"], "Announcements": []},
        "params": {"seats": 2, "capacity": 6},
        "switched_on": {"Sit": true, "Stand": true, ...},
-       "stepping": {},
+       "autonomous": {},
        "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...},
        "highest_firing": 5}
 
@@ -27,10 +27,10 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   Left out, the net was built with its ``params``. The net a form ends in, built for it or
   one that lives, must have been built with exactly what the form says.
   A saved form never takes a value from the template, which may have changed since: it
-  gives its marking, every parameter, every switch, every stepping rule and an entry for every
+  gives its marking, every parameter, every switch, whether each place's nets are autonomous and an entry for every
   subnet place and every quantitative place, or is refused (``IncompleteSaveError``).
-  ``stepping`` holds the stepping rule (``Stepping``) of each place that holds nets and each
-  subnet place, in the order declared, ``{}`` where there is none.
+  ``autonomous`` says of each place that holds nets and each subnet place, in the order
+  declared, whether its nets are autonomous, ``{}`` where there is none.
   ``counts`` holds the landed and failed firings of each
   transition that has any (``FiringCounts``), a transition left out having none; a
   net loaded from it has launched as their sum, since a save holds no firing in
@@ -54,14 +54,14 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
 
   A subnet place's entry in a marking is a list of one: its subnet in this same
   saved form, ``"Level 1": [{"template": "Level", "marking": {...}, "params":
-  {...}, "switched_on": {...}, "stepping": {...}}]``, at any depth. A port's tokens are written once,
+  {...}, "switched_on": {...}, "autonomous": {...}}]``, at any depth. A port's tokens are written once,
   in its subnet's marking. A subnet built without a template has no saved form,
   so a net that holds one cannot be saved, and the error names the subnet place; nor
   can a net one of whose tokens carries such a net, and the error names the token.
   Loading fills the subnet the outer net already holds, which its own template
   built; a subnet place missing from a marking given alone (``import_marking``)
-  loads its subnet's marking empty and leaves its parameters, switches and stepping
-  rules as they are.
+  loads its subnet's marking empty and leaves its parameters, switches and
+  autonomous places as they are.
 """
 
 from __future__ import annotations
@@ -110,7 +110,6 @@ from petritype.core.net_components import (
     PetritypeError,
     PlaceLimits,
     QuantitativePlace,
-    Stepping,
     SubnetNotSavedError,
     SubnetPlace,
     TimedTransitions,
@@ -142,9 +141,9 @@ IN_A_SAVE = {"petritype_save": True}
 # The same as a token is read back only to ask what became of it: a net is then an empty one, and written as none.
 READ_BACK = {"petritype_read_back": True}
 
-SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "stepping", "counts", "highest_firing")
+SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "autonomous", "counts", "highest_firing")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
-NEEDED_KEYS = ("marking", "params", "switched_on", "stepping")
+NEEDED_KEYS = ("marking", "params", "switched_on", "autonomous")
 ENTRY_KEYS = ("template", *NEEDED_KEYS)
 # What begins a refusal of a part of ``built_with``, which is worded as of the same in ``params``.
 _IN_BUILT_WITH = "in 'built_with': "
@@ -1371,8 +1370,8 @@ class NetJson:
            the form names that the net or a subnet lacks and what it leaves out
            (``_ensure_named``): told alone;
         2. what is given cannot stand, at every depth: each token that does not decode, each
-           key, the nets carried, each parameter's value, then the switches, the stepping rules
-           and the counts;
+           key, the nets carried, each parameter's value, then the switches, which places
+           are autonomous and the counts;
         3. the net's definition does not let it in: a subnet that has no saved form, then each
            encapsulated net around;
         4. the place as it would stand: over its capacity, never below its minimum;
@@ -1423,11 +1422,11 @@ class NetJson:
     @staticmethod
     def _left_out(within: tuple[str, ...], left_out: dict[str, tuple[str, ...]]) -> list[str]:
         """``left_out``, what one form of ``_NotThere.missing`` leaves out, in words: every key,
-        and of the parameters, the transitions, the places with a stepping rule, the subnet
+        and of the parameters, the transitions, the places that hold nets, the subnet
         places and the quantitative places the first three and how many more."""
         verbs = {
             "keys": "leaves out", "params": "gives no parameter", "built_with": "gives no parameter",
-            "switched_on": "gives no switch for transition", "stepping": "gives no stepping rule for place",
+            "switched_on": "gives no switch for transition", "autonomous": "does not say whether nets are autonomous in place",
             "marking": "gives no entry for subnet place", "numbers": "gives no number for quantitative place",
         }
         said = []
@@ -1449,7 +1448,7 @@ class NetJson:
         from a net built otherwise (``_built_otherwise``), of which only the keys and the names
         in ``built_with`` are then looked at, the names it gives of what the net lacks,
         and what it leaves out: of ``needed``, the keys it must give, and of the net's
-        parameters, transitions and stepping rules where those are among them, and of its subnet
+        parameters, transitions and places that hold nets where those are among them, and of its subnet
         places, but of a marking alone, and of its quantitative places. A part of a form that is malformed names nothing and
         leaves nothing out, and a subnet with no saved form is refused as that (``_load_plan``)."""
         if not isinstance(saved, dict):
@@ -1498,10 +1497,10 @@ class NetJson:
         transitions = [each.name for each in net.transitions]
         switched = names(saved.get("switched_on")) + names(saved.get("counts"))
         found.unknown += lacking(switched, transitions, "the net has no transition")
-        stepped = [place.name for place in net.places if NestedNets.holds_nets_in(place)]
-        found.unknown += lacking(names(saved.get("stepping")), stepped, "the net has no stepping rule for place")
+        holding = [place.name for place in net.places if NestedNets.holds_nets_in(place)]
+        found.unknown += lacking(names(saved.get("autonomous")), holding, "the net holds no nets in place")
         found.unknown += lacking(names(marking), [place.name for place in net.places], "the net has no place")
-        for part, there in (("params", net.params), ("switched_on", transitions), ("stepping", stepped)):
+        for part, there in (("params", net.params), ("switched_on", transitions), ("autonomous", holding)):
             given = saved.get(part, {})
             if part in needed and isinstance(given, dict):
                 leaves_out(**{part: tuple(name for name in there if name not in given)})
@@ -1668,7 +1667,7 @@ class NetJson:
     def _subnet_plan(place: SubnetPlace, marking: dict, within: tuple[str, ...], found: "_Found") -> tuple:
         """The plan of a subnet place's entry: its one saved form loaded into the
         subnet, or, when the marking leaves the place out, the subnet's marking
-        loaded empty with its parameters, switches and stepping rules left as they are. What
+        loaded empty with its parameters, switches and autonomous places left as they are. What
         refuses it is added to ``found``, told as met in that subnet place."""
         act = NetJson._act(within)
         if place.subnet.template is None:
@@ -1715,13 +1714,13 @@ class NetJson:
     @staticmethod
     def _set(net: Net, plan: tuple, replaced: list[Any], restored: bool) -> None:
         """Set all that ``plan`` gives, telling nobody: every place its tokens with fresh ids, or its number,
-        a subnet's whole load in its place's turn, then the parameters, switches, stepping
-        rules and counts, and the cursors start afresh. Where the parameters are ``None``, of
+        a subnet's whole load in its place's turn, then the parameters, switches, which
+        places are autonomous and counts, and the round robin and the turns start afresh. Where the parameters are ``None``, of
         a marking alone or a subnet place missing from one, all but the marking is left as it
         is. The tokens that were there are added to ``replaced``. ``restored``: ``net`` and its
         subnets were built for this load, and number their firings on from the save's highest
         number alone."""
-        marking, params, switched_on, stepping, counts, highest = plan
+        marking, params, switched_on, autonomous, counts, highest = plan
         NetEvents.changed(net)
         KeptAnswers.everything(net)
         for place in net.places:
@@ -1741,19 +1740,19 @@ class NetJson:
         for name, value in params.items():
             _Writers.set_param(net, name, value)
         _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
-        _Writers.set_stepping(net, stepping)
+        _Writers.set_autonomous(net, autonomous)
         NetEvents.changed(net)
         FiringCounts._load(net, counts)
         (FiringIds.go_on if restored else FiringIds.loaded)(net, highest)
-        # A save does not keep which transition landed last, nor the tie-break's
-        # and the ring's cursors: a loaded net starts afresh.
+        # A save does not keep which transition landed last, nor whose turn it is in
+        # its round robin and its round: a loaded net starts afresh.
         _Writers.field(net, "last_landed", None)
         net.forget_cursors()
 
     @staticmethod
     def save(net: Net) -> dict:
         """The saved form: ``{template?, marking, params, built_with?, switched_on,
-        stepping, counts, highest_firing}``. ``built_with`` gives every parameter of a net built from a template
+        autonomous, counts, highest_firing}``. ``built_with`` gives every parameter of a net built from a template
         with the value it was built with, where any now has another. ``template`` is left
         out when the net records none (a top-level net built by a factory); ``restore``
         then cannot rebuild it, but ``load_into`` can load it into a net built the same way.
@@ -1789,7 +1788,7 @@ class NetJson:
             if any(NetJson._text(net, name, params[name]) != NetJson._text(net, name, built_with[name]) for name in params):
                 saved["built_with"] = built_with
         saved["switched_on"] = {t.name: t.name not in net.switched_off for t in net.transitions}
-        saved["stepping"] = {place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)}
+        saved["autonomous"] = {place.name: place.autonomous for place in net.places if NestedNets.holds_nets_in(place)}
         saved["counts"] = {
             name: {"landed": counts.landed, "failed": counts.failed}
             for name, counts in FiringCounts.by_transition(net).items() if counts.landed or counts.failed
@@ -1802,9 +1801,9 @@ class NetJson:
         """Load a saved form into ``net``: its marking (``import_marking``),
         parameters (every one the net declares and no other, decoded to its kind and
         refused when not of it, ``JsonForm._as_param``), the switch of every transition,
-        the stepping rule of every place that has one and its counts (each must name a
+        whether the nets of each place that holds nets are autonomous and its counts (each must name a
         transition), its subnets' saved forms included. One that leaves out its marking, a
-        parameter, a switch, a stepping rule, a subnet place or a quantitative place's number is an ``IncompleteSaveError``,
+        parameter, a switch, a place that holds nets, a subnet place or a quantitative place's number is an ``IncompleteSaveError``,
         and so is a ``built_with`` that leaves out a parameter. One whose ``built_with``,
         or, where it gives none, ``params``, is not what ``net`` was built with is refused as a form saved from another template is, with a ``ValueError``. Checked at every
         depth before anything is changed, and refused with every reason, as ``import_marking``
@@ -1827,12 +1826,12 @@ class NetJson:
     @staticmethod
     def _load_plan(net: Net, saved: Any, within: tuple[str, ...], found: "_Found") -> tuple:
         """A saved form, whose names ``net`` has, checked and decoded with nothing
-        changed: ``(marking plan, params, switched_on, stepping, counts, highest firing)``, the
+        changed: ``(marking plan, params, switched_on, autonomous, counts, highest firing)``, the
         counts as each transition's landed and failed. What refuses it is added to ``found``."""
         act = NetJson._act(within)
         if not isinstance(saved, dict):
             found.add(found.tokens, within, MalformedSaveError(
-                "a saved form", f"a saved net is an object with marking, params, switched_on, stepping and counts, "
+                "a saved form", f"a saved net is an object with marking, params, switched_on, autonomous and counts, "
                 f"not {type(saved).__name__}", act,
             ))
             return {}, {}, {}, {}, {}, 0
@@ -1870,26 +1869,23 @@ class NetJson:
             for name, on in switched_on.items():
                 if not isinstance(on, bool):
                     found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {JsonWords.of(on)} for {name!r}", act))
-        stepping = NetJson._stepping_plan(saved.get("stepping", {}), within, found)
+        autonomous = NetJson._autonomous_plan(saved.get("autonomous", {}), within, found)
         ended = NetJson._counts_plan(counts, within, found)
         highest = NetJson._highest_plan(saved, sum(map(sum, ended.values())), within, found)
-        return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, stepping, ended, highest
+        return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, autonomous, ended, highest
 
     @staticmethod
-    def _stepping_plan(stepping: Any, within: tuple[str, ...], found: "_Found") -> dict[str, str]:
-        """A saved form's ``stepping``, each place's stepping rule. Each entry that is no rule
-        is added to ``found``."""
-        *rules, last = map(JsonWords.of, get_args(Stepping))
-        said, act = f"stepping must be an object of place name to {', '.join(rules)} or {last}", NetJson._act(within)
-        if not isinstance(stepping, dict):
-            found.add(found.counts, within, MalformedSaveError("stepping", said, act))
+    def _autonomous_plan(autonomous: Any, within: tuple[str, ...], found: "_Found") -> dict[str, bool]:
+        """A saved form's ``autonomous``, whether each place's nets are. Each entry that is
+        neither true nor false is added to ``found``."""
+        said, act = "autonomous must be an object of place name to boolean", NetJson._act(within)
+        if not isinstance(autonomous, dict):
+            found.add(found.counts, within, MalformedSaveError("autonomous", said, act))
             return {}
-        for name, rule in stepping.items():
-            if rule not in get_args(Stepping):
-                found.add(found.counts, within, MalformedSaveError(
-                    "stepping", f"{said}, not {JsonWords.of(rule)} for {name!r}", act,
-                ))
-        return stepping
+        for name, given in autonomous.items():
+            if not isinstance(given, bool):
+                found.add(found.counts, within, MalformedSaveError("autonomous", f"{said}, not {JsonWords.of(given)} for {name!r}", act))
+        return autonomous
 
     @staticmethod
     def _counts_plan(counts: Any, within: tuple[str, ...], found: "_Found") -> dict[str, tuple[int, int]]:

@@ -6,7 +6,7 @@ does, landing, launching the tries due, failing what is out of time and firing w
 can, and the run then ends. So a firing between tries whose net-time deadline ``until``
 reaches fails, a try due by ``until`` launches, a timed transition due at ``until``
 fires, and a transition function past its real-time limit fails, whichever clock, in
-the net run, in a subnet and in a net held in a passive place. The protocol runner's
+the net run, in a subnet and in a net held in a driven place. The protocol runner's
 ``start`` with ``until`` does the same (PROTOCOL.md §6.3). No test sleeps or polls:
 clocks stand still or read a source moved by hand, moved once a run waits on it, and
 transition functions wait on gates."""
@@ -32,7 +32,7 @@ UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 SECOND = datetime.timedelta(seconds=1)
 MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
-WHERE = ["its own net", "a subnet", "a passive place"]
+WHERE = ["its own net", "a subnet", "a driven place"]
 # ``until`` at the instant due, and past it, the source of a clock that moves jumping over both.
 UNTIL = {"at it": 10, "past it": 15}
 
@@ -67,7 +67,7 @@ def till(wait: datetime.timedelta, **charge: Any) -> Net:
 
 def placed(inner: Net, where: str, clock: Clock) -> Net:
     """The net a run goes through: ``inner`` itself on ``clock``, or a net on ``clock``
-    holding it in a subnet place its step enters or in a passive place of nets."""
+    holding it in a subnet place its step enters or in a driven place of nets."""
     if where == "its own net":
         NetOperations.set_clock(inner, clock)
         return inner
@@ -225,7 +225,7 @@ def test_a_transition_function_past_its_real_time_limit_when_until_is_reached_fa
     outer = placed(inner, where, clock_of(moving, source))
 
     async def go() -> None:
-        if where == "a passive place":
+        if where == "a driven place":
             assert await NetOperations.fire(inner, "Slow") is not None
         run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=NINE + 10 * SECOND))
         assert await asyncio.to_thread(entered.wait, 5)

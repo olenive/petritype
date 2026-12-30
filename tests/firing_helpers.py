@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional, Union
 
 import pytest
 
-from petritype import CommandRefused, Firing, InnerFiring, Net, NetOperations, RunContext, Runner, ThreadLimits
+from petritype import CommandRefused, Firing, InnerFiring, NestedNets, Net, NetOperations, RunContext, Runner, ThreadLimits
 
 
 class HeldStarts:
@@ -62,6 +62,13 @@ def as_the_program(change: Callable[[], Any]) -> None:
     does a thread's that a transition function starts itself
     (``EncapsulatedNets.ensure_may_read``)."""
     contextvars.Context().run(change)
+
+
+def after_its_turn(net: Net) -> Net:
+    """``net``, as after a firing of its own that took its turn: its round goes on with the first
+    net inside it (``rules/nets-inside-nets.md`` 23)."""
+    NestedNets.took_own_turn(net)
+    return net
 
 
 async def fire_and_land(net: Net, times: Optional[int] = 1) -> int:

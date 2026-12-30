@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from petritype import ManualTime, petri_net  # noqa: E402
+from petritype import Filters, ManualTime, petri_net  # noqa: E402
 from petritype.core.events import Port  # noqa: E402
 from petritype.core.net_components import (  # noqa: E402
     Arcs,
@@ -264,13 +264,13 @@ def room() -> Net:
     ], template="Room")
 
 
-def floor(room_stepping: str) -> Net:
+def floor(room_autonomous: bool) -> Net:
     """``Gather`` takes from the floor's own port and from a port of its room, so its
     ``launched`` tells a change on both sides at once; it is declared first, and
     fires only once a hero waits in the room's den and another in the lobby."""
     return construct([
         Place("Lobby", Hero, port=True),
-        SubnetPlace("Room", room(), stepping=room_stepping),
+        SubnetPlace("Room", room(), autonomous=room_autonomous),
         Place("Hall", Hero),
         Transition(
             "Gather", gather,
@@ -286,7 +286,7 @@ def floor(room_stepping: str) -> Net:
 
 
 @petri_net(name="tower", description="Heroes enter a floor and its room")
-def tower(room: str = "passive") -> Net:
+def tower(room: bool = False) -> Net:
     return construct([
         Place("Door", Hero, [Hero(name="Ada", xp=0, fought=False), Hero(name="Bo", xp=0, fought=False)]),
         SubnetPlace("Floor", floor(room)),
@@ -346,7 +346,7 @@ def harbour() -> Net:
         Place("Scrapyard", str),
         Transition(
             "Scrap", scrap,
-            inputs=[Arcs.take("ship", "Harbour")],
+            inputs=[Arcs.take("ship", "Harbour", filter=Filters.equal("quiescent", True))],
             outputs=[Arcs.output("scrapyard", "Scrapyard")],
         ),
     ])
@@ -589,7 +589,7 @@ class TestTopology:
         h = await loaded(levels, net="levels")
         topology = result(await h.send("get_state"))["topology"]
         assert topology["places"][1] == {
-            "name": "Level 1", "type_name": "Level", "subnet": True, "stepping": "take_turns",
+            "name": "Level 1", "type_name": "Level", "subnet": True, "autonomous": True,
             "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": True},
                       {"name": "Exit Hall", "type_name": "Hero", "serializable": True},
                       {"name": "Gate", "type_name": "str", "serializable": True}],
@@ -640,15 +640,14 @@ class TestAddresses:
             assert lines[-1]["error"]["message"].startswith(words), lines
 
     async def test_two_depths_of_subnets(self):
-        h = await loaded(tower, net="tower", params={"room": "inner_first"})
+        h = await loaded(tower, net="tower", params={"room": True})
         room_id = await nested_id(h, ROOM)
         assert result(await h.send("get_state", {"nested_id": room_id}))["path"] == ROOM
         floor_state = result(await h.send("get_state", {"path": FLOOR}))
         assert floor_state["marking"]["places"]["Room"]["subnet"]["path"] == ROOM
         assert floor_state["marking"]["places"]["Room"]["subnet"]["nested_id"] == room_id
-        await h.send("fire", {"wait": True})  # Enter
-        await h.send("fire", {"wait": True})  # the floor's Go In
-        lines = await h.send("fire", {"wait": True})  # the room's Sit, two levels down
+        while fired(lines := await h.send("fire", {"wait": True}))["transition"] != "Sit":  # the room's, two levels down
+            pass
         assert fired(lines)["path"] == ROOM and fired(lines)["nested_id"] == room_id
         [(wrapper, launched)] = inner(lines, "launched")
         assert wrapper["path"] == ROOM and launched["transition"] == "Sit"
@@ -1025,7 +1024,7 @@ class TestTwoViews:
         assert sequence(lines) == ["nested:added", "nested:enabled", "result"], "the world's set did not change"
 
     async def test_a_nets_enabled_precedes_the_nets_inside_it_at_two_depths(self):
-        h = await loaded(tower, net="tower", params={"room": "inner_first"})
+        h = await loaded(tower, net="tower", params={"room": True})
         await h.send("fire", {"wait": True})  # Enter
         lines = await h.send("fire", {"wait": True})  # the floor's Go In, into the room's den
         enabled_lines = inner(lines, "enabled")
@@ -1072,7 +1071,7 @@ class TestStamps:
         assert read["marking_stamp"] == floor["marking_stamp"]
 
     async def test_one_notification_may_carry_both_fields(self):
-        h = await loaded(tower, net="tower")  # the room passive: its den keeps what it is given
+        h = await loaded(tower, net="tower")  # the room driven: its den keeps what it is given
         await h.send("fire", {"wait": True})  # Enter Ada
         lines = await h.send("fire", {"wait": True})  # the floor's Go In: out of its lobby, into the room's den
         [(_, launched)] = inner(lines, "launched")
@@ -1089,9 +1088,9 @@ class TestStamps:
         assert room_state["marking_stamp"] == launched["subnet_marking_stamps"]["Room"]
 
     async def test_deeper_down_the_wrapper_carries_the_loaded_nets_stamp_unchanged(self):
-        h = await loaded(tower, net="tower", params={"room": "inner_first"})
-        await h.send("fire", {"wait": True})  # Enter
-        await h.send("fire", {"wait": True})  # Go In
+        h = await loaded(tower, net="tower", params={"room": True})
+        for transition in ("Enter", "Go In", "Enter"):
+            assert fired(await h.send("fire", {"wait": True}))["transition"] == transition
         world = result(await h.send("get_state"))["marking_stamp"]
         floor_stamp = result(await h.send("get_state", {"path": FLOOR}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # the room's Sit, out of its den, which the floor sees
@@ -1194,7 +1193,7 @@ class TestSavedForms:
         assert value["value"]["template"] == "Runner Ship"
         [hold_form] = value["value"]["marking"]["Hold"]
         assert hold_form == {"template": "Runner Hold", "marking": {"Bay": [], "Deep": []}, "params": {},
-                             "switched_on": {"Stow": True}, "stepping": {}, "counts": {}, "highest_firing": 0}
+                             "switched_on": {"Stow": True}, "autonomous": {}, "counts": {}, "highest_firing": 0}
         hold_form["marking"]["Bay"] = ["barrel"]
         lines = await h.send("inject", {"place": "Harbour", "token": value["value"]})
         new = result(lines)["id"]

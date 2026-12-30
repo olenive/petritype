@@ -1,9 +1,9 @@
 """The protocol wording gaps settled in PROTOCOL.md (the decisions A2 to A8) and
 the engine's scheduling settings as the runner honours them (the round-robin
-tie-break, and the stepping rule of each place that holds nets), driven through
+tie-break, and the turns of the nets inside), driven through
 ``Owner`` directly. The fold of A1 is pinned in ``tests/test_protocol_transcripts.py``, the
-tie-break in ``tests/test_engine_policies.py`` and the stepping rules in
-``tests/test_stepping_rules.py``."""
+tie-break in ``tests/test_engine_policies.py`` and the turns in
+``tests/test_nets_launch_in_turn.py``."""
 
 import sys
 from pathlib import Path
@@ -29,7 +29,7 @@ from petritype.core.serialisation import JsonForm, Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 from saved_form_helpers import saved_form  # noqa: E402
-from tests.protocol_nets.stepping_rules import stepping_rules  # noqa: E402
+from tests.protocol_nets.turns import turns as the_turns_net  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -115,7 +115,7 @@ def make(label: str) -> Crate:
 
 @petri_net(name="crates", description="Crates are made, then filled")
 def crates(seeded: bool = False, labels: Optional[list[str]] = None, exposed: bool = False) -> Net:
-    """Passive places, so the driver never fires a tally: only the outer transition
+    """Driven places, so the driver never fires a tally: only the outer transition
     functions change one, which is what an ``enabled`` baseline is about. ``Labels`` and
     ``Spare`` are ports, where the runner injects; it injects into a tally only
     when ``exposed`` declares the net exposed, an encapsulated net shielding the nets inside
@@ -398,10 +398,10 @@ def keep_time(clock: int) -> int:
 
 
 @petri_net(name="clockwork", description="A clock that always ticks, and crates of tallies")
-def clockwork(stepping: str = "inner_first", clock: bool = True) -> Net:
+def clockwork(autonomous: bool = True, clock: bool = True) -> Net:
     nodes = [Place("Shelf", Crate, [Crate(label="a", tally=build_tally((1, 2))),
                                             Crate(label="b", tally=build_tally((3, 4)))],
-                           nested=True, stepping=stepping)]
+                           nested=True, autonomous=autonomous)]
     if clock:
         nodes += [
             Place("Clock", int, [0]),
@@ -451,52 +451,38 @@ class TestPoliciesThroughTheRunner:
         assert await fired_in_turn(harness, 2) == ["A", "A"]
 
 
-class TestSteppingThroughTheRunner:
+class TestTurnsThroughTheRunner:
 
-    async def test_the_topology_carries_each_place_s_rule(self):
+    async def test_the_topology_says_of_each_place_that_holds_nets_whether_they_are_autonomous(self):
         harness = Harness(clockwork)
-        for stepping in ("inner_first", "take_turns", "outer_first", "passive"):
-            await harness.send("load", {"net": "clockwork", "params": {"stepping": stepping}})
+        for autonomous in (True, False):
+            await harness.send("load", {"net": "clockwork", "params": {"autonomous": autonomous}})
             places = result(await harness.send("get_state"))["topology"]["places"]
             assert places[0] == {
-                "name": "Shelf", "type_name": "Crate", "serializable": True, "nested": True, "stepping": stepping,
+                "name": "Shelf", "type_name": "Crate", "serializable": True, "nested": True, "autonomous": autonomous,
             }
-            assert "stepping" not in places[1], "a place that holds no nets has no rule"
+            assert "autonomous" not in places[1], "a place that holds no nets does not say"
             tally = result(await harness.send("get_state", {"path": [
                 {"place": "Shelf", "token": (await crates_of(harness))[0], "net": "tally"},
             ]}))
-            assert all("stepping" not in place for place in tally["topology"]["places"])
+            assert all("autonomous" not in place for place in tally["topology"]["places"])
 
-    async def test_a_fire_follows_each_rule(self):
+    async def test_a_fire_goes_by_turns_and_enters_no_driven_net(self):
         harness = Harness(clockwork)
-        expected = {
-            "inner_first": lambda a, b: [f"{a} Up", f"{a} Up", f"{b} Up", f"{b} Up", "Tick", "Tick"],
-            "take_turns": lambda a, b: ["Tick", f"{a} Up", f"{b} Up", "Tick", f"{a} Up", f"{b} Up", "Tick", "Tick"],
-            "outer_first": lambda a, b: ["Tick"] * 4,
-            "passive": lambda a, b: ["Tick"] * 4,
-        }
-        for stepping, story in expected.items():
-            await harness.send("load", {"net": "clockwork", "params": {"stepping": stepping}})
-            a, b = await crates_of(harness)
-            want = story(a, b)
-            assert await fired_in_turn(harness, len(want)) == want, stepping
-        await harness.send("load", {"net": "clockwork", "params": {"stepping": "passive", "clock": False}})
-        assert await fired_in_turn(harness, 1) == [None], "a passive place's nets are never entered"
-
-    async def test_an_outer_first_firing_leaves_the_ring_s_cursor_so_the_round_starts_at_the_net(self):
-        harness = Harness(clockwork)
-        await harness.send("load", {"net": "clockwork", "params": {"stepping": "outer_first", "clock": False}})
+        await harness.send("load", {"net": "clockwork"})
         a, b = await crates_of(harness)
-        assert await fired_in_turn(harness, 1) == [f"{a} Up"]
-        harness.owner._loaded.outer.net.place_named("Shelf").stepping = "take_turns"
-        assert await fired_in_turn(harness, 3) == [f"{a} Up", f"{b} Up", f"{b} Up"]
+        want = ["Tick", f"{a} Up", f"{b} Up", "Tick", f"{a} Up", f"{b} Up", "Tick", "Tick"]
+        assert await fired_in_turn(harness, len(want)) == want
+        await harness.send("load", {"net": "clockwork", "params": {"autonomous": False}})
+        assert await fired_in_turn(harness, 4) == ["Tick"] * 4
+        await harness.send("load", {"net": "clockwork", "params": {"autonomous": False, "clock": False}})
+        assert await fired_in_turn(harness, 1) == [None], "driven nets are the program's to fire"
 
     @pytest.mark.parametrize("asked", [("step", {}), ("fire", {"transition": "Forward"})], ids=["a step", "a fire by name"])
     async def test_what_a_request_names_leaves_the_turns_where_they_are(self, asked):
-        """On the conformance net ``stepping-rules``: only a ``fire`` that names no transition
-        takes a turn among the net and the net in its take-turns ``Ring``."""
-        harness = Harness(stepping_rules)
-        await harness.send("load", {"net": "stepping-rules"})
+        """On the conformance net ``turns``: only a ``fire`` that names no transition takes a turn."""
+        harness = Harness(the_turns_net)
+        await harness.send("load", {"net": "turns"})
 
         async def fires(count: int) -> list[tuple[list[str], str]]:
             entries = [fired(await harness.send("fire", {"wait": True})) for _ in range(count)]
@@ -507,24 +493,20 @@ class TestSteppingThroughTheRunner:
             entry = fired(await harness.send(method, {**params, "wait": True}))
             assert (entry["transition"], entry["status"]) == ("Forward", "landed") and "path" not in entry
 
-        own, ring = ([], "Forward"), (["Ring"], "Work")
-        assert await fires(3) == [(["Early"], "Plan"), (["Early", "Helpers"], "Work"), (["Early", "Helpers"], "Work")]
+        own, pool = ([], "Forward"), (["Pool"], "Work")
         await forwards()
-        assert await fires(2) == [own, ring], "none had had a turn: the net itself, then the ring's"
+        assert await fires(2) == [own, pool], "none had had a turn: the net itself is the first"
         await forwards()
-        assert await fires(2) == [ring, (["Late"], "Work")], "Inbox is empty, so the ring's worker, then Late's"
+        assert await fires(3) == [pool, (["Crew"], "Plan"), pool], "Inbox is empty, so the net itself is passed over"
+        assert await fires(2) == [(["Crew", "Helpers"], "Work")] * 2
 
-    async def test_a_running_net_follows_each_rule(self):
+    async def test_a_running_net_goes_by_turns_and_enters_no_driven_net(self):
         harness = Harness(clockwork)
-        for stepping, alternate in (("inner_first", False), ("take_turns", True), ("outer_first", False)):
-            await harness.send("load", {"net": "clockwork", "params": {"stepping": stepping, "clock": False}})
-            lines = await harness.send("start")
-            launched = [nid for nid, _event in nested_events(lines, "launched")]
-            assert len(launched) == 4 and lines[-1]["method"] == "execution_stopped", stepping
-            if alternate:
-                assert launched[0] != launched[1] and launched[::2] == [launched[0]] * 2, "in turn"
-            else:
-                assert launched[0] == launched[1] and launched[2] == launched[3] != launched[0], "one, then the other"
-        await harness.send("load", {"net": "clockwork", "params": {"stepping": "passive", "clock": False}})
+        await harness.send("load", {"net": "clockwork", "params": {"clock": False}})
+        lines = await harness.send("start")
+        launched = [nid for nid, _event in nested_events(lines, "launched")]
+        assert len(launched) == 4 and lines[-1]["method"] == "execution_stopped"
+        assert launched[0] != launched[1] and launched[::2] == [launched[0]] * 2, "in turn"
+        await harness.send("load", {"net": "clockwork", "params": {"autonomous": False, "clock": False}})
         lines = await harness.send("start")
         assert nested_events(lines) == [] and lines[-1]["params"]["reason"] == "no_enabled_transitions"

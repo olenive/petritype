@@ -175,7 +175,7 @@ def test_a_run_whose_limit_is_spent_before_its_instant_names_what_came_due_as_it
     mode: ExecutionMode, lands: int, due: str,
 ):
     """The one launch the run may make is ``Tick``'s, at nine; it lands ``Mix``, which the
-    program launched in the net of a passive place, before the instant or after it."""
+    program launched in a driven net, before the instant or after it."""
     source, held = Listened(NINE), Held()
     lot = NetOperations.build(mix(held), exposed=True)
     what = {"a timed transition": timed("Bake", 5), "a try": charge_nodes(5),
@@ -311,7 +311,7 @@ async def slept_past(net: Net, source: Listened, mode: ExecutionMode, seconds: i
     return await asyncio.wait_for(run, 5)
 
 
-@pytest.mark.parametrize("where", ["its own net", "a subnet", "a subnet, outer first"])
+@pytest.mark.parametrize("where", ["its own net", "a subnet"])
 @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
 @pytest.mark.parametrize("due, launched, names", [
     ({"Bake": 12}, [], None),  # nothing was due by the instant
@@ -327,8 +327,7 @@ def test_a_late_last_round_launches_only_what_was_due_by_the_instant(
     source = Listened(NINE)
     nodes = [node for name, seconds in due.items() for node in timed(name, seconds, inline=inline)]
     net = built(source, *(nodes if where == "its own net" else [
-        SubnetPlace("Shop", NetOperations.build(nodes, exposed=True),
-                    stepping="outer_first" if where.endswith("first") else "inner_first"),
+        SubnetPlace("Shop", NetOperations.build(nodes, exposed=True)),
     ]))
     told = launches(net)
     summary = asyncio.run(slept_past(net, source, mode))
@@ -413,7 +412,7 @@ def test_a_recheck_that_passed_meanwhile_does_not_stand_in_for_what_was_due():
     inner = NetOperations.build(timed("Look", None, inline=True, guard=Guards.function(cloudy),
                                       reads_external_state=ExternalState(what="the sky", recheck_every=4 * SECOND)),
                                 exposed=True)
-    net = built(source, *mix(held), *timed("Bake", 5), Place("Lot", Net, [inner], nested=True, stepping="outer_first"))
+    net = built(source, *mix(held), *timed("Bake", 5), Place("Lot", Net, [inner], nested=True))
 
     async def go() -> RunSummary:
         assert await NetOperations.fire(inner) is None  # asks Look, whose answer holds until 4

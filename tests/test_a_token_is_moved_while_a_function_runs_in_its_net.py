@@ -24,11 +24,11 @@ from petritype.core.net_components import (
     WaitingForThreadError,
 )
 from tests.test_a_concurrent_run_launches_in_every_net_it_fires_in import Rounds
+from firing_helpers import after_its_turn
 
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=datetime.timezone.utc)
 SECOND = datetime.timedelta(seconds=1)
 MODES = pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
-TAKE_TURNS = "take_turns"
 
 
 class Work:
@@ -75,7 +75,7 @@ def player(load: Any, asks: tuple = (1,), **declared: Any) -> Net:
 
 def deeper(net: Net, depth: int) -> Net:
     for _ in range(depth):
-        net = NetOperations.build([Place("Seats", Net, [net], nested=True, port=True, stepping=TAKE_TURNS)], template="Team")
+        net = NetOperations.build([Place("Seats", Net, [net], nested=True, port=True)], template="Team")
     return net
 
 
@@ -95,11 +95,11 @@ def assign(function: Any = pass_on, **declared: Any) -> Transition:
                       outputs=[Arcs.output("q", "Lobby", passes_on="x")], **declared)
 
 
-def hall(carried: Net, *more: Any, stepping: str = "passive", lobby: str = "passive", **build: Any) -> Net:
-    """A net where the player waits, and the lobby ``Assign`` moves it to; both passive
+def hall(carried: Net, *more: Any, autonomous: bool = False, lobby: bool = False, **build: Any) -> Net:
+    """A net where the player waits, and the lobby ``Assign`` moves it to; both driven
     unless said, so that only the program fires the player's net."""
     return NetOperations.build([
-        Place("Waiting", Net, [carried], nested=True, stepping=stepping), Place("Lobby", Net, nested=True, stepping=lobby),
+        Place("Waiting", Net, [carried], nested=True, autonomous=autonomous), Place("Lobby", Net, nested=True, autonomous=lobby),
         Place("Out", int), *(more or (assign(),)),
     ], exposed=True, **build)
 
@@ -238,7 +238,7 @@ async def test_a_run_moves_the_token_while_the_function_inside_runs(mode):
     """The function inside goes on only once the player is in the lobby."""
     load = Work()
     work = player(load)
-    net = hall(work, assign(), stepping=TAKE_TURNS, lobby=TAKE_TURNS)
+    net = hall(work, assign(), autonomous=True, lobby=True)
 
     def observer(event: Any, path: Any, _net: Net) -> None:
         if isinstance(event, Landed) and event.transition == "Assign":
@@ -461,7 +461,7 @@ async def test_an_inline_firing_of_a_round_whose_net_is_moved_in_that_round_land
     """The player's net has its turn first, then the hall, in one round of a concurrent run."""
     move = Work(pass_on)
     work = player(lambda x: x, inline=True)
-    net = hall(work, assign(move), stepping=TAKE_TURNS)
+    net = hall(work, assign(move), autonomous=True)
     told = heard(net)
     NestedNets.took_own_turn(net)
     running = asyncio.ensure_future(Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT)))
@@ -479,7 +479,7 @@ async def test_an_inline_firing_of_a_round_whose_net_is_moved_in_that_round_land
 async def test_a_call_that_waits_for_the_work_waits_for_the_move_too(asked):
     load, move = Work(), Work(pass_on)
     work = player(load)
-    net = hall(work, assign(move), stepping="inner_first")
+    net = after_its_turn(hall(work, assign(move), autonomous=True))
     if asked.startswith("a wait"):
         on = work if asked == "a wait" else net
         calling = asyncio.ensure_future(NetOperations.wait(on, [await NetOperations.fire(work, "Load")]))
@@ -828,8 +828,8 @@ async def test_a_try_that_failed_during_the_move_is_followed_by_the_next_at_the_
 
 @pytest.mark.asyncio
 @MODES
-@pytest.mark.parametrize("lobby", ["passive", TAKE_TURNS])
-async def test_the_stepping_rule_of_the_new_place_orders_the_net_from_then_on(lobby, mode):
+@pytest.mark.parametrize("lobby", [False, True])
+async def test_the_new_place_says_from_then_on_whether_the_net_is_autonomous(lobby, mode):
     load = Work()
     load.go.release(2)
     work = player(load, asks=(1, 2))
@@ -838,7 +838,7 @@ async def test_the_stepping_rule_of_the_new_place_orders_the_net_from_then_on(lo
     await NetOperations.fire(net, "Assign")
     await asyncio.wait_for(Runner.run(RunContext(net, mode=mode)), 10)
     assert first.outcome.landed
-    assert tokens(work, "Data") == ([1] if lobby == "passive" else [1, 2])
+    assert tokens(work, "Data") == ([1, 2] if lobby else [1])
 
 
 # --- a cancel, a save, a copy ---------------------------------------------------------------------------
@@ -1065,7 +1065,7 @@ async def test_a_net_replaced_during_a_move_ends_the_work_inside_where_it_is(how
 async def test_a_run_cancelled_during_a_move_leaves_the_work_to_end_as_cancelled(of, mode):
     load, move = Work(), Work(pass_on)
     work = player(load)
-    net = hall(work, assign(move), stepping=TAKE_TURNS)
+    net = hall(work, assign(move), autonomous=True)
     loading = await NetOperations.fire(work, "Load")
     running = asyncio.ensure_future(Runner.run(RunContext(net if of == "the net around" else work, mode=mode)))
     if of == "the net around":

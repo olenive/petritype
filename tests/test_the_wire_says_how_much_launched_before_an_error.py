@@ -12,6 +12,7 @@ import pytest
 from petritype import (
     Arcs, ControlSpec, Guards, Net, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net,
 )
+from firing_helpers import after_its_turn
 from tests.test_runner_owner import Harness
 
 pytestmark = pytest.mark.asyncio
@@ -177,14 +178,14 @@ async def test_a_step_whose_check_after_its_last_launch_fails_is_answered_as_any
             Place("Radio", int, [1]), Place("Parts", int),
             Transition("Remove radio", remove_radio, inputs=[Arcs.take("radio", "Radio")], outputs=[Arcs.output("part", "Parts")]),
         ])
-        return NetOperations.build([
-            Place("Cars", Net, [car], nested=True, stepping="inner_first"),
+        return after_its_turn(NetOperations.build([
+            Place("Cars", Net, [car], nested=True),
             Place("Operators", str, ["good operator", "bad operator"]), Place("Away", str),
             Transition("Crush", lambda car, operator: None, inline=True, guard=Guards.function(fits),
                        inputs=[Arcs.take("car", "Cars"), Arcs.take("operator", "Operators")]),
             Transition("Lunch", lambda operator: operator, inline=True, waits_for_launch=waits,
                        inputs=[Arcs.take("operator", "Operators")], outputs=[Arcs.output("away", "Away")]),
-        ])
+        ]))
 
     h = Harness(scrapyard)
     await h.loaded("scrapyard")

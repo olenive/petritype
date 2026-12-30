@@ -1,7 +1,7 @@
 """The shared conformance net ``harbour`` (PROTOCOL.md §11, §12.1, §12.6, §12.7):
 ships that are nets of their own, each holding a subnet place, so that a
 transcript shows a subnet inside a net that a token carries: its path through
-the token's step, its nested id, reading and stepping it, its path as the token
+the token's step, its nested id, reading and firing it, its path as the token
 moves, and its end when the token is consumed.
 
 Its names, places, transitions, templates and seed match its Rust twin's (PROTOCOL.md §11), so that both
@@ -12,7 +12,8 @@ port ``Hatch`` of its subnet place ``Hold``, whose own transition, ``Settle``, s
 it into its ``Bay``. ``Settle`` waits for its launch (``waits_for_launch``): the deep
 step that chooses it reserves it, and the program, or a ``launch`` addressed to the
 hold, launches it. The outer net's ``Sail`` takes the ship from the quay and passes it
-on to sea, and ``Scrap`` takes it from the sea and puts nothing back, cancelling what is
+on to sea, once the filter of its arc finds the ship ready: no crate is on its deck or
+waits in the hatch. And ``Scrap`` takes it from the sea and puts nothing back, cancelling what is
 reserved in it (``cancels_reserved``): a ``Settle`` still reserved in its hold is
 cancelled as ``Scrap`` lands, so the transcript's second voyage, after a ``reset``,
 shows that cancel told before the ship's end. Every other transition function passes its
@@ -22,7 +23,7 @@ The ship's and the hold's nets are built by the templates ``Ship`` and ``Hold``,
 registered by those names, so that a saved ship or hold is read (§12.5).
 """
 
-from petritype import PassOn, petri_net
+from petritype import Filters, PassOn, petri_net
 from petritype.core.events import Port
 from petritype.core.net_components import (
     Arcs,
@@ -38,6 +39,11 @@ from petritype.core.serialisation import Templates
 def moves(crate: str) -> PassOn[str]:
     """A crate moves on, passed on."""
     return PassOn(crate)
+
+
+def ready(ship: Net) -> bool:
+    """No crate is on the ship's deck, nor waits in the hatch of its hold."""
+    return not ship.place("Deck").tokens and not ship.subnet("Hold").place("Hatch").tokens
 
 
 def sail(ship: Net) -> PassOn[Net]:
@@ -68,7 +74,7 @@ def hold() -> Net:
 @Templates.template("Ship")
 def ship() -> Net:
     """The ``Ship`` template: ``Deck``, holding one crate, ``"Crate"``, and the
-    subnet place ``Hold``, a ``Hold``, inner first, with ``Stow`` from the deck
+    subnet place ``Hold``, a ``Hold``, with ``Stow`` from the deck
     into the hold's port ``Hatch``. No parameters."""
     return NetOperations.build([
         Place("Deck", str, ["Crate"]),
@@ -86,7 +92,7 @@ def harbour() -> Net:
     return NetOperations.build([
         Place("Quay", Net, [ship()], nested=True),
         Place("Sea", Net, nested=True),
-        Transition("Sail", sail, inputs=[Arcs.take("ship", "Quay")],
+        Transition("Sail", sail, inputs=[Arcs.take("ship", "Quay", filter=Filters.function(ready))],
                    outputs=[Arcs.output("ship", "Sea", passes_on="ship")]),
         Transition("Scrap", scrap, inputs=[Arcs.take("ship", "Sea", cancels_reserved=True)]),
     ])
