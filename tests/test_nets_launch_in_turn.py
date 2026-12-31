@@ -16,10 +16,13 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetOperations, PassOn, Place, QuantitativePlace,
-    Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError,
+    Arcs, Clock, ExecutionMode, ExternalState, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetOperations, PassOn, Place, QuantitativePlace,
+    Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.events import Reserved, TryLaunched
+from petritype.core.net_components import Firable
+from petritype.runner.owner import Owner
+from petritype.runner.registry import Registry
 
 NINE = datetime.datetime(2026, 12, 30, 9, tzinfo=datetime.timezone.utc)
 MINUTE = datetime.timedelta(minutes=1)
@@ -44,13 +47,15 @@ class Vehicle(BaseModel):
         return self.nets
 
 
-def carrying(boxes: int = MANY, *more: Any, load: Callable = sinks, clock: Optional[Clock] = None, **declared: Any) -> Net:
-    """A net with ``boxes`` in ``Boxes``, a port, each of which ``Load`` takes; ``more`` are
-    places and transitions declared after it."""
+def carrying(
+    boxes: int = MANY, *more: Any, load: Callable = sinks, filter: Any = None, clock: Optional[Clock] = None, **declared: Any,
+) -> Net:
+    """A net with ``boxes`` in ``Boxes``, a port, each of which ``Load`` takes, by ``filter`` if
+    given; ``more`` are places and transitions declared after it."""
     declared.setdefault("inline", True)
     return NetOperations.build([
         Place("Boxes", int, list(range(boxes)), port=True), *more,
-        Transition("Load", load, inputs=[Arcs.take("box", "Boxes")], **declared),
+        Transition("Load", load, inputs=[Arcs.take("box", "Boxes", filter=filter)], **declared),
     ], exposed=True, clock=clock)
 
 
@@ -229,6 +234,163 @@ async def _held_still(way: str) -> list[str]:
 @pytest.mark.parametrize("why", [_held_still, _short_of_a_thread, _not_yet_due], ids=lambda why: why.__name__.strip("_"))
 def test_a_net_that_is_held_or_waits_for_a_thread_or_its_time_is_passed_over(why: Callable, way: str):
     assert asyncio.run(why(way)) == ["Depot", "van 2", "lorry 1", "Depot", "van 1", "van 2"]
+
+
+# --- a net that a fire's own offer lets go -------------------------------------------------------
+
+
+def held_by_scrap(vans: dict[str, Net], held: str, papers: int, *more: Any) -> Net:
+    """A depot of ``vans`` whose ``Scrap`` waits for the one named ``held``, a van of ``refuelling``."""
+    return depot(vans.values(), [], papers, *more, Transition("Scrap", lambda van: None, inline=True, inputs=[
+        Arcs.take("van", "Vans", filter=Filters.function(lambda van: van is vans[held], name="is the one to scrap")),
+    ]))
+
+
+def refuelling(boxes: int = MANY, first: bool = False, **declared: Any) -> tuple[Net, asyncio.Event]:
+    """A van in which ``Refuel`` waits, once fired, at the gate handed back. The van chooses it before
+    ``Load`` where it is to come ``first``."""
+    gate = asyncio.Event()
+
+    async def refuels(tank: int) -> None:
+        await asyncio.wait_for(gate.wait(), 10)
+
+    refuel = Transition("Refuel", refuels, priority=int(first), inputs=[Arcs.take("tank", "Tank")])
+    return carrying(boxes, Place("Tank", int, [1]), refuel, **declared), gate
+
+
+async def let_go(net: Net, van: Net, gate: asyncio.Event, fires: int, around: Optional[Net] = None) -> None:
+    """``fires`` fires that leave the choice to ``net``, or to the net ``around`` it, with ``Refuel`` in
+    flight in ``van``. The first launches in ``net`` itself, whose ``Scrap`` holds the van still from
+    then on. ``Refuel`` then lands and ``Scrap`` is switched off, so that nothing but the next offer of
+    ``net`` is left to let go of the van."""
+    refuel = await NetOperations.fire(van, "Refuel")
+    assert refuel is not None
+    await one_at_a_time(around or net, "fires", fires)
+    assert Firable.holder(van) is not None
+    gate.set()
+    await NetOperations.wait(net, [refuel])
+    NetOperations.switch_off(net, "Scrap")
+
+
+async def _in_the_library(way: str, levels: int) -> list[str]:
+    van_1, gate = refuelling()
+    net = held_by_scrap({"van 1": van_1}, "van 1", 1)
+    outer = NetOperations.build([Place("Depots", Net, [net], nested=True)], exposed=True) if levels == 2 else net
+    await let_go(net, van_1, gate, 1, outer)
+    heard = listening(outer, {"van 1": van_1, "Depot": net})
+    await one_at_a_time(outer, way, 1)
+    NestedNets.put(net, "Papers", [2])
+    await one_at_a_time(outer, way, 1)
+    return heard
+
+
+async def _in_the_runner() -> list[str]:
+    """The requests fire ``Check in``, ``Refuel`` and ``Check in`` first, since a ``fire`` of the runner
+    names no transition of a net inside."""
+    van_1, gate = refuelling(first=True)
+    net = held_by_scrap({"van 1": van_1}, "van 1", 2)
+
+    @petri_net(name="depot")
+    def factory() -> Net:
+        return net
+
+    owner = Owner(Registry.from_factories([factory]))
+    heard: list[str] = []
+
+    async def ask(method: str, **params: Any) -> Any:
+        out = await owner.handle({"id": "1", "method": method, "params": params})
+        [answer] = [line for line in out.lines if "id" in line]
+        assert "result" in answer, answer
+        if method == "fire" and not params:
+            firings = answer["result"]["firings"]
+            heard.extend("van 1" if firing.get("path") else "Depot" for firing in firings)
+        return out
+
+    await ask("load", net="depot")
+    await ask("switch_off", transition="Scrap")
+    await ask("fire")
+    [refuel] = (await ask("fire")).launches
+    await ask("switch_on", transition="Scrap")
+    await ask("fire")
+    assert heard == ["Depot", "van 1", "Depot"] and Firable.holder(van_1) is not None
+    heard.clear()
+    gate.set()
+    await owner.completed(await refuel.coroutine)
+    await ask("switch_off", transition="Scrap")
+    await ask("fire")
+    await ask("inject", place="Papers", token=2)
+    await ask("fire")
+    return heard
+
+
+@pytest.mark.parametrize("told", [
+    lambda: _in_the_library("fires", 1), lambda: _in_the_library("a run", 1), lambda: _in_the_library("fires", 2), _in_the_runner,
+], ids=["a fire", "a run", "two levels down", "the runner"])
+def test_a_fire_launches_in_a_net_that_its_own_first_offer_let_go(told: Callable):
+    """The depot comes after van 1 in the round and has nothing to launch itself. The turn is van
+    1's, so the depot has the next one."""
+    assert asyncio.run(told()) == ["van 1", "Depot"]
+
+
+@ONE_AT_A_TIME
+def test_a_net_let_go_launches_before_the_nets_behind_the_net_around_it(way: str):
+    """Van 1 had the last turn, so the round goes on with van 2, then the depot, then van 1. The offer
+    of the depot, which has nothing to launch, lets go of van 2."""
+    van_2, gate = refuelling()
+    names = {"van 1": carrying(), "van 2": van_2}
+    net = held_by_scrap(names, "van 2", 1)
+
+    async def main() -> list[str]:
+        await let_go(net, van_2, gate, 2)
+        heard = listening(net, names)
+        await one_at_a_time(net, way, 2)
+        return heard
+
+    assert asyncio.run(main()) == ["van 2", "van 1"]
+
+
+@ONE_AT_A_TIME
+def test_a_net_that_lets_another_go_and_can_launch_itself_has_its_turn(way: str):
+    van_1, gate = refuelling()
+    net = held_by_scrap({"van 1": van_1}, "van 1", MANY)
+
+    async def main() -> list[str]:
+        await let_go(net, van_1, gate, 1)
+        heard = listening(net, {"van 1": van_1})
+        await one_at_a_time(net, way, 2)
+        return heard
+
+    assert asyncio.run(main()) == ["Depot", "van 1"]
+
+
+def test_a_fire_asks_no_net_twice_though_its_offer_lets_another_go():
+    """``Load`` of every van reads outside state, so the library keeps no answer of its filter. Van 1
+    can launch nothing, van 2 is let go and can launch nothing either, and van 3 stays held."""
+    asked: list[str] = []
+
+    def loading(name: str) -> dict[str, Any]:
+        return {"reads_external_state": ExternalState(what="the weather"), "filter": Filters.function(
+            lambda box: asked.append(name) is not None, name=f"the weather allows {name}",
+        )}
+
+    van_2, gate = refuelling(1, **loading("van 2"))
+    van_3, other_gate = refuelling(1, **loading("van 3"))
+    vans = {"van 1": carrying(1, **loading("van 1")), "van 2": van_2, "van 3": van_3}
+    net = held_by_scrap(vans, "van 2", 1, Transition("Tow", lambda van: None, inline=True, inputs=[
+        Arcs.take("van", "Vans", filter=Filters.function(lambda van: van is van_3, name="is van 3")),
+    ]))
+
+    async def main() -> Optional[Any]:
+        refuel = await NetOperations.fire(van_3, "Refuel")
+        await let_go(net, van_2, gate, 1)
+        asked.clear()
+        found = await NetOperations.fire(net)
+        other_gate.set()
+        await NetOperations.wait(net, [refuel])
+        return found
+
+    assert asyncio.run(main()) is None
+    assert asked == ["van 1", "van 2"]
 
 
 # --- where a round resumes ----------------------------------------------------------------------

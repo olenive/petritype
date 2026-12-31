@@ -3092,7 +3092,9 @@ class Launching:
         """One deep step of ``net``: the members of its round in turn, from where the round
         resumes (``NestedNets.round_of``), until one launches: the turns ahead of its own, its own
         selector's choice among what it offers (``Firable.offer``), then the turns behind, each
-        net inside by its own round. What a fire
+        net inside by its own round. Where the net offers nothing, that offer can still end a hold:
+        the nets ahead that were passed over as held, and are held no more, have their turns
+        before those behind. What a fire
         that names no transition does, and a sequential run each round; a concurrent run
         launches otherwise (``petritype.runtime``). A turn
         inside launches there and hands back the firing's handle, its path the way down: its
@@ -3122,8 +3124,10 @@ class Launching:
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
+        held: list[Member] = []
         if deep:
-            found = await Launching.turn(net, "ahead", thread_limit, before_launch=before_launch, begun=begun,
+            found = await Launching.turn(net, NestedNets.turns(net, "ahead"), thread_limit, held=held,
+                                         before_launch=before_launch, begun=begun,
                                          into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
@@ -3131,7 +3135,8 @@ class Launching:
         if own is not None:
             return own
         if deep:
-            found = await Launching.turn(net, "behind", thread_limit, before_launch=before_launch, begun=begun,
+            found = await Launching.turn(net, [*held, *NestedNets.turns(net, "behind")], thread_limit,
+                                         before_launch=before_launch, begun=begun,
                                          into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
@@ -3200,9 +3205,10 @@ class Launching:
     @staticmethod
     async def turn(
         net: Net,
-        part: Literal["ahead", "behind"],
+        members: Sequence[Member],
         thread_limit: ThreadLimit,
         *,
+        held: Optional[list[Member]] = None,
         before_launch: Optional[Callable[[Net, Transition], None]] = None,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
@@ -3210,8 +3216,9 @@ class Launching:
         due_by: Optional[int] = None,
         in_a_run: bool = False,
     ) -> Optional[Firing]:
-        """One firing among the turns of one part of ``net``'s round
-        (``NestedNets.turns``): the first member whose deep step launches. Its
+        """One firing among the turns of ``members`` of ``net``'s round, in their order
+        (``NestedNets.turns``): the first whose deep step launches. One that ``net`` holds still is
+        passed over, asked nothing, and joins ``held`` where given. Its
         transition function is not waited for (``choice``). The round
         resumes after the member, a failed firing as well, and the member's events are
         gathered into ``net``'s log. Its handle is handed back, its path the way down from
@@ -3222,8 +3229,13 @@ class Launching:
         choice it begins is noted in ``begun`` where given, and ``into``, ``goes_on``,
         ``due_by`` and ``in_a_run`` are as for ``choice``."""
         launched: list[_Flight] = [] if into is None else into
-        for member in NestedNets.turns(net, part):
+        still = frozenset().union(*net._holding.values())
+        for member in members:
             if KeptAnswers.quiet(member.net):
+                continue
+            if member.net.net_id in still:
+                if held is not None:
+                    held.append(member)
                 continue
             before = len(launched)
             try:

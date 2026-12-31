@@ -20560,7 +20560,9 @@ class NestedNets:
     (PROTOCOL.md §12.3). It goes round the members once and stops at the first firing, or
     failure, it comes to. The net's own turn is one firing chosen by its own selector or
     tie-break; the turn of a net inside is a deep step of that net, by its own round. A member
-    that can launch and reserve nothing is passed over.
+    that can launch and reserve nothing is passed over. A net inside that was
+    passed over because the net held it still has its turn after all where the net's own offer lets
+    go of it and the net has nothing to launch: before the members that come after the net itself.
 
     The round resumes after the member that last took a turn, which each net keeps
     (``Net._last_turn``): the one whose turn last launched or reserved a firing, one that failed
@@ -20978,7 +20980,7 @@ class NestedNets:
         EncapsulatedNets.ensure_not_driven(net, "a turn")
         launched: list[Any] = []
         try:
-            handle = await Launching.turn(net, part, ThreadLimits.of_net(net), into=launched)
+            handle = await Launching.turn(net, NestedNets.turns(net, part), ThreadLimits.of_net(net), into=launched)
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise
