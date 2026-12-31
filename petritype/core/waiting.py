@@ -19,7 +19,7 @@ from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunction, AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
     NetOperations, NetTimeDeadlines, Offer, Outranker, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, WaitingHolder, WaitingToken,
-    Within, _AmountArcs, _InUse, _Next, _Refusals, _WAITING_SAID,
+    WholeSubnets, Within, _AmountArcs, _InUse, _Next, _Refusals, _WAITING_SAID,
 )
 
 if TYPE_CHECKING:
@@ -132,7 +132,12 @@ class FreeTokenWaiting(BaseModel):
 
     Where the transition would take an amount, and what other firings read of it leaves too
     little, ``token`` is ``None`` and ``amount`` is what it would take (``WaitingAmount``);
-    ``holder`` is the firing that reads the most, the lowest id of several."""
+    ``holder`` is the firing that reads the most, the lowest id of several.
+
+    Where the transition waits for a subnet (``WholeSubnets``), ``token`` names the subnet place alone. ``use`` is
+    ``"read"`` where it would read the whole subnet: ``holder`` is then the firing in flight there, or the one that takes from
+    a port of the subnet or puts into one. It is ``"change"`` where it would do that itself, and
+    ``holder`` is the firing that reads the subnet."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -147,7 +152,7 @@ class FreeTokenWaiting(BaseModel):
     else:
         token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None
-    use: Literal["take", "read", "handed", "at_place"]
+    use: Literal["take", "read", "handed", "at_place", "change"]
     holder: WaitingHolder
 
 
@@ -212,7 +217,7 @@ class HeldBackBy(BaseModel):
     outranker: Optional[Outranker] = None
     token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None
-    use: Optional[Literal["take", "read", "handed", "at_place"]] = None
+    use: Optional[Literal["take", "read", "handed", "at_place", "change"]] = None
 
 
 class WaitedFor(BaseModel):
@@ -625,7 +630,7 @@ class Waits:
                 words = f"firing {due.firing} of transition {transition!r}{of} {reaches}"
         holder = None
         if past and due.kind in Waits.held_kinds(due.net):
-            holder, who = Waits.holder(net, due.net, name, around)
+            holder, who = Waits.holder(net, due.net, name, around, reads=due.kind == "deadline")
             words = f"{words}, its net held by {who}"
         return ClockWaiting(
             words=f"waits for the clock: {words}{Containment.where(path)}", at=ClockStates.instant(due.at),
@@ -654,19 +659,19 @@ class Waits:
         """What, once due in ``net``, waits until the firing that holds the net lets go, as
         ``_Next.kind`` names it: a timed transition, a try, and the deadline of a firing
         between tries or in flight, where a firing or its abandoned function has the token that
-        carries the net, or a net it is inside; the first two alone where one has an arc
+        carries the net, or a net it is inside, or a firing reads whole a subnet it is or is inside; the first two alone where one has an arc
         on a port of a subnet it is or is inside, where a deadline fails its firing at
         the next call; nothing in a net none holds."""
         if net._inside is None:
             return frozenset()
-        if HeldTokens.net_holds(net):
+        if HeldTokens.net_holds(net) or WholeSubnets.is_read(net):
             return frozenset(("due", "try", "deadline"))
         return frozenset() if EncapsulatedNets.held_at_a_port(net) is None else frozenset(("due", "try"))
 
     @staticmethod
-    def first_holder(held: Net) -> tuple[Net, str, Optional[int], Optional[str], str, Optional["_Flight"]]:
+    def first_holder(held: Net, reads: bool = False) -> tuple[Net, str, Optional[int], Optional[str], str, Optional["_Flight"]]:
         """The firing that holds ``held`` (``held_kinds``), the first in the order holders are
-        listed, by a token, else the first at a port: its net, its transition, its id, its
+        listed, by a token, else the first at a port, which with ``reads`` reads the whole subnet: its net, its transition, its id, its
         state where it does not hold the net by being under way, how it was let go of, and the
         firing itself where it has not ended."""
         found = HeldTokens.net_holds(held)
@@ -676,19 +681,19 @@ class Waits:
             state = None if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads"
             flight = None if firing is None else side._live.get(firing)
             return side, transition, firing, state, NetTimeDeadlines.how(firing_ids), flight
-        at_port = EncapsulatedNets.holding_at_ports(held)[0]
+        at_port = next(each for each in EncapsulatedNets.holding_at_ports(held) if each.reads or not reads)
         flight = None if at_port.firing is None else at_port.around._live.get(at_port.firing)
         return at_port.around, at_port.transition, at_port.firing, None, "", flight
 
     @staticmethod
     def holder(
-        net: Net, held: Net, name: Callable[[Net], str], around: Optional[list[Net]],
+        net: Net, held: Net, name: Callable[[Net], str], around: Optional[list[Net]], reads: bool = False,
     ) -> tuple[WaitingHolder, str]:
         """The firing that holds ``held``, ``net`` or a net inside it (``held_kinds``), as
         a value and in words, its net named by ``name`` and appended to ``around`` where no
         path from ``net`` leads down to it: the first in the order holders are listed, by
-        the token, else the first at a port."""
-        side, transition, firing, state, how, flight = Waits.first_holder(held)
+        the token, else the first at a port (``first_holder``)."""
+        side, transition, firing, state, how, flight = Waits.first_holder(held, reads)
         under_way = "in_flight" if flight is None else Retries.state(flight)
         path = Waits.way_down(net, side)
         if path is None and around is not None:
@@ -745,7 +750,7 @@ class Waits:
                 continue
             found = HeldTokens.in_use(net, transition, answer.binding)
             if found is not None:
-                return Waits.free_token(transition.name, path, found, name)
+                return Waits.free_token(transition, path, found, name)
         for member in NestedNets.members(net):
             if KeptAnswers.quiet(member.net):
                 continue
@@ -756,14 +761,19 @@ class Waits:
 
     @staticmethod
     def free_token(
-        transition: str, path: tuple[PathStep, ...], found: _InUse, name: Callable[[Net], str] = _Refusals.library_name,
+        waiting: Transition, path: tuple[PathStep, ...], found: _InUse, name: Callable[[Net], str] = _Refusals.library_name,
     ) -> FreeTokenWaiting:
-        """A transition at ``path`` waits for the free token ``found``: the words a
+        """The transition ``waiting``, at ``path``, waits for the free token ``found``: the words a
         refusal to fire it gives, each net named by ``name``, said where, and the same
         as values."""
+        transition = waiting.name
+        said = WholeSubnets.said(waiting, cast(str, found.place), found.use) if found.subnet else ""
         why = found.why[:-1] if found.why.endswith(".") else found.why
         who = found.who if found.who_of is None else found.who_of(name)
-        if found.amount is None:
+        if found.subnet:
+            token, amount = WaitingToken(place=found.place), None
+            words = f"{said}: {who}, and {why}"
+        elif found.amount is None:
             assert found.token is not None
             token, amount = WaitingToken(place=found.place, id=found.token), None
             words = f"transition {transition!r} waits for a free token: {who}, and {why}"
@@ -1214,7 +1224,7 @@ class Outstanding:
             in_use = HeldTokens.in_use(net, node, answer.binding)
             if in_use is not None:
                 path = Waits.path(look.top, net)
-                said = Waits.free_token(transition, path, in_use, look.name)
+                said = Waits.free_token(node, path, in_use, look.name)
                 holder = said.holder
                 if holder.path is None:  # the net around a subnet, across one of its ports
                     holder = holder.model_copy(update={"path": path[:-1]})

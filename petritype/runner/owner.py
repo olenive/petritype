@@ -180,7 +180,6 @@ from petritype.core.net_components import (
     Transition,
     Place,
     MapPlaceNames,
-    MapTransitionNames,
     NestedNets,
     OutrankedError,
     Outranker,
@@ -462,8 +461,6 @@ class _NetRecord:
     serializable: dict[PlaceKey, bool]
     nested_places: set[PlaceKey]
     place_nodes: dict
-    incoming: dict
-    read: dict
     marking_stamp: int
     # Where each transition stood when ``enabled`` last told it, or at the baseline.
     last_enabled: dict[str, TransitionStatus]
@@ -1581,8 +1578,6 @@ class Owner:
             serializable={key: Serializable.place_type(node.type) for key, node in place_nodes.items()},
             nested_places={key for key, node in place_nodes.items() if node.nested},
             place_nodes=place_nodes,
-            incoming=MapTransitionNames.to_incoming_arcs(net),
-            read=MapTransitionNames.to_read_arcs(net),
             marking_stamp=marking_stamp,
             last_enabled={},
             nested_id=nested_id,
@@ -2156,7 +2151,7 @@ class Owner:
         for name, failure in found.items():
             path, nested_id = where(failure.path)
             told[name] = wire.FailureInside(
-                key=failure.key, **_where(failure.place), token=str(failure.token), path=path, nested_id=nested_id,
+                key=failure.key, **_where(failure.place), token=None if failure.token is None else str(failure.token), path=path, nested_id=nested_id,
                 transition=failure.transition,
                 criterion=None if failure.criterion is None else wire.CriterionPlace(**_where(failure.criterion)), error_type=type(failure.error).__name__, message=self._said(failure.error),
             )
@@ -2451,7 +2446,7 @@ class Owner:
         priority function that raises leaves its priority out and shows it not
         firable and ``priority_failed``; the ``step`` that meets any of them is
         answered ``net_function_failed`` (§5.2)."""
-        return TransitionStatuses._of_net(record.net, (record.place_nodes, record.incoming, record.read))
+        return TransitionStatuses._of_net(record.net)
 
     def _transition_states(self, record: _NetRecord) -> dict[str, wire.TransitionState]:
         net = record.net
@@ -4811,9 +4806,7 @@ def _reached(waits_for: tuple[WaitedFor, ...], at_rest: bool) -> tuple[EndReason
 
 def _waiting_token(token: WaitingToken) -> wire.WaitingToken:
     """A token a waiting answer or a status names, as the wire carries it (§5)."""
-    if isinstance(token.place, Port):
-        return wire.WaitingToken(place=token.place.place, port=token.place.port, id=str(token.id))
-    return wire.WaitingToken(place=token.place, id=str(token.id))
+    return wire.WaitingToken(**_where(token.place), id=None if token.id is None else str(token.id))
 
 
 def _told(status: TransitionStatus, waiting_for_thread: bool) -> tuple:

@@ -1254,14 +1254,14 @@ class WorkInside(Wire):
 class FailureInside(Wire):
     """The function that failed in a net inside, on account of which the key ``key`` of a
     token is false, and a filter of a transition with no binding refused the token (§5.2): the
-    token's place and id; the way to the failed function's net, as a ``path`` from the loaded net,
+    token's place and id, absent for a subnet that the arc reads whole; the way to the failed function's net, as a ``path`` from the loaded net,
     and that net's nested id; its transition, or the place that its completion criterion names,
     one of the two; and the type and the message of its error."""
 
     key: str
     place: str
     port: Optional[str] = None
-    token: str
+    token: Optional[str] = None
     path: Optional[list["PathStep"]] = None
     nested_id: Optional[str] = None
     transition: Optional[str] = None
@@ -1523,11 +1523,12 @@ class ClockReading(Wire):
 
 class WaitingToken(Wire):
     """A token a ``waiting`` names (§5): its ``place``, ``port`` beside it for a port
-    of one of the net's subnet places, and its ``id``, a string (§2)."""
+    of one of the net's subnet places, and its ``id``, a string (§2). Without ``id``, the subnet of
+    the subnet place ``place``, which an arc reads whole (§5.1)."""
 
     place: str
     port: Optional[str] = None
-    id: str
+    id: Optional[str] = None
 
 
 class WaitingAmount(Wire):
@@ -1577,7 +1578,7 @@ class Waiting(Wire):
     clock: Optional["Waiting"] = None
     token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None
-    use: Optional[Literal["take", "read", "handed", "at_place"]] = None
+    use: Optional[Literal["take", "read", "handed", "at_place", "change"]] = None
     holder: Optional[WaitingHolder] = None
 
 
@@ -1597,7 +1598,7 @@ class HeldBackBy(Wire):
     outranked_by: Optional[OutrankedBy] = None
     token: Optional[WaitingToken] = None
     amount: Optional[WaitingAmount] = None
-    use: Optional[Literal["take", "read", "handed", "at_place"]] = None
+    use: Optional[Literal["take", "read", "handed", "at_place", "change"]] = None
 
 
 class WaitedFor(Wire):

@@ -30,6 +30,7 @@ from petritype import (
     Arcs,
     Clock,
     EncapsulatedNetError,
+    Filters,
     FiringCounts,
     HeldByFiringError,
     Launched,
@@ -367,12 +368,15 @@ class PortLimitsMachine(RuleBasedStateMachine):
                     auto_concurrency=2,
                     inline=True,
                 ),
+                Transition(
+                    "OuterLook", lambda whole: None, inputs=[Arcs.read("whole", "Sub")], waits_for_launch=True, auto_concurrency=2, inline=True,
+                ),
             ],
             exposed=True,
         )
         self.prev_port_present = len(self.sub.place("PortP").tokens)
 
-    @rule(tname=st.sampled_from(("OuterTake", "OuterPut")))
+    @rule(tname=st.sampled_from(("OuterTake", "OuterPut", "OuterLook")))
     def fire_outer(self, tname: str) -> None:
         assert self.outer is not None
         try:
@@ -380,7 +384,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
         except PetritypeError:
             pass
 
-    @rule(tname=st.sampled_from(("OuterTake", "OuterPut")), do_cancel=st.booleans())
+    @rule(tname=st.sampled_from(("OuterTake", "OuterPut", "OuterLook")), do_cancel=st.booleans())
     def resolve_outer_reservation(self, tname: str, do_cancel: bool) -> None:
         assert self.outer is not None
         try:
@@ -448,6 +452,8 @@ class PortLimitsMachine(RuleBasedStateMachine):
     @invariant()
     def check_port_limits_counted_once(self) -> None:
         assert self.outer is not None and self.sub is not None
+        reserved = {firing.transition for firing in NetOperations.firings_reserved(self.outer)}
+        assert "OuterLook" not in reserved or reserved == {"OuterLook"}, "no other firing changes a subnet that one reads"
         port_place = self.sub.place("PortP")
         assert port_place.capacity is not None
 
@@ -670,11 +676,20 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
 
 class Turning:
     """A net as a plain reckoning has it: ``own`` firings to make, the nets inside it, each with
-    whether it is autonomous, and the member that last took a turn."""
+    whether it is autonomous, and the member that last took a turn. One that ``reads`` its subnet makes its
+    own only while that is quiescent."""
 
-    def __init__(self, own: int, inside: list[tuple[bool, "Turning"]]) -> None:
+    def __init__(self, own: int, inside: list[tuple[bool, "Turning"]], reads: bool = False) -> None:
         self.own, self.inside, self.last = own, inside, 0
+        self.reads = reads and len(inside) > 1  # the second net inside is a subnet
         self.name = 0
+
+    def can_fire(self) -> bool:
+        """Whether the net's own transition is enabled."""
+        return self.own > 0 and not (self.reads and self.inside[1][0] and self.inside[1][1].has_work())
+
+    def has_work(self) -> bool:
+        return self.can_fire() or any(autonomous and each.has_work() for autonomous, each in self.inside)
 
     def named(self, numbers: Iterator[int]) -> "Turning":
         self.name = next(numbers)
@@ -691,7 +706,7 @@ class Turning:
             member = members[which]
             fired = None
             if member is None:
-                if self.own:
+                if self.can_fire():
                     self.own, fired = self.own - 1, self.name
             else:
                 fired = member.turn()
@@ -708,17 +723,20 @@ class Turning:
             else Place(f"Box {at}", Net, [net], nested=True, autonomous=autonomous)
             for at, (autonomous, net) in enumerate(inside)
         ]
-        net = NetOperations.build([
-            *places, Place("In", int, list(range(self.own))),
-            Transition("Work", lambda x: None, inputs=[Arcs.take("x", "In")], inline=True),
-        ], exposed=True)
+        work = Transition("Work", lambda x: None, inputs=[Arcs.take("x", "In")], inline=True) if not self.reads else Transition(
+            "Work", lambda x, sub: None, inline=True,
+            inputs=[Arcs.take("x", "In"), Arcs.read("sub", "Sub 1", filter=Filters.equal("quiescent", True))],
+        )
+        net = NetOperations.build([*places, Place("In", int, list(range(self.own))), work], exposed=True)
         nets[net.net_id] = self.name
         return net
 
 
 TURNING = st.recursive(
     st.builds(Turning, st.integers(0, 3), st.just([])),
-    lambda inner: st.builds(Turning, st.integers(0, 3), st.lists(st.tuples(st.sampled_from([True, True, False]), inner), max_size=3)),
+    lambda inner: st.builds(
+        Turning, st.integers(0, 3), st.lists(st.tuples(st.sampled_from([True, True, False]), inner), max_size=3), st.booleans(),
+    ),
     max_leaves=8,
 )
 

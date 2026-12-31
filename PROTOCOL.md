@@ -161,7 +161,7 @@ without parsing `message`:
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net, the instant it is due and the clock's reading (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
-| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, unless the arc moves it (§5.2), or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries; `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away or bring in a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
+| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, a subnet that it or a firing it waits for reads whole (§12.3, `tokens_being_read`), or one carrying a net with a firing in flight, unless the arc moves it (§5.2), or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries; `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away or bring in a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
 | `thread_unavailable` | the system refused a thread, no call counting (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
@@ -415,7 +415,7 @@ any other, since neither launches until that firing lets go (since
 | `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
 | `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a driven one included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try, or deadline of a firing between tries or in flight (in flight since 2026-12-29, unless its function returned in time), but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
-| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several |
+| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several. Where a transition waits for a subnet that a read arc reads whole (§12.3, since 2026-12-31), `token` is `{place}`, the subnet place alone. `use` is `"read"` where the transition reads the subnet, and `holder` is then the firing in flight there, or the one that takes from a port of it or puts into one, with its own `state`; it is `"change"` where the transition would do that itself, and `holder` is a firing that reads the subnet |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too, the first of several to take hold (§12.3), as `clock` names it too |
 
 A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
@@ -574,7 +574,7 @@ once per generation and lays it out.
 - `arcs[]`: each arc's `name`, as its transition declares it (an input's is
   what the transition function is handed its tokens as, an output's names
   its result); `place`; `port?`, one of the place's ports when `place` is a
-  subnet place (§12.7); `transition`; and `direction`, `"in"` place to
+  subnet place, and absent on a read arc that reads the whole subnet (§12.7); `transition`; and `direction`, `"in"` place to
   transition or `"out"` transition to place. No two arcs of one transition
   in one direction share a name, so a reader keys an arc by its transition,
   its direction and its name. An input arc also carries:
@@ -1014,7 +1014,8 @@ once per generation and lays it out.
   which the function failed; `transition` its transition there, or, where it is
   the filter of a completion criterion, `criterion`, `{place, port?}`, the place
   that this names, one of the two; and
-  `error_type` and `message` its error. Where the net has another transition
+  `error_type` and `message` its error. `token` is absent where the arc reads the whole
+  subnet of `place`. Where the net has another transition
   enabled or a firing under way, `quiescent` is false whatever the function says,
   and where another criterion is not met `completed` is, and this is absent. In a filter that joins several, the part that refused the
   token is the one that reads the key:
@@ -1026,7 +1027,8 @@ once per generation and lays it out.
 - `no_completion_criteria?` (since 2026-12-31): present exactly when it has no
   binding, and an arc of it is not met because the key `completed` (§13.1) is
   absent from a token, no net of which declares completion criteria: `{place,
-  port?, id}`, the first such token of the first such arc. Its filter refused or
+  port?, id?}`, the first such token of the first such arc, or, without `id`, the subnet of
+  `place` that the arc reads whole. Its filter refused or
   counted the token as `failure_inside` says.
 - `outranked_by?`: for an enabled transition that priority holds back, what
   holds it back: `{transition, priority}`, the transition the `outranked`
@@ -2816,6 +2818,16 @@ the list counted from 0.
   passes over it wherever its turn would come. Several firings may be in
   flight across the tree, so the lines of two firings may interleave; each
   names its firing and, inside `nested`, its net.
+- **A firing that reads a whole subnet** (§12.7) holds it as a firing at a port
+  does, from its reservation or its launch until it ends. Besides, nothing in the
+  subnet, at any depth, lands or fails meanwhile: a deadline that passes there
+  is acted on once the firing has ended. A transition that would read the subnet waits
+  for a free token (§5.2) while a firing is in flight in the subnet, at any depth, which
+  the library then holds still, or while a firing that takes from a port of the
+  subnet or puts into one is reserved, in flight or between tries. A
+  transition with such an arc on a port waits in the same way for each firing that reads
+  the subnet. Firings that read the subnet, or only read at a port, go on beside one
+  another.
 - **A net held still.** While a transition that is firable waits for a token
   whose net has a firing in flight, that net launches nothing new, and a
   `launch` addressed to it is `net_held`. A `step`, a `fire` naming no
@@ -3046,8 +3058,10 @@ lives as long as the outer net (§12.6). The net around it reaches it only
 through its **port places**: places of the subnet that the subnet's
 definition marks as ports, each an ordinary place or a nested place, never a
 subnet place. The outer net's arcs use a port place as they use a place of
-its own, with every form of input arc and every way of choosing an output, and
-nothing else of the subnet can be named by the outer net. A port is named
+its own, with every form of input arc and every way of choosing an output. A
+read arc can also name the subnet place without a port: it reads the whole
+subnet, and hands its function the subnet's net. Nothing else of the subnet can
+be named by the outer net. A port is named
 from outside by a pair, its subnet place and its own name, never by a
 combined name: place names are unique within a net, and port names within a
 subnet. A token crosses between a subnet and the net around it only by a
@@ -3071,7 +3085,12 @@ at whatever depth, and the loaded net is the one the process loaded.
   each port place carries `port: true`, as the port places of every net do
   in its own topology (§5.1). The
   outer topology lists no other place of the subnet, and an arc of the
-  outer net names a port with `port` beside `place`:
+  outer net names a port with `port` beside `place`. An input arc whose `does` is
+  `"read"` and whose `place` is a subnet place, with no `port` (since 2026-12-31),
+  reads the whole subnet. It carries no `list_of`, and its `filter` may name
+  the keys `quiescent` and `completed` (§13.1). A subnet is no token, so
+  no list of a firing's tokens names it. A drawing ends the arc at the head of the
+  subnet's box, where its name is. A port is named so:
 
   ```json Topology
   {"places": [{"name": "Door", "type_name": "Hero", "serializable": false},

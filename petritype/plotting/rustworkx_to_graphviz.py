@@ -2,7 +2,7 @@ import io
 import subprocess
 import json
 from fractions import Fraction
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
+from typing import AbstractSet, Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 from petritype._optional import require
 
 require("rustworkx", "viz")
@@ -466,15 +466,26 @@ class NodeLabel:
         return attrs
 
     @staticmethod
-    def port_cells(places) -> dict[Port, str]:
+    def port_cells(places) -> dict[PlaceKey, str]:
         """For every port of every subnet place among ``places``, the record field
         its cell is drawn as, by position (``port0``, ``port1``, ...), so no
-        character of a port's name reaches the drawing's syntax."""
-        return {
-            Port(place.name, port.name): f"port{index}"
-            for place in places if isinstance(place, SubnetPlace)
-            for index, port in enumerate(place.ports)
-        }
+        character of a port's name reaches the drawing's syntax; and for each subnet place, by its name, that of
+        the head of its box, ``whole``, where an arc that reads the whole subnet ends."""
+        cells: dict[PlaceKey, str] = {}
+        for place in places:
+            if isinstance(place, SubnetPlace):
+                cells[place.name] = "whole"
+                cells.update({Port(place.name, port.name): f"port{index}" for index, port in enumerate(place.ports)})
+        return cells
+
+    @staticmethod
+    def read_whole(nodes) -> frozenset[str]:
+        """The names that a read arc of a transition among ``nodes`` gives its place: for a subnet place, one whose
+        whole subnet it reads."""
+        return frozenset([
+            arc.place for node in nodes if isinstance(node, Transition)
+            for arc in node.inputs if arc.does == "read" and isinstance(arc.place, str)
+        ])
 
     @staticmethod
     def caption(tie_break: str, selector: Optional[str]) -> Optional[str]:
@@ -516,7 +527,7 @@ class NodeLabel:
 
     @staticmethod
     def reach_cell(
-        holder: PlaceKey, place: str, reached: Mapping[PlaceKey, Sequence[str]], cells: Mapping[Port, str],
+        holder: PlaceKey, place: str, reached: Mapping[PlaceKey, Sequence[str]], cells: Mapping[PlaceKey, str],
     ) -> Optional[str]:
         """The record field the cell of ``place``, a place of the nets the tokens of
         ``holder`` carry, is drawn as (``reached_places``), by position:
@@ -540,7 +551,7 @@ class NodeLabel:
     @staticmethod
     def subnet_place(
         node: SubnetPlace, reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
-        criteria: Sequence[CompletionCriterion] = (),
+        criteria: Sequence[CompletionCriterion] = (), read_whole: AbstractSet[str] = frozenset(),
     ) -> str:
         """An encapsulated subnet place's record label, for ``shape=Mrecord`` (a box with
         rounded corners): its name as the title, the template that built its
@@ -552,11 +563,13 @@ class NodeLabel:
         arc ends at a port's cell through the cell's field (``port_cells``). A port
         whose tokens carry nets that a reach names (``reached``, as
         ``reached_places`` gives it) holds a cell for each of those places under
-        its name, as a place does (``with_cells``)."""
+        its name, as a place does (``with_cells``). An arc that reads the whole subnet
+        (``read_whole``) ends at the head, where the name is."""
         title = node.name if node.subnet.template is None else f"{node.name}\n({node.subnet.template})"
         caption = NodeLabel.net_caption(node.subnet)
         if caption is not None:
             title = f"{title}\n{caption}"
+        head = ("<whole> " if node.name in read_whole else "") + NodeLabel.record_text(title)
         each = []
         for index, port in enumerate(node.ports):
             named = [each for each in criteria if each.place == Port(node.name, port.name)]
@@ -573,9 +586,7 @@ class NodeLabel:
             else:
                 each.append(f"<port{index}> {words}")
         cells = "|".join(each)
-        if not cells:
-            return "{" + NodeLabel.record_text(title) + "}"
-        return "{" + NodeLabel.record_text(title) + "|{" + cells + "}}"
+        return "{" + head + "}" if not cells else "{" + head + "|{" + cells + "}}"
 
     @staticmethod
     def filter_label(filter: Filter) -> str:
@@ -613,9 +624,9 @@ class NodeLabel:
 
     @staticmethod
     def arc_port(
-        arc: Any, cells: Mapping[Port, str], reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
+        arc: Any, cells: Mapping[PlaceKey, str], reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
     ) -> dict[str, str]:
-        """The attribute that ends an arc on a port at the port's cell: the arc's
+        """The attribute that ends an arc on a port at the port's cell, and one that reads a whole subnet at the head of its box: the arc's
         tail for an input arc, a non-consuming one included, its head for an
         output arc; nothing for an arc on a place of the net's own. A reach
         entry's arrow ends at the cell of its place (``reach_cell``, ``reached`` as
@@ -1045,6 +1056,7 @@ class RustworkxToGraphviz:
             magenta_outlined_places |= {arc.place for arc in fired.outputs}
         cells = NodeLabel.port_cells(net.places)
         reached = NodeLabel.reached_places(net.transitions)
+        read_whole = NodeLabel.read_whole(net.transitions)
         criteria: dict[PlaceKey, list[CompletionCriterion]] = {}
         for criterion in net.completion_criteria:
             criteria.setdefault(criterion.place, []).append(criterion)
@@ -1099,14 +1111,14 @@ class RustworkxToGraphviz:
                 return {**NodeLabel.quantitative_place(node, net.exposed, criteria.get(node.name, ())), "color": "black", "penwidth": "1"}
             elif isinstance(node, SubnetPlace):
                 attrs = {
-                    "label": NodeLabel.subnet_place(node, reached, net.completion_criteria),
+                    "label": NodeLabel.subnet_place(node, reached, net.completion_criteria, read_whole),
                     'fillcolor': 'lightskyblue',
                     'style': 'filled',
                     'shape': 'Mrecord',
                     'color': 'black',
                     'penwidth': '1'
                 }
-                if any(Port(node.name, port.name) in magenta_outlined_places for port in node.ports):
+                if node.name in magenta_outlined_places or any(Port(node.name, port.name) in magenta_outlined_places for port in node.ports):
                     attrs['color'] = 'magenta'
                     attrs['penwidth'] = '2'
                 return attrs

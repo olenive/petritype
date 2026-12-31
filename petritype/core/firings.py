@@ -67,7 +67,7 @@ import logging
 import math
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -99,6 +99,7 @@ from petritype.core.net_components import (
     Retries,
     Selection,
     Stage1Binding,
+    SubnetInUseError,
     ThreadLimit,
     ThreadLimits,
     ThreadUnavailableError,
@@ -110,6 +111,7 @@ from petritype.core.net_components import (
     UnknownTransitionError,
     Visit,
     WaitingForThreadError,
+    WholeSubnets,
     WorkInsideTokens,
     _AmountArcs,
     _FailedTry,
@@ -1558,7 +1560,7 @@ class Flights:
         it ended."""
         net, firing_ids = flight.net, flight.firing_ids
         if not (flight.left or Flights._fails_between_tries(flight)) \
-                or not held_too and HeldTokens.held_still(net) is not None:
+                or not held_too and (HeldTokens.held_still(net) is not None or WholeSubnets.is_read(net)):
             return False
         if flight.left:
             Flights.end_cancelled(flight)
@@ -3063,6 +3065,16 @@ class Launching:
             raise NotEnabledError(transition.name, act, "no binding")
         if found.amount is not None:
             raise _AmountArcs.refused(transition, found, act)
+        if found.subnet:
+            place, who_of = cast(str, found.place), found.who_of
+            said = WholeSubnets.said(transition, place, found.use)
+            in_use = SubnetInUseError(
+                transition.name, act, place, found.holder, found.busy if found.carrier else found.firing, said, found.who, found.why,
+                found.between_tries,
+            )
+            if who_of is not None:
+                _Refusals.naming(in_use, lambda name: _Refusals.subnet_in_use_words(act, said, who_of(name), found.why))
+            raise in_use
         if found.carrier:
             refusal: Exception = CarrierBusyError(
                 transition.name, act, found.holder, found.who, found.why, found.state == "reserved",

@@ -287,7 +287,7 @@ class OutsideWrites:
         ``Port`` pair, in the same order (``EncapsulatedNets.holding_at_ports``). A ``knob``, a parameter or a switch, what a
         control does, named ``by_control``, and a load, ``whole_state``, are refused in words
         of their own on the very net a firing holds."""
-        itself = bool(net._holds) and (knob or whole_state or by_control is not None)
+        itself = (knob or whole_state or by_control is not None) and EncapsulatedNets.held_with_a_token(net)
         why = None if by_control is None else _PRESS_WHY
         said = act if by_control is None or not itself else by_control
         holds = HeldTokens.holding_still(net)
@@ -297,7 +297,7 @@ class OutsideWrites:
             yield _Refusals.held_by_firing(net, said, "other", whole_state, why=why, place=place)
         for at in EncapsulatedNets.holding_at_ports(net, place.place if isinstance(place, Port) else None):
             yield _Refusals.subnet_held(
-                net, act, at.place, at.transition, at.state == "reserved", at.inside, at.state == "between_tries", at.firing,
+                net, act, at.place, at.transition, at.state == "reserved", at.inside, at.state == "between_tries", at.firing, at.reads,
             )
 
     @staticmethod

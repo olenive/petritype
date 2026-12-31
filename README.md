@@ -471,6 +471,30 @@ firing took does not count for `at_least`, and still counts for
 and completion stops nothing.
 See [nets inside nets](https://github.com/olenive/petritype/blob/main/rules/nets-inside-nets.md).
 
+A read arc that names a subnet place without a port reads the whole subnet,
+and can filter on the same two keys:
+
+```python whole
+from petritype import Arcs, Filters, Net, NetOperations, Place, SubnetPlace, Transition
+
+hold = NetOperations.build([
+    Place("Hatch", str, ["tea"], port=True), Place("Crates", str),
+    Transition("Stow", lambda crate: crate, inputs=[Arcs.take("crate", "Hatch")], outputs=[Arcs.output("crates", "Crates")]),
+])
+
+def sail(hold: Net, order: str) -> None:
+    print(order, hold.place("Crates").tokens)  # north ['tea']
+
+harbour = NetOperations.build([
+    SubnetPlace("Hold", hold), Place("Orders", str, ["north"]),
+    Transition("Sail", sail, inputs=[
+        Arcs.read("hold", "Hold", filter=Filters.equal("quiescent", True)), Arcs.take("order", "Orders"),
+    ]),
+])
+```
+
+Nothing else changes the subnet until that firing has ended.
+
 To group nodes in a drawing without changing execution, set
 `group="Walk"` on each.
 

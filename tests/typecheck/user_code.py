@@ -1203,7 +1203,7 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         assert_type(waiting, FreeTokenWaiting)
         token: WaitingToken = waiting.token
         place: Union[str, Port] = token.place
-        use: Literal["take", "read", "handed", "at_place"] = waiting.use
+        use: Literal["take", "read", "handed", "at_place", "change"] = waiting.use
         holder: WaitingHolder = waiting.holder
         down: Optional[tuple[PathStep, ...]] = holder.path
         state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"] = holder.state

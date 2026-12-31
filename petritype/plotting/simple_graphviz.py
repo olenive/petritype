@@ -3,7 +3,7 @@ Simple Graphviz Visualization used in examples.
 """
 
 import logging
-from typing import Mapping, Optional, Sequence
+from typing import AbstractSet, Mapping, Optional, Sequence
 
 from petritype._optional import require
 
@@ -53,7 +53,7 @@ class SimpleGraphvizVisualization:
     @staticmethod
     def flow_node_attr_fn(
         node, exposed: bool = False, failing: Optional[Mapping[str, tuple[int, Timing, bool]]] = None,
-        reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
+        reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None, read_whole: AbstractSet[str] = frozenset(),
     ):
         """A node's Graphviz attributes. A port, a place its net marks ``port=True``, has
         ``dotted`` added to its style (``NodeLabel.add_style``), drawn ``"filled,dotted"``
@@ -65,7 +65,8 @@ class SimpleGraphvizVisualization:
         (``RustworkxGraph.failing``). ``reached`` is the places of the nets a place's
         tokens carry that an arc's reach names (``NodeLabel.reached_places``): such a
         place is a box with rounded corners holding a cell for each, and so is a
-        port's cell on a subnet place (``NodeLabel.with_cells``)."""
+        port's cell on a subnet place (``NodeLabel.with_cells``). ``read_whole`` names the subnet places whose
+        whole subnet an arc reads (``NodeLabel.read_whole``)."""
         if isinstance(node, Place):
             attrs = {
                 "label": SimpleGraphvizVisualization.place_node_label(node),
@@ -91,7 +92,7 @@ class SimpleGraphvizVisualization:
         elif isinstance(node, SubnetPlace):
             # Closed: a box with rounded corners, a cell per port (NodeLabel.subnet_place).
             return {
-                "label": NodeLabel.subnet_place(node, reached),
+                "label": NodeLabel.subnet_place(node, reached, read_whole=read_whole),
                 'color': 'lightskyblue',
                 'style': 'filled',
                 'shape': 'Mrecord'
@@ -123,12 +124,13 @@ class SimpleGraphvizVisualization:
         reached = NodeLabel.reached_places(executable_pydigraph.nodes())
         exposed_net = RustworkxGraph.is_exposed(executable_pydigraph)
         attrs = getattr(executable_pydigraph, "attrs", None)
+        read_whole = NodeLabel.read_whole(executable_pydigraph.nodes())
         failing = attrs.get("failing") if isinstance(attrs, dict) else None
         params = attrs.get("params", {}) if isinstance(attrs, dict) else {}
 
         def node_attr_fn(node):
             drawn = SimpleGraphvizVisualization.flow_node_attr_fn(
-                node, exposed=exposed_net, failing=failing, reached=reached,
+                node, exposed=exposed_net, failing=failing, reached=reached, read_whole=read_whole,
             )
             return NodeLabel._name_params(drawn, params.get(node.name, ())) if isinstance(node, Transition) else drawn
 

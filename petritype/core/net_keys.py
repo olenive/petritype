@@ -22,7 +22,7 @@ from petritype.core.filters import COMPLETED, QUIESCENT, GuardParts
 from petritype.core.net_components import (
     _ArcLimits, _Asks, _ByKey, _Holdings, _KeptKeys, _named, _NETS_BY_ID, _paired_values, _piece_numbers, _place_words, _ReachedInto, Arcs, Batches, CompletionCriterion,
     Containment, FailureInside, HeldTokens, InputArc, KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, PlaceKey,
-    PlaceLimits, Port, QuantitativePlace, SubnetPlace, Transition, WaitingToken,
+    PlaceLimits, Port, QuantitativePlace, SubnetPlace, Transition, WaitingToken, WholeSubnets,
 )
 from petritype.core.quantities import QuantityJudging
 
@@ -613,10 +613,9 @@ class Reads:
             inner for inner in Containment.carried(token) if Containment.way(inner, failed.net) is not None
         )
         below = Containment.way(carried, failed.net) or ()
-        token_id = place._token_ids[index]
+        token_id, within = WholeSubnets.named(place, index, carried)
         return FailureInside(
-            key=name, place=arc.place, token=token_id,
-            path=(*Containment.way_into(arc.place, token_id, Containment.name_in(token, carried)), *below),
+            key=name, place=arc.place, token=token_id, path=(*Containment.way_into(arc.place, token_id, within), *below),
             transition=failed.transition, criterion=failed.criterion, error=failed.error,
         )
 
@@ -625,7 +624,10 @@ class Reads:
         """The token from which the key ``completed`` is absent, where that holds ``transition`` back
         (``_holding_back``)."""
         found = Reads._holding_back(net, transition, notes, lambda verdict: verdict.value is None)
-        return None if found is None else WaitingToken(place=found[0].place, id=found[1]._token_ids[found[2]])
+        if found is None:
+            return None
+        arc, place, index, *_rest = found
+        return WaitingToken(place=arc.place, id=None if place._whole_subnet else place._token_ids[index])
 
     @staticmethod
     def _holding_back(
@@ -751,13 +753,19 @@ class Reads:
             f"transition {failure.transition!r}" if failure.criterion is None
             else f"the completion criterion on {_named(failure.criterion)}"
         )
+        of, there = (
+            (f"token {failure.token} at {_place_words(failure.place)}", "its net") if failure.token is not None
+            else (f"the subnet of {failure.place!r}", "it")
+        )
         return (
-            f"key {failure.key!r} of token {failure.token} at {_place_words(failure.place)} is false because {whose} "
-            f"in its net could not be judged: {type(failure.error).__name__}: {failure.error}"
+            f"key {failure.key!r} of {of} is false because {whose} in {there} could not be judged: "
+            f"{type(failure.error).__name__}: {failure.error}"
         )
 
     @staticmethod
     def absent_words(token: WaitingToken) -> str:
         """That the key ``completed`` is absent from ``token``, in the words that end a refusal to fire
         the transition that holds back."""
+        if token.id is None:
+            return f"key {COMPLETED!r} of the subnet of {token.place!r} is absent: it declares no completion criteria"
         return f"key {COMPLETED!r} of token {token.id} at {_place_words(token.place)} is absent: its nets declare no completion criteria"

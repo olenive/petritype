@@ -219,6 +219,9 @@ _BUSY_WHY = (
     "of a transition that has one try and does not wait for its launch. Fire it again once that firing has landed."
 )
 
+# Why a read arc that names a whole subnet waits, and why one that takes from a port of it or puts into one does.
+_WHOLE_SUBNET_WHY = "a firing reads a subnet only while no other changes it, so that what it read is still true when it lands"
+
 # What ends the hold of a firing between tries, which no request launches.
 _BETWEEN_TRIES_UNTIL = "until it lands, fails for good or is cancelled"
 
@@ -1306,6 +1309,30 @@ class TokensBeingReadError(PetritypeError, ValueError):
         super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
+class SubnetInUseError(TokensBeingReadError):
+    """A ``fire`` naming a transition that is enabled and firable but waits for a subnet
+    (``rules/nets-inside-nets.md`` 5): it reads the whole of it while a firing is in flight there, at any depth, or
+    while another firing that takes from a port of the subnet or puts into one is under way; or it does that itself
+    while another firing reads the whole subnet. Nothing changed.
+
+    Attributes:
+        transition: The transition named.
+        act: What was refused, in a few words.
+        place: The subnet place.
+        holder: The transition of the firing it waits for.
+        firing: That firing's id, ``None`` where it is not found.
+        between_tries: Whether that firing waits between tries.
+    """
+
+    def __init__(
+        self, transition: str, act: str, place: str, holder: str, firing: Optional[int], said: str, who: str, why: str,
+        between_tries: bool = False,
+    ):
+        super().__init__(transition, act, holder, firing, who, why, between_tries)
+        self.place = place
+        self.args = (_Refusals.subnet_in_use_words(act, said, who, why),)
+
+
 class CarrierBusyError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is enabled and firable but waits for a
     free token: each binding it has takes or reads a token that
@@ -1828,30 +1855,31 @@ class _Refusals:
     @staticmethod
     def subnet_held_words(
         act: Optional[str], net: str, place: str, transition: str, reserved: bool, inside: bool,
-        between_tries: bool = False, firing: Optional[int] = None,
+        between_tries: bool = False, firing: Optional[int] = None, reads: bool = False,
     ) -> str:
         """``SubnetHeldError``'s sentence: ``act`` on ``net``, named as first named,
         refused since the subnet of ``place``, the net or one it is ``inside``, is
         held still, saying when it can be done; the bare reason without an ``act``. It names
-        ``firing``, whose id an error a program made itself may lack."""
+        ``firing``, whose id an error a program made itself may lack, and says whether that ``reads`` the whole
+        subnet."""
         state = (
             f"between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries else "reserved" if reserved else "in flight"
         )
         held = (
             f"the subnet of {place!r}{', which it is inside,' if inside else ''} is held still while "
-            f"{'a firing' if firing is None else f'firing {firing}'} of transition {transition!r}, which has an arc on "
-            f"one of its ports, is {state}"
+            f"{'a firing' if firing is None else f'firing {firing}'} of transition {transition!r}, which "
+            f"{'reads the whole subnet' if reads else 'has an arc on one of its ports'}, is {state}"
         )
         return held if act is None else f"{act} on {net} is refused: {held}. {_ONCE_IT_ENDED}"
 
     @staticmethod
     def subnet_held(
         net: "Net", act: str, place: str, transition: str, reserved: bool, inside: bool, between_tries: bool = False,
-        firing: Optional[int] = None,
+        firing: Optional[int] = None, reads: bool = False,
     ) -> "SubnetHeldError":
         """The ``SubnetHeldError`` the rule raises, keeping the net."""
         refusal = SubnetHeldError(
-            place, transition, reserved, act, EncapsulatedNets.label(net), inside, between_tries, firing=firing,
+            place, transition, reserved, act, EncapsulatedNets.label(net), inside, between_tries, firing=firing, reads=reads,
         )
         refusal._nets = (net,)
         return refusal
@@ -2066,6 +2094,12 @@ class _Refusals:
         refused, since ``transition`` waits for the free token ``who`` holds, and
         ``why``."""
         return f"{act} is refused: transition {transition!r} waits for a free token: {who}, and {why}"
+
+    @staticmethod
+    def subnet_in_use_words(act: str, said: str, who: str, why: str) -> str:
+        """``SubnetInUseError``'s sentence: ``act`` refused, since the transition, ``said`` with the subnet it waits for,
+        waits for the firing ``who`` names, and ``why``."""
+        return f"{act} is refused: {said}: {who}, and {why}"
 
     @staticmethod
     def library_name(net: "Net") -> str:
@@ -2371,7 +2405,7 @@ class _Refusals:
         if isinstance(error, SubnetHeldError):
             return _Refusals.subnet_held_words(
                 None, "", error.place, error.transition_name, error.reserved, error._inside, error.between_tries,
-                error.firing,
+                error.firing, error.reads,
             )
         if isinstance(error, HeldByFiringError) and error._who_of is not None:
             return error._who_of(first)
@@ -2435,7 +2469,7 @@ class _Refusals:
         if isinstance(error, SubnetHeldError) and error._nets:
             return _Refusals.subnet_held_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.place, error.transition_name,
-                error.reserved, error._inside, error.between_tries, error.firing,
+                error.reserved, error._inside, error.between_tries, error.firing, error.reads,
             )
         if isinstance(error, NetHeldError) and error._nets:
             return _Refusals.net_held_words(
@@ -2562,7 +2596,7 @@ class TransitionFailedError(PetritypeError, RuntimeError):
 class SubnetHeldError(HeldByFiringError, RuntimeError):
     """A subnet, or a net inside one at any depth, is held still while a firing of
     the net around the subnet, reserved, in flight or between tries, has an arc other
-    than an inhibitor arc on one of its ports (``NestedNets.held_subnets``): from outside,
+    than an inhibitor arc on one of its ports, or reads the whole subnet (``NestedNets.held_subnets``): from outside,
     through any handle, it is refused a fire, a step, a run, a launch, a cancel, a
     write (at its port through the net around included), a setting, a clock act, a
     control's press, a load and a scope (``NestedNets.subnet_scope``), nothing
@@ -2578,12 +2612,14 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         reserved: Whether that firing is reserved and waits for its launch.
         between_tries: Whether it waits between tries.
         firing: That firing's id.
+        reads: Whether it reads the whole subnet.
         transition: The transition, as ``transition_name``.
     """
 
     def __init__(
         self, place: str, transition_name: str, reserved: bool = False, act: Optional[str] = None,
         net: Optional[str] = None, inside: bool = False, between_tries: bool = False, *, firing: Optional[int] = None,
+        reads: bool = False,
     ):
         self.place = place
         self.transition_name = transition_name
@@ -2591,6 +2627,7 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         self.token = None
         self.firing = firing
         self.reserved = reserved
+        self.reads = reads
         self.between_tries = between_tries
         self.net = net or ""
         self.act = act or ""
@@ -2601,7 +2638,7 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         self._inside = inside
         words = _Refusals.subnet_held_words(
             act, _Refusals.library_words(net)[0] if net is not None else "", place, transition_name, reserved, inside,
-            between_tries, firing,
+            between_tries, firing, reads,
         )
         Exception.__init__(self, words if act is not None else f"{words}. {_ONCE_IT_ENDED}")
 
@@ -3084,6 +3121,9 @@ def _change_autonomous(place: Any, holds_nets: bool, autonomous: Any, assign: Ca
     before = place.__dict__.get("autonomous")
     assign()
     if net is not None:
+        whole = WholeSubnets.at(net, place)
+        if whole is not place:
+            whole.__dict__["autonomous"] = autonomous
         if before != autonomous:
             KeptAnswers.driven_changed(net, place)
         KeptAnswers.unsettle(net)
@@ -3380,6 +3420,9 @@ class Place(PositionalArgsBaseModel):
     # worked out as they are read (``Keys.kept_at``). Empty for a place that declares no
     # key. A copy and a pickle keep them with their tokens.
     _keys: list[_Entry] = PrivateAttr(default_factory=list)
+    # Whether it is no place of a net, but the subnet of a subnet place as an arc that reads it whole
+    # finds it (``WholeSubnets.as_place``), its one token.
+    _whole_subnet: bool = PrivateAttr(default=False)
 
     @property
     def token_ids(self) -> tuple[int, ...]:
@@ -4712,6 +4755,12 @@ class Arcs:
         which with ``at_least=n`` waits for n and with none needs none. It reaches
         no port of the nets its tokens carry: its transition function only reads
         them.
+
+        Given a subnet place without a port, it reads the whole subnet, as an arc at a place of nets reads a
+        token that is a net: ``Arcs.read("hold", "Hold", filter=Filters.equal("quiescent", True))``. That is always one net, so
+        it declares no ``list_of``. Until its firing ends nothing else changes the subnet, and the
+        transition waits while a function runs there, or while another firing uses its ports to change it
+        (``WholeSubnets``).
 
         At a quantitative place it reads ``amount``, a number of the place's kind, and
         holds it until its firing ends, so that no take or write leaves less:
@@ -7196,7 +7245,8 @@ class SubnetPlace(PositionalArgsBaseModel):
     guards, keyed arcs, queries and outside input then use it as a place of
     the outer net. The port keeps its one list of tokens in the subnet, the same
     list whichever net looks, and its ids are minted by the subnet. The subnet
-    place itself holds no tokens, and no arc may name it.
+    place itself holds no tokens. A read arc that names it without a port reads the whole subnet
+    (``Arcs.read``), and no other arc may name it so.
 
     ``autonomous``, ``True`` unless given, says whether the subnet fires on its own, in
     turn with the outer net, as for a place whose tokens carry nets (``Place``): it is a
@@ -7368,7 +7418,8 @@ def _arc_place(
     if isinstance(place, SubnetPlace):
         raise ValueError(
             f"transition {transition_name!r} has an arc on subnet place {key!r}, which holds no tokens of its "
-            f"own; an arc reaches it through one of its ports, Port({key!r}, port)"
+            f"own; an arc reaches it through one of its ports, Port({key!r}, port), and only a read arc can name the "
+            f"whole subnet"
         )
     return place
 
@@ -9410,7 +9461,8 @@ class _InUse(NamedTuple):
     ``cancel_asked``, whether the holder's cancel was asked; and ``between_tries``, whether a holder
     that reads the token waits between tries. An amount being read
     (``_AmountArcs.being_read``) has no ``token``, and ``amount`` says why the take does
-    not fit."""
+    not fit. A ``subnet`` that is read whole (``WholeSubnets``) has no ``token``: ``place`` is its subnet place, and
+    ``use`` is ``"change"`` where the transition would take from a port of it or put into one."""
 
     who: str
     why: str
@@ -9419,7 +9471,7 @@ class _InUse(NamedTuple):
     carrier: bool
     place: PlaceKey = ""
     token: Optional[int] = None
-    use: Literal["take", "read", "handed", "at_place"] = "take"
+    use: Literal["take", "read", "handed", "at_place", "change"] = "take"
     state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"] = "reads"
     way: Optional[tuple[PathStep, ...]] = ()
     busy: Optional[int] = None
@@ -9427,6 +9479,7 @@ class _InUse(NamedTuple):
     cancel_asked: bool = False
     amount: Optional["_Why"] = None
     between_tries: bool = False
+    subnet: bool = False
 
 
 class _Holds(NamedTuple):
@@ -9442,6 +9495,193 @@ class _Holds(NamedTuple):
     how: str
     what: str
     between_tries: bool
+
+
+class WholeSubnets:
+    """Functions over the subnets that a read arc reads whole (``rules/nets-inside-nets.md`` 5): one that
+    names a subnet place without a port, ``Arcs.read("hold", "Hold")``.
+
+    - **What the arc reads.** The subnet, as a read arc at a place of nets reads a token that is a net: its
+      function is handed the net to read, and its filter may ask for the keys ``quiescent`` and ``completed``. So
+      the search, a guard, a filter and a binding function find it at a place of nets with that one token
+      (``as_place``). That place is the engine's own, kept with the net's maps and not among its places.
+    - **What the firing holds.** The subnet, from outside, as a firing with an arc on one of its ports does
+      (``NestedNets.held_subnets``). And nothing there, at any depth, lands or fails until it ends (``is_read``).
+    - **What it waits for.** A firing in flight in the subnet, as for a token that carries a net
+      (``HeldTokens.in_use``), and a firing of another transition, or another of its own, that takes from a port of
+      the subnet or puts into one. Such a firing waits for each that reads the subnet, in the same way
+      (``apart``). Firings that read the subnet, or only read at a port, go on beside one another.
+
+    What the arcs of a net say of this is worked out once (``_Index.read_whole``, ``apart``). A net without such
+    an arc looks no further."""
+
+    @staticmethod
+    def arc_reads(net: Union[Net, "_Declared"], arc: Union[InputArc, OutputArc]) -> bool:
+        """Whether ``arc`` of a transition of ``net`` is a read arc that names a subnet place without a port."""
+        return isinstance(arc, InputArc) and arc.does == "read" and isinstance(net.place_named(arc.place), SubnetPlace)
+
+    @staticmethod
+    def as_place(holder: "SubnetPlace") -> Place:
+        """The subnet of ``holder`` as the arcs that read it whole find it."""
+        place = Place(holder.name, Net, nested=True, autonomous=holder.autonomous)
+        place._tokens.append(holder.subnet)
+        place._token_ids.append(0)  # which no token has, their ids beginning at 1
+        place._arrivals.append(0)
+        place._net, place._whole_subnet = holder._net, True
+        return place
+
+    @staticmethod
+    def arc_places(net: Union[Net, "_Declared"]) -> dict[PlaceKey, Place]:
+        """Every place that an arc of ``net`` may find tokens at (``MapPlaceNames.to_places``), with each
+        subnet that a read arc of its reads whole, under the name of its subnet place."""
+        places = MapPlaceNames.to_places(net)
+        for transition in net.transitions:
+            for arc in transition.inputs:
+                if arc.place not in places and WholeSubnets.arc_reads(net, arc):
+                    places[arc.place] = WholeSubnets.as_place(typing.cast(SubnetPlace, net.place_named(arc.place)))
+        return places
+
+    @staticmethod
+    def at(net: Net, place: Any) -> Any:
+        """``place`` of ``net``, or, where it is a subnet place that an arc reads whole, the subnet as that
+        arc finds it."""
+        if not isinstance(place, SubnetPlace) or place.name not in KeptAnswers.index(net).read_whole:
+            return place
+        return NetOperations.maps(net)[0][place.name]
+
+    @staticmethod
+    def reading(net: Net) -> dict[str, tuple[str, ...]]:
+        """By subnet place of ``net``, the transitions with an arc that reads its subnet whole."""
+        found: dict[str, dict[str, None]] = {}
+        for transition in net.transitions:
+            for arc in transition.inputs:
+                if WholeSubnets.arc_reads(net, arc):
+                    found.setdefault(typing.cast(str, arc.place), {})[transition.name] = None
+        return {place: tuple(names) for place, names in found.items()}
+
+    @staticmethod
+    def kept_apart(net: Net, read_whole: Mapping[str, tuple[str, ...]]) -> dict[str, dict[str, tuple[str, ...]]]:
+        """``_Index.apart``, given ``reading``."""
+        changing: dict[str, dict[str, None]] = {}
+        for transition in net.transitions:
+            for place in read_whole:
+                if WholeSubnets.changes(transition, place):
+                    changing.setdefault(place, {})[transition.name] = None
+        apart: dict[str, dict[str, tuple[str, ...]]] = {}
+        for transition in net.transitions:
+            name, others = transition.name, {}
+            for place, readers in read_whole.items():
+                changers = tuple(changing.get(place, ()))
+                found = (*(changers if name in readers else ()), *(readers if name in changers else ()))
+                if found:
+                    others[place] = tuple(dict.fromkeys(found))
+            if others:
+                apart[name] = others
+        return apart
+
+    @staticmethod
+    def changes(transition: Transition, place: str) -> list[str]:
+        """What ``transition`` does with a port of the subnet of ``place`` that changes it, in words: ``takes
+        from`` and ``puts into``."""
+        return [
+            does for does, arcs in (
+                ("takes from", [arc for arc in transition.inputs if arc.does == "take"]), ("puts into", transition.outputs),
+            )
+            if any([isinstance(arc.place, Port) and arc.place.place == place for arc in arcs])
+        ]
+
+    @staticmethod
+    def one_at_a_time(net: Net, transition: Transition) -> bool:
+        """Whether two firings of ``transition`` are never under way together, since it reads a subnet whole
+        and takes from a port of it, or puts into one."""
+        return any([transition.name in names for names in KeptAnswers.index(net).apart.get(transition.name, {}).values()])
+
+    @staticmethod
+    def waits(net: Net, transition: Transition) -> bool:
+        """Whether a firing of ``net`` under way keeps ``transition`` from a subnet that one of them reads
+        whole, and whose ports the other takes from or puts into."""
+        apart = (net._index or KeptAnswers.index(net)).apart
+        if not apart:
+            return False
+        return any([FiringCounts.unended(net, name) > 0 for names in apart.get(transition.name, {}).values() for name in names])
+
+    @staticmethod
+    def waited_for(net: Net, transition: Transition, reserved: bool = True) -> Optional[tuple[str, FiringTokenIds]]:
+        """The subnet place and the firing that ``transition`` waits for (``waits``), the first in the order
+        holders are listed (``HeldTokens.order``); without ``reserved``, one that waits for its launch is passed
+        over."""
+        found: Optional[tuple[tuple, str, FiringTokenIds]] = None
+        for place, names in KeptAnswers.index(net).apart.get(transition.name, {}).items():
+            for flight in list(net._live.values()):
+                firing_ids = flight.firing_ids
+                if flight.transition.name not in names or not (
+                    reserved or not HeldTokens.holder(net, flight.transition.name, firing_ids).reserved
+                ):
+                    continue
+                order = HeldTokens.order(firing_ids, 0)
+                if found is None or order < found[0]:
+                    found = order, place, firing_ids
+        return None if found is None else found[1:]
+
+    @staticmethod
+    def is_read(net: Net) -> bool:
+        """Whether a firing under way reads whole a subnet that ``net`` is, or is inside at any depth: nothing
+        in ``net`` lands or fails until each such firing has ended."""
+        inner, seen = net, {id(net)}
+        while inner._inside is not None:
+            outer = _NETS_BY_ID.get(inner._inside[0])
+            if outer is None or id(outer) in seen:
+                return False
+            index = outer._index
+            readers = () if index is None or not index.read_whole else index.read_whole.get(inner._inside[1], ())
+            if readers and outer.subnet(inner._inside[1]) is inner and any(
+                [FiringCounts.unended(outer, name) > 0 for name in readers]
+            ):
+                return True
+            seen.add(id(outer))
+            inner = outer
+        return False
+
+    @staticmethod
+    def in_use(net: Net, transition: Transition) -> Optional["_InUse"]:
+        """What keeps ``transition`` from a subnet (``waited_for``), as a token in use is told."""
+        found = WholeSubnets.waited_for(net, transition)
+        if found is None:
+            return None
+        place, firing_ids = found
+        holder = HeldTokens.holder(net, firing_ids.transition, firing_ids)
+        node = net.transition_named(firing_ids.transition)
+        # A transition that reads the subnet waits for one that changes it, and any other for one that reads it.
+        does = WholeSubnets.changes(node, place) if node is not None else []
+        reads = bool(does) and transition.name in KeptAnswers.index(net).read_whole[place]
+        state: Literal["in_flight", "reserved", "between_tries"] = (
+            "reserved" if holder.reserved else "between_tries" if holder.between_tries else "in_flight"
+        )
+        until, once = _WAITING_SAID[state][1:] if state in _WAITING_SAID else ("until it lands", "that firing has landed")
+        how = "" if state == "in_flight" else f", {_WAITING_SAID[state][0]},"
+        what = f"{' and '.join(does)} a port of it" if reads else "reads it"
+        who = f"firing {firing_ids.firing} of transition {firing_ids.transition!r}{how} {what}, {until}"
+        return _InUse(
+            who, f"{_WHOLE_SUBNET_WHY}. Fire it again once {once}.", firing_ids.transition, firing_ids.firing, carrier=False,
+            place=place, use="read" if reads else "change", state=state if reads else "reads", way=(),
+            cancel_asked=holder.cancel_asked, between_tries=holder.between_tries, subnet=True,
+        )
+
+    @staticmethod
+    def named(place: Place, index: int, carried: Net) -> tuple[Optional[int], Optional[str]]:
+        """The id of the token at ``index`` of ``place`` and the name in it of ``carried``, a net it carries; neither
+        for a subnet that an arc reads whole."""
+        if place._whole_subnet:
+            return None, None
+        return place._token_ids[index], Containment.name_in(place._tokens[index], carried)
+
+    @staticmethod
+    def said(transition: Transition, place: str, use: str) -> str:
+        """``transition``, which waits for the subnet of ``place``, and what it would do there, in words."""
+        if use == "read":
+            return f"transition {transition.name!r}, which reads the whole subnet of {place!r}, waits"
+        does = " and ".join(WholeSubnets.changes(transition, place))
+        return f"transition {transition.name!r}, which {does} a port of the subnet of {place!r}, waits"
 
 
 # Before any instant a firing began at.
@@ -9869,12 +10109,13 @@ class HeldTokens:
         those (``_with_free_tokens``)."""
         used = HeldTokens._used(net, transition, binding)
         amount = _AmountArcs.being_read(net, transition)
-        if used and (amount is not None or len(used) > 1):
+        subnet = WholeSubnets.in_use(net, transition) if WholeSubnets.waits(net, transition) else None
+        if used and (amount is not None or subnet is not None or len(used) > 1):
             used = HeldTokens._used(net, transition, HeldTokens._with_free_tokens(net, transition, binding))
         if used:
             return next(iter(used.values()))
-        if amount is not None:
-            return amount
+        if amount is not None or subnet is not None:
+            return amount or subnet
         for item, reserved in HeldTokens._arcs_of(net, transition, binding):
             found = HeldTokens._first_in_use(
                 net, item, reserved, "a token", range(len(item.place._tokens)), use="at_place",
@@ -9991,20 +10232,23 @@ class HeldTokens:
             if found is None:
                 continue
             carried, inner, firing, is_reserved = found
-            token_id = ids[index] if index < len(ids) else None
-            into = Containment.way_into(item.arc.place, token_id, Containment.name_in(place.tokens[index], carried))
+            subnet = place._whole_subnet
+            token_id = ids[index] if index < len(ids) and not subnet else None
+            into = Containment.way_into(item.arc.place, token_id, None if subnet else Containment.name_in(place.tokens[index], carried))
             below = Containment.way(carried, inner)
             state: Literal["in_flight", "reserved", "between_tries"] = (
                 Retries.waiting_state(inner, firing) if is_reserved else "in_flight"
             )
             stage, until, once = _WAITING_SAID.get(state, ("in flight", "until it lands", "that firing has landed"))
             why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
-                _waiting_why(state) if is_reserved else _BUSY_WHY
+                _waiting_why(state) if is_reserved else f"{_WHOLE_SUBNET_WHY}. Fire it again once {once}." if subnet else _BUSY_WHY
             )
 
             def carrying(name: Callable[[Net], str], firing: str = firing, inner: Net = inner, carried: Net = carried,
-                         stage: str = stage, until: str = until) -> str:
+                         stage: str = stage, until: str = until, subnet: bool = subnet) -> str:
                 within = "" if inner is carried else f", a net inside {name(carried)}"
+                if subnet:
+                    return f"a firing of transition {firing!r} is {stage} in {name(inner)}{within}, {until}"
                 return (
                     f"a firing of transition {firing!r} is {stage} in {name(inner)}{within}, which {what} at "
                     f"{_place_words(item.arc.place)} carries, {until}"
@@ -10015,7 +10259,7 @@ class HeldTokens:
                 carrying(_Refusals.library_name), why, firing, None, carrier=True, place=item.arc.place,
                 token=token_id, use=use, state=state,
                 way=None if below is None else (*into, *below), busy=busy, who_of=carrying,
-                cancel_asked=busy is not None and inner._live[busy].cancel_asked,
+                cancel_asked=busy is not None and inner._live[busy].cancel_asked, subnet=subnet,
             )
         return None
 
@@ -10067,8 +10311,9 @@ class HeldTokens:
         carries it, or a net it is inside, or its abandoned function keeps it
         (``net_holds``). A function that ran there as the token was taken runs on, and
         what it came to, or the limit it passed, is found by the first call that lands once
-        the token is let go (``rules/nets-inside-nets.md`` 20)."""
-        return net._inside is not None and bool(HeldTokens.net_holds(net))
+        the token is let go (``rules/nets-inside-nets.md`` 20). Nor while a firing reads whole a
+        subnet it is, or is inside (``WholeSubnets.is_read``)."""
+        return net._inside is not None and (bool(HeldTokens.net_holds(net)) or WholeSubnets.is_read(net))
 
     @staticmethod
     def keeping(net: "Net") -> list[AbandonedFunction]:
@@ -10124,7 +10369,8 @@ class HeldTokens:
 class _HoldsAtPort(NamedTuple):
     """A firing that holds a subnet still at a port (``EncapsulatedNets.holding_at_ports``):
     the net it is a firing of, the subnet's place there, the firing's transition, what it is and
-    its id, and whether the net asked about is inside that subnet rather than the subnet itself."""
+    its id, whether the net asked about is inside that subnet rather than the subnet itself, and whether
+    the firing reads the whole subnet."""
 
     around: "Net"
     place: str
@@ -10132,6 +10378,7 @@ class _HoldsAtPort(NamedTuple):
     state: Literal["in_flight", "reserved", "between_tries"]
     firing: Optional[int]
     inside: bool
+    reads: bool
 
 
 class Holding(BaseModel):
@@ -13034,12 +13281,13 @@ class WaitingToken(BaseModel):
     """A token that a waiting answer (``NetOperations.waiting``) or a status
     (``WorkInside``) names: ``place``, as the net at the answer's ``path``
     names it, a ``Port`` pair for a port of one of its subnet places, whose tokens
-    carry the subnet's ids; and ``id``, its id there. A frozen value."""
+    carry the subnet's ids; and ``id``, its id there. Or a subnet that an arc reads whole: ``place`` is its
+    subnet place, and ``id`` is ``None``. A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
     place: Union[str, Port]
-    id: int
+    id: Optional[int] = None
 
 
 class WaitingHolder(BaseModel):
@@ -13087,7 +13335,8 @@ class FailureInside(BaseModel):
     """A function that failed in a net inside, on account of which the key ``key`` of a token,
     ``"quiescent"`` or ``"completed"``, is false, where the filter of an arc that is short of tokens refused the token for it, or an
     inhibitor arc that would be met otherwise counts the token
-    (``rules/nets-inside-nets.md`` 24, 25): the token, ``token`` by its id at ``place``; what could not be
+    (``rules/nets-inside-nets.md`` 24, 25): the token, ``token`` by its id at ``place``, ``None`` where an arc
+    reads the whole subnet of the subnet place ``place``; what could not be
     judged, a ``transition`` by its name, or a completion criterion by the place it names,
     ``criterion``, the other ``None``; ``path``,
     the way down to its net from the net of the transition that waits; and ``error``, what its
@@ -13097,7 +13346,7 @@ class FailureInside(BaseModel):
 
     key: Literal["quiescent", "completed"]
     place: PlaceKey
-    token: int
+    token: Optional[int]
     path: tuple[PathStep, ...]
     transition: Optional[str] = None
     criterion: Optional[PlaceKey] = None
@@ -13186,10 +13435,10 @@ class WorkInsideTokens:
             if index is None or found is None:
                 continue
             carried, inner, name, _reserved = found
-            token_id = place._token_ids[index]
+            token_id, within = WholeSubnets.named(place, index, carried)
             busy = Containment.busy_id(inner, name, False)
             below = Containment.way(carried, inner)
-            into = Containment.way_into(arc.place, token_id, Containment.name_in(place._tokens[index], carried))
+            into = Containment.way_into(arc.place, token_id, within)
             return WorkInside(
                 arc=arc.name, token=WaitingToken(place=arc.place, id=token_id),
                 holder=WaitingHolder(
@@ -13310,7 +13559,8 @@ class EnablingDegrees:
             return Batches._oldest(net, transition, maps, held, notes)
         place_nodes, incoming, read = maps
         before = net._gen
-        binding = NetOperations.bind_stage_1(
+        kept_apart = WholeSubnets.waits(net, transition)  # from a subnet, whatever tokens it finds
+        binding = None if kept_apart else NetOperations.bind_stage_1(
             transition=transition,
             transition_names_to_incoming_arcs=incoming,
             place_names_to_nodes=place_nodes,
@@ -13322,7 +13572,7 @@ class EnablingDegrees:
         )
         if binding is not None:
             return binding, True
-        if not EnablingDegrees._may_be_in_use(transition, place_nodes, held) and not (
+        if not kept_apart and not EnablingDegrees._may_be_in_use(transition, place_nodes, held) and not (
             any([arc.amount is not None for arc in transition.inputs]) and _AmountArcs.waits(net, transition)
         ):
             return None, False
@@ -13472,14 +13722,15 @@ class Batches:
         place_nodes, incoming, read = maps
         least = Batches.least(transition)
         before = net._gen
-        first = NetOperations.bind_stage_1(
+        kept_apart = WholeSubnets.waits(net, transition)  # from a subnet, whatever tokens it finds
+        first = None if kept_apart else NetOperations.bind_stage_1(
             transition, incoming, place_nodes, read, net.params, held, net=net, answers=notes,
         )
         if first is not None:
             found = Batches._extend(net, transition, maps, first, held, notes=notes)[0]
             if found.times >= least:
                 return found, True
-        if not EnablingDegrees._may_be_in_use(transition, place_nodes, held) and not (
+        if not kept_apart and not EnablingDegrees._may_be_in_use(transition, place_nodes, held) and not (
             any([arc.amount is not None for arc in transition.inputs]) and _AmountArcs.waits(net, transition)
         ):
             return None, False
@@ -14172,7 +14423,7 @@ class Firable:
     def _read(net: Net, transition: Transition, binding: "Stage1Binding") -> bool:
         """Whether a launched firing reads, or an abandoned function keeps, a token an
         arc of ``binding`` that takes would take, or its filter over all would be
-        handed (``HeldTokens.reader``, ``looked_at``), or a launched firing reads so much that
+        handed (``HeldTokens.reader``, ``looked_at``), or one keeps it from a subnet (``WholeSubnets``), or reads so much that
         ``transition`` waits for an amount (``_AmountArcs.waits_for_a_launched_firing``): a wait that the launch or the
         cancel of a firing reserved cannot end alone."""
         for item in binding.incoming:
@@ -14182,6 +14433,8 @@ class Firable:
             wanted = [ids[index] for index in HeldTokens.looked_at(item, binding) if index < len(ids)]
             if HeldTokens.reader(net, item.arc.place, wanted, reserved=False) is not None:
                 return True
+        if WholeSubnets.waits(net, transition) and WholeSubnets.waited_for(net, transition, reserved=False) is not None:
+            return True
         return _AmountArcs.waits_for_a_launched_firing(net, transition)
 
     @staticmethod
@@ -14203,7 +14456,7 @@ class Firable:
         """The transition that holds ``net`` still now (``hold``) and the net it is
         in, or ``None``: a firable transition that waits, of a net it is inside, at
         any depth, whose binding, or a filter over all of an arc that takes all, has a token
-        carrying it or a net it is inside. The hold is the nets' own state, whoever
+        carrying it or a net it is inside, or whose read arc reads such a net whole, a subnet. The hold is the nets' own state, whoever
         drives them."""
         EncapsulatedNets.ensure_may_read(net, "reading who holds it")
         if net._inside is None:
@@ -14508,6 +14761,10 @@ class _Index:
     a function, in declared order; ``by_number``, the others, highest priority first and in
     declared order among equals; and ``position``, each one's position among all, by name.
 
+    ``read_whole`` is, by subnet place, the transitions that read its subnet whole (``WholeSubnets``), and
+    ``apart``, by transition and then by such a subnet place, those whose firings keep it waiting: for one that
+    reads the subnet, each that takes from a port of it or puts into one, and for such a one each that reads it.
+
     ``by_net_key`` is, by place, the transitions with an input arc whose filter names one of the
     library's keys at that place, which holds nets (``NetKeys``), ``timed_net_keys`` those
     of them that declare a timing, and ``net_keys_shown`` the keys that such filters name there.
@@ -14535,6 +14792,8 @@ class _Index:
     by_net_key: dict[int, tuple[str, ...]] = field(default_factory=dict)
     timed_net_keys: frozenset[str] = frozenset()
     net_keys_shown: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    read_whole: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    apart: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -14752,7 +15011,10 @@ class KeptAnswers:
             by_function = tuple([t for t in net.transitions if isinstance(t.priority, Priority)])
             numbered = [(float(t.priority), t) for t in net.transitions if not isinstance(t.priority, Priority)]
             numbered.sort(key=lambda each: -each[0])  # stable: declared order among equals
+            read_whole = WholeSubnets.reading(net) if any([isinstance(place, SubnetPlace) for place in net.places]) else {}
             index = _Index(
+                read_whole=read_whole,
+                apart=WholeSubnets.kept_apart(net, read_whole) if read_whole else {},
                 by_place={key: tuple(names) for key, names in by_place.items()},
                 by_param={key: tuple(names) for key, names in by_param.items()},
                 external=external,
@@ -14936,10 +15198,25 @@ class KeptAnswers:
         longer (``_Index.ends``)."""
         net._kept.pop(name, None)
         index = TimedTransitions.reached(net, (name,))
+        if index.apart and name in index.apart:
+            KeptAnswers._apart(net, index.apart[name])
         if landed and index.ends:
             for place in index.ends.get(name, ()):
                 KeptAnswers.levels_changed(place)
         KeptAnswers.changed(net)
+
+    @staticmethod
+    def _apart(net: Net, others: Mapping[str, tuple[str, ...]]) -> None:
+        """A firing of a transition of ``net`` launched or ended that keeps ``others`` waiting, by subnet place
+        (``_Index.apart``): mark them, and those that read the subnet, one of whose criteria may count what the firing
+        is to put at a port (``Completion``)."""
+        places = NetOperations.maps(net)[0]
+        for place, names in others.items():
+            _Asks.drop(net._asked, id(places[place]))
+            for name in names:
+                net._kept.pop(name, None)
+        for names in others.values():
+            TimedTransitions.reached(net, names)
 
     @staticmethod
     def levels_changed(place: Place) -> None:
@@ -15015,6 +15292,8 @@ class KeptAnswers:
                 break
             seen.add(id(outer))
             place = outer.place_named(inside[1])
+            if outer._index is not None and outer._index.read_whole:
+                place = WholeSubnets.at(outer, place)
             if isinstance(place, Place):
                 carriers.append(place)
                 reached.append((outer, place))
@@ -15060,6 +15339,7 @@ class KeptAnswers:
         marked: list[tuple[Net, tuple[str, ...]]] = []
 
         def mark(reader: Optional[Net], at: Any) -> None:
+            at = at if reader is None else WholeSubnets.at(reader, at)
             names = () if reader is None else KeptAnswers.index(reader).by_net_key.get(id(at), ())
             if reader is not None and names:
                 for name in names:
@@ -15506,7 +15786,8 @@ class KeptAnswers:
         place_nodes, incoming, read = maps if maps is not None else NetOperations.maps(net)
         if held is None:
             held = HeldTokens.by_place(net, place_nodes)
-        room = EnablingDegrees.room(net, transition)
+        room = 1 if net._index is not None and net._index.apart and WholeSubnets.one_at_a_time(net, transition) \
+            else EnablingDegrees.room(net, transition)
         degree = 1
         binding: Optional[Stage1Binding] = first
         reading = {node: set(ids) for node, ids in held.items()}
@@ -17488,11 +17769,11 @@ class Containment:
         return words
 
     @staticmethod
-    def way_into(place: PlaceKey, token: Optional[int], name: str) -> tuple[PathStep, ...]:
+    def way_into(place: PlaceKey, token: Optional[int], name: Optional[str]) -> tuple[PathStep, ...]:
         """The steps down into the net ``name`` of the token ``token`` of ``place``, as a
         transition names the place: one step for a place of its own net; for a port of
         one of its subnet places, the subnet's step first, the port's token being the
-        subnet's."""
+        subnet's. With neither, into the subnet of the subnet place ``place``."""
         if isinstance(place, Port):
             return PathStep(place.place), PathStep(place.port, token, name)
         return (PathStep(place, token, name),)
@@ -20320,7 +20601,8 @@ class EncapsulatedNets:
             for transition, state, firing in NestedNets.holding_subnet(around, place):
                 flight = None if firing is None else around._live.get(firing)
                 order = (_BEFORE_ANY, -outward, firing or 0) if flight is None else HeldTokens.order(flight.firing_ids, outward)
-                found.append((order, _HoldsAtPort(around, place, transition, state, firing, inside)))
+                reads = transition in KeptAnswers.index(around).read_whole.get(place, ())
+                found.append((order, _HoldsAtPort(around, place, transition, state, firing, inside, reads)))
         found.sort(key=lambda each: each[0])
         return [hold for _order, hold in found]
 
@@ -20329,7 +20611,7 @@ class EncapsulatedNets:
         """The refusal of ``act`` on ``net`` for each firing that holds it still at a port."""
         return [_Refusals.subnet_held(
             net, act, hold.place, hold.transition, hold.state == "reserved", hold.inside, hold.state == "between_tries",
-            hold.firing,
+            hold.firing, hold.reads,
         ) for hold in EncapsulatedNets.holding_at_ports(net)]
 
     @staticmethod
@@ -20377,7 +20659,16 @@ class EncapsulatedNets:
                 return "caller"
             if EncapsulatedNets.inside_a_net_the_running_function_holds(net):
                 return "inside"
-        return "other" if net._holds else None
+        return "other" if EncapsulatedNets.held_with_a_token(net) else None
+
+    @staticmethod
+    def held_with_a_token(net: Net) -> bool:
+        """Whether a firing holds ``net`` by a token that carries it. One that reads it whole, a subnet, holds it as
+        one with an arc on its ports does (``WholeSubnets``)."""
+        return any([hold.does != "read" for hold in net._holds]) or bool(net._holds) and not (
+            net._inside is not None and (outer := _NETS_BY_ID.get(net._inside[0])) is not None
+            and isinstance(outer.place_named(net._inside[1]), SubnetPlace)
+        )
 
     @staticmethod
     def ensure_whole_state(net: Net, act: str) -> None:
@@ -20671,7 +20962,7 @@ class EncapsulatedNets:
         ``ReadOnlyError``, as it is every change to a net."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_not_by_its_holder(net, act, why)
-        if not net._holds:
+        if not EncapsulatedNets.held_with_a_token(net):
             return
         firing, transition, between = EncapsulatedNets._first_holder(net)
         refusal = _Refusals.held_by_firing(
@@ -20808,13 +21099,13 @@ class NestedNets:
       ``take``), at the ports of an encapsulated net its arc names in ``reaches``
       (``EncapsulatedNets``), one whose firing took the token writing as its firing
       lands (``CarriedWrites``), and
-      its arcs reach a subnet's port places, which is the
+      its arcs reach a subnet's port places, and its read arcs the whole subnet (``WholeSubnets``), which is the
       only coupling: the one place a net shares is a port, with its own subnet,
       and no inner transition sees the outer net.
 
     A subnet is one net at its place's position in walk order, and its path step names the
     place alone, ``PathStep("Level 3")``. While a firing of the outer net that touches one of
-    a subnet's ports is in flight (launched and not yet landed), the subnet takes no turn
+    a subnet's ports, or reads the whole subnet, is in flight (launched and not yet landed), the subnet takes no turn
     (``members``), and the program cannot step or change it (``subnet_scope``).
 
     **Turns** (``rules/nets-inside-nets.md`` 23). Each net has a **round**, whose members are
@@ -21085,7 +21376,7 @@ class NestedNets:
     def held_subnets(net: Net) -> dict[str, str]:
         """The subnet places held still by a firing reserved or in flight: for each
         subnet place one of whose ports a transition with such a firing has an arc
-        on (input or output, of any kind but an inhibitor arc, which holds nothing),
+        on (input or output, of any kind but an inhibitor arc, which holds nothing), or whose subnet it reads whole,
         the first such transition in declaration order with a firing in flight, else
         the first with one reserved."""
         EncapsulatedNets.ensure_may_read(net, "reading who holds its subnets")
@@ -21100,6 +21391,8 @@ class NestedNets:
             for arc in (*transition.inputs, *transition.outputs):
                 if isinstance(arc.place, Port) and getattr(arc, "does", None) != "inhibit":
                     touching.setdefault(arc.place.place, set()).add(transition.name)
+        for place, readers in KeptAnswers.index(net).read_whole.items():
+            touching.setdefault(place, set()).update(readers)
         held: dict[str, str] = {}
         for live in (in_flight, reserved):
             for transition in net.transitions:
@@ -21121,6 +21414,7 @@ class NestedNets:
             transition.name for transition in net.transitions for arc in (*transition.inputs, *transition.outputs)
             if isinstance(arc.place, Port) and arc.place.place == place and getattr(arc, "does", None) != "inhibit"
         }
+        touching.update(KeptAnswers.index(net).read_whole.get(place, ()))
         return [each for each in Retries.under_way(net) if each[0] in touching]
 
     @staticmethod
@@ -21632,7 +21926,7 @@ class NestedNets:
         if holding:
             raise _Refusals.naming_each([SubnetHeldError(
                 place, hold.transition, reserved=hold.state == "reserved", between_tries=hold.state == "between_tries",
-                firing=hold.firing,
+                firing=hold.firing, reads=hold.reads,
             ) for hold in holding])
         holds = EncapsulatedNets.pass_on(net, subnet)
         try:
@@ -22143,6 +22437,12 @@ class _NetFaults:
         ))
 
     @staticmethod
+    def about_place(net: _Declared, key: PlaceKey) -> Optional[Hashable]:
+        """What the fault of an arc on ``key``, on which it cannot stand, is about: that the place is not there. That
+        an arc names a subnet place without a port is its own fault, since a read arc can (``WholeSubnets``)."""
+        return None if isinstance(net.place_named(key), SubnetPlace) else ("no place", key)
+
+    @staticmethod
     def on(key: PlaceKey) -> frozenset[Hashable]:
         """What a fault of an arc on the place ``key`` rests on: that the place is there for an arc
         to stand on, and that its name, or that of the subnet place of a port, is no other's."""
@@ -22318,9 +22618,21 @@ class _NetFaults:
                     return at("inputs", index, of)
 
                 on = _NetFaults.on(arc.place)
-                missing = Faults.met(_arc_place, places, arc.place, "Input", named, at=where(OfArc.PLACE), about=("no place", arc.place))
+                whole = WholeSubnets.arc_reads(net, arc)
+                missing = [] if whole else Faults.met(
+                    _arc_place, places, arc.place, "Input", named, at=where(OfArc.PLACE), about=_NetFaults.about_place(net, arc.place),
+                )
                 yield from (dataclasses.replace(fault, of=_NetFaults.unsound(arc.place)) for fault in missing)
                 place = net.place_named(arc.place)
+                if whole:
+                    place = WholeSubnets.as_place(typing.cast(SubnetPlace, place))
+                    if arc.list_of is not None or arc.amount is not None:
+                        yield Fault(ValueError(
+                            f"input arc {arc.name!r} of transition {named!r} reads the whole subnet of {arc.place!r}, which is "
+                            f"always one net, and declares {'list_of' if arc.amount is None else 'amount'}="
+                            f"{arc.list_of if arc.amount is None else arc.amount!r}; leave that out"
+                        ), where(OfArc.NUMBER), of=on)
+                        continue
                 if arc.name in net.params:
                     yield Fault(ValueError(
                         f"input arc {arc.name!r} of transition {named!r} is named as the net parameter "
@@ -22378,7 +22690,7 @@ class _NetFaults:
             for arc in transition.outputs:
                 missing = Faults.met(
                     _arc_place, places, arc.place, "Output", named, at=_NetFaults.at_arc(position, transition, arc, OfArc.PLACE),
-                    about=("no place", arc.place),
+                    about=_NetFaults.about_place(net, arc.place),
                 )
                 yield from (dataclasses.replace(fault, of=_NetFaults.unsound(arc.place)) for fault in missing)
                 lost = lost or bool(missing)
@@ -22497,7 +22809,7 @@ class NetCheck:
         could not tell apart, are refused (``_one_function``)."""
         from petritype.core.keys import Filtering  # the module imports this one
 
-        places = MapPlaceNames.to_places(net)
+        places = WholeSubnets.arc_places(net)
         designers: dict[str, tuple[Any, str, str, At]] = {}
         named: list[tuple[Any, str, str, At]] = []
         setting, at = _NetFaults.setting, _NetFaults.at
@@ -22660,7 +22972,7 @@ class NetCheck:
         be asked once the parameters they compare a key with held ``values``, each with the
         parameter it reads, in the words a build refuses it (``filters_are_sound``)."""
         from petritype.core.keys import Filtering  # the module imports this one
-        places = MapPlaceNames.to_places(net)
+        places = WholeSubnets.arc_places(net)
         return [
             (name, f"input arc {arc.name!r} of transition {transition.name!r}: {why}")
             for arc in transition._token_inputs
@@ -22709,7 +23021,7 @@ class NetCheck:
 
         Two different functions under one name, among the net's filters and guards,
         are refused by ``filters_are_sound``."""
-        places = MapPlaceNames.to_places(net)
+        places = WholeSubnets.arc_places(net)
         for position, transition in enumerate(net.transitions):
             guard = transition.guard
             if not isinstance(guard, Guard):
@@ -22950,7 +23262,7 @@ class NetCheck:
                     ))
                 )
             if sum([arc.does == "take" and arc.list_of == "all" for arc in transition._token_inputs]) > 1:
-                places = places if places is not None else MapPlaceNames.to_places(net)
+                places = places if places is not None else WholeSubnets.arc_places(net)
                 yield from (
                     Fault(ValueError(why), _NetFaults.at_arc(position, transition, arc, OfArc.SHARED), of=on)
                     for arc, why in NetCheck._room_not_settled(transition, places)
@@ -28854,6 +29166,8 @@ class NetOperations:
                     raise
             elif arc.does == "read" and arc.list_of == "all":
                 copies = []
+            elif WholeSubnets.arc_reads(net, arc):
+                copies = [net.subnet(typing.cast(str, arc.place))]
             else:
                 continue
             handed[arc.name] = copies if NetCheck.hands_a_list(arc) else copies[0]
@@ -29349,7 +29663,7 @@ class NetOperations:
         net._ensure_caches()
         if net._maps_cache is None:
             net._maps_cache = (
-                MapPlaceNames.to_places(net),
+                WholeSubnets.arc_places(net),
                 MapTransitionNames.to_incoming_arcs(net),
                 MapTransitionNames.to_read_arcs(net),
             )
@@ -29628,7 +29942,7 @@ class NetOperations:
                 item.arc.place,
                 listed_reads[idx_pos][1] if idx_pos in listed_reads else list(item.place._token_ids),
             )
-            for idx_pos, item in enumerate(binding.reads)
+            for idx_pos, item in enumerate(binding.reads) if not item.place._whole_subnet  # which is no token
         }
 
         def handed(idx_pos: int, item: BoundRead) -> Any:
@@ -29679,7 +29993,7 @@ class NetOperations:
         given_by_read = [
             given(
                 item.arc, handed(idx_pos, item) if idx_pos in listed_reads else list(item.place.tokens),
-                read_by_arc[item.arc.name][1],
+                read_by_arc.get(item.arc.name, (item.arc.place, []))[1],
             )
             for idx_pos, item in enumerate(binding.reads)
         ]
@@ -29719,7 +30033,7 @@ class NetOperations:
         # Populate the arcs that read.
         for idx_pos, item in enumerate(binding.reads):
             arc = item.arc
-            if firing_ids is not None:
+            if firing_ids is not None and arc.name in read_by_arc:
                 firing_ids.read.extend((arc.place, token_id) for token_id in read_by_arc[arc.name][1])
             input_arc_names_to_tokens[arc.name] = given_by_read[idx_pos]
 
