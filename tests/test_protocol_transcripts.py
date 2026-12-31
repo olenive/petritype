@@ -13,7 +13,10 @@ the same to both:
   causes, in order: its notifications, then its response, and, for a ``start``,
   the firings that follow it. A launched transition function is awaited at once and
   its landing fed back, so the lines of a whole firing belong to the exchange that
-  caused it. A function the engine abandoned (``function_returned``, PROTOCOL.md
+  caused it. The one exception is a firing that the lines expected so far leave in
+  flight, whose function a later request lets go (``38``): it is awaited only while the
+  exchange still lacks lines it expects, and its landing belongs to the exchange that
+  expects it. A function the engine abandoned (``function_returned``, PROTOCOL.md
   §6.3) is awaited only by an exchange that expects more lines than its request
   caused, as a reader over pipes waits for the lines it expects; its return is fed
   back and what it causes belongs to that exchange.
@@ -51,6 +54,7 @@ index, and both lines pretty-printed; a line count mismatch lists every actual
 line.
 """
 
+import asyncio
 import importlib
 import json
 import os
@@ -105,6 +109,7 @@ NET_MODULES = {
     "crew": "tests.protocol_nets.crew",
     "bakery": "tests.protocol_nets.bakery",
     "kiln": "tests.protocol_nets.kiln",
+    "scrapyard": "tests.protocol_nets.scrapyard",
 }
 # The process-mode transcripts: a running net, whose lines arrive after the response;
 # the nested-net one, whose example module and templates must import in the process; the
@@ -125,7 +130,8 @@ NET_MODULES = {
 # placement function, whose order the process must keep; the depot's binding
 # functions, which the process must have; a refused write's reasons, told in
 # their order by a real process; a token of one of two classes, whose name its
-# JSON gives; and why each run ended.
+# JSON gives; why each run ended; and a function that runs on inside a token's net
+# while requests are answered, whose car's template must import there too.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_turns.json", "11_groups.json", "12_failures.json",
@@ -137,7 +143,7 @@ OVER_PIPES = (
     "30_arcs_sharing_a_place.json", "31_a_placement_function.json", "32_a_binding_function.json",
     "33_a_refused_write_tells_every_reason.json", "34_what_a_net_was_built_with.json",
     "35_a_recheck_and_a_switch.json", "36_a_place_of_two_classes.json",
-    "37_why_a_run_ended.json",
+    "37_why_a_run_ended.json", "38_a_firing_inside_in_flight.json",
 )
 
 PROCESS_TIMEOUT = 60.0
@@ -224,18 +230,21 @@ def _event(line: dict) -> dict:
     return line.get("params", {}).get("event", {}) if line.get("method") == "nested" else {}
 
 
-def _waiting(lines: list[dict]) -> bool:
-    """Whether a firing told in two pieces still waits for its second piece: a try
-    launched waits for its end, and a try that failed waits between tries, its next
-    piece told when that try comes due."""
-    waiting: set = set()
+def in_flight(lines: list[dict], before: frozenset = frozenset()) -> frozenset:
+    """The firings in flight after ``lines``, those of ``before`` in flight ahead of them, each
+    as its net's nested id, ``None`` for the loaded net, and its number: a try launched waits for
+    its end, and a try that failed waits between tries, its next piece told when that try comes
+    due. A ``load`` or a ``reset`` ends them all."""
+    flying = set(before)
     for line in lines:
         event, net = (_event(line), line["params"].get("nested_id")) if line.get("method") == "nested" else (line, None)
         if event.get("method") in ("launched", "try_launched"):
-            waiting.add(net)
+            flying.add((net, event["params"]["firing"]))
         elif event.get("method") in ("landed", "failed", "try_failed"):
-            waiting.discard(net)
-    return bool(waiting)
+            flying.discard((net, event["params"]["firing"]))
+        elif event.get("method") == "reloaded":
+            flying.clear()
+    return frozenset(flying)
 
 
 def _pretty(line) -> str:
@@ -247,8 +256,13 @@ def check_exchange(name: str, index: int, method: str, expected: list, actual: l
     for line, (e, a) in enumerate(zip(expected, actual)):
         if not matches(e, a, bindings):
             pytest.fail(f"{where}, line {line}:\nexpected:\n{_pretty(e)}\nactual:\n{_pretty(a)}", pytrace=False)
+    shown = "\n".join(json.dumps(line) for line in actual)
+    if len(expected) > len(actual):
+        pytest.fail(
+            f"{where}, line {len(actual)} never came:\nexpected:\n{_pretty(expected[len(actual)])}\n"
+            f"the {len(actual)} lines that came, of {len(expected)}:\n{shown}", pytrace=False,
+        )
     if len(expected) != len(actual):
-        shown = "\n".join(json.dumps(line) for line in actual)
         pytest.fail(f"{where}: expected {len(expected)} lines, got {len(actual)}:\n{shown}", pytrace=False)
 
 
@@ -285,29 +299,51 @@ def registry(net: str) -> Registry:
     return Registry.from_modules([importlib.import_module(NET_MODULES[net])])
 
 
-async def run(owner: Owner, line: dict, returning: list | None = None, expected: int = 0) -> list[dict]:
-    """Every line one request causes, each launch awaited in the order handed out
-    and its landing fed back, until nothing is in flight. The functions the owner hands over to await as they
-    are abandoned join ``returning``; while fewer than ``expected`` lines have come,
-    the oldest is awaited and its return fed back."""
-    returning = [] if returning is None else returning
-
-    async def follow(out) -> list[dict]:
-        lines = list(out.lines)
+async def run(
+    owner: Owner, line: dict, wakes: list, returning: list, expected: int, leaves: bool, patience: float,
+) -> list[dict]:
+    """Every line one request causes. The waits that the owner hands out join ``wakes``, and
+    are awaited in that order, each landing fed back, until none is out; but where the
+    transcript ``leaves`` a firing in flight, only while fewer than ``expected`` lines have
+    come, and one still out waits for a later exchange. The functions the owner hands over to
+    await as they are abandoned join ``returning``; while fewer than ``expected`` lines have come,
+    the oldest is awaited and its return fed back. A wait that does not end within ``patience``
+    seconds ends the exchange, short of the lines it lacks."""
+    lines: list[dict] = []
+    out = await owner.handle(line)
+    while True:
+        lines.extend(out.lines)
+        wakes.extend(launch.coroutine for launch in out.launches)
         returning.extend(out.returning)
-        launches = list(out.launches)
-        while launches:
-            landing = await launches.pop(0).coroutine
-            out = await owner.completed(landing)
-            lines.extend(out.lines)
-            returning.extend(out.returning)
-            launches.extend(out.launches)
-        return lines
+        lacking = len(lines) < expected
+        waits = wakes if wakes and (lacking or not leaves) else returning if lacking else []
+        if not waits:
+            return lines
+        try:
+            ended = await asyncio.wait_for(waits.pop(0), patience)
+        except TimeoutError:
+            assert lacking, f"every line of {line['method']} came, and a function still runs that no line tells of"
+            return lines
+        out = await (owner.completed(ended) if waits is wakes else owner.function_returned(ended))
 
-    lines = await follow(await owner.handle(line))
-    while len(lines) < expected and returning:
-        lines.extend(await follow(await owner.function_returned(await returning.pop(0))))
-    return lines
+
+async def replay(owner: Owner, transcript: dict, name: str, patience: float) -> None:
+    """``transcript``, called ``name``, through ``owner``, exchange by exchange."""
+    bindings: dict = {}
+    wakes: list = []
+    returning: list = []
+    flying: frozenset = frozenset()
+    try:
+        for index, exchange in enumerate(transcript["exchanges"]):
+            line = request(exchange, index, bindings, f"{name}, exchange {index}")
+            expected = exchange["expect"]
+            flying = in_flight(expected, flying)
+            actual = await run(owner, line, wakes, returning, len(expected), bool(flying), patience)
+            check_exchange(name, index, line["method"], expected, actual, bindings)
+        assert not flying, f"{name} ends with a firing in flight: {sorted(flying, key=str)}"
+    finally:
+        for waiting in (*wakes, *returning):
+            waiting.close()
 
 
 def test_the_transcripts_are_there():
@@ -327,18 +363,7 @@ def test_the_transcripts_are_read_from_the_folder_the_environment_names():
 @pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
 async def test_transcript_holds(path: Path):
     transcript = load_transcript(path)
-    owner = Owner(registry(transcript["net"]))
-    bindings: dict = {}
-    returning: list = []
-    try:
-        for index, exchange in enumerate(transcript["exchanges"]):
-            where = f"{path.name}, exchange {index}"
-            line = request(exchange, index, bindings, where)
-            actual = await run(owner, line, returning, len(exchange["expect"]))
-            check_exchange(path.name, index, line["method"], exchange["expect"], actual, bindings)
-    finally:
-        for waiting in returning:
-            waiting.close()
+    await replay(Owner(registry(transcript["net"])), transcript, path.name, PROCESS_TIMEOUT)
 
 
 @pytest.mark.asyncio
@@ -362,6 +387,96 @@ async def test_the_failures_transcript_holds_however_late_a_transition_function_
 
     monkeypatch.setattr(ThreadLimits, "hand", staticmethod(late))
     await test_transcript_holds(TRANSCRIPTS_FOLDER / "12_failures.json")
+
+
+SCRAPYARD = "38_a_firing_inside_in_flight.json"
+
+
+async def open_the_gate(owner: Owner) -> None:
+    """Let the function of ``Remove radio`` return, so that its thread ends with the test."""
+    for method, params in (("inject", {"place": "Keys", "token": "key"}), ("fire", {"transition": "Open the gate"})):
+        await owner.handle({"id": "9", "method": method, "params": params})
+
+
+def test_which_firings_a_transcripts_lines_leave_in_flight():
+    """Each net counts its firings from 1, a firing between tries is not in flight, and a load or a
+    reset ends every one."""
+    def told(method: str, firing: int) -> dict:
+        return {"method": method, "params": {"firing": firing, "transition": "T"}}
+
+    def inside(line: dict) -> dict:
+        return {"method": "nested", "params": {"nested_id": "<id:car>", "event": line}}
+
+    one = in_flight([told("launched", 1), inside(told("launched", 1)), told("landed", 1), {"id": "2", "result": {}}])
+    assert one == {("<id:car>", 1)}
+    assert in_flight([told("launched", 2)], one) == {("<id:car>", 1), (None, 2)}
+    assert in_flight([inside(told("failed", 1))], one) == frozenset()
+    assert in_flight([inside(told("try_failed", 1))], one) == frozenset()
+    assert in_flight([inside(told("try_launched", 1))]) == one
+    assert in_flight([told("reserved", 3)]) == frozenset()
+    assert in_flight([{"method": "reloaded", "params": {"generation": 2}}], one) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_replay_that_expects_a_line_that_never_comes_fails_and_says_which():
+    """The transcript stops while ``Remove radio`` waits at the gate, and expects it to land."""
+    transcript = load_transcript(TRANSCRIPTS_FOLDER / SCRAPYARD)
+    exchanges = transcript["exchanges"]
+    [landing] = [
+        line for exchange in exchanges for line in exchange["expect"]
+        if _event(line).get("method") == "landed" and _event(line)["params"]["transition"] == "Remove radio"
+    ]
+    fired = {**exchanges[2], "expect": [*exchanges[2]["expect"], landing]}
+    owner = Owner(registry(transcript["net"]))
+    try:
+        with pytest.raises(pytest.fail.Exception, match=r"scrapyard, exchange 2 \(fire\), line 4 never came") as failed:
+            await replay(owner, {**transcript, "exchanges": [*exchanges[:2], fired]}, "scrapyard", patience=0)
+        assert '"Remove radio"' in str(failed.value)
+    finally:
+        await open_the_gate(owner)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_finds_the_lines_that_a_transcript_does_not_expect():
+    """Cut short after the answer to its ``start``, ``10_turns`` leaves no firing in flight, so the
+    replay follows the run to its end; and a transcript may not end with a firing in flight."""
+    turns = load_transcript(TRANSCRIPTS_FOLDER / "10_turns.json")
+    at = next(index for index, exchange in enumerate(turns["exchanges"]) if exchange["send"]["method"] == "start")
+    started = turns["exchanges"][at]
+    answer = next(index for index, line in enumerate(started["expect"]) if "id" in line)
+    cut = {**started, "expect": started["expect"][:answer + 1]}
+    assert not in_flight(cut["expect"]) and len(cut["expect"]) < len(started["expect"])
+    with pytest.raises(pytest.fail.Exception, match=rf"expected {answer + 1} lines, got {len(started['expect'])}"):
+        await replay(
+            Owner(registry(turns["net"])), {**turns, "exchanges": [*turns["exchanges"][:at], cut]}, "turns", PROCESS_TIMEOUT,
+        )
+    transcript = load_transcript(TRANSCRIPTS_FOLDER / SCRAPYARD)
+    owner = Owner(registry(transcript["net"]))
+    try:
+        with pytest.raises(AssertionError, match="scrapyard ends with a firing in flight"):
+            await replay(owner, {**transcript, "exchanges": transcript["exchanges"][:3]}, "scrapyard", PROCESS_TIMEOUT)
+    finally:
+        await open_the_gate(owner)
+
+
+def test_a_reader_over_pipes_leaves_in_flight_what_the_lines_it_expects_do_and_names_a_line_that_never_comes():
+    class Written(Process):
+        """A process that wrote ``lines`` and writes no more."""
+
+        def __init__(self, lines: list) -> None:
+            self.lines, self.stderr, self.patience = queue.Queue(), bytearray(), 0
+            for line in lines:
+                self.lines.put(line)
+
+    exchanges = load_transcript(TRANSCRIPTS_FOLDER / SCRAPYARD)["exchanges"]
+    launched, opened = exchanges[2]["expect"], exchanges[12]["expect"]
+    assert Written(launched).read(launched) == launched
+    assert Written([*launched, *opened]).read(launched[:-1]) == launched[:-1]
+    with pytest.raises(AssertionError, match=r"line 4, .*Remove radio.* did not come"):
+        Written(opened[:4]).read(opened)
+    unexpected = {"method": "launched", "params": {"firing": 9, "transition": "Crush"}}
+    with pytest.raises(AssertionError, match="the end of a firing that no line expected did not come"):
+        Written([*launched[:3], unexpected]).read(launched)
 
 
 def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
@@ -1015,6 +1130,8 @@ class Process:
     """``python -m petritype.runner`` on the conformance nets, with the heartbeat
     pushed out of the way (heartbeat lines are skipped anyway)."""
 
+    patience = PROCESS_TIMEOUT  # the most seconds a line is waited for
+
     def __init__(self, net: str):
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
@@ -1046,21 +1163,29 @@ class Process:
         self.process.stdin.write((json.dumps(line) + "\n").encode())
         self.process.stdin.flush()
 
-    def next_line(self):
-        """The next line that is not a ``heartbeat``; ``None`` at end of output."""
+    def next_line(self, awaited: str = "a line"):
+        """The next line that is not a ``heartbeat``; ``None`` at end of output. ``awaited`` says
+        what is waited for, should it never come."""
         while True:
             try:
-                line = self.lines.get(timeout=PROCESS_TIMEOUT)
+                line = self.lines.get(timeout=self.patience)
             except queue.Empty as err:
-                raise AssertionError(f"no line within {PROCESS_TIMEOUT}s; stderr:\n{self.stderr.decode()}") from err
+                raise AssertionError(
+                    f"{awaited} did not come within {self.patience}s; stderr:\n{self.stderr.decode()}"
+                ) from err
             if line is None or line.get("method") != "heartbeat":
                 return line
 
-    def read(self, count: int) -> list[dict]:
-        """``count`` lines, and more while a ``launched`` waits for its ``landed``."""
+    def read(self, expected: list[dict]) -> list[dict]:
+        """As many lines as ``expected``, and more while they leave more firings in flight
+        than those of ``expected`` do."""
         lines: list[dict] = []
-        while len(lines) < count or _waiting(lines):
-            line = self.next_line()
+        leaves = len(in_flight(expected))
+        while len(lines) < len(expected) or len(in_flight(lines)) > leaves:
+            line = self.next_line(
+                f"line {len(lines)}, {json.dumps(expected[len(lines)])}," if len(lines) < len(expected)
+                else "the end of a firing that no line expected"
+            )
             assert line is not None, f"stdout closed early; saw {lines}; stderr:\n{self.stderr.decode()}"
             lines.append(line)
         return lines
@@ -1104,7 +1229,7 @@ def test_a_transcript_over_pipes(name: str):
             line = request(exchange, index, bindings, f"{path.name}, exchange {index}")
             runner.send(line)
             expected = exchange["expect"]
-            actual = runner.read(len(expected))
+            actual = runner.read(expected)
             check_exchange(f"{path.name} over pipes", index, line["method"], expected, actual, bindings)
         assert runner.close() == [], "lines after the last exchange"
         assert runner.process.returncode == 0

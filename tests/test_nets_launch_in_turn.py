@@ -350,6 +350,30 @@ def test_a_net_let_go_launches_before_the_nets_behind_the_net_around_it(way: str
 
 
 @ONE_AT_A_TIME
+def test_nets_let_go_by_one_offer_launch_in_the_order_of_the_round(way: str):
+    van_1, gate = refuelling()
+    van_2, other_gate = refuelling()
+    vans = {"van 1": van_1, "van 2": van_2}
+    net = held_by_scrap(vans, "van 1", 1, Transition("Tow", lambda van: None, inline=True, inputs=[
+        Arcs.take("van", "Vans", filter=Filters.function(lambda van: van is van_2, name="is van 2")),
+    ]))
+
+    async def main() -> list[str]:
+        refuel = await NetOperations.fire(van_2, "Refuel")
+        assert refuel is not None
+        await let_go(net, van_1, gate, 1)
+        assert Firable.holder(van_2) is not None
+        other_gate.set()
+        await NetOperations.wait(net, [refuel])
+        NetOperations.switch_off(net, "Tow")
+        heard = listening(net, vans)
+        await one_at_a_time(net, way, 2)
+        return heard
+
+    assert asyncio.run(main()) == ["van 1", "van 2"]
+
+
+@ONE_AT_A_TIME
 def test_a_net_that_lets_another_go_and_can_launch_itself_has_its_turn(way: str):
     van_1, gate = refuelling()
     net = held_by_scrap({"van 1": van_1}, "van 1", MANY)
