@@ -415,8 +415,8 @@ any other, since neither launches until that firing lets go (since
 | `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
 | `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a driven one included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try, or deadline of a firing between tries or in flight (in flight since 2026-12-29, unless its function returned in time), but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"`, `"reserved"` or `"between_tries"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
-| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several. Where a transition waits for a subnet that a read arc reads whole (§12.3, since 2026-12-31), `token` is `{place}`, the subnet place alone. `use` is `"read"` where the transition reads the subnet, and `holder` is then the firing in flight there, or the one that takes from a port of it or puts into one, with its own `state`; it is `"change"` where the transition would do that itself, and `holder` is a firing that reads the subnet |
-| `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too, the first of several to take hold (§12.3), as `clock` names it too |
+| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"`, `"reserved"` or `"between_tries"` (in a net the token carries, at any depth). Where what other firings read of an amount leaves too little to take, `amount`, `{place, port?, amount}`, what it would take, stands in place of `token`, `use` is `"take"`, and `holder` is the firing that reads the most, the lowest id of several. Where a transition waits for a subnet that a read arc reads whole (§12.3, since 2026-12-31), `token` is `{place}`, the subnet place alone. `use` is `"read"` where the transition reads the subnet, and `holder` is then the firing in flight there, or the one that takes from a port of it or puts into one, with its own `state`; it is `"change"` where the transition would do that itself, and `holder` is a firing that reads the subnet, or one whose abandoned function still reads it, `state` `"keeps"` |
+| `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3), or a subnet has something enabled and is held still by an abandoned function that read it whole (`token` is then `{place}`, the subnet place alone); or, `token` absent, the first answer of all, in a net inside only: the net whose state it is has something enabled, or a firing reserved as `launch` names one, and is itself held, by a firing that holds a token it is carried by, at any depth, or has an arc on a port of a subnet it is or is inside, so that nothing launches there until that firing lets go (since 2026-12-23) | `path?`, `nested_id?` of the net the token is in, or of the net held; `token?`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"`, and for the net held itself `"in_flight"`, `"reserved"` or `"between_tries"` too, the first of several to take hold (§12.3), as `clock` names it too |
 
 A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
 net down whichever net's state carries them, and are absent for the loaded
@@ -435,7 +435,8 @@ launched_at, generation?}`: `kind`, why the firing failed, `"timed_out"`,
 `"deadline_passed"` or `"cancelled"`; `launched_at`, when it launched, written as every time is;
 `generation` for a firing of an earlier generation (§6.3). It is empty
 otherwise. The state of a net that a firing holds through a token carrying
-it directly carries `held_by` (§12.3). `threads` is the loaded net's
+it directly carries `held_by` (§12.3), and so does that of a subnet that an
+abandoned function keeps. `threads` is the loaded net's
 (§6.3): `limit`, the thread limit `load` set, and `in_use`, the threads in
 use, `[per_thread, count]` pairs in ascending `per_thread`, `count` the calls
 on threads of transition functions whose transitions declare that
@@ -1554,7 +1555,8 @@ request when it arrives.
   `cancelled` without it left nothing running. Until an abandoned function
   returns, its firing is listed in its net's state under `abandoned` (§5), with
   why and since when, every token it was handed, read or taken and put back, is
-  in use and names it in `held_by` (§5.3), and every launch is refused
+  in use and names it in `held_by` (§5.3), a subnet that it reads whole stays held
+  (§12.3), and every launch is refused
   `function_still_running`, whichever net of the tree the firing was in, in the
   net a `reset` or `load` builds too; reads, `inject` and the switches are
   answered as ever. Its return is told by the next call on its net, which the
@@ -1885,7 +1887,7 @@ notifications, and its answer carries the `marking_stamp` after them.
 | `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function has not returned; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
 | `function_returned` | `{firing, transition, generation?, error?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation; `error`, worded as `failed`'s, only when the function raised or panicked once abandoned |
-| `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?, cancel_asked?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
+| `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?, cancel_asked?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, or an abandoned function began or ceased to keep a subnet, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
 | `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a transition function's write, §12.4) |
 | `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a transition function's write) |
 | `amount_added` | `{place, port?, amount, level}` | an amount arrived at a quantitative place from outside a firing (`inject`, a command, a call of the program's): `level`, what the place then holds (§5.3) |
@@ -2828,6 +2830,16 @@ the list counted from 0.
   transition with such an arc on a port waits in the same way for each firing that reads
   the subnet. Firings that read the subnet, or only read at a port, go on beside one
   another.
+- **A subnet that an abandoned function reads whole.** The firing, or its try, ends while its
+  function runs on (§6.3). The function then keeps the subnet until its
+  `function_returned`, as it keeps a token that it was handed. The state of the
+  subnet carries `held_by`, which names the firing. A `held` line on the
+  subnet's stream follows each `failed` or `try_failed` that says `abandoned`, and
+  another follows the `function_returned`: its `held_by` is `[]` unless another
+  abandoned function keeps the subnet. A change addressed into the subnet, or into a net
+  inside it, is answered `held_by_firing`. A transition that takes from a port of
+  the subnet, or puts into one, waits for a free token, with the firing as `holder`
+  in the `state` `"keeps"` (§5).
 - **A net held still.** While a transition that is firable waits for a token
   whose net has a firing in flight, that net launches nothing new, and a
   `launch` addressed to it is `net_held`. A `step`, a `fire` naming no
@@ -2850,7 +2862,8 @@ the list counted from 0.
 - **A held net.** A net is *held* while a token that carries it, directly or
   at any depth, is taken or read by a firing reserved, in flight or between
   tries, or kept by an abandoned function (§5.3), a firing of the net around a subnet at one of
-  its ports among them. A subnet is held only as a net inside a held net is:
+  its ports among them. A subnet is held as a net inside a held net is, or by an
+  abandoned function that read it whole (above). Otherwise it is not held so:
   a firing at one of its ports holds it still (below) and not from a read.
   A change addressed into a subnet so held, or into a net inside it, is
   answered `held_by_firing` as for any held net (since 2026-12-13).

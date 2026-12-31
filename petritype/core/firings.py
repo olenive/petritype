@@ -814,13 +814,13 @@ class Flights:
         inside (``NestedNets.holding_subnet``). None for an abandoned function's, which has
         ended."""
         found = [
-            flight for firing_ids, _transition, side, _took, _own in HeldTokens.net_holds(net)
-            if firing_ids.firing is not None and (flight := side._live.get(firing_ids.firing)) is not None
+            flight for hold in HeldTokens.net_holds(net)
+            if hold.firing_ids.firing is not None and (flight := hold.side._live.get(hold.firing_ids.firing)) is not None
         ]
         for around, place, *_first in EncapsulatedNets._held_at_ports(net):
             for _transition, _state, firing in NestedNets.holding_subnet(around, place):
                 flight = None if firing is None else around._live.get(firing)
-                if flight is not None:
+                if flight is not None and all(flight is not other for other in found):
                     found.append(flight)
         return found
 

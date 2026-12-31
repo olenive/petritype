@@ -2113,7 +2113,8 @@ class HeldPlace(Wire):
 
 
 class Held(Notification):
-    """Who holds a net that a token carries directly, told on that net's own stream
+    """Who holds a net that a token carries directly, or a subnet that an abandoned function
+    keeps, told on that net's own stream
     (§7.1, §12.3): ``held_by`` as its state now gives it, ``[]`` once nothing holds
     it, and ``places``, each place whose ``coming`` changed with it, absent when
     none did."""

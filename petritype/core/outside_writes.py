@@ -290,12 +290,13 @@ class OutsideWrites:
         itself = (knob or whole_state or by_control is not None) and EncapsulatedNets.held_with_a_token(net)
         why = None if by_control is None else _PRESS_WHY
         said = act if by_control is None or not itself else by_control
-        holds = HeldTokens.holding_still(net)
+        port_of = place.place if isinstance(place, Port) else None
+        holds = HeldTokens.holding_still(net, port_of)
         for hold in holds:
             yield OutsideWrites._held_by(net, said, hold, place, itself, why, whole_state)
         if itself and not holds:
             yield _Refusals.held_by_firing(net, said, "other", whole_state, why=why, place=place)
-        for at in EncapsulatedNets.holding_at_ports(net, place.place if isinstance(place, Port) else None):
+        for at in EncapsulatedNets.holding_at_ports(net, port_of):
             yield _Refusals.subnet_held(
                 net, act, at.place, at.transition, at.state == "reserved", at.inside, at.state == "between_tries", at.firing, at.reads,
             )

@@ -136,7 +136,7 @@ class FreeTokenWaiting(BaseModel):
     Where the transition waits for a subnet (``WholeSubnets``), ``token`` names the subnet place alone. ``use`` is
     ``"read"`` where it would read the whole subnet: ``holder`` is then the firing in flight there, or the one that takes from
     a port of the subnet or puts into one. It is ``"change"`` where it would do that itself, and
-    ``holder`` is the firing that reads the subnet."""
+    ``holder`` is the firing that reads the subnet, or whose abandoned function still does."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -165,7 +165,8 @@ class HeldWaiting(BaseModel):
     port. Or, the last kind, a net a token carries: ``path``, the way from the net asked
     down to the net the token rests in; ``token``, the token there (``WaitingToken``);
     ``holder``, the firing that holds it (``WaitingHolder``), which reads it or whose
-    abandoned function keeps it. ``words`` says it for people."""
+    abandoned function keeps it. So for a subnet that a firing read whole and its abandoned function
+    keeps: ``token`` then names the subnet place alone. ``words`` says it for people."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -665,9 +666,9 @@ class Waits:
         firing itself where it has not ended."""
         found = HeldTokens.net_holds(held)
         if found:
-            firing_ids, transition, side, took, _own = found[0]
+            firing_ids, transition, side = found[0].firing_ids, found[0].transition, found[0].side
             firing = firing_ids.firing
-            state = None if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads"
+            state = None if found[0].took else "keeps" if HeldTokens.keeps(firing_ids) else "reads"
             flight = None if firing is None else side._live.get(firing)
             return side, transition, firing, state, NetTimeDeadlines.how(firing_ids), flight
         at_port = next(each for each in EncapsulatedNets.holding_at_ports(held) if each.reads or not reads)
@@ -800,7 +801,8 @@ class Waits:
         """The first net held still with something enabled, at any depth (``enabled``),
         in a token that a firing of ``net``, at ``path`` from the net asked, holds, it
         or the nets its deep step enters, in walk order: a firing in flight or reserved
-        that reads it, or whose abandoned function keeps it (``HeldTokens.holds``). A
+        that reads it, or whose abandoned function keeps it (``HeldTokens.holds``); or in a
+        subnet that an abandoned function keeps (``WholeSubnets.kept``). A
         driven net is not looked at, nor a subnet a firing holds at a port."""
         holds: dict[tuple[PlaceKey, int], tuple[str, FiringTokenIds]] = {}
         for transition, firing_ids in net._reading:
@@ -811,7 +813,8 @@ class Waits:
         for step, inner in NestedNets.walk(net):
             if step.place in driven or step.place in still:
                 continue
-            holder = None if step.is_subnet or step.token is None else holds.get((step.place, step.token))
+            holder = next(iter(WholeSubnets.kept(net, step.place)), None) if step.is_subnet \
+                else None if step.token is None else holds.get((step.place, step.token))
             if holder is None:
                 if KeptAnswers.quiet(inner):
                     continue
@@ -826,14 +829,11 @@ class Waits:
             firing = firing_ids.firing
             who = HeldTokens.holder_said(
                 firing, transition, "keeps" if keeps else "reads", NetTimeDeadlines.how(firing_ids),
-                "the token that carries it", "", HeldTokens.between_tries(firing_ids),
+                "the whole subnet" if step.is_subnet else "the token that carries it", "", HeldTokens.between_tries(firing_ids),
             )
-            assert step.token is not None
+            what = f"the subnet of {step.place!r}" if step.is_subnet else f"a net of token {step.token} of place {step.place!r}"
             return HeldWaiting(
-                words=(
-                    f"a net of token {step.token} of place {step.place!r} has something enabled and is held still: "
-                    f"{who}{Containment.where(path)}"
-                ),
+                words=f"{what} has something enabled and is held still: {who}{Containment.where(path)}",
                 path=path, token=WaitingToken(place=step.place, id=step.token),
                 holder=WaitingHolder(
                     firing=firing, transition=transition, path=path, state="keeps" if keeps else "reads",
@@ -1144,7 +1144,7 @@ class Outstanding:
             or any(Waits.way_down(look.net, side) is not None for side, *_how in EncapsulatedNets._held_at_ports(net))
         ):
             return
-        if held and (itself or any(own for *_firing, own in HeldTokens.net_holds(net))):
+        if held and (itself or any(hold.own for hold in HeldTokens.net_holds(net))):
             has = "something enabled" if Waits.enabled(net) else \
                 "a firing reserved" if itself and Waits.reserved(net) is not None else None
             if has is not None:

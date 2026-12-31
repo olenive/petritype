@@ -159,6 +159,12 @@ _ABANDONED_REASON = (
     "those put back included, while its function, abandoned, has not returned"
 )
 
+# The same of a subnet that a firing read whole.
+_ABANDONED_SUBNET_REASON = (
+    "a firing that ran out of time, passed its deadline or was cancelled keeps the subnet it read in use while its "
+    "function, abandoned, has not returned"
+)
+
 # Why an abandoned transition function changes no net of its tree, after why it was abandoned
 # (``EncapsulatedNets.ensure_not_abandoned``).
 _ABANDONED_WRITE_WHY = (
@@ -2602,7 +2608,8 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
     control's press, a load and a scope (``NestedNets.subnet_scope``), nothing
     changed, until that firing ends (``EncapsulatedNets.ensure_not_held_at_a_port``).
     A ``HeldByFiringError``, holder ``"other"``, which the wire answers
-    ``held_by_firing``.
+    ``held_by_firing``. A subnet that a firing read whole stays held once that firing has ended, until its
+    abandoned function returns: that refusal is a plain ``HeldByFiringError``, as for the net of a token.
 
     Attributes:
         place: The subnet place, of the net around the subnet.
@@ -9485,8 +9492,8 @@ class _InUse(NamedTuple):
 class _Holds(NamedTuple):
     """A firing that holds a net still (``HeldTokens.holding_still``): its id, its
     transition, the net it is a firing of, what it ``does`` with the token it holds the
-    net by, ``how`` it was let go of, what that token is (``HeldTokens.holder_said``) and
-    whether it waits between tries."""
+    net by, ``how`` it was let go of, what that token is (``HeldTokens.holder_said``),
+    whether it waits between tries, and whether what it holds the net by is a ``subnet`` that it read whole."""
 
     firing: Optional[int]
     transition: str
@@ -9495,6 +9502,21 @@ class _Holds(NamedTuple):
     how: str
     what: str
     between_tries: bool
+    subnet: bool = False
+
+
+class _NetHold(NamedTuple):
+    """A firing that holds a net (``HeldTokens.net_holds``): its ids, its transition, the net it is a firing of,
+    whether it ``took`` the token that carries the net, whether the token carries the net itself, its ``own``,
+    rather than a net it is inside, and, where its abandoned function keeps a subnet that it read whole, that
+    subnet's place (``WholeSubnets.kept``)."""
+
+    firing_ids: FiringTokenIds
+    transition: str
+    side: "Net"
+    took: bool
+    own: bool
+    subnet: Optional[str] = None
 
 
 class WholeSubnets:
@@ -9507,11 +9529,14 @@ class WholeSubnets:
       (``as_place``). That place is the engine's own, kept with the net's maps and not among its places.
     - **What the firing holds.** The subnet, from outside, as a firing with an arc on one of its ports does
       (``NestedNets.held_subnets``). Besides, no firing between tries there, at any depth, fails until it ends
-      (``is_read``). None is in flight there, since the firing that reads waits for it.
+      (``is_read``). None is in flight there, since the firing that reads waits for it. Once the firing, or its
+      try, has ended, its abandoned function keeps the subnet until it returns, as it keeps a token that it was
+      handed (``kept``, ``HeldTokens.net_holds``).
     - **What it waits for.** A firing in flight in the subnet, as for a token that carries a net
       (``HeldTokens.in_use``), and a firing of another transition, or another of its own, that takes from a port of
       the subnet or puts into one. Such a firing waits for each that reads the subnet, in the same way
-      (``apart``). Firings that read the subnet, or only read at a port, go on beside one another.
+      (``apart``), and for each abandoned function that keeps it. Firings that read the subnet, or only read at a
+      port, go on beside one another.
 
     What the arcs of a net say of this is worked out once (``_Index.read_whole``, ``apart``). A net without such
     an arc looks no further."""
@@ -9600,23 +9625,43 @@ class WholeSubnets:
     @staticmethod
     def waits(net: Net, transition: Transition) -> bool:
         """Whether a firing of ``net`` under way keeps ``transition`` from a subnet that one of them reads
-        whole, and whose ports the other takes from or puts into."""
+        whole, and whose ports the other takes from or puts into, or an abandoned function keeps one whose ports
+        ``transition`` takes from or puts into."""
         apart = KeptAnswers.index(net).apart.get(transition.name, {})
-        return any([FiringCounts.unended(net, name) > 0 for names in apart.values() for name in names])
+        if any([FiringCounts.unended(net, name) > 0 for names in apart.values() for name in names]):
+            return True
+        return bool(apart) and any([WholeSubnets._kept_from(net, transition, place) for place in apart])
+
+    @staticmethod
+    def kept(net: Net, place: str) -> list[tuple[str, FiringTokenIds]]:
+        """Each firing of ``net``, by its transition and its ids, that read the subnet of ``place`` whole and whose
+        function, abandoned, has not been told returned (``HeldTokens.keeps``)."""
+        if not net._abandoned:
+            return []
+        subnet = net.subnet(place)
+        return [
+            (transition, firing_ids) for transition, firing_ids in HeldTokens.holding_firings(net)
+            if HeldTokens.keeps(firing_ids) and any([lent is subnet for lent, _arc in firing_ids.lent])
+        ]
+
+    @staticmethod
+    def _kept_from(net: Net, transition: Transition, place: str) -> list[tuple[str, FiringTokenIds]]:
+        """``kept``, where ``transition`` would change the subnet of ``place``, and so waits for it."""
+        found = WholeSubnets.kept(net, place)
+        return found if found and WholeSubnets.changes(transition, place) else []
 
     @staticmethod
     def waited_for(net: Net, transition: Transition, reserved: bool = True) -> Optional[tuple[str, FiringTokenIds]]:
-        """The subnet place and the firing that ``transition`` waits for (``waits``), the first in the order
-        holders are listed (``HeldTokens.order``); without ``reserved``, one that waits for its launch is passed
-        over."""
+        """The subnet place and the firing, or that of the abandoned function, that ``transition`` waits for
+        (``waits``), the first in the order holders are listed (``HeldTokens.order``); without ``reserved``, one that
+        waits for its launch is passed over."""
         found: Optional[tuple[tuple, str, FiringTokenIds]] = None
         for place, names in KeptAnswers.index(net).apart.get(transition.name, {}).items():
-            for flight in list(net._live.values()):
-                firing_ids = flight.firing_ids
-                if flight.transition.name not in names or not (
-                    reserved or not HeldTokens.holder(net, flight.transition.name, firing_ids).reserved
-                ):
-                    continue
+            holding = [
+                flight.firing_ids for flight in list(net._live.values()) if flight.transition.name in names
+                and (reserved or not HeldTokens.holder(net, flight.transition.name, flight.firing_ids).reserved)
+            ]
+            for firing_ids in (*holding, *[firing_ids for _name, firing_ids in WholeSubnets._kept_from(net, transition, place)]):
                 order = HeldTokens.order(firing_ids, 0)
                 if found is None or order < found[0]:
                     found = order, place, firing_ids
@@ -9649,6 +9694,13 @@ class WholeSubnets:
             return None
         place, firing_ids = found
         holder = HeldTokens.holder(net, firing_ids.transition, firing_ids)
+        if any([each is firing_ids for _name, each in WholeSubnets._kept_from(net, transition, place)]):
+            return _InUse(
+                HeldTokens.holder_words(firing_ids.transition, firing_ids, "the whole subnet"),
+                f"{_ABANDONED_SUBNET_REASON}. Fire it again once {HeldTokens.once_let_go(firing_ids)}.",
+                firing_ids.transition, firing_ids.firing, carrier=False, place=place, use="change", state="keeps", way=(),
+                cancel_asked=holder.cancel_asked, between_tries=holder.between_tries, subnet=True,
+            )
         node = net.transition_named(firing_ids.transition)
         # A transition that reads the subnet waits for one that changes it, and any other for one that reads it.
         does = WholeSubnets.changes(node, place) if node is not None else []
@@ -9700,7 +9752,7 @@ class HeldTokens:
     A firing that ran out of time, passed its deadline or was cancelled while its
     function, abandoned (``AbandonedFunctions``), has not returned holds every token it
     was handed, read or taken and put back, the same way until the function returns
-    (``keeps``).
+    (``keeps``), and a subnet that it read whole too (``WholeSubnets.kept``).
 
     - **Takers pass over it.** An arc that takes is offered the oldest free token
       its filter accepts, and one that takes all waits while a token its filter
@@ -9769,8 +9821,17 @@ class HeldTokens:
         freed = [entry for entry in freed if entry[1].next_try_ms is None]
         net._reading[:] = [entry for entry in net._reading if all(entry is not each for each in freed)]
         for transition, firing_ids in freed:
-            KeptAnswers.held_by(net, firing_ids)
+            KeptAnswers.function_returned(net, transition, firing_ids)
             NetTimeDeadlines.let_go(net, transition, firing_ids)
+
+    @staticmethod
+    def holding_firings(net: "Net") -> list[tuple[str, FiringTokenIds]]:
+        """Each firing of ``net``, by its transition and its ids, that holds what it was handed: those under way,
+        then those that have ended whose abandoned function keeps it."""
+        firings = [(flight.transition.name, flight.firing_ids) for flight in net._live.values()]
+        # One between tries, whose last function runs on, is among those under way already.
+        under_way = {id(firing_ids) for _transition, firing_ids in firings}
+        return firings + [entry for entry in net._reading if entry[1].ended and id(entry[1]) not in under_way]
 
     @staticmethod
     def holds(firing_ids: FiringTokenIds) -> list[PlaceTokenId]:
@@ -9851,8 +9912,10 @@ class HeldTokens:
     def net_holders(net: "Net") -> list[Holder]:
         """The firings that hold ``net``, a net carried by a token at any depth
         (``net_holds``), in the order holders are listed."""
-        return [HeldTokens.holder(side, transition, firing_ids) for firing_ids, transition, side, _took, _own
-                in HeldTokens.net_holds(net) if firing_ids.firing is not None]
+        return [
+            HeldTokens.holder(hold.side, hold.transition, hold.firing_ids) for hold in HeldTokens.net_holds(net)
+            if hold.firing_ids.firing is not None
+        ]
 
     @staticmethod
     def holder(net: "Net", transition: str, firing_ids: FiringTokenIds) -> Holder:
@@ -9869,15 +9932,16 @@ class HeldTokens:
         )
 
     @staticmethod
-    def net_holds(net: "Net") -> list[tuple[FiringTokenIds, str, "Net", bool, bool]]:
+    def net_holds(net: "Net", port_of: Optional[str] = None) -> list[_NetHold]:
         """The firings that hold ``net``, a net carried by a token at any depth, in the
         order holders are listed (``order``): each firing in flight that took or reads
         a token carrying it, or a net it is inside, and each abandoned function that
         keeps such a token (``holds``), of the net the token is in and, at a port, of
-        the net around its subnet (``sides``). Each with its ids, its transition, the
-        net it is a firing of, whether it took the token, and whether the token
-        carries ``net`` itself. A subnet is held only as a net inside a held net."""
-        found: list[tuple[tuple, tuple[FiringTokenIds, str, "Net", bool, bool]]] = []
+        the net around its subnet (``sides``). A subnet is held as a net inside a held net, and where an
+        abandoned function that read it whole keeps it (``WholeSubnets.kept``); a firing under way that has an arc
+        on a port of it, or reads it whole, is told apart (``EncapsulatedNets.holding_at_ports``). With ``port_of``, a
+        subnet place of ``net``, each that keeps that subnet too."""
+        found = [] if port_of is None else HeldTokens._kept_subnet(net, port_of, 0, False)
         inner, seen, outward = net, {id(net)}, 0
         while True:
             inside = inner._inside
@@ -9888,16 +9952,15 @@ class HeldTokens:
             if isinstance(place, SubnetPlace):
                 if place.subnet is not inner:
                     break
+                outward += 1
+                if outer.__pydantic_private__["_abandoned"]:  # no further call where none is
+                    found += HeldTokens._kept_subnet(outer, place.name, outward, inner is net)
             elif not (isinstance(place, Place) and place.nested):
                 break
             else:
                 for side in HeldTokens.sides(outer, inside[1], place):
                     outward += 1
-                    firings = [(flight.transition.name, flight.firing_ids) for flight in side._live.values()]
-                    # One between tries, whose last function runs on, is among those under way already.
-                    under_way = {id(firing_ids) for _transition, firing_ids in firings}
-                    firings += [entry for entry in side._reading if entry[1].ended and id(entry[1]) not in under_way]
-                    for transition, firing_ids in firings:
+                    for transition, firing_ids in HeldTokens.holding_firings(side):
                         if firing_ids.firing is None:
                             continue
                         took = (not firing_ids.ended or firing_ids.next_try_ms is not None) and any(
@@ -9910,12 +9973,21 @@ class HeldTokens:
                         ):
                             found.append((
                                 HeldTokens.order(firing_ids, outward),
-                                (firing_ids, transition, side, took, inner is net),
+                                _NetHold(firing_ids, transition, side, took, inner is net),
                             ))
             seen.add(id(outer))
             inner = outer
         found.sort(key=lambda entry: entry[0])
         return [hold for _order, hold in found]
+
+    @staticmethod
+    def _kept_subnet(around: "Net", place: str, outward: int, own: bool) -> list[tuple[tuple, _NetHold]]:
+        """``net_holds`` for each abandoned function that keeps the subnet of ``place`` of ``around``
+        (``WholeSubnets.kept``), with its order, ``outward`` as for ``order``."""
+        return [
+            (HeldTokens.order(firing_ids, outward), _NetHold(firing_ids, transition, around, False, own, place))
+            for transition, firing_ids in WholeSubnets.kept(around, place) if firing_ids.firing is not None
+        ]
 
     @staticmethod
     def by_place(net: "Net", place_nodes: dict) -> dict[int, set[int]]:
@@ -10318,23 +10390,31 @@ class HeldTokens:
         """The abandoned functions that keep a token carrying ``net``, or a net it is
         inside (``net_holds``, ``keeps``)."""
         return [
-            firing_ids.running.abandoned for firing_ids, *_rest in HeldTokens.net_holds(net)
-            if HeldTokens.keeps(firing_ids) and firing_ids.running is not None
-            and firing_ids.running.abandoned is not None
+            running.abandoned for hold in HeldTokens.net_holds(net)
+            if HeldTokens.keeps(hold.firing_ids) and (running := hold.firing_ids.running) is not None
+            and running.abandoned is not None
         ]
 
     @staticmethod
-    def holding_still(net: "Net") -> list[_Holds]:
-        """Each firing that holds the net still (``held_still``), in the order holders are
-        listed."""
+    def holding_still(net: "Net", port_of: Optional[str] = None) -> list[_Holds]:
+        """Each firing that holds the net still (``held_still``), or, with ``port_of``, a subnet place of it, that
+        subnet, in the order holders are listed."""
         active = _ACTIVE_FIRING_IDS.get()
+
+        def what(hold: _NetHold) -> str:
+            if hold.subnet is None:
+                return f"the token that carries {'the net' if hold.own else 'a net it is inside'}"
+            inside = not hold.own and hold.side is not net
+            return f"the whole subnet of {hold.subnet!r}{', which the net is inside' if inside else ''}"
+
         return [
             _Holds(
-                firing_ids.firing, transition, side,
-                "has" if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads", NetTimeDeadlines.how(firing_ids),
-                f"the token that carries {'the net' if own else 'a net it is inside'}", HeldTokens.between_tries(firing_ids),
+                hold.firing_ids.firing, hold.transition, hold.side,
+                "has" if hold.took else "keeps" if HeldTokens.keeps(hold.firing_ids) else "reads",
+                NetTimeDeadlines.how(hold.firing_ids), what(hold), HeldTokens.between_tries(hold.firing_ids),
+                hold.subnet is not None,
             )
-            for firing_ids, transition, side, took, own in HeldTokens.net_holds(net) if firing_ids is not active
+            for hold in HeldTokens.net_holds(net, port_of) if hold.firing_ids is not active
         ]
 
     @staticmethod
@@ -10352,10 +10432,16 @@ class HeldTokens:
                 for each in holds
             )
 
-        kept = sum(1 for hold in holds if hold.does == "keeps")
+        keeping = [hold.subnet for hold in holds if hold.does == "keeps"]
         # A firing between tries whose function runs on holds the net in its own right too.
-        landing = sum(1 for hold in holds if hold.does != "keeps" or hold.between_tries)
-        reasons = ([_HELD_REASON] if landing else []) + ([_ABANDONED_REASON] if kept else [])
+        under_way = [hold.subnet for hold in holds if hold.does != "keeps" or hold.between_tries]
+        reasons = [
+            why for why, subnet, held in (
+                (_HELD_REASON, False, under_way), (_WHOLE_SUBNET_WHY, True, under_way),
+                (_ABANDONED_REASON, False, keeping), (_ABANDONED_SUBNET_REASON, True, keeping),
+            ) if subnet in held
+        ]
+        kept, landing = len(keeping), len(under_way)
         ended = "ended" if any(hold.between_tries for hold in holds) else "landed"
         firings = [f"{'that firing has' if landing == 1 else 'those firings have'} {ended}"] if landing else []
         functions = [f"{'the function has' if kept == 1 else 'those functions have'} returned"] if kept else []
@@ -15194,6 +15280,15 @@ class KeptAnswers:
         keys = [key for key, _token_id in firing_ids.read]
         keys += [key for key, _ids in firing_ids.consumed.values()]
         KeptAnswers.places_of(net, keys)
+
+    @staticmethod
+    def function_returned(net: Net, transition: str, firing_ids: "FiringTokenIds") -> None:
+        """The abandoned function of a firing of ``transition`` let go of what it was handed: mark as ``held_by``
+        does, and each transition that waited for a subnet that the function read whole."""
+        KeptAnswers.held_by(net, firing_ids)
+        others = KeptAnswers.index(net).apart.get(transition)
+        if others is not None:
+            KeptAnswers._apart(net, others)
 
     @staticmethod
     def transition(net: Net, name: str, landed: bool = False) -> None:
@@ -20532,17 +20627,17 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_not_held_still(net, act, landing=landing)
 
     @staticmethod
-    def ensure_not_held_still(net: Net, act: str, *, landing: bool = False) -> None:
+    def ensure_not_held_still(net: Net, act: str, *, landing: bool = False, port_of: Optional[str] = None) -> None:
         """Refuse with ``HeldByFiringError`` ``act`` on a net a firing holds
         (``HeldTokens.held_still``): a write or a run by the program, its drivers or a
         transition function other than that firing's. The refusal names every firing
         that holds it. Then, unless the act only lands what has returned
         (``landing``), refuse it with ``SubnetHeldError`` on a subnet held still at a
         port, or a net inside one (``ensure_not_held_at_a_port``); of a net held both ways,
-        the refusal names those firings too."""
-        holds = HeldTokens.holding_still(net)
+        the refusal names those firings too. ``port_of`` is a subnet place of ``net`` whose subnet ``act`` reaches."""
+        holds = HeldTokens.holding_still(net, port_of)
         if holds:
-            at_ports = [] if landing else EncapsulatedNets._refused_at_ports(net, act)
+            at_ports = [] if landing else EncapsulatedNets._refused_at_ports(net, act, port_of)
             who, why = HeldTokens.still_words(holds, closes=not at_ports)
             refusal = _Refusals.held_by_firing(
                 net, act, "other", why=why, who=who, firing=holds[0].firing, transition=holds[0].transition,
@@ -20597,14 +20692,18 @@ class EncapsulatedNets:
     def holding_at_ports(net: Net, port_of: Optional[str] = None) -> list[_HoldsAtPort]:
         """Each firing that holds ``net`` still at a port (``held_at_a_port``), or, with
         ``port_of``, a subnet place of ``net``, that subnet, in the order holders are listed
-        (``HeldTokens.order``)."""
+        (``HeldTokens.order``). One between tries whose abandoned function keeps the subnet is told once, with the
+        function (``HeldTokens.net_holds``)."""
         if net._inside is None and port_of is None:
             return []
         places = [] if port_of is None else [(net, port_of, False)]
         places += [(around, place, inside) for around, place, _first, _waits, inside in EncapsulatedNets._held_at_ports(net)]
         found = []
         for outward, (around, place, inside) in enumerate(places):
+            told = {firing_ids.firing for _transition, firing_ids in WholeSubnets.kept(around, place)}
             for transition, state, firing in NestedNets.holding_subnet(around, place):
+                if firing in told:
+                    continue
                 flight = None if firing is None else around._live.get(firing)
                 order = (_BEFORE_ANY, -outward, firing or 0) if flight is None else HeldTokens.order(flight.firing_ids, outward)
                 reads = transition in KeptAnswers.index(around).read_whole.get(place, ())
@@ -20613,12 +20712,13 @@ class EncapsulatedNets:
         return [hold for _order, hold in found]
 
     @staticmethod
-    def _refused_at_ports(net: Net, act: str) -> list["SubnetHeldError"]:
-        """The refusal of ``act`` on ``net`` for each firing that holds it still at a port."""
+    def _refused_at_ports(net: Net, act: str, port_of: Optional[str] = None) -> list["SubnetHeldError"]:
+        """The refusal of ``act`` on ``net`` for each firing that holds it still at a port, or with ``port_of`` that
+        subnet (``holding_at_ports``)."""
         return [_Refusals.subnet_held(
             net, act, hold.place, hold.transition, hold.state == "reserved", hold.inside, hold.state == "between_tries",
             hold.firing, hold.reads,
-        ) for hold in EncapsulatedNets.holding_at_ports(net)]
+        ) for hold in EncapsulatedNets.holding_at_ports(net, port_of)]
 
     @staticmethod
     def ensure_not_held_at_a_port(net: Net, act: str) -> None:
@@ -20711,11 +20811,11 @@ class EncapsulatedNets:
         net it is inside or a subnet it is or is inside (``OutsideWrites.held``), then for
         each firing under way that the load would replace what it lands in: the landing would
         deposit into the marking loaded or into a net the load replaced, and a cancellation
-        put its tokens back there; the program cancels first. The net's own first, then
-        those of its subnets, level by level, each with the nets its tokens carry, in the
-        order of their places; in a net, those in flight before those that wait. (A firing
-        of the net around a subnet on one of its ports holds the subnet still, and is told
-        before.)"""
+        put its tokens back there; the program cancels first. A subnet that an abandoned function
+        keeps is not loaded either. The net's own first, then those of its subnets, level by
+        level, each with the nets its tokens carry, in the order of their places; in a net,
+        those in flight before those that wait. (A firing of the net around a subnet on one of
+        its ports holds the subnet still, and is told before.)"""
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
         yield from OutsideWrites.held(net, act, whole_state=True)
         for transition, state, firing in Retries.under_way(net):
@@ -20729,6 +20829,9 @@ class EncapsulatedNets:
             for place in current.places:
                 if isinstance(place, SubnetPlace):
                     named = place.name if within is None else within
+                    for hold in HeldTokens.holding_still(current, place.name):
+                        if hold.subnet and hold.net is current:
+                            yield OutsideWrites._held_by(net, act, hold, None, False, None)
                     for transition, state, firing in Retries.under_way(place.subnet):
                         def words(one: str, whose: str, state: str, _name: Callable[[Net], str], named: str = named) -> str:
                             return f"{one} of {whose} inside subnet place {named!r} {state}"
@@ -21340,7 +21443,8 @@ class NestedNets:
         (``HeldTokens``), which no inner firing may touch meanwhile, and the subnet of
         a subnet place one of whose ports a transition of this net with a firing
         reserved or in flight has an arc on, other than an inhibitor arc
-        (``held_subnets``): until that firing ends, the subnet takes no turn."""
+        (``held_subnets``), or that an abandoned function keeps (``WholeSubnets.kept``): until that firing ends, or
+        the function returns, the subnet takes no turn."""
         EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         return NestedNets._members_of(net, driven, None)
 
@@ -21367,7 +21471,8 @@ class NestedNets:
         }
         if not entered:
             return []
-        held = {pair for _transition, firing_ids in net._reading for pair in HeldTokens.holds(firing_ids)}
+        reading = net._reading
+        held = {pair for _transition, firing_ids in reading for pair in HeldTokens.holds(firing_ids)}
         still = NestedNets.held_subnets(net)
         return [
             Member(step, inner)
@@ -21376,6 +21481,7 @@ class NestedNets:
                 else [(carrier.step, carrier.inner) for carrier in among if carrier.step.place in entered]
             )
             if (step.place, step.token) not in held and step.place not in still
+            and not (reading and step.is_subnet and WholeSubnets.kept(net, step.place))
         ]
 
     @staticmethod
@@ -21907,7 +22013,8 @@ class NestedNets:
         into ``net``'s log as the block ends. Refused with
         ``SubnetHeldError`` while a firing of ``net`` on one of the
         subnet's ports is reserved or in flight, since the subnet is held still until
-        it ends, and while ``net`` is itself held still so (``ensure_not_held_at_a_port``);
+        it ends, and while ``net`` is itself held still so (``ensure_not_held_at_a_port``), and with
+        ``HeldByFiringError`` while an abandoned function that read either whole has not returned;
         ``LookupError`` if ``place`` is no subnet place. ``Net.subnet``
         reads a subnet at any time.
 
@@ -21927,6 +22034,8 @@ class NestedNets:
         subnet = net.subnet(place)
         if subnet is None:
             raise LookupError(f"{place!r} is no subnet place of the net")
+        if any([hold.subnet is not None for hold in HeldTokens.net_holds(net, place)]):
+            EncapsulatedNets.ensure_not_held_still(net, f"a scope of subnet place {place!r}", port_of=place)
         holding = EncapsulatedNets.holding_at_ports(net, place)
         if holding:
             raise _Refusals.naming_each([SubnetHeldError(
@@ -29308,7 +29417,8 @@ class NetOperations:
         subnet that does so at one of its ports among them; ordered as
         ``token_held_by`` orders them, each with its transition, the net it is a firing
         of and whether it is reserved (``Holder``). Empty for a net no firing holds, a
-        subnet reached through a port among them.
+        subnet reached through a port among them. A subnet that a firing read whole is held here from
+        the moment its function is abandoned until that is told returned.
         A held net shows what it held at the launch: a transition function's writes
         into it land with its firing, and any other write is refused with
         ``HeldByFiringError``, naming each of these firings."""

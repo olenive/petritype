@@ -707,6 +707,8 @@ class _Loaded:
     # The nets each firing holds through a token it took or read, by the ``net_id`` of the
     # firing's net and the firing's id, from its take until it lets them go (``_Holding``).
     holding: dict[tuple[int, int], list[_Holding]] = field(default_factory=dict)
+    # The places of the subnets that the abandoned function of a firing keeps, by the same key, until it returns.
+    kept_subnets: dict[tuple[int, int], tuple[str, ...]] = field(default_factory=dict)
     # The ``held`` lines of each event, by the event's ``id``, kept with the event until
     # the batch that holds it is written (``_observe``, ``_flush``).
     held_notes: dict[int, tuple[Any, list[_HeldNote]]] = field(default_factory=dict)
@@ -4059,7 +4061,8 @@ class Owner:
         from its holders; its ``landed`` or ``failed`` lets them go, with the room it
         held, unless its function runs on, abandoned, when only the room comes back and
         the function's ``function_returned`` lets them go. Nothing is told of a net gone
-        with its token. And at each event, what its line tells as it stands then
+        with its token. A subnet that the firing read whole is told so from the moment its function is
+        abandoned until that returns (``WholeSubnets.kept``). And at each event, what its line tells as it stands then
         (``_note_at_event``)."""
         self._note_at_event(event, net)
         if not isinstance(event, _MOMENTS):
@@ -4087,8 +4090,24 @@ class Owner:
                     where = self._let_go_at(net, path, event, holding)
                     if where is not None:
                         notes.append(self._held_note(holding.net, where, () if returned else holding.room))
+            notes += self._kept_notes(event, path, net)
         if notes:
             loaded.held_notes[id(event)] = (event, notes)
+
+    def _kept_notes(self, event, path: tuple, net: Net) -> list[_HeldNote]:
+        """The ``held`` line of each subnet of ``net`` that the firing of ``event`` read whole, where its function
+        has now been abandoned, or, abandoned before, has returned."""
+        kept, key = self._loaded.kept_subnets, (net.net_id, event.firing)
+        if isinstance(event, (core_events.TryFailed, core_events.Failed)) and event.abandoned:
+            places = tuple([place for place, names in KeptAnswers.index(net).read_whole.items() if event.transition in names])
+            if places:
+                kept[key] = places
+        else:
+            places = kept.pop(key, ()) if isinstance(event, core_events.FunctionReturned) else ()
+        return [
+            self._held_note(subnet, (*Paths.of_steps(path), Paths.subnet_step(place)), ())
+            for place in places if (subnet := net.subnet(place)) is not None
+        ]
 
     def _note_at_event(self, event, net: Net) -> None:
         """What the line of ``event``, an event of ``net``, tells, read as ``net`` stands
@@ -4994,9 +5013,8 @@ def _direct_holders(net: Net) -> tuple[Holder, ...]:
     order holders are listed (``HeldTokens.net_holds``): a net deeper inside a held
     net is held because a net around it is, and names none (§12.3)."""
     return tuple(
-        HeldTokens.holder(side, transition, firing_ids)
-        for firing_ids, transition, side, _took, own in HeldTokens.net_holds(net)
-        if own and firing_ids.firing is not None
+        HeldTokens.holder(hold.side, hold.transition, hold.firing_ids)
+        for hold in HeldTokens.net_holds(net) if hold.own and hold.firing_ids.firing is not None
     )
 
 
