@@ -271,14 +271,23 @@ class Completion:
 
     @staticmethod
     def worked_out(net: Net, piece: int) -> Verdict:
-        """The verdict of ``net``: its criteria in the order declared."""
-        return NetKeys.together(
-            Completion._of_criterion(net, position, criterion, piece) for position, criterion in enumerate(net.completion_criteria)
-        )
+        """The verdict of ``net``: its criteria in the order declared. Where the net checks what it keeps
+        (``NetOperations.check_kept_answers``), what their filters answered before is compared with what
+        they answer afresh."""
+        def met(kept: bool) -> Verdict:
+            return NetKeys.together(
+                Completion._of_criterion(net, criterion, KeptAnswers.criterion(net, position) if kept else {}, piece)
+                for position, criterion in enumerate(net.completion_criteria)
+            )
+
+        verdict = met(True)
+        if net._check:
+            KeptAnswers.agrees(net, "whether it is completed, by what its criteria's filters answered,", verdict.value, met(False).value)
+        return verdict
 
     @staticmethod
-    def _of_criterion(net: Net, position: int, criterion: CompletionCriterion, piece: int) -> Verdict:
-        """Whether ``criterion`` of ``net``, the one at ``position``, is met."""
+    def _of_criterion(net: Net, criterion: CompletionCriterion, notes: dict[int, _Answered], piece: int) -> Verdict:
+        """Whether ``criterion`` of ``net`` is met; ``notes`` is what its filter answered of each token."""
         place = net.place_named(criterion.place)
         if isinstance(place, QuantitativePlace):
             return Verdict(Completion._amount_meets(criterion, place))
@@ -293,7 +302,6 @@ class Completion:
             return Verdict(most is None or len(present) + len(out) + (coming or 0) <= most)
         from petritype.core.keys import Keys  # the module imports this one
         # What the filter says of each token, those present first, as far as it bears on the criterion.
-        notes = {} if net._check else KeptAnswers.criterion(net, position)
         answered = functools.partial(Completion._answered, net, criterion, place, notes, piece)
         sure, doubtful, lasting, failed = 0, 0, True, None
         left = len(present)

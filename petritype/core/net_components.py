@@ -3470,13 +3470,12 @@ class Place(PositionalArgsBaseModel):
         ]
         if place.autonomous is not None and not place.nested:
             found.append(Fault(ValueError(_holds_no_nets_words(place.name)), at["autonomous"], of=frozenset(("nested",))))
-        found.extend(
-            Fault(ValueError(
-                f"place {place.name!r} declares a key {name!r}, a name that the library keeps at a place that holds "
-                f"nets; give the key another name"
-            ), at["keys"], of=frozenset(("nested",)))
-            for name in NET_KEYS if place.nested and name in (place.keys or {})
-        )
+        for name in NET_KEYS if place.nested and place.keys else ():
+            if name in place.keys:
+                found.append(Fault(ValueError(
+                    f"place {place.name!r} declares a key {name!r}, a name that the library keeps at a place that holds "
+                    f"nets; give the key another name"
+                ), at["keys"], of=frozenset(("nested",))))
         found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
         if place.nested and place.autonomous is None:
             place.autonomous = True
@@ -21894,10 +21893,11 @@ class _NetFaults:
         places: list[Any] = []
         transitions: list[Any] = []
         criteria: list[Any] = []
+        declared = values.get("completion_criteria", ()) != ()
         for at, name, kinds, words, kept in (
             (1, "places", (Place, QuantitativePlace, SubnetPlace), "places, quantitative places and subnet places", places),
             (2, "transitions", (Transition,), "transitions", transitions),
-            (3, "completion_criteria", (CompletionCriterion,), "completion criteria", criteria),
+            *(((3, "completion_criteria", (CompletionCriterion,), "completion criteria", criteria),) if declared else ()),
         ):
             given = values.get(name, ())
             if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
@@ -21950,7 +21950,8 @@ class _NetFaults:
             NetCheck.ranges_of_tokens, _AmountArcs.faults, NetCheck.output_arcs_may_share_their_places, _NetFaults._arcs,
             NetCheck.arcs_may_share_their_places, NetCheck.arc_limits_are_sound, NetCheck.filters_are_sound,
             NetCheck.guards_are_sound, NetCheck.priorities_are_sound, NetCheck.binding_functions_are_sound,
-            Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound, NetCheck.criteria_are_sound,
+            Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound,
+            *((NetCheck.criteria_are_sound,) if criteria else ()),
         ):
             met: list[Fault] = []
             Faults.gather(met, check(net), (4,))

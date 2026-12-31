@@ -6,7 +6,7 @@ import copy
 import itertools
 import json
 import pickle
-from typing import Any, Iterator
+from typing import Any, Iterator, Optional
 
 import pytest
 
@@ -72,6 +72,23 @@ async def test_a_token_that_a_firing_took_counts_for_at_most_and_not_for_at_leas
     finally:
         await held.end(van, firing, depot)
     assert completed(van) is (source == "To deliver")
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filter", [None, Filters.equal("mark", "")], ids=["no filter", "a filter"])
+async def test_a_criterion_with_both_limits_counts_a_token_taken_for_one_of_them(way: str, filter: Any):
+    held = Held(way)
+    van = Vans.van(0, 4, 0, Place("Truck", Parcel), Vans.job(
+        "Unload", held, [Arcs.take("parcel", "Delivered")], [Arcs.output("truck", "Truck")],
+    ), criteria=(CompletionCriterion("Delivered", at_least=4, at_most=9, filter=filter),))
+    depot = Vans.depot(van)
+    assert completed(van) is True
+    firing = await held.begin(van, "Unload")
+    try:
+        assert completed(van) is False
+    finally:
+        await held.end(van, firing, depot)
 
 
 @UNDER_WAY
@@ -443,6 +460,26 @@ async def test_the_wire_tells_that_the_key_is_absent():
     assert refused["error"]["code"] == "not_enabled" and refused["error"]["message"].endswith(ABSENT)
 
 
+@petri_net(name="a depot that a van comes to")
+def arriving() -> Net:
+    return Vans.depot(park=takes_a_van, more=[
+        Place("Road", Net, [Vans.van(delivered=4, criteria=())], nested=True, autonomous=False),
+        Transition("Arrive", lambda van: PassOn(van), inline=True, inputs=[Arcs.take("van", "Road")],
+                   outputs=[Arcs.output("vans", "Vans", passes_on="van")]),
+    ])
+
+
+@pytest.mark.asyncio
+async def test_an_enabled_line_tells_that_the_key_is_absent():
+    harness = Harness(arriving)
+    await harness.loaded("a depot that a van comes to")
+    assert "no_completion_criteria" not in result(await harness.send("get_state"))["transitions"]["Park"]
+    lines = await harness.send("fire", {"transition": "Arrive"})
+    [entry] = [line["params"]["transitions"]["Park"] for line in lines
+               if line.get("method") == "enabled" and "Park" in line["params"]["transitions"]]
+    assert entry["no_completion_criteria"] == {"place": "Vans", "id": "1"} and entry["enabling_degree"] == 0
+
+
 def test_completed_and_quiescent_are_independent():
     done = Vans.van(0, 4, 0, Place("Truck", Parcel), Transition(
         "Unload", deliver, inline=True, inputs=[Arcs.take("parcel", "Delivered")], outputs=[Arcs.output("truck", "Truck")],
@@ -523,6 +560,16 @@ async def test_a_failure_deeper_down_is_named_through_the_criterion_that_reads_i
     assert Vans.may_park(depot)
 
 
+def test_a_failure_deeper_down_that_changes_nothing_is_not_named():
+    """The criterion's filter refuses the trailer whatever its guard would have said."""
+    trailer = Yard.car(1, guard=Guards.function(Counted(BROKEN), name="willing"))
+    never = Filters.all_of(Filters.equal("quiescent", True), Filters.function(lambda trailer: False, name="never"))
+    asks = CompletionCriterion("Hitch", at_least=1, filter=never)
+    van = Vans.van(0, 4, 0, Place("Hitch", Net, [trailer], nested=True), criteria=(*CRITERIA, asks))
+    status = TransitionStatuses.of(Vans.depot(van), "Park")
+    assert not status.enabling.enabled and status.failure_inside is None
+
+
 @pytest.mark.asyncio
 async def test_a_failure_in_a_net_that_a_firing_took_is_named_at_the_criterion():
     """No place holds the trailer while a firing of the van has it, so no way down leads to it."""
@@ -570,7 +617,8 @@ async def test_the_key_completed_is_worked_out_only_when_it_is_read():
     TransitionStatuses.of_net(van)
     await Runner.run(RunContext(net=van))
     assert asked.asked() == 0, "nothing reads the key"
-    assert Vans.may_park(Vans.depot(Vans.van(criteria=criteria), filter=Filters.present("completed"))) and asked.asked() == 0
+    present = Vans.depot(Vans.van(0, 4, [Parcel()], criteria=criteria), filter=Filters.present("completed"))
+    assert Vans.may_park(present) and asked.asked() == 0, "whether the key is there is told without working it out"
 
     other = Transition("Tow", takes_a_van, inline=True, inputs=[Arcs.take("van", "Vans", filter=Filters.not_equal("completed", False))],
                        outputs=[Arcs.output("parked", "Parked")])
@@ -770,11 +818,22 @@ def test_two_functions_of_one_name_are_refused_across_a_criterion_and_an_arc():
         Vans.van(0, 0, 0, same, criteria=(SMUDGED,))
 
 
-def test_a_parameter_that_a_criterion_could_not_compare_is_refused():
+@petri_net(name="a van that seeks")
+def seeking(sought: Optional[str] = "lost") -> Net:
     goal = CompletionCriterion("Returned", at_most=0, filter=Filters.equal("mark", Parameter("sought")))
-    van = Vans.van(0, 4, [Parcel(mark="lost")], criteria=(goal,), params={"sought": "lost"})
-    with pytest.raises(ValueError):
-        NetParams.set(van, "sought", 7)
+    return Vans.van(0, 4, [Parcel(mark="lost")], criteria=(goal,), params={"sought": sought})
+
+
+def test_a_parameter_that_a_criterion_could_not_compare_is_refused():
+    van, saved = seeking(), NetJson.save(seeking())
+    why = f"{ON}'Returned': filter 'equal' compares key 'mark' of 'Returned', a string, with parameter 'sought', which is null, NoneType"
+    for act in (
+        lambda: seeking(sought=None), lambda: NetParams.set(van, "sought", None),
+        lambda: NetJson.load_into(van, {**saved, "params": {"sought": None}}),
+    ):
+        with pytest.raises(ValueError) as refused:
+            act()
+        assert why in str(refused.value)
     assert van.params["sought"] == "lost" and completed(van) is False
 
 
@@ -844,14 +903,14 @@ async def test_the_topology_gives_the_criteria():
     harness = Harness(van_and_trailer, van_without_criteria)
     await harness.loaded("a van and its trailer")
     topology = result(await harness.send("get_state"))["topology"]
-    assert [list(each.items()) for each in topology["completion_criteria"]] == [list(each.items()) for each in (
+    assert json.dumps(topology["completion_criteria"]) == json.dumps([
         {"place": "Delivered", "at_least": 4, "at_most": 9},
         {"place": "Returned", "at_most": 0, "filter": {"function": "equal", "key": "mark", "value": "lost"}},
         {"place": "Trailer", "port": "Hold", "at_most": 0, "filter": {"function": "is lost"}},
         {"place": "Tank", "at_least": 10.0},
         {"place": "Delivered", "at_most": 1, "filter": {"function": "equal", "key": "mark", "value": "late"}},
         {"place": "Trailer", "port": "Fuel", "at_most": 2.0},
-    )]
+    ]), "in this order, and an amount in numbers of its place's kind"
     await harness.loaded("a van without criteria")
     assert "completion_criteria" not in result(await harness.send("get_state"))["topology"]
 
@@ -859,7 +918,7 @@ async def test_the_topology_gives_the_criteria():
 @petri_net(name="a depot of vans")
 def depot_of_vans() -> Net:
     return Vans.depot(Vans.van(delivered=4), Vans.van(), Vans.van(criteria=()), park=takes_a_van, more=[
-        Place("Shed", Net, [Vans.van(delivered=4)], nested=True),
+        Place("Shed", Net, [Vans.van(delivered=4)], nested=True), CompletionCriterion("Shed", at_least=1, filter=COMPLETED),
     ])
 
 
