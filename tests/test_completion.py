@@ -228,6 +228,98 @@ async def test_a_token_that_a_firing_took_is_shown_to_the_filter(way: str, mark:
     assert completed(van) is True
 
 
+class PassesOn(Held):
+    """``Held``, whose function passes on what it was handed."""
+
+    def __call__(self, parcel: Any) -> PassOn[Any]:
+        return PassOn(super().__call__(parcel))
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mark", ["refused", "lost"])
+@pytest.mark.parametrize(("held", "arc", "during"), [
+    (Held, {}, False), (PassesOn, {"passes_on": "parcel"}, True), (PassesOn, {"passes_on": "parcel", "at_least": 0}, True),
+], ids=["exchanged", "passed on", "passed on or not"])
+async def test_a_parcel_that_a_firing_may_exchange_counts_as_if_the_filter_accepted_it(
+    way: str, held: type[Held], arc: dict, during: bool, mark: str,
+):
+    """``Sort`` takes a parcel from ``Returned`` and puts one back, which may be another and lost. One that
+    it passes on is the parcel it took, whose mark the filter reads."""
+    sorts = held(way)
+    van = Vans.van(0, 4, [Parcel(mark=mark)], Vans.job(
+        "Sort", sorts, [Arcs.take("parcel", "Returned")], [Arcs.output("returned", "Returned", **arc)],
+    ), criteria=(*CRITERIA, NONE_LOST))
+    depot = Vans.depot(van)
+    assert completed(van) is (mark == "refused")
+    firing = await sorts.begin(van, "Sort")
+    try:
+        assert completed(van) is (during and mark == "refused")
+        assert Vans.keys(depot) == [during and mark == "refused"]
+    finally:
+        await sorts.end(van, firing, depot)
+    assert completed(van) is (mark == "refused")
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("marks", "most", "during"), [
+    (("lost", "refused"), 1, False), (("lost", "refused"), 2, True), (("refused", "refused"), 1, True), (("refused", "refused"), 0, False),
+    (("lost", "lost"), 2, True), (("lost", "lost"), 1, False),
+])
+async def test_a_firing_that_passes_one_parcel_on_and_exchanges_another_counts_the_most_that_may_be_accepted(
+    way: str, marks: tuple[str, str], most: int, during: bool,
+):
+    """``Sort`` passes ``first`` on, and puts one parcel back that may be another than ``second``."""
+    held = Held(way, Results(first=None))
+
+    def sort(first: Parcel, second: Parcel) -> Results:
+        held(first)
+        return Results(first=PassOn(first), second=second)
+
+    van = Vans.van(0, 0, [Parcel(mark=mark) for mark in marks], Transition(
+        "Sort", sort, inputs=[Arcs.take("first", "Returned"), Arcs.take("second", "Returned")],
+        outputs=[Arcs.output("first", "Returned", passes_on="first"), Arcs.output("second", "Returned")], **held.declares,
+    ), criteria=(CompletionCriterion("Returned", at_most=most, filter=LOST),))
+    depot = Vans.depot(van)
+    firing = await held.begin(van, "Sort")
+    try:
+        assert completed(van) is during
+    finally:
+        await held.end(van, firing, depot)
+    assert completed(van) is (marks.count("lost") <= most)
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("marks", "during"), [(("refused", "refused"), False), (("lost", "refused"), False), (("lost", "lost"), True)])
+async def test_what_a_firing_around_removes_makes_up_only_for_a_parcel_that_the_filter_accepts(
+    way: str, marks: tuple[str, str], during: bool,
+):
+    """``Load`` took the van. It removes one parcel of ``Returned`` and puts one there. With two lost, one
+    that it removes is lost."""
+    held = Held(way, 1)
+
+    def load(van: Net) -> int:
+        held(van)
+        NestedNets.take(van, "Returned")
+        NestedNets.put(van, "Returned", [Parcel(mark="refused")])
+        return 1
+
+    van = Vans.van(0, 0, [Parcel(mark=mark) for mark in marks], criteria=(
+        CompletionCriterion("Returned", at_most=marks.count("lost"), filter=LOST),
+    ))
+    depot = Vans.depot(van, more=[Transition(
+        "Load", load, inputs=[Arcs.take("van", "Vans", reaches=[Arcs.reach("Returned", removes=1, count=1)])],
+        outputs=[Arcs.output("parked", "Parked")], **held.declares,
+    )])
+    firing = await held.begin(depot, "Load")
+    try:
+        assert completed(van) is during
+    finally:
+        await held.end(depot, firing, depot)
+
+
 @pytest.mark.parametrize(("signed", "others", "answer"), [(2, 3, True), (1, 3, False), (2, 4, False), (1, 5, False), (5, 0, True)])
 def test_several_criteria_can_name_one_place(signed: int, others: int, answer: bool):
     van = Vans.van(0, [Parcel(mark="signed")] * signed + [Parcel()] * others, criteria=(

@@ -3512,9 +3512,12 @@ implement this section.
   when every net that declares some meets them all, false when one does not, and
   absent when none declares any (`no_completion_criteria`, §5.2). A least is met
   by what is present in the place alone. A most counts what is present, what
-  firings under way took from there and the most that they may still put there,
-  as if the criterion's filter accepted all of that. A filter that fails is told
-  as above. What follows holds for each of the two.
+  firings under way took from there and the most that they may still put there.
+  With a filter it counts, of what is present or taken, the tokens that the filter
+  accepts, and what a firing may put as if the filter accepted that: so what the
+  firing took makes up for it only as far as the filter accepts it. A token that a
+  firing passes back unchanged counts as that token does. A filter that fails is
+  told as above. What follows holds for each of the two.
   - A filter, a `query` and `distinct` may name it at any place that holds
     nets.
   - A net's state shows it where an arc of that net has a filter that names it,

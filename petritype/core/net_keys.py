@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequenc
 
 from petritype.core.filters import COMPLETED, QUIESCENT, GuardParts
 from petritype.core.net_components import (
-    _ArcLimits, _Asks, _ByKey, _KeptKeys, _named, _NETS_BY_ID, _paired_values, _piece_numbers, _place_words, Arcs, Batches, CompletionCriterion,
+    _ArcLimits, _Asks, _ByKey, _Holdings, _KeptKeys, _named, _NETS_BY_ID, _paired_values, _piece_numbers, _place_words, _ReachedInto, Arcs, Batches, CompletionCriterion,
     Containment, FailureInside, HeldTokens, InputArc, KeptAnswerError, KeptAnswers, NestedNets, Net, NetOperations, Place, PlaceKey,
     PlaceLimits, Port, QuantitativePlace, SubnetPlace, Transition, WaitingToken,
 )
@@ -229,6 +229,42 @@ class _Answered:
     failed: Optional[Failed] = None
 
 
+class _Counts:
+    """What ``at_most`` of a criterion counts at a place: the tokens present that its filter accepts, and,
+    of each firing under way, the most tokens it may leave there that the filter accepts or that it has not seen
+    (``_Holdings.at_most``), and of the firing around that took the net, the most it may add to them (``_ReachedInto.at_most``).
+    Of the tokens that firings took, only those told to it (``accepted``) count as accepted."""
+
+    def __init__(
+        self, holdings: Sequence[_Holdings], reached: Sequence[_ReachedInto], present: int,
+        seen: Optional[Sequence[dict[str, int]]] = None,
+    ) -> None:
+        self.holdings, self.reached, self.present = holdings, reached, present
+        self.seen = [{} for _each in holdings] if seen is None else [dict(each) for each in seen]
+        self.left = [each.at_most(counted) for each, counted in zip(holdings, self.seen)]
+        self.total = None if any([left is None for left in self.left]) else sum([left or 0 for left in self.left])
+
+    def copy(self) -> "_Counts":
+        return _Counts(self.holdings, self.reached, self.present, self.seen)
+
+    def all(self) -> "_Counts":
+        """With every token that a firing took accepted."""
+        return _Counts(self.holdings, self.reached, self.present, [each.out for each in self.holdings])
+
+    def accepted(self, position: int, arc: str) -> None:
+        """The filter accepts one more of the tokens that ``arc`` of the firing at ``position`` took."""
+        counted, before = self.seen[position], self.left[position]
+        counted[arc] = counted.get(arc, 0) + 1
+        after = self.left[position] = self.holdings[position].at_most(counted)
+        if self.total is not None and before is not None and after is not None:
+            self.total += after - before
+
+    def above(self, accepted: int, most: int) -> bool:
+        """Whether more than ``most`` count, with ``accepted`` of the tokens present accepted."""
+        added = [each.at_most(self.present, accepted) for each in self.reached]
+        return self.total is None or any([each is None for each in added]) or accepted + self.total + sum([each or 0 for each in added]) > most
+
+
 class Completion:
     """Functions that work out whether nets are completed (``rules/nets-inside-nets.md`` 25).
 
@@ -238,7 +274,9 @@ class Completion:
     way may still undo it. What is coming is the most that a firing may still put, beyond what it
     took from the place, also where the place has no capacity and so no room is reserved; a firing
     that may put any number leaves no ``at_most`` met. A criterion's filter is asked of the tokens
-    present and of those that firings took, and what is coming counts as if it accepted that."""
+    present and of those that firings took, and what is coming counts as if it accepted that. So what a
+    firing took makes up for what it may put only as far as the filter accepts it, but for a token that it
+    passes back unchanged, which is no other (``_Counts``)."""
 
     @staticmethod
     def absent(name: str, token: Any) -> bool:
@@ -292,14 +330,18 @@ class Completion:
         if isinstance(place, QuantitativePlace):
             return Verdict(Completion._amount_meets(criterion, place))
         assert isinstance(place, Place), "a criterion names a place of its net or a port, checked as the net was built"
-        out, coming = PlaceLimits._under_way(place) if criterion.at_most is not None else ([], 0)
+        firings, reached = PlaceLimits._under_way(place) if criterion.at_most is not None else ([], [])
         present = list(zip(list(place._token_ids), list(place._tokens)))
         least = int(criterion.at_least or 0)
         most = None if criterion.at_most is None else int(criterion.at_most)
-        if len(present) < least or (most is not None and (coming is None or coming > most)):
+        # What ``at_most`` counts at least, whatever the filter says of the tokens it is still to be asked of.
+        counts = _Counts([holdings for holdings, _out in firings], reached, len(present))
+        if len(present) < least or (most is not None and counts.above(0, most)):
             return Verdict(False)
-        if criterion.filter is None or (not least and (most is None or len(present) + len(out) + (coming or 0) <= most)):
-            return Verdict(most is None or len(present) + len(out) + (coming or 0) <= most)
+        if criterion.filter is None or not least:
+            fits = most is None or not counts.all().above(len(present), most)
+            if criterion.filter is None or fits:
+                return Verdict(fits)
         from petritype.core.keys import Keys  # the module imports this one
         # What the filter says of each token, those present first, as far as it bears on the criterion.
         answered = functools.partial(Completion._answered, net, criterion, place, notes, piece)
@@ -308,26 +350,29 @@ class Completion:
         for index, (token_id, token) in enumerate(present):
             if most is None and sure >= least:
                 break
-            if sure + doubtful + left < least or (most is not None and sure + (coming or 0) > most):
+            if sure + doubtful + left < least or (most is not None and counts.above(sure, most)):
                 return Verdict(False, lasting)
             answer = answered(token_id, token, functools.partial(Keys.kept_at, place, index, token))
             left, lasting, failed = left - 1, lasting and answer.lasting, failed or answer.failed
             sure, doubtful = sure + (answer.failed is None and answer.accepts), doubtful + (answer.failed is not None)
         if most is None:
             return Completion._judged(sure >= least, sure + doubtful >= least, lasting, failed)
-        gone, gone_doubtful = 0, 0
-        for each in out:
-            if sure + gone + (coming or 0) > most:
+        at_worst = counts.copy()  # with each token that no answer was had of accepted
+        for position, each in ((position, each) for position, (_holdings, out) in enumerate(firings) for each in out):
+            if counts.above(sure, most):
                 break
             held = functools.partial(_KeptKeys.held, place, each.firing_ids, each.arc, each.position)
             answer = answered(each.token_id, each.token, held)
             lasting, failed = lasting and answer.lasting, failed or answer.failed
-            gone, gone_doubtful = gone + (answer.failed is None and answer.accepts), gone_doubtful + (answer.failed is not None)
-        at_best = sure + gone + (coming or 0)
+            if answer.failed is None and answer.accepts:
+                counts.accepted(position, each.arc)
+            if answer.failed is not None or answer.accepts:
+                at_worst.accepted(position, each.arc)
         # Of the tokens present that no answer was had of, ``at_least`` needs so many accepted.
         needed = max(least - sure, 0)
         return Completion._judged(
-            not needed and at_best + doubtful + gone_doubtful <= most, needed <= doubtful and at_best + needed <= most, lasting, failed,
+            not needed and not counts.above(sure, most) and not at_worst.above(sure + doubtful, most),
+            needed <= doubtful and not counts.above(sure + needed, most), lasting, failed,
         )
 
     @staticmethod

@@ -3967,7 +3967,9 @@ class CompletionCriterion(PositionalArgsBaseModel):
     The net is completed while every criterion it declares is met (``NetOperations.completed``, and the
     key ``completed`` of a token that carries it). ``at_least`` is met by what is present alone.
     ``at_most`` counts what is present, what firings took from the place and the most that they may
-    still put there, whatever the filter would say of that. Like every filter, that of a criterion
+    still put there. No filter can be asked of a token that a firing is still to put, so it counts, also
+    where it may take the place of one that the filter refuses; one passed on unchanged is the
+    token that was taken. Like every filter, that of a criterion
     answers from the token it is handed: a net without a change in it does not ask it again.
 
     What a criterion may not declare is refused as its net is built, beside the net's other faults.
@@ -10200,6 +10202,39 @@ class _Out(NamedTuple):
         return self.firing_ids.taken[self.arc][self.position]
 
 
+class _Holdings(NamedTuple):
+    """What one firing under way has of a place, as a completion criterion counts it (``PlaceLimits._under_way``):
+    ``out``, how many tokens each of its arcs took from the place, by the arc's name; ``passes``, by such an
+    arc, the most of its tokens that may come back there unchanged, passed on; and ``puts``, the most that
+    it may put there beside those, ``None`` for any number."""
+
+    out: dict[str, int]
+    passes: dict[str, int]
+    puts: Optional[int]
+
+    def at_most(self, counted: Mapping[str, int]) -> Optional[int]:
+        """The most that the firing may leave in the place, however it ends, ``None`` for any number, of the
+        tokens that are counted: of what each arc took, so many as ``counted`` says by its name, and
+        whatever it puts. What it took comes back if it fails."""
+        if self.puts is None:
+            return None
+        back = sum([min(most, counted.get(arc, 0)) for arc, most in self.passes.items()])
+        return max(sum(counted.values()), self.puts + back)
+
+
+class _ReachedInto(NamedTuple):
+    """What the firing that took the token carrying a net may do at a place of that net, by an entry of its reach:
+    the most that it may put there, ``None`` for any number, and the least that it removes there."""
+
+    puts: Optional[int]
+    removes: int
+
+    def at_most(self, present: int, counted: int) -> Optional[int]:
+        """The most that it adds to the ``counted`` ones among the ``present`` tokens of the place, ``None`` for any
+        number. It may remove those that are not counted first."""
+        return None if self.puts is None else max(self.puts - max(self.removes - (present - counted), 0), 0)
+
+
 @dataclass(frozen=True)
 class _PlaceLimit:
     """A place with a limit that one transition's firings bear on (``_Limits``): the
@@ -10442,35 +10477,39 @@ class PlaceLimits:
         return [*list(owner._live.values()), *([] if around is None else list(around._live.values()))]
 
     @staticmethod
-    def _under_way(place: Place) -> tuple[list["_Out"], Optional[int]]:
-        """What the firings under way have of ``place``, as a completion criterion counts it: the tokens
-        they took from it, and how many are coming, the most that each may still put there less what it
-        took there, never below 0. At a place with a capacity that is the room reserved there
-        (``_holding``); it is counted at any other place too, and is ``None`` where a firing may put any
-        number."""
-        out: list[_Out] = []
-        comings: list[Optional[int]] = []
+    def _under_way(place: Place) -> tuple[list[tuple[_Holdings, list["_Out"]]], list[_ReachedInto]]:
+        """What the firings under way have of ``place``, as a completion criterion counts it, also at a place
+        without a capacity: of each firing with an arc on it, what it has of the place and each token
+        that it took there; and what the firing around that took the net may do there
+        (``_reached_from_around``). A token that an arc takes and passes back counts as unchanged where
+        the arc has no reach, by which the transition function could change the nets it carries."""
+        found: list[tuple[_Holdings, list[_Out]]] = []
         for flight in PlaceLimits._flights_at(place):
             firing_ids: FiringTokenIds = flight.firing_ids
-            counts = {name: len(ids) for name, (_key, ids) in list(firing_ids.consumed.items())}
-            took = 0
-            for name, (key, ids) in list(firing_ids.consumed.items()):
-                if flight.place_nodes.get(key) is place:
-                    out.extend(_Out(token_id, firing_ids, name, at) for at, token_id in enumerate(ids))
-                    took += len(ids)
-            mosts = [
-                Arcs.allows(arc, None if named is None else counts.get(named, 0), times=firing_ids.times or 1)[1]
-                for arc in flight.transition._token_outputs if flight.place_nodes.get(arc.place) is place
-                for named in (Arcs.counted_by(arc),)
-            ]
-            if mosts:
-                comings.append(PlaceLimits._most_beyond(mosts, took))
-        return out, PlaceLimits._sum([*comings, *PlaceLimits._reached_from_around(place)])
+            consumed = list(firing_ids.consumed.items())
+            counts = {name: len(ids) for name, (_key, ids) in consumed}
+            out = {name: len(ids) for name, (key, ids) in consumed if flight.place_nodes.get(key) is place}
+            tokens = [_Out(token_id, firing_ids, name, at) for name in out for at, token_id in enumerate(firing_ids.consumed[name][1])]
+            unchanged = {arc.name for arc in flight.transition.inputs if arc.name in out and not arc.reaches}
+            passes: dict[str, int] = {}
+            puts: list[Optional[int]] = []
+            for arc in flight.transition._token_outputs:
+                if flight.place_nodes.get(arc.place) is not place:
+                    continue
+                named = Arcs.counted_by(arc)
+                most = Arcs.allows(arc, None if named is None else counts.get(named, 0), times=firing_ids.times or 1)[1]
+                if arc.passes_on in unchanged and most is not None:
+                    passes[arc.passes_on] = most
+                else:
+                    puts.append(most)
+            if out or passes or puts:
+                found.append((_Holdings(out, passes, PlaceLimits._sum(puts)), tokens))
+        return found, PlaceLimits._reached_from_around(place)
 
     @staticmethod
-    def _reached_from_around(place: Place) -> list[Optional[int]]:
-        """What the firing that took the token carrying the net of ``place`` may put there: the most of the
-        entry of its reach, less the least that this removes (``_carried_holds``)."""
+    def _reached_from_around(place: Place) -> list[_ReachedInto]:
+        """What the firing that took the token carrying the net of ``place`` may do there, by each entry of its
+        reach on the place."""
         owner = None if place._net is None else _NETS_BY_ID.get(place._net)
         placed = None if owner is None or not owner._holds else Containment.placed(owner)
         firing_ids = None if placed is None else placed.firing
@@ -10478,7 +10517,7 @@ class PlaceLimits:
             return []
         counts = {name: len(ids) for name, (_key, ids) in list(firing_ids.consumed.items())}
         return [
-            PlaceLimits._most_beyond([Arcs.allows(entry, None if named is None else counts.get(named, 0))[1]], Arcs.removals(entry)[0])
+            _ReachedInto(Arcs.allows(entry, None if named is None else counts.get(named, 0))[1], Arcs.removals(entry)[0])
             for net, arc in firing_ids.lent if net is owner and arc.does == "take"
             for entry in arc.reaches if entry.place == place.name
             for named in (Arcs.counted_by(entry),)
@@ -10488,12 +10527,6 @@ class PlaceLimits:
     def _sum(numbers: Sequence[Optional[int]]) -> Optional[int]:
         """``numbers`` added up, ``None``, any number, where one of them is."""
         return None if any([number is None for number in numbers]) else sum([number or 0 for number in numbers])
-
-    @staticmethod
-    def _most_beyond(mosts: Sequence[Optional[int]], took: int) -> Optional[int]:
-        """The sum of ``mosts`` beyond ``took``, never below 0, ``None`` for any number."""
-        most = PlaceLimits._sum(mosts)
-        return None if most is None else max(most - took, 0)
 
     @staticmethod
     def _amounts_under_way(place: QuantitativePlace) -> tuple[QuantityStanding, bool]:

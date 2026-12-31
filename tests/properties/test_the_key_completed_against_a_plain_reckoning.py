@@ -18,7 +18,7 @@ from hypothesis import settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
 from petritype import (
-    Arcs, Clock, CompletionCriterion, Filters, NestedNets, Net, NetOperations, Place, Port, QuantitativePlace, Query, Results,
+    Arcs, Clock, CompletionCriterion, Filters, NestedNets, Net, NetOperations, PassOn, Place, Port, QuantitativePlace, Query, Results,
     SubnetPlace, Timings, Transition, TransitionStatuses,
 )
 
@@ -33,10 +33,14 @@ WAYS = ("reserved", "in flight", "between tries")
 # the depot's, which takes the van and may put one parcel on its shelf.
 MOST: dict[str, dict[Any, int]] = {
     "Stow": {HOLD: 1}, "Sort": {"Shelf": 2}, "Pump": {"Tank": 5}, "Load": {"Shelf": 1}, "Bring": {"Dock": 1},
+    "Check": {"Dock": 0},
 }
+# The jobs that pass on what they take, which is no other parcel when it comes back.
+PASSES_ON = ("Check",)
 TAKES_LITRES = {"Pump": 3}
 PUTS: dict[str, Any] = {
     "Stow": Results(hold="lost"), "Sort": Results(shelf=["kept"]), "Pump": Results(log=1), "Bring": Results(dock="kept"),
+    "Check": lambda parcel: Results(dock=PassOn(parcel)),
 }
 
 parcels = st.sampled_from(("lost", "kept"))
@@ -87,6 +91,7 @@ class Story(RuleBasedStateMachine):
             self.job("Pump", [Arcs.take("parcel", "Orders"), Arcs.take("out", "Tank", amount=3)],
                      [Arcs.output("log", "Log"), Arcs.output("tank", "Tank", amount=5)]),
             self.job("Bring", [Arcs.take("parcel", "Orders")], [Arcs.output("dock", "Dock")]),
+            self.job("Check", [Arcs.take("parcel", "Dock")], [Arcs.output("dock", "Dock", passes_on="parcel")]),
             *declared,
         ], exposed=True)
         self.depot = NetOperations.build([
@@ -103,15 +108,18 @@ class Story(RuleBasedStateMachine):
         way = self.ways[name]
         self.gates[name] = asyncio.Event()
 
+        def gives(parcel: Any) -> Results:
+            return PUTS[name](parcel) if name in PASSES_ON else PUTS[name]
+
         def at_once(parcel: Any) -> Results:
             if way == "between tries" and name not in self.failed:
                 self.failed.add(name)
                 raise ValueError("nobody is at home")
-            return PUTS[name]
+            return gives(parcel)
 
         async def in_flight(parcel: Any) -> Results:
             await self.gates[name].wait()
-            return PUTS[name]
+            return gives(parcel)
 
         if way == "in flight":
             return Transition(name, in_flight, inputs=inputs, outputs=outputs)
@@ -145,7 +153,7 @@ class Story(RuleBasedStateMachine):
                 took[place].remove(token)
         self.under_way.append(UnderWay(name, net, firing, took, self.gates.get(name, asyncio.Event())))
 
-    @rule(which=st.integers(0, 4), lands=st.booleans())
+    @rule(which=st.integers(0, 5), lands=st.booleans())
     def end(self, which: int, lands: bool) -> None:
         if not self.under_way:
             return
@@ -185,21 +193,19 @@ class Story(RuleBasedStateMachine):
             NestedNets.take(self.van, place)
 
     def plainly_met(self, criterion: CompletionCriterion) -> bool:
-        """Whether ``criterion`` is met, by the three counts, one after another."""
+        """Whether ``criterion`` is met, by the three counts, one after another. What a firing took makes
+        up for what it may put only as far as the filter accepts it."""
         place = criterion.place
-        coming = sum(
-            max(MOST[each.job].get(place, 0) - (TAKES_LITRES.get(each.job, 0) if place == "Tank" else len(each.took.get(place, ()))), 0)
-            for each in self.under_way
-        )
-        if place == "Tank":
-            present = int(NestedNets.level(self.van, "Tank").amount)
-            out = sum(TAKES_LITRES.get(each.job, 0) for each in self.under_way)
-        else:
-            def counts(tokens: Any) -> int:
-                return sum(criterion.filter is None or is_lost(token) for token in tokens)
 
-            present = counts(self.van.place(place).tokens)
-            out = sum(counts(each.took.get(place, ())) for each in self.under_way)
+        def counts(tokens: Any) -> int:
+            return sum(criterion.filter is None or is_lost(token) for token in tokens)
+
+        def took(each: UnderWay) -> int:
+            return TAKES_LITRES.get(each.job, 0) if place == "Tank" else counts(each.took.get(place, ()))
+
+        coming = sum(max(MOST[each.job].get(place, 0) - took(each), 0) for each in self.under_way)
+        out = sum(took(each) for each in self.under_way)
+        present = int(NestedNets.level(self.van, "Tank").amount) if place == "Tank" else counts(self.van.place(place).tokens)
         enough = criterion.at_least is None or present >= criterion.at_least
         return enough and (criterion.at_most is None or present + out + coming <= criterion.at_most)
 
