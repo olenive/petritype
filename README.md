@@ -440,8 +440,35 @@ print([match.token_id for match in Query.matches(yard, finished)])  # [2]
 
 The key is true when no transition is enabled and no firing is under way
 in the token's nets, or in any net inside them. A net that is stuck for
-want of a token is quiescent too, so where the work must have succeeded,
-filter on that as well.
+want of a token is quiescent too. Where the work must have succeeded, the
+net can declare **completion criteria**, which say what its places hold
+once it has reached its goal, and the arc filters on the key `completed`:
+
+```python whole
+from petritype import Arcs, CompletionCriterion, Filters, Net, NetOperations, Place, Transition
+
+def van(parcels: list[str]) -> Net:
+    return NetOperations.build([
+        Place("To deliver", str, parcels), Place("Delivered", str),
+        Transition("Deliver", lambda parcel: parcel, inputs=[Arcs.take("parcel", "To deliver")],
+                   outputs=[Arcs.output("delivered", "Delivered")]),
+        CompletionCriterion("Delivered", at_least=4),
+        CompletionCriterion("To deliver", at_most=0),
+    ])
+
+depot = NetOperations.build([
+    Place("Vans", Net, [van(["lamp"] * 4)], nested=True), Place("Parked", str),
+    Transition("Park", lambda van: "parked", outputs=[Arcs.output("parked", "Parked")],
+               inputs=[Arcs.take("van", "Vans", filter=Filters.equal("completed", True))]),
+])
+[first] = depot.place("Vans").tokens
+print(NetOperations.completed(first))  # False
+```
+
+A firing under way never makes a net look completed: a parcel that a
+firing took does not count for `at_least`, and still counts for
+`at_most`. The key is absent from a token whose nets declare no criteria,
+and completion stops nothing.
 See [nets inside nets](https://github.com/olenive/petritype/blob/main/rules/nets-inside-nets.md).
 
 To group nodes in a drawing without changing execution, set

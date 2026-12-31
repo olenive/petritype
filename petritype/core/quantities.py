@@ -920,6 +920,19 @@ class QuantityJudging:
         return (QuantityHeldBack(by="at_least", asked=at_least, had=left),)
 
     @staticmethod
+    def criterion(standing: QuantityStanding, at_least: Optional[Quantity], at_most: Optional[Quantity]) -> bool:
+        """Whether a completion criterion is met: what is present is ``at_least`` so much, and with what
+        is out and what is coming, added in that order, ``at_most`` so much, each ``None`` for no such
+        limit. Each is compared as a number that is set there is with the place's own limits: it
+        moves no amount, so what is allowed helps a number of any size."""
+        limits, present = standing.limits, QuantityKinds.within(standing.limits.kind, standing.amount)
+        enough = at_least is None or QuantityComparing.no_more(limits, at_least, present, (at_least, standing.amount, standing.out))
+        return enough and (at_most is None or QuantityComparing.no_more(
+            limits, QuantityLevels.comes_to(standing, standing.amount), at_most,
+            (standing.amount, standing.out, standing.coming, at_most),
+        ))
+
+    @staticmethod
     def inhibitor(standing: QuantityStanding, amount: Quantity) -> tuple[QuantityHeldBack, ...]:
         """Judges an inhibitor arc by what stands before the firing: it enables only while
         less than ``amount`` is present, by more than is allowed there where ``amount`` is larger

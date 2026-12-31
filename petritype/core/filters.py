@@ -52,8 +52,10 @@ EQUALITIES = frozenset({"equal", "not_equal", "one_of"})
 ORDERS = frozenset({"less_than", "at_most", "greater_than", "at_least"})
 # The one that asks of the nets a token carries, and of no key: only an arc's, at a place that holds nets.
 NOTHING_IN_FLIGHT_INSIDE = "nothing_in_flight_inside"
-# The key that every place that holds nets gives its tokens, whose name the library keeps there.
+# The keys that every place that holds nets gives its tokens, whose names the library keeps there.
 QUIESCENT = "quiescent"
+COMPLETED = "completed"
+NET_KEYS = (QUIESCENT, COMPLETED)
 # Every standard filter.
 STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present", NOTHING_IN_FLIGHT_INSIDE}
 # The standard guards.
@@ -171,8 +173,9 @@ class Filter(BaseModel):
     over: Optional[Literal["all"]] = None
     call: Optional[Callable[..., Any]] = None
 
-    # The keys the filter's standard parts name, worked out once.
+    # The keys the filter's standard parts name, and those of them in ``NET_KEYS``, worked out once.
     _keys: frozenset[str] = PrivateAttr(default=frozenset())
+    _net_keys: frozenset[str] = PrivateAttr(default=frozenset())
     # Whether a part asks for nothing in flight inside, and the other parts, worked out once.
     _asks_inside: bool = PrivateAttr(default=False)
     _others: tuple["Filter", ...] = PrivateAttr(default=())
@@ -189,6 +192,7 @@ class Filter(BaseModel):
         for each in self.filters or ():
             named |= each._keys
         self._keys = frozenset(named)
+        self._net_keys = self._keys.intersection(NET_KEYS)
         if self.function == NOTHING_IN_FLIGHT_INSIDE:
             self._asks_inside = True
         elif any(each._asks_inside for each in self.filters or ()):
@@ -214,10 +218,11 @@ class Filter(BaseModel):
         return self._asks_inside
 
     @property
-    def names_quiescent(self) -> bool:
-        """Whether a standard part of the filter names the key ``quiescent``, which the library
-        gives at a place that holds nets, and which any other place may declare as its own."""
-        return QUIESCENT in self._keys
+    def net_keys(self) -> frozenset[str]:
+        """Those of the keys ``quiescent`` and ``completed`` that a standard part of the filter
+        names: the library gives them at a place that holds nets, and any other place may declare
+        them as its own."""
+        return self._net_keys
 
     @property
     def is_standard(self) -> bool:

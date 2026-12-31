@@ -51,7 +51,7 @@ from petritype.core.events import (
 )
 from petritype.core.faults import At, Fault, Faults, FaultsFound, OfArc, ValidatedAgain
 from petritype.core.finite_numbers import FiniteNumbers
-from petritype.core.filters import QUIESCENT, Filter, Guard, GuardParts, KeyValue, Parameter
+from petritype.core.filters import COMPLETED, NET_KEYS, NOTHING_IN_FLIGHT_INSIDE, Filter, Guard, GuardParts, KeyValue, Parameter
 from petritype.core.priorities import Priority, Selector
 from petritype.core.quantities import (
     ArcAmounts, BatchAmounts, BatchAmountsAt, NamedAmountAt, NamedAmounts, Quantity, QuantityComparing, QuantityHeldBack, QuantityHold, QuantityHolds, QuantityJudging, QuantityKind,
@@ -311,6 +311,7 @@ _FIXED_AT_BUILD: dict[str, str] = {
     "places": "a net's places are fixed when it is built, as the engine indexes them and its topology sends them",
     "transitions": "a net's transitions are fixed when it is built, as the engine indexes them and its topology "
                    "sends them",
+    "completion_criteria": "a net's completion criteria are part of its definition, fixed when it is built",
     "real_time_limit": "a net's definition is fixed when it is built",
     "tries": "a net's definition is fixed when it is built",
     "wait_between_tries": "a net's definition is fixed when it is built",
@@ -363,7 +364,7 @@ _CHANGED_BY_THE_LIBRARY: dict[str, Callable[[str], str]] = {
 
 def _fixed_at_build_words(attribute: str, act: str) -> str:
     """Why ``attribute`` of a net cannot be ``act``, and what to do instead."""
-    given = "nodes" if attribute in ("places", "transitions") else f"..., {attribute}=..."
+    given = "nodes" if attribute in ("places", "transitions", "completion_criteria") else f"..., {attribute}=..."
     return (
         f"{_FIXED_AT_BUILD[attribute]}, so {attribute!r} cannot be {act}: build a new net with it, "
         f"NetOperations.build({given})"
@@ -859,17 +860,19 @@ class ParamNotSerializableError(PetritypeError, ValueError):
 
 class _ParamUnfitForArc(PetritypeError, ValueError):
     """A value of a net parameter with which an arc could not be asked: one whose limits it
-    contradicts (``ParamBreaksLimitsError``), or one whose
-    standard filter would compare a key with a value of another kind (``NetParams.set``, the runtime's ``SetParam``, a load). Nothing changed. A program
+    contradicts (``ParamBreaksLimitsError``), or one whose standard filter, or that of a completion
+    criterion, would compare a key with a value of another kind (``NetParams.set``, the runtime's
+    ``SetParam``, a load). Nothing changed. A program
     catches the last as a ``ValueError`` or a ``PetritypeError``: it has no public name of its own.
 
     Attributes:
         parameter: The parameter's name.
-        transition: The transition whose arc it is.
+        transition: The transition whose arc it is, or ``None`` where the filter is a completion
+            criterion's.
         act: What was refused, in a few words, or ``None``.
     """
 
-    def __init__(self, parameter: str, transition: str, why: str, act: Optional[str] = None):
+    def __init__(self, parameter: str, transition: Optional[str], why: str, act: Optional[str] = None):
         self.parameter = parameter
         self.transition = transition
         self.act = act
@@ -1133,7 +1136,10 @@ class NotEnabledError(PetritypeError, ValueError):
             ``TransitionStatus.waiting_for_work_inside`` gives it; else ``None``.
         failure_inside: The function that failed in a net inside, on account of which it has no
             binding, as ``TransitionStatus.failure_inside`` gives it; else ``None``. Its error is
-            the refusal's cause, and ``why`` ends with it.
+            the refusal's cause, and ``why`` tells it after what comes before.
+        no_completion_criteria: The token that lacks the key ``completed``, on account of which it has
+            no binding, as ``TransitionStatus.no_completion_criteria`` gives it; else ``None``. ``why``
+            ends with it.
 
     With none of these, it has no binding.
     """
@@ -1142,6 +1148,7 @@ class NotEnabledError(PetritypeError, ValueError):
         self, transition: str, act: str, why: Optional[str] = None, *, switched_on: bool = True,
         firing: Optional[int] = None, auto_concurrency: Optional[int] = None, held_back: Optional["HeldBack"] = None,
         waiting_for_work_inside: Optional["WorkInside"] = None, failure_inside: Optional["FailureInside"] = None,
+        no_completion_criteria: Optional["WaitingToken"] = None,
     ):
         self.transition = transition
         self.act = act
@@ -1152,6 +1159,7 @@ class NotEnabledError(PetritypeError, ValueError):
         self.held_back = held_back
         self.waiting_for_work_inside = waiting_for_work_inside
         self.failure_inside = failure_inside
+        self.no_completion_criteria = no_completion_criteria
         if failure_inside is not None:
             self.__cause__ = failure_inside.error
         super().__init__(_Refusals.not_enabled_words(act, transition, why))
@@ -3462,11 +3470,13 @@ class Place(PositionalArgsBaseModel):
         ]
         if place.autonomous is not None and not place.nested:
             found.append(Fault(ValueError(_holds_no_nets_words(place.name)), at["autonomous"], of=frozenset(("nested",))))
-        if place.nested and QUIESCENT in (place.keys or {}):
-            found.append(Fault(ValueError(
-                f"place {place.name!r} declares a key {QUIESCENT!r}, a name that the library keeps at a place that holds "
+        found.extend(
+            Fault(ValueError(
+                f"place {place.name!r} declares a key {name!r}, a name that the library keeps at a place that holds "
                 f"nets; give the key another name"
-            ), at["keys"], of=frozenset(("nested",))))
+            ), at["keys"], of=frozenset(("nested",)))
+            for name in NET_KEYS if place.nested and name in (place.keys or {})
+        )
         found.extend(Faults.met(_ensure_named, place.group, f"the group of place {place.name!r}", at=at["group"]))
         if place.nested and place.autonomous is None:
             place.autonomous = True
@@ -3938,6 +3948,48 @@ class _AmountRefusals:
         if limits.capacity is not None:
             return f"{named} has a capacity of {top}"
         return f"{named} may hold at most {top}, the end of the range of a {limits.kind} number,"
+
+
+class CompletionCriterion(PositionalArgsBaseModel):
+    """What one place holds when the net has reached its goal, declared among the parts of the net
+    (``rules/nets-inside-nets.md`` 25)::
+
+        NetOperations.build([
+            Place("To deliver", Parcel, parcels), Place("Delivered", Parcel), Transition("Deliver", ...),
+            CompletionCriterion("Delivered", at_least=4), CompletionCriterion("To deliver", at_most=0),
+        ])
+
+    ``place`` is a place of the net by its name, or a port of one of its subnets, ``Port("Trailer",
+    "Hold")``. ``at_least`` and ``at_most``, one of them or both, are for the number of tokens there,
+    or at a quantitative place for the amount. ``filter`` is a filter of one token, as an arc has it
+    (``Filters``): the criterion then counts only the tokens it accepts. Several criteria may name one
+    place.
+
+    The net is completed while every criterion it declares is met (``NetOperations.completed``, and the
+    key ``completed`` of a token that carries it). ``at_least`` is met by what is present alone.
+    ``at_most`` counts what is present, what firings took from the place and the most that they may
+    still put there, whatever the filter would say of that. Like every filter, that of a criterion
+    answers from the token it is handed: a net without a change in it does not ask it again.
+
+    What a criterion may not declare is refused as its net is built, beside the net's other faults.
+    A frozen value."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    place: PlaceKey
+    at_least: Optional[Union[StrictInt, StrictFloat]] = None
+    at_most: Optional[Union[StrictInt, StrictFloat]] = None
+    filter: Optional[Filter] = None
+
+    if TYPE_CHECKING:
+        # The constructor as it is at runtime (PositionalArgsBaseModel).
+        def __init__(
+            self,
+            place: PlaceKey,
+            at_least: Optional[Union[StrictInt, StrictFloat]] = None,
+            at_most: Optional[Union[StrictInt, StrictFloat]] = None,
+            filter: Optional[Filter] = None,
+        ) -> None: ...
 
 
 class _QuantitativePlaces:
@@ -6202,7 +6254,7 @@ class Transition(PositionalArgsBaseModel):
 # them, its parameters first. Then its places and its transitions.
 _NET_ORDER = (
     "params", "template", "transition_selector", "wait_between_tries", "tie_break", "real_time_limit", "tries",
-    "switched_off_when_failed", "exposed", "record_events", "places", "transitions",
+    "switched_off_when_failed", "exposed", "record_events", "places", "transitions", "completion_criteria",
 )
 
 
@@ -6352,6 +6404,9 @@ class Net(BaseModel):
     Quantitative places: ``places`` may hold ``QuantitativePlace`` entries too, each of
     which holds a number in place of tokens (``NestedNets.level``).
 
+    Completion: ``completion_criteria`` say what some of its places hold when the net has reached its
+    goal (``CompletionCriterion``), in the order declared, none where it declares none.
+
     Groups: a place, a subnet place or a transition may name the group it is in
     (``group=``), and ``groups`` lists the net's groups in order. Only drawings
     read them.
@@ -6363,6 +6418,7 @@ class Net(BaseModel):
     # Every one is validated as a net is built (``_NetFaults.of``), where pydantic checks its class alone.
     places: Sequence[Union[InstanceOf[Place], InstanceOf["SubnetPlace"], InstanceOf[QuantitativePlace]]]
     transitions: Sequence[InstanceOf[Transition]]
+    completion_criteria: tuple[InstanceOf[CompletionCriterion], ...] = ()
     # The transition of this net whose firing landed most recently (``NetEvents._record_landed``),
     # or None before any landing, so a drawing can mark what just landed without inferring it
     # from token counts (ambiguous for self-loops). Neither a save nor a copy keeps it.
@@ -6542,10 +6598,10 @@ class Net(BaseModel):
     _quiet: Optional[bool] = PrivateAttr(default=None)
     _epoch: int = PrivateAttr(default=0)
     # The number of the piece of work its last choice or reading was part of
-    # (``KeptAnswers.begin``), and whether it is quiescent, with the count of its changes and the
-    # piece of work it was worked out in (``Quiescence``). In memory only.
+    # (``KeptAnswers.begin``), and by name what each of the library's keys was found to be of it, with
+    # the state it was found for and the piece of work (``NetKeys``). In memory only.
     _piece: int = PrivateAttr(default=0)
-    _quiescent: Optional[tuple[int, int, Any]] = PrivateAttr(default=None)
+    _net_keys: dict = PrivateAttr(default_factory=dict)
     _gen: int = PrivateAttr(default=0)
     _changes: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
@@ -6591,7 +6647,7 @@ class Net(BaseModel):
             return handler(value)
         found = _NetFaults.of(value)
         # A net refused is not made: its fields and its parameters are looked at for a net with no nodes.
-        bare = {"places": (), "transitions": ()}
+        bare = {"places": (), "transitions": (), "completion_criteria": ()}
         return Faults.building(
             handler, {**value, **bare} if found else value, lambda: {name: _NetFaults.setting(name) for name in _NET_ORDER}, before=found, again=bare,
         )
@@ -6680,6 +6736,7 @@ class Net(BaseModel):
         memo.setdefault(id(self._runs), [])  # and the runs going on it
         memo.setdefault(id(self._kept), {})  # and what it keeps between calls
         memo.setdefault(id(self._asked), {})  # and what its filters answered
+        memo.setdefault(id(self._net_keys), {})
         memo.setdefault(id(self._events), [])  # and what it has not drained, which a restore tells anew
         if self._limits is not None:
             memo.setdefault(id(self._limits), None)  # and what limits bear on, worked out again
@@ -6785,7 +6842,7 @@ class Net(BaseModel):
                 "_rechecks": {},
                 "_index": None,
                 "_limits": None,
-                "_tree": None, "_quiet": None, "_epoch": 0, "_piece": 0, "_quiescent": None, "_check": False, "_lifting_below": False,
+                "_tree": None, "_quiet": None, "_epoch": 0, "_piece": 0, "_net_keys": {}, "_check": False, "_lifting_below": False,
                 "_asked": {},
                 "_timed": {}, "_timed_marked": set(), "_timed_chosen": set(), "_timed_reasked": set(),
             }
@@ -10130,6 +10187,20 @@ class HeldBack(BaseModel):
     also: tuple["HeldBack", ...] = ()
 
 
+class _Out(NamedTuple):
+    """A token that a firing under way took (``PlaceLimits._under_way``): its id, and where the firing
+    has it, ``position`` among those of the arc named ``arc``."""
+
+    token_id: int
+    firing_ids: "FiringTokenIds"
+    arc: str
+    position: int
+
+    @property
+    def token(self) -> Any:
+        return self.firing_ids.taken[self.arc][self.position]
+
+
 @dataclass(frozen=True)
 class _PlaceLimit:
     """A place with a limit that one transition's firings bear on (``_Limits``): the
@@ -10360,6 +10431,81 @@ class PlaceLimits:
                     if flight.place_nodes.get(key) is place:
                         out += len(firing_ids.taken.get(name, ()))
         return out
+
+    @staticmethod
+    def _flights_at(place: Union[Place, QuantitativePlace]) -> list[Any]:
+        """The firings reserved, in flight or between tries whose arcs may be on ``place``: those of the
+        net it belongs to and, for a port, of the net around that net's subnet place."""
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if owner is None:
+            return []
+        around = KeptAnswers._around_the_port(owner) if place.port else None
+        return [*list(owner._live.values()), *([] if around is None else list(around._live.values()))]
+
+    @staticmethod
+    def _under_way(place: Place) -> tuple[list["_Out"], Optional[int]]:
+        """What the firings under way have of ``place``, as a completion criterion counts it: the tokens
+        they took from it, and how many are coming, the most that each may still put there less what it
+        took there, never below 0. At a place with a capacity that is the room reserved there
+        (``_holding``); it is counted at any other place too, and is ``None`` where a firing may put any
+        number."""
+        out: list[_Out] = []
+        comings: list[Optional[int]] = []
+        for flight in PlaceLimits._flights_at(place):
+            firing_ids: FiringTokenIds = flight.firing_ids
+            counts = {name: len(ids) for name, (_key, ids) in list(firing_ids.consumed.items())}
+            took = 0
+            for name, (key, ids) in list(firing_ids.consumed.items()):
+                if flight.place_nodes.get(key) is place:
+                    out.extend(_Out(token_id, firing_ids, name, at) for at, token_id in enumerate(ids))
+                    took += len(ids)
+            mosts = [
+                Arcs.allows(arc, None if named is None else counts.get(named, 0), times=firing_ids.times or 1)[1]
+                for arc in flight.transition._token_outputs if flight.place_nodes.get(arc.place) is place
+                for named in (Arcs.counted_by(arc),)
+            ]
+            if mosts:
+                comings.append(PlaceLimits._most_beyond(mosts, took))
+        return out, PlaceLimits._sum([*comings, *PlaceLimits._reached_from_around(place)])
+
+    @staticmethod
+    def _reached_from_around(place: Place) -> list[Optional[int]]:
+        """What the firing that took the token carrying the net of ``place`` may put there: the most of the
+        entry of its reach, less the least that this removes (``_carried_holds``)."""
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        placed = None if owner is None or not owner._holds else Containment.placed(owner)
+        firing_ids = None if placed is None else placed.firing
+        if firing_ids is None:
+            return []
+        counts = {name: len(ids) for name, (_key, ids) in list(firing_ids.consumed.items())}
+        return [
+            PlaceLimits._most_beyond([Arcs.allows(entry, None if named is None else counts.get(named, 0))[1]], Arcs.removals(entry)[0])
+            for net, arc in firing_ids.lent if net is owner and arc.does == "take"
+            for entry in arc.reaches if entry.place == place.name
+            for named in (Arcs.counted_by(entry),)
+        ]
+
+    @staticmethod
+    def _sum(numbers: Sequence[Optional[int]]) -> Optional[int]:
+        """``numbers`` added up, ``None``, any number, where one of them is."""
+        return None if any([number is None for number in numbers]) else sum([number or 0 for number in numbers])
+
+    @staticmethod
+    def _most_beyond(mosts: Sequence[Optional[int]], took: int) -> Optional[int]:
+        """The sum of ``mosts`` beyond ``took``, never below 0, ``None`` for any number."""
+        most = PlaceLimits._sum(mosts)
+        return None if most is None else max(most - took, 0)
+
+    @staticmethod
+    def _amounts_under_way(place: QuantitativePlace) -> tuple[QuantityStanding, bool]:
+        """What stands at ``place``, and whether a firing under way may put any amount there, for
+        which no room is kept."""
+        unbounded = place.capacity is None and any([
+            each.place is place and each.left is not None and each.left[1] is None
+            for flight in PlaceLimits._flights_at(place) if flight.firing_ids.amounts is not None
+            for each in flight.firing_ids.amounts.places
+        ])
+        return _QuantitativePlaces.standing(place), unbounded
 
     @staticmethod
     def _forget(place: Place) -> None:
@@ -12906,19 +13052,23 @@ class WorkInside(BaseModel):
 
 
 class FailureInside(BaseModel):
-    """A function that failed in a net inside, on account of which the key ``quiescent`` of a token
-    is false, where the filter of an arc that is short of tokens refused the token for it, or an
+    """A function that failed in a net inside, on account of which the key ``key`` of a token,
+    ``"quiescent"`` or ``"completed"``, is false, where the filter of an arc that is short of tokens refused the token for it, or an
     inhibitor arc that would be met otherwise counts the token
-    (``rules/nets-inside-nets.md`` 24): the token, ``token`` by its id at ``place``; the ``transition`` that could not be judged; ``path``,
+    (``rules/nets-inside-nets.md`` 24, 25): the token, ``token`` by its id at ``place``; what could not be
+    judged, a ``transition`` by its name, or a completion criterion by the place it names,
+    ``criterion``, the other ``None``; ``path``,
     the way down to its net from the net of the transition that waits; and ``error``, what its
-    guard, filter or binding function raised. A frozen value."""
+    guard, filter or binding function raised, or the filter of the criterion. A frozen value."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
+    key: Literal["quiescent", "completed"]
     place: PlaceKey
     token: int
     path: tuple[PathStep, ...]
-    transition: str
+    transition: Optional[str] = None
+    criterion: Optional[PlaceKey] = None
     error: Exception
 
 
@@ -12942,7 +13092,8 @@ class TransitionStatus(BaseModel):
     firing in flight inside a token that a transition with no binding waits for
     (``WorkInside``), ``None`` otherwise; ``failure_inside``, the function that failed in a net
     inside, where that keeps a transition with no binding from one (``FailureInside``),
-    ``None`` otherwise; and, for a timed transition
+    ``None`` otherwise; ``no_completion_criteria``, the token whose nets declare none, so that it
+    lacks the key ``completed``, where that does, ``None`` otherwise; and, for a timed transition
     that is enabled (``TimedTransitions``), ``enabled_since``, its start, the
     reading of the net's clock when it was noted enabled, or last chosen to fire
     while it stayed enabled, and ``due``, the instant it is due, its timing's answer
@@ -12966,6 +13117,7 @@ class TransitionStatus(BaseModel):
     held_back: Optional[HeldBack] = None
     waiting_for_work_inside: Optional[WorkInside] = None
     failure_inside: Optional[FailureInside] = None
+    no_completion_criteria: Optional[WaitingToken] = None
     enabled_since: Optional[datetime.datetime] = None
     due: Optional[datetime.datetime] = None
     timing_failed: bool = False
@@ -13020,10 +13172,20 @@ class WorkInsideTokens:
         """The function that failed in a net inside, on account of which an arc of
         ``transition`` of ``net``, whose ``answer`` has no binding, is short of a token or, an
         inhibitor arc, closed (``Reads.failure``); ``None`` where there is none."""
-        if answer.binding is not None or answer.notes.get("quiescent") is None:
+        if answer.binding is not None or answer.notes.get("net keys") is None:
             return None
-        from petritype.core.quiescence import Reads  # the module imports this one
+        from petritype.core.net_keys import Reads  # the module imports this one
         return Reads.failure(net, transition, answer.notes)
+
+    @staticmethod
+    def without_criteria(net: Net, transition: Transition, answer: "_Answer") -> Optional[WaitingToken]:
+        """The token that lacks the key ``completed``, on account of which an arc of ``transition`` of
+        ``net``, whose ``answer`` has no binding, is short of a token or, an inhibitor arc, closed
+        (``Reads.absent``); ``None`` where there is none."""
+        if answer.binding is not None or answer.notes.get("net keys") is None:
+            return None
+        from petritype.core.net_keys import Reads  # the module imports this one
+        return Reads.absent(net, transition, answer.notes)
 
     @staticmethod
     def words(net: Net, transition: Transition, work: WorkInside, name: Callable[[Net], str]) -> str:
@@ -14092,6 +14254,7 @@ class TransitionStatuses:
             priority_failed=answer.binding is not None and answer.failure is not None, held_back=held_back,
             waiting_for_work_inside=WorkInsideTokens.waited_for(net, transition, answer),
             failure_inside=WorkInsideTokens.failure(net, transition, answer),
+            no_completion_criteria=WorkInsideTokens.without_criteria(net, transition, answer),
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
@@ -14144,6 +14307,7 @@ class TransitionStatuses:
         held_back: dict[str, Optional[HeldBack]] = {}
         inside: dict[str, WorkInside] = {}
         failures: dict[str, FailureInside] = {}
+        lacking: dict[str, WaitingToken] = {}
         for transition in net.transitions:
             name = transition.name
             worked = TransitionStatuses._enabling(net, transition, maps)
@@ -14156,6 +14320,8 @@ class TransitionStatuses:
                 inside[name] = work
             if answer.binding is None and (failure := WorkInsideTokens.failure(net, transition, answer)) is not None:
                 failures[name] = failure
+            if answer.binding is None and (token := WorkInsideTokens.without_criteria(net, transition, answer)) is not None:
+                lacking[name] = token
             # What was last noted (``TimedTransitions.settled``): what holds now but in
             # the middle of a change.
             state = timed.get(name) if transition.timing is not None else None
@@ -14168,7 +14334,7 @@ class TransitionStatuses:
         level = Firable._level(net, counted.values())
         return {
             name: each if isinstance(each, TransitionStatus) else TransitionStatuses._status(
-                net, name, each, counted, level, held_back[name], inside.get(name), failures.get(name),
+                net, name, each, counted, level, held_back[name], inside.get(name), failures.get(name), lacking.get(name),
             )
             for name, each in found.items()
         }
@@ -14177,7 +14343,7 @@ class TransitionStatuses:
     def _status(
         net: Net, name: str, found: tuple[Enabling, Optional[float], bool, Optional["_Due"], Optional[Exception]],
         counted: dict[str, Optional[float]], level: Optional[float], held_back: Optional[HeldBack],
-        inside: Optional[WorkInside], failure: Optional[FailureInside],
+        inside: Optional[WorkInside], failure: Optional[FailureInside], lacking: Optional[WaitingToken],
     ) -> TransitionStatus:
         """The status of the transition ``name`` of ``net`` in ``of_net``'s listing, its
         enabling worked out (``found``), with what each transition counts and the
@@ -14188,7 +14354,7 @@ class TransitionStatuses:
             firable=enabling.enabled and counted[name] is not None and counted[name] == level,
             outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
             priority_failed=failed, held_back=held_back, waiting_for_work_inside=inside, failure_inside=failure,
-            enabled_since=None if state is None else ClockStates.instant(state.start),
+            no_completion_criteria=lacking, enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
             **TransitionStatuses._marks(stopped),
@@ -14278,9 +14444,13 @@ class _Index:
     a function, in declared order; ``by_number``, the others, highest priority first and in
     declared order among equals; and ``position``, each one's position among all, by name.
 
-    ``by_quiescent`` is, by place, the transitions with an input arc whose filter names the key
-    ``quiescent`` at that place, which holds nets (``Quiescence``), and ``timed_quiescent`` those
-    of them that declare a timing."""
+    ``by_net_key`` is, by place, the transitions with an input arc whose filter names one of the
+    library's keys at that place, which holds nets (``NetKeys``), ``timed_net_keys`` those
+    of them that declare a timing, and ``net_keys_shown`` the keys that such filters name there.
+
+    What the net keeps of the filter of a completion criterion (``KeptAnswers.criterion``) is marked as a
+    transition is: ``by_place``, ``by_param`` and ``by_net_key`` name the criterion, by
+    ``("completed", position)``, beside the transitions."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -14298,8 +14468,9 @@ class _Index:
     by_function: tuple["Transition", ...] = ()
     by_number: tuple["Transition", ...] = ()
     position: dict[str, int] = field(default_factory=dict)
-    by_quiescent: dict[int, tuple[str, ...]] = field(default_factory=dict)
-    timed_quiescent: frozenset[str] = frozenset()
+    by_net_key: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    timed_net_keys: frozenset[str] = frozenset()
+    net_keys_shown: dict[int, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -14452,10 +14623,11 @@ class KeptAnswers:
         index = net._index
         if index is None:
             place_nodes = NetOperations.maps(net)[0]
-            by_place: dict[int, dict[str, None]] = {}
-            by_param: dict[str, dict[str, None]] = {}
+            by_place: dict[int, dict[Any, None]] = {}
+            by_param: dict[str, dict[Any, None]] = {}
             by_level: dict[int, dict[str, None]] = {}
-            by_quiescent: dict[int, dict[str, None]] = {}
+            by_net_key: dict[int, dict[Any, None]] = {}
+            shown: dict[int, set[str]] = {}
             for transition in net.transitions:
                 named: set[str] = set()
                 for arc in transition.inputs:
@@ -14464,8 +14636,9 @@ class KeptAnswers:
                     if node is not None:
                         by_place.setdefault(id(node), {})[transition.name] = None
                     named.update(KeptAnswers._filter_params(arc.filter))
-                    if arc.filter is not None and isinstance(node, Place) and node.nested and arc.filter.names_quiescent:
-                        by_quiescent.setdefault(id(node), {})[transition.name] = None
+                    if arc.filter is not None and isinstance(node, Place) and node.nested and arc.filter.net_keys:
+                        by_net_key.setdefault(id(node), {})[transition.name] = None
+                        shown.setdefault(id(node), set()).update(arc.filter.net_keys)
                     if isinstance(arc.at_least, Parameter) or isinstance(arc.at_most, Parameter):
                         named.update(_ArcLimits.parameters(arc))
                 for output in transition.outputs:
@@ -14488,6 +14661,15 @@ class KeptAnswers:
                         by_level.setdefault(id(node), {})[transition.name] = None
                 for name in named & set(net.params):
                     by_param.setdefault(name, {})[transition.name] = None
+            for position, criterion in enumerate(net.completion_criteria):
+                node, criterion_name = net.place_named(criterion.place), (COMPLETED, position)
+                if criterion.filter is None or not isinstance(node, Place):
+                    continue  # its counts are read afresh each time
+                by_place.setdefault(id(node), {})[criterion_name] = None
+                if node.nested and criterion.filter.net_keys:
+                    by_net_key.setdefault(id(node), {})[criterion_name] = None
+                for name in KeptAnswers._filter_params(criterion.filter) & set(net.params):
+                    by_param.setdefault(name, {})[criterion_name] = None
             # Only a net that reads a level, or has a port or a subnet place, has a landing to mark.
             ends: dict[str, tuple[Place, ...]] = {}
             if by_level or any([
@@ -14529,11 +14711,12 @@ class KeptAnswers:
                 by_function=by_function,
                 by_number=tuple([t for _priority, t in numbered]),
                 position={t.name: position for position, t in enumerate(net.transitions)},
-                by_quiescent={key: tuple(names) for key, names in by_quiescent.items()},
-                timed_quiescent=frozenset([
+                by_net_key={key: tuple(names) for key, names in by_net_key.items()},
+                timed_net_keys=frozenset([
                     t.name for t in net.transitions
-                    if t.timing is not None and any([t.name in names for names in by_quiescent.values()])
+                    if t.timing is not None and any([t.name in names for names in by_net_key.values()])
                 ]),
+                net_keys_shown={key: tuple([name for name in NET_KEYS if name in names]) for key, names in shown.items()},
             )
             net._index = index
         return index
@@ -14805,14 +14988,15 @@ class KeptAnswers:
     @staticmethod
     def driven_changed(net: Net, place: Union[Place, "SubnetPlace"]) -> None:
         """The nets of ``place`` of ``net`` became driven or stopped being so: whether a net is quiescent
-        turns on it (``Quiescence``), for ``net`` and each net around it, at any depth, and for the
-        nets of the tokens of ``place`` itself. The transitions that read the key of such a token
-        are marked, and nothing else is: it changes no other answer. Told before
+        turns on it (``Quiescence``), and by it whether one is completed (``Completion``), for ``net`` and
+        each net around it, at any depth, and for the nets of the tokens of ``place`` itself. The
+        transitions that read one of the library's keys of such a token are marked, and so is what the
+        filters of completion criteria answered of it, and nothing else: it changes no other answer. Told before
         ``unsettle``, which wakes the runs asleep."""
         marked: list[tuple[Net, tuple[str, ...]]] = []
 
         def mark(reader: Optional[Net], at: Any) -> None:
-            names = () if reader is None else KeptAnswers.index(reader).by_quiescent.get(id(at), ())
+            names = () if reader is None else KeptAnswers.index(reader).by_net_key.get(id(at), ())
             if reader is not None and names:
                 for name in names:
                     reader._kept.pop(name, None)
@@ -14858,7 +15042,7 @@ class KeptAnswers:
         net._quiet = None
         net._epoch = 0
         net._piece = 0
-        net._quiescent = None
+        net._net_keys = {}
         net._check = False
         net._asked = {}
 
@@ -14872,8 +15056,8 @@ class KeptAnswers:
         the nets a run's round began, whose answers its end reads (``Waits.begin``).
 
         The piece of work it is part of is the one the nets in ``begun`` are part of, or that
-        numbered ``piece``, or a new one (``Net._piece``). A net that a look at the key
-        ``quiescent`` in this round asked already (``Quiescence``) has begun its part, and
+        numbered ``piece``, or a new one (``Net._piece``). A net that a look at one of the library's
+        keys in this round asked already (``NetKeys``) has begun its part, and
         nothing is asked again there."""
         private = net.__pydantic_private__  # read once, since each choice begins here
         assert private is not None
@@ -14889,6 +15073,13 @@ class KeptAnswers:
         private["_asked"].clear()
         if begun is not None:
             begun.append(net)
+
+    @staticmethod
+    def criterion(net: Net, position: int) -> dict[int, Any]:
+        """What the filter of the completion criterion of ``net`` at ``position`` answered of each token, by
+        its id (``Completion``), kept until a change that reaches it drops all of it (``_mark_on``,
+        ``param``, ``driven_changed``)."""
+        return net._kept.setdefault((COMPLETED, position), {})
 
     @staticmethod
     def answer(
@@ -15004,23 +15195,23 @@ class KeptAnswers:
     @staticmethod
     def _epoch_of(net: Net, transition: Transition, notes: Mapping[Any, Any]) -> Optional[int]:
         """The choice or reading for which alone an answer of ``transition`` with ``notes`` holds:
-        the one under way for a transition that reads external state, or whose filter read a key
-        ``quiescent`` that rests on such a function inside, or on one that failed (``Reads``);
+        the one under way for a transition that reads external state, or whose filter read one of the
+        library's keys that rests on such a function inside, or on one that failed (``Reads``);
         ``None`` for any other."""
         if transition.reads_external_state is not None:
             return net._epoch
-        if notes.get("quiescent") is None:
+        if notes.get("net keys") is None:
             return None
-        from petritype.core.quiescence import Reads  # the module imports this one
+        from petritype.core.net_keys import Reads  # the module imports this one
         return net._epoch if Reads.pass_with_the_piece(notes) else None
 
     @staticmethod
     def _carried_on(net: Net, transition: Transition, kept: _Answer) -> Optional[_Answer]:
-        """``kept``, an answer of an earlier choice or reading that rests on a key ``quiescent``
+        """``kept``, an answer of an earlier choice or reading that rests on one of the library's keys
         which holds within one piece of work alone, as an answer of the one under way, where
         each token it looked at reads the same now (``Reads.stand``); else ``None``, and it is
         dropped."""
-        from petritype.core.quiescence import Reads  # the module imports this one
+        from petritype.core.net_keys import Reads  # the module imports this one
         before = net._gen
         stands = Reads.stand(net, kept.notes)
         found = dataclasses.replace(kept, epoch=KeptAnswers._epoch_of(net, transition, kept.notes)) if stands else None
@@ -15034,9 +15225,9 @@ class KeptAnswers:
     @staticmethod
     def _looked_further(net: Net, transition: Transition) -> None:
         """A later stage of the working out of the answer of ``transition`` that ``net`` keeps may
-        have read the key ``quiescent`` of more tokens: the answer holds for as long as they do."""
+        have read the library's keys of more tokens: the answer holds for as long as they do."""
         kept = net._kept.get(transition.name)
-        if kept is not None and kept.epoch is None and kept.notes.get("quiescent") is not None:
+        if kept is not None and kept.epoch is None and kept.notes.get("net keys") is not None:
             epoch = KeptAnswers._epoch_of(net, transition, kept.notes)
             if epoch is not None:
                 net._kept[transition.name] = dataclasses.replace(kept, epoch=epoch)
@@ -15101,7 +15292,7 @@ class KeptAnswers:
             except Exception as error:
                 failure = error
         failed_in = None if failure is None else net._epoch
-        epoch = None if transition.reads_external_state is None and notes.get("quiescent") is None \
+        epoch = None if transition.reads_external_state is None and notes.get("net keys") is None \
             else KeptAnswers._epoch_of(net, transition, notes)
         return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes, failed_in=failed_in,
                        unranked=unranked)
@@ -15170,7 +15361,7 @@ class KeptAnswers:
             )
             if stopped is not None and error is None and net._check and answer.epoch is None:
                 KeptAnswers._compare_degree(net, transition, kept, maps)
-            if answer.notes.get("quiescent") is not None:
+            if answer.notes.get("net keys") is not None:
                 KeptAnswers._looked_further(net, transition)
         return Enabling(enabled=True, enabling_degree=degree), answer, error
 
@@ -15212,7 +15403,7 @@ class KeptAnswers:
             raise
         if net._gen == before and net._kept.get(transition.name) is answer:
             net._kept[transition.name] = dataclasses.replace(answer, why=why, later=None)
-            if answer.notes.get("quiescent") is not None:
+            if answer.notes.get("net keys") is not None:
                 KeptAnswers._looked_further(net, transition)
         return why
 
@@ -16399,7 +16590,7 @@ class TimedTransitions:
             net._timed_marked.update(external)
         private = net.__pydantic_private__  # read once, since every choice comes here
         assert private is not None
-        for name in index.timed_quiescent:
+        for name in index.timed_net_keys:
             kept = private["_kept"].get(name)
             if kept is not None and not KeptAnswers._holds(net, kept) and (named is None or name in named):
                 net._timed_marked.add(name)  # it rests on external state inside
@@ -19300,7 +19491,8 @@ class NetParams:
     @staticmethod
     def unfit_for_arcs(net: Net, values: Mapping[str, Any], act: Optional[str]) -> list[PetritypeError]:
         """Each arc of ``net`` whose limits its parameters could not give, or whose standard
-        filter could not be asked, once they held ``values``, set together by ``act``."""
+        filter could not be asked, or that of a completion criterion, once they held ``values``, set
+        together by ``act``."""
         params, naming = {**net.params, **values}, KeptAnswers.index(net).by_param
         reading = {name for value in values for name in naming.get(value, ())}
         found: list[PetritypeError] = []
@@ -19315,6 +19507,7 @@ class NetParams:
                 _ParamUnfitForArc(name, transition.name, why, act)
                 for name, why in NetCheck.unfit_filter_parameters(net, transition, values)
             ]
+        found += [_ParamUnfitForArc(name, None, why, act) for name, why in NetCheck.unfit_criterion_parameters(net, values)]
         return found
 
     @staticmethod
@@ -21420,6 +21613,7 @@ class _Declared:
 
     places: tuple[Union[Place, SubnetPlace, QuantitativePlace], ...]
     transitions: tuple[Transition, ...]
+    completion_criteria: tuple[CompletionCriterion, ...]
     params: Mapping[str, Any]
     transition_selector: Optional[Selector]
     tries: int
@@ -21507,6 +21701,8 @@ class _Parts:
             return f"the reach of {part.__dict__.get('place')!r}"
         if isinstance(part, Timing):
             return f"timing {part.__dict__.get('function')!r}"
+        if isinstance(part, CompletionCriterion):
+            return f"completion criterion on {_named(typing.cast(Any, part.__dict__.get('place')))}"
         kinds = {Transition: "transition", SubnetPlace: "subnet place", QuantitativePlace: "quantitative place"}
         return f"{next((words for kind, words in kinds.items() if isinstance(part, kind)), 'place')} {name!r}"
 
@@ -21637,8 +21833,12 @@ class _FaultyParts:
         faulty: of one of the transitions ``faulty``, by position, or of one of the ``places``, the faulty fields
         of each by its name. What may rest on one is not told, though another value would not mend it."""
         at = fault.at
+        if at[0] == 3 and len(at) > 2:  # a completion criterion's: only what its filter asks rests on more than its place's kind
+            key = net.completion_criteria[at[1]].place
+            own_fields = places.get(key.place if isinstance(key, Port) else key, frozenset())
+            return at[2] == _in_order(CompletionCriterion)["filter"][0] and not own_fields.isdisjoint(("type", "keys", "nested"))
         if len(at) < 2 or at[0] != 2:
-            return at[:1] == (3,) and bool(faulty or places)  # a check that ended for what it met
+            return at[:1] == (4,) and bool(faulty or places)  # a check that ended for what it met
         transition, own = net.transitions[at[1]], faulty.get(at[1])
         settings: frozenset[str] = frozenset() if own is None else own.fields
         if len(at) == 2:  # its name is another's
@@ -21681,7 +21881,7 @@ class _NetFaults:
     changed nothing. They are told in the order of the declaration: the net's settings
     (``_NET_ORDER``), its places in the order declared, then its transitions, each with its
     settings (``_TRANSITION_ORDER``), its input arcs and its output arcs, those of one arc in the
-    order of ``OfArc``. A fault of two parts is told at the later. An arc on a place that is not
+    order of ``OfArc``, then its completion criteria. A fault of two parts is told at the later. An arc on a place that is not
     there, or whose name two places share, is told for that alone."""
 
     @staticmethod
@@ -21693,14 +21893,16 @@ class _NetFaults:
         of_places: dict[str, frozenset[str]] = {}
         places: list[Any] = []
         transitions: list[Any] = []
+        criteria: list[Any] = []
         for at, name, kinds, words, kept in (
             (1, "places", (Place, QuantitativePlace, SubnetPlace), "places, quantitative places and subnet places", places),
             (2, "transitions", (Transition,), "transitions", transitions),
+            (3, "completion_criteria", (CompletionCriterion,), "completion criteria", criteria),
         ):
             given = values.get(name, ())
             if not isinstance(given, Sequence) or isinstance(given, (str, bytes)):
                 found.append(Fault(
-                    ValueError(f"a net's {name} are a sequence of {words}, not {reprlib.repr(given)}"), (at,), f"all {name}",
+                    ValueError(f"a net's {name.replace('_', ' ')} are a sequence of {words}, not {reprlib.repr(given)}"), (at,), f"all {name}",
                 ))
                 continue
             for position, node in enumerate(given):
@@ -21708,16 +21910,16 @@ class _NetFaults:
                 after = (at, len(kept) - 1, sys.maxsize, position)
                 if not isinstance(node, kinds):
                     found.append(Fault(ValueError(
-                        f"a net's {name} are {words}, not {reprlib.repr(node)}, given at position {position}"
+                        f"a net's {name.replace('_', ' ')} are {words}, not {reprlib.repr(node)}, given at position {position}"
                     ), after, f"all {name}"))
                     continue
                 # A place of another net is refused for that alone (``_own_places``).
-                own = _Parts.faults(node) if at == 2 or node._net is None else []
+                own = _Parts.faults(node) if at != 1 or node._net is None else []
                 if all(fault.kind is not None for fault in own):  # its tokens alone are wrong: its arcs are judged
                     found.extend(dataclasses.replace(fault, at=(at, len(kept), *fault.at)) for fault in own)
                     kept.append(node)
                     continue
-                beside = _FaultyParts.of(node, [fault for fault in own if fault.kind is None])
+                beside = None if at == 3 else _FaultyParts.of(node, [fault for fault in own if fault.kind is None])
                 if beside is not None:
                     if at == 2:
                         faulty[len(kept)] = beside
@@ -21738,7 +21940,8 @@ class _NetFaults:
             for fault in unfit
         )
         net = _NetFaults.declared({
-            **values, "places": places, "transitions": transitions, "wait_between_tries": None if unfit else wait,
+            **values, "places": places, "transitions": transitions, "completion_criteria": criteria,
+            "wait_between_tries": None if unfit else wait,
         })
         found.extend(_NetFaults._names(net, values.get("template")))
         found.extend(_NetFaults._own_places(net.places))
@@ -21747,10 +21950,10 @@ class _NetFaults:
             NetCheck.ranges_of_tokens, _AmountArcs.faults, NetCheck.output_arcs_may_share_their_places, _NetFaults._arcs,
             NetCheck.arcs_may_share_their_places, NetCheck.arc_limits_are_sound, NetCheck.filters_are_sound,
             NetCheck.guards_are_sound, NetCheck.priorities_are_sound, NetCheck.binding_functions_are_sound,
-            Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound,
+            Retries.waits_wait, NetCheck.reaches_are_sound, NetCheck.cancels_reserved_is_sound, NetCheck.criteria_are_sound,
         ):
             met: list[Fault] = []
-            Faults.gather(met, check(net), (3,))
+            Faults.gather(met, check(net), (4,))
             found.extend(fault for fault in met if not _FaultyParts.rests_on_one(fault, net, faulty, of_places))
         return Faults.told(found)
 
@@ -21767,6 +21970,7 @@ class _NetFaults:
         )
         return _Declared(
             places=places, transitions=tuple(each for each in fields["transitions"] if isinstance(each, Transition)),
+            completion_criteria=tuple(each for each in fields.get("completion_criteria", ()) if isinstance(each, CompletionCriterion)),
             params=params if isinstance(params, Mapping) else {},
             transition_selector=selector if isinstance(selector, Selector) else None,
             tries=tries if type(tries) is int and tries > 0 else 1,
@@ -21788,7 +21992,7 @@ class _NetFaults:
         else:
             refused, found = None, [*_NetFaults.of(fields, own), *(_NetFaults._cycle(fields) if acyclic else [])]
             try:
-                Net(**{**fields, "places": (), "transitions": ()})
+                Net(**{**fields, "places": (), "transitions": (), "completion_criteria": ()})
             except (TypeError, ValueError) as error:  # what is wrong with the fields of its own
                 found.append(Fault(_NetFaults._told_by(error), (0,)))
         told = Faults.told(found)
@@ -21811,7 +22015,7 @@ class _NetFaults:
         among its transitions that are sound themselves."""
         transitions = [each for each in fields["transitions"] if not _Parts.faults(each)]
         try:
-            return Faults.met(NetCheck.assert_acyclic, _NetFaults.declared({**fields, "transitions": transitions}), at=(3,))
+            return Faults.met(NetCheck.assert_acyclic, _NetFaults.declared({**fields, "transitions": transitions}), at=(4,))
         except KeyError:  # an arc's least is read from a parameter that is not there, which is told
             return []
 
@@ -22263,6 +22467,96 @@ class NetCheck:
                         Fault(ValueError(f"{said}: {why}"), where, of=_NetFaults.on(arc.place) | {"params"})
                         for why in Filtering.every_unfit(arc.filter, Filtering.kinds(place), net.params, _named(arc.place), place.nested)
                     )
+        for position, criterion in enumerate(net.completion_criteria):
+            said = f"completion criterion on {_named(criterion.place)}"
+            for part in Filtering.parts(criterion.filter) if criterion.filter is not None and criterion.filter.over is None else ():
+                if part.call is not None:
+                    yield from NetCheck._one_function(
+                        designers, part, "filter", said, f"{said} has a filter named", (3, position, *_in_order(CompletionCriterion)["filter"]),
+                    )
+
+    @staticmethod
+    def criteria_are_sound(net: _Declared) -> Iterator[Fault]:
+        """A completion criterion that could not be judged, or that nothing meets: it names neither a
+        place of the net nor a port of one of its subnets; it declares neither of its limits, or a least
+        above its most, or a limit that is no number of tokens, or none of its quantitative place's
+        kind; or a filter at a quantitative place, over all the tokens, for nothing in flight inside,
+        which only an arc has, or that could not be asked of the place (``Filtering.unfit``)."""
+        from petritype.core.keys import Filtering  # the module imports this one
+
+        for position, criterion in enumerate(net.completion_criteria):
+            at = {name: (3, position, *index) for name, index in _in_order(CompletionCriterion).items()}
+            on, said = _NetFaults.on(criterion.place), f"completion criterion on {_named(criterion.place)}"
+            missing = NetCheck._names_no_place(net, criterion.place)
+            if missing is not None:
+                yield Fault(ValueError(f"{said}: {missing}"), at["place"], about=("no place", criterion.place), of=_NetFaults.unsound(criterion.place))
+            place = net.place_named(criterion.place)
+            limits = {name: limit for name in ("at_least", "at_most") if (limit := getattr(criterion, name)) is not None}
+            if not limits:
+                yield Fault(ValueError(f"{said} declares neither at_least nor at_most; declare one of them, or both"), at["at_least"])
+            unfit = False
+            for name, limit in limits.items():
+                why = None
+                if isinstance(place, QuantitativePlace):
+                    why = QuantityKinds.contradiction(place.kind, limit, f"its {name}")
+                    why = None if why is None else f"{said}: {why}"
+                elif isinstance(place, Place) and isinstance(limit, float):
+                    why = f"{said} has {name} {limit!r}; a number of tokens is a whole number"
+                elif isinstance(place, Place) and limit < 0:
+                    why = f"{said} has {name} {limit}; a number of tokens is 0 or more"
+                if why is not None:
+                    unfit = True
+                    yield Fault(ValueError(why), at[name], of=on)
+            if not unfit and len(limits) == 2 and limits["at_least"] > limits["at_most"]:
+                yield Fault(ValueError(
+                    f"{said} has at_least {limits['at_least']!r} above its at_most {limits['at_most']!r}, so no number meets it"
+                ), at["at_most"])
+            filter = criterion.filter
+            if filter is None:
+                continue
+            if isinstance(place, QuantitativePlace):
+                yield Fault(ValueError(
+                    f"{said} has a filter, but a quantitative place holds an amount and no tokens for it to choose among"
+                ), at["filter"], of=on)
+            elif filter.over is not None:
+                yield Fault(ValueError(
+                    f"{said} has the filter over all {filter.function!r}; a criterion counts the tokens its filter accepts "
+                    f"one by one. Give it a filter of one token, Filters.function"
+                ), at["filter"])
+            elif filter.asks_inside:
+                yield Fault(ValueError(f"{said} has the filter {NOTHING_IN_FLIGHT_INSIDE!r}, which only an arc has"), at["filter"])
+            elif isinstance(place, Place):
+                yield from (
+                    Fault(ValueError(f"{said}: {why}"), at["filter"], of=on | {"params"})
+                    for why in Filtering.every_unfit(filter, Filtering.kinds(place), net.params, _named(criterion.place), place.nested)
+                )
+
+    @staticmethod
+    def _names_no_place(net: _Declared, key: PlaceKey) -> Optional[str]:
+        """Why ``key``, which a completion criterion names, is neither a place of ``net`` nor a port of
+        one of its subnets, or ``None`` where it is one."""
+        holder = net.by_name.get(key.place if isinstance(key, Port) else key)
+        if holder is None:
+            return "the net has no such place"
+        if not isinstance(key, Port):
+            return None if not isinstance(holder, SubnetPlace) else (
+                f"a subnet place holds no tokens of its own; name one of its ports, Port({key!r}, port)"
+            )
+        if not isinstance(holder, SubnetPlace):
+            return f"{key.place!r} is not a subnet place"
+        return None if holder.port_named(key.port) is not None else f"subnet place {key.place!r} has no port {key.port!r}"
+
+    @staticmethod
+    def unfit_criterion_parameters(net: Net, values: Mapping[str, Any]) -> list[tuple[str, str]]:
+        """As ``unfit_filter_parameters``, of the filters of the completion criteria of ``net``."""
+        from petritype.core.keys import Filtering  # the module imports this one
+        return [
+            (name, f"completion criterion on {_named(criterion.place)}: {why}")
+            for criterion in net.completion_criteria if criterion.filter is not None
+            for name, why in Filtering.unfit_parameters(
+                criterion.filter, Filtering.kinds(net.place(criterion.place)), values, _named(criterion.place),
+            )
+        ]
 
     @staticmethod
     def unfit_filter_parameters(
@@ -22402,9 +22696,9 @@ class NetCheck:
                 f"token, each handed as itself, so neither arc declares list_of. Leave list_of out"
             )
         place = places.get(arc.place)
-        if place is not None and place.nested and side.key == QUIESCENT:
+        if place is not None and place.nested and side.key in NET_KEYS:
             raise ValueError(
-                f"{said}: guard 'same_key' pairs by key {QUIESCENT!r} of {_place_words(arc.place)}, which only the filter of an "
+                f"{said}: guard 'same_key' pairs by key {side.key!r} of {_place_words(arc.place)}, which only the filter of an "
                 f"arc or a query reads"
             )
         if place is None or side.key not in place.key_kinds:
@@ -24884,16 +25178,20 @@ class _Asks:
         it, or else its function's answer, kept there with what it was handed. What it
         raised is raised again without asking. ``None``, its function alone to ask,
         without ``asked`` or where the place keeps no ids."""
-        ids = place._token_ids
-        if asked is None or len(ids) != len(place._tokens):
+        if asked is None or len(place._token_ids) != len(place._tokens):
             return None
+        return _Asks.once_of(asked, place, [place._token_ids[index] for index in indices])
+
+    @staticmethod
+    def once_of(asked: dict, place: Place, token_ids: Sequence[int]) -> Callable[[Filter, Any], Any]:
+        """``once`` for the tokens of ``place`` with these ids, which may be a firing's for now."""
         there: dict[tuple, tuple[Sequence[Any], Any, Optional[Exception]]] = asked.setdefault(id(place), {})
 
         def ask(filter: Filter, handed: Any) -> Any:
             from petritype.core.keys import Filtering  # the module imports this one
 
             over = filter.over is not None
-            key = (filter.function, over, *[ids[index] for index in indices])
+            key = (filter.function, over, *token_ids)
             tokens = tuple(handed) if over else (handed,)
             found = there.get(key)
             if found is None or any([kept is not token for kept, token in zip(found[0], tokens)]):
@@ -25077,7 +25375,7 @@ class _Accepted:
                     filter, place, token, self.params, Keys.kept_at(place, index, token),
                     None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
                     self.refused_inside(index) if filter.asks_inside else None,
-                    self.quiescent(index) if place.nested and filter.names_quiescent else None,
+                    self.net_key(index) if place.nested and filter.net_keys else None,
                 )
             if accepts:
                 found.append(index)
@@ -25092,12 +25390,12 @@ class _Accepted:
 
         return refused
 
-    def quiescent(self, index: int) -> Callable[[bool], bool]:
-        """What says whether the key ``quiescent`` of the token at ``index``, where its place holds
-        nets, is the one wanted, when the filter comes to it: it is noted in the working notes
-        (``Reads``)."""
-        from petritype.core.quiescence import Reads  # the module imports this one
-        return lambda wanted: Reads.read(self.notes, self.arc, self.place, index, wanted)
+    def net_key(self, index: int) -> Callable[[str, Mapping[Optional[bool], bool]], bool]:
+        """What says whether one of the library's keys of the token at ``index``, where its place holds
+        nets, is one that a part of the filter takes, when the filter comes to it: it is noted in the
+        working notes (``Reads``)."""
+        from petritype.core.net_keys import Reads  # the module imports this one
+        return lambda name, takes: Reads.read(self.notes, self.arc, self.place, index, name, takes)
 
     def waits_inside(self, params: Mapping[str, Any]) -> Optional[int]:
         """The token whose work inside its arc waits for: ``busy``, where the filter has
@@ -25188,7 +25486,7 @@ class _OfKey:
                 if self.names_keys:
                     accepts = Filtering.keeps(
                         filter, place, token, accepted.params, Keys.kept_at(place, index, token), ask, inside,
-                        accepted.quiescent(index) if place.nested and filter.names_quiescent else None,
+                        accepted.net_key(index) if place.nested and filter.net_keys else None,
                     )
                 else:
                     accepts = Filtering.accepts(filter, token, {}, accepted.params, ask, inside)
@@ -28692,6 +28990,17 @@ class NetOperations:
                 NetEvents.tell(net, Switched(transition, on))
 
     @staticmethod
+    def completed(net: Net) -> Optional[bool]:
+        """Whether ``net`` is completed: every completion criterion it declares is met as it stands
+        (``CompletionCriterion``); ``None`` where it declares none. Completion does not last, ends no
+        run and stops nothing. Where the filter of a criterion that would decide it fails, the
+        answer is ``False`` and nothing is raised; why is told where a transition waits for the key
+        ``completed`` of a token (``TransitionStatus.failure_inside``)."""
+        EncapsulatedNets.ensure_may_read(net, "asking whether it is completed")
+        from petritype.core.net_keys import Completion  # the module imports this one
+        return Completion.of_the_net(net)
+
+    @staticmethod
     def now(net: Net) -> datetime.datetime:
         """The reading of the clock ``net`` goes by, an aware UTC datetime: the clock
         of the outermost net of its tree (``NetClocks``). A whole millisecond, one
@@ -28859,7 +29168,7 @@ class NetOperations:
 
     @staticmethod
     def build(
-        nodes: Iterable[Union[Place, SubnetPlace, QuantitativePlace, Transition]],
+        nodes: Iterable[Union[Place, SubnetPlace, QuantitativePlace, Transition, CompletionCriterion]],
         *,
         expect_acyclic: bool = False,
         tie_break: Literal["first_declared", "last_declared", "round_robin"] = "first_declared",
@@ -28875,9 +29184,9 @@ class NetOperations:
         wait_between_tries: Optional[Timing] = None,
         switched_off_when_failed: bool = False,
     ) -> Net:
-        """The net of the given places, subnet places and quantitative places among them, and
-        transitions, each transition with its arcs; the places in the order given,
-        which is their declaration order, and the transitions likewise.
+        """The net of the given places, subnet places and quantitative places among them,
+        transitions, each transition with its arcs, and completion criteria; the places in the order
+        given, which is their declaration order, and the transitions and the criteria likewise.
         ``exposed=True`` declares the net exposed (``Net.exposed``): it is then
         written from outside at any of its places, where every other net is
         encapsulated and written from outside at its ports alone.
@@ -28892,15 +29201,17 @@ class NetOperations:
         clock (``HorizonForRunsInside``), to any instant unless given.
         A parameter that is no data a save can hold is refused with
         ``ParamNotSerializableError``."""
-        places, transitions, own = [], [], []
+        places, transitions, criteria, own = [], [], [], []
         for position, node in enumerate(nodes):
             if isinstance(node, (Place, SubnetPlace, QuantitativePlace)):
                 places.append(node)
             elif isinstance(node, Transition):
                 transitions.append(node)
+            elif isinstance(node, CompletionCriterion):
+                criteria.append(node)
             else:
                 own.append(Fault(ValueError(
-                    f"a net is built of places and transitions, not {type(node).__name__}; a transition "
+                    f"a net is built of places, transitions and completion criteria, not {type(node).__name__}; a transition "
                     f"declares its arcs, Transition(..., inputs=[...], outputs=[...])"
                 ), (0, len(_NET_ORDER), position), "all places"))
         if clock is not None and not isinstance(clock, Clock):
@@ -28914,7 +29225,7 @@ class NetOperations:
             places=places, transitions=transitions, tie_break=tie_break, transition_selector=transition_selector,
             record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
             real_time_limit=real_time_limit, tries=tries, wait_between_tries=wait_between_tries,
-            switched_off_when_failed=switched_off_when_failed,
+            switched_off_when_failed=switched_off_when_failed, completion_criteria=tuple(criteria),
         )
         with TimedTransitions.event():  # its timed transitions noted once, on the clock it goes by
             try:

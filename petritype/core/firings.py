@@ -3025,12 +3025,14 @@ class Launching:
         net a token carries named as a caller names that net (``_Refusals.naming``), else the
         work inside a token it waits for (``WorkInsideTokens``), or else ``no binding``. The
         function that failed in a net inside, on account of which it has none, is told after
-        any of these, and is the refusal's cause (``FailureInside``)."""
-        from petritype.core.quiescence import Reads  # the module is loaded after this one
+        any of these, and is the refusal's cause (``FailureInside``), and then the token whose
+        nets declare no completion criteria."""
+        from petritype.core.net_keys import Reads  # the module is loaded after this one
         why = KeptAnswers.why(net, transition, maps)
         answer = KeptAnswers.answer(net, transition, maps)
         work = WorkInsideTokens.waited_for(net, transition, answer) if why is None else None
         failure = WorkInsideTokens.failure(net, transition, answer)
+        lacking = WorkInsideTokens.without_criteria(net, transition, answer)
 
         def said(name: Callable[[Net], str]) -> str:
             reason = "no binding"
@@ -3038,11 +3040,13 @@ class Launching:
                 reason = PlaceLimits._words(why, name)
             elif work is not None:
                 reason = WorkInsideTokens.words(net, transition, work, name)
-            return reason if failure is None else f"{reason}; {Reads.words(failure)}"
+            also = [*([] if failure is None else [Reads.words(failure)]), *([] if lacking is None else [Reads.absent_words(lacking)])]
+            return "; ".join([reason, *also])
 
         refused = NotEnabledError(
             transition.name, act, said(_Refusals.library_name),
             held_back=None if why is None else PlaceLimits._told(why), waiting_for_work_inside=work, failure_inside=failure,
+            no_completion_criteria=lacking,
         )
         if work is not None or (why is not None and why.net is not None):
             _Refusals.naming(refused, lambda name: _Refusals.not_enabled_words(act, transition.name, said(name)))

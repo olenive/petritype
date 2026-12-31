@@ -1064,8 +1064,21 @@ class Control(Tolerant):
     config: Optional[dict[str, Any]] = None
 
 
+class TopologyCriterion(Tolerant):
+    """A completion criterion of a net (§5.1): the ``place`` it names, ``port`` beside it for a port of
+    one of its subnet places; ``at_least`` and ``at_most``, those it declares; and ``filter``, written as
+    an arc's is."""
+
+    place: str
+    port: Optional[str] = None
+    at_least: Optional[_Amount] = None
+    at_most: Optional[_Amount] = None
+    filter: Optional[dict[str, Any]] = None
+
+
 class Topology(Tolerant):
-    """``groups``: the net's groups in declared order, absent when it has none,
+    """``completion_criteria``: the net's completion criteria in the order declared, absent when it
+    declares none. ``groups``: the net's groups in declared order, absent when it has none,
     each net's own (§5.1). ``exposed``: ``true`` on a net whose definition declares it
     exposed, absent otherwise, so a net that shows no ``exposed`` is encapsulated (§5.1, §12.7).
     ``tie_break``: how the net chooses among the transitions it offers when it has no
@@ -1087,6 +1100,7 @@ class Topology(Tolerant):
     exposed: Optional[bool] = None
     tie_break: str
     selector: Optional[str] = None
+    completion_criteria: Optional[list[TopologyCriterion]] = None
     hints: Optional[dict[str, Any]] = None
     controls: Optional[list[Control]] = None
 
@@ -1238,19 +1252,30 @@ class WorkInside(Wire):
 
 
 class FailureInside(Wire):
-    """The function that failed in a net inside, on account of which the key ``quiescent`` of a
+    """The function that failed in a net inside, on account of which the key ``key`` of a
     token is false, and a filter of a transition with no binding refused the token (§5.2): the
     token's place and id; the way to the failed function's net, as a ``path`` from the loaded net,
-    and that net's nested id; its transition; and the type and the message of its error."""
+    and that net's nested id; its transition, or the place that its completion criterion names,
+    one of the two; and the type and the message of its error."""
 
+    key: str
     place: str
     port: Optional[str] = None
     token: str
     path: Optional[list["PathStep"]] = None
     nested_id: Optional[str] = None
-    transition: str
+    transition: Optional[str] = None
+    criterion: Optional["CriterionPlace"] = None
     error_type: str
     message: str
+
+
+class CriterionPlace(Wire):
+    """The place that a completion criterion names (§5.1), ``port`` beside it for a port of one of
+    the net's subnet places."""
+
+    place: str
+    port: Optional[str] = None
 
 
 class FiringReserved(Wire):
@@ -1314,7 +1339,7 @@ class FiringBetweenTries(Wire):
 class TransitionState(Wire):
     """A transition's state (§5.2): ``enabling_degree``, ``waiting_for_free_token``,
     ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``,
-    ``waiting_for_work_inside``, ``failure_inside``, ``enabling_failed``,
+    ``waiting_for_work_inside``, ``failure_inside``, ``no_completion_criteria``, ``enabling_failed``,
     ``binding_failed`` and ``priority_failed`` as in ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
     ``in_flight``, its firings in flight, oldest first; ``between_tries``, its firings
     between tries, in the order first launched; ``priority``
@@ -1336,6 +1361,7 @@ class TransitionState(Wire):
     held_back: Optional[HeldBack] = None
     waiting_for_work_inside: Optional[WorkInside] = None
     failure_inside: Optional[FailureInside] = None
+    no_completion_criteria: Optional["WaitingToken"] = None
     enabling_failed: Optional[bool] = None
     binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
@@ -2112,7 +2138,8 @@ class EnablingEntry(Wire):
     is enabled and outranked, why a place's limit holds it back when that alone keeps
     it from being enabled (``HeldBack``), the work inside a token it waits for
     (``WorkInside``), the function that failed in a net inside for which its filter refused a
-    token (``FailureInside``), and ``enabling_failed``, its guard or a filter
+    token (``FailureInside``), the token that lacks the key ``completed`` for which it did, and
+    ``enabling_failed``, its guard or a filter
     raised, ``binding_failed``, its binding function failed, and ``priority_failed``,
     each present only as true; for a
     timed transition enabled, ``enabled_since`` and ``due``, and ``timing_failed``,
@@ -2126,6 +2153,7 @@ class EnablingEntry(Wire):
     held_back: Optional[HeldBack] = None
     waiting_for_work_inside: Optional[WorkInside] = None
     failure_inside: Optional[FailureInside] = None
+    no_completion_criteria: Optional["WaitingToken"] = None
     enabling_failed: Optional[bool] = None
     binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None

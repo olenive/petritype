@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal, Optional, Union, assert_type
 from pydantic import BaseModel
 
 from petritype import (
+    FailureInside,
     AbandonedFunction,
     DeadlinePassedError,
     AbandonedFunctions,
@@ -38,6 +39,7 @@ from petritype import (
     Clock,
     ClockNotSimulatedError,
     CommandRefused,
+    CompletionCriterion,
     Counts,
     DueFirstError,
     Enabling,
@@ -238,6 +240,12 @@ async def run_the_quickstart() -> None:
     double: TransitionStatus = TransitionStatuses.of(net, "Double")
     inside: WorkInside | None = double.waiting_for_work_inside
     waited_for: tuple[int | None, str] | None = None if inside is None else (inside.holder.firing, inside.holder.transition)
+    lacking: WaitingToken | None = double.no_completion_criteria
+    failed_inside: FailureInside | None = double.failure_inside
+    judged = None if failed_inside is None else (failed_inside.key, failed_inside.transition, failed_inside.criterion)
+    completed: bool | None = NetOperations.completed(net)
+    goals: list[tuple[object, ...]] = [(each.place, each.at_least, each.at_most, each.filter) for each in net.completion_criteria]
+    print(None if lacking is None else (lacking.place, lacking.id), judged, completed, goals)
     outranker: Optional[Outranker] = double.outranked_by
     failing: bool = double.priority_failed or double.enabling_failed
     print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing, waited_for)
@@ -1474,3 +1482,13 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+def a_van_with_a_goal(parcels: list[str]) -> Net:
+    """Completion criteria among the parts of a net: a place, a port, and a filter."""
+    trailer = NetOperations.build([Place("Hold", str, port=True)])
+    return NetOperations.build([
+        Place("To deliver", str, parcels), SubnetPlace("Trailer", trailer),
+        CompletionCriterion("To deliver", at_most=0),
+        CompletionCriterion(Port("Trailer", "Hold"), at_least=1, at_most=4, filter=Filters.function(str.isupper, name="is upper")),
+    ])

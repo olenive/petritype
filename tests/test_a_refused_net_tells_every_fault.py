@@ -514,7 +514,7 @@ def test_what_build_is_given_beside_a_net_is_told_with_it():
         "the tries of the net", "a net's clock is a", "a net is built of", "Token flow contains a cycle:",
     ]
     kind, words = refused(lambda: NetOperations.build([*loop, 3], clock=Clock.real()))  # type: ignore[list-item]
-    assert kind is ValueError and words.startswith("a net is built of places and transitions, not int")
+    assert kind is ValueError and words.startswith("a net is built of places, transitions and completion criteria, not int")
     assert told(lambda: NetOperations.build([*loop, Transition("Lost", one, inputs=[Arcs.take("x", "B")])], expect_acyclic=True))[1:] == [
         "Token flow contains a cycle: A → Round → A",
     ]

@@ -15,7 +15,7 @@ from petritype.core.data_structures import (
 from petritype.core.characters import Characters, HalfCharacterError
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
-    DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
+    DEFAULT_WAIT_BETWEEN_TRIES, Arcs, CompletionCriterion, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
     PlaceLimits, QuantitativePlace, Reach, Retries, Transition, Place, NestedNets, SubnetPlace, _QuantitativePlaces,
 )
 from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, Filter, Guard, Parameter
@@ -74,6 +74,7 @@ class NodeLabel:
         filter: Optional[Filter] = None, params: Optional[Mapping[str, Any]] = None,
         held: Optional[Mapping[int, Sequence[int]]] = None,
         held_taken: Sequence[tuple[Any, int, Optional[Mapping[str, Any]]]] = (),
+        criteria: Sequence[CompletionCriterion] = (),
     ) -> str:
         """A place's label: its name and type, then one line per token, each
         written by ``token_summariser`` (``default_token_summariser`` if none is
@@ -92,10 +93,11 @@ class NodeLabel:
         keys each token is kept with (``Keys.kept_at``), asking no key function.
 
         A place's limits follow its name and type, each on a line of its own
-        (``limit_lines``). Escaped for a quoted string (``escape_quoted``);
+        (``limit_lines``), and then the completion ``criteria`` that name it (``criterion_line``).
+        Escaped for a quoted string (``escape_quoted``);
         ``place_text`` is the text itself."""
         return NodeLabel.escape_quoted(
-            NodeLabel.place_text(node, token_summariser, filter, params, held, held_taken),
+            NodeLabel.place_text(node, token_summariser, filter, params, held, held_taken, criteria),
         )
 
     @staticmethod
@@ -104,6 +106,7 @@ class NodeLabel:
         filter: Optional[Filter] = None, params: Optional[Mapping[str, Any]] = None,
         held: Optional[Mapping[int, Sequence[int]]] = None,
         held_taken: Sequence[tuple[Any, int, Optional[Mapping[str, Any]]]] = (),
+        criteria: Sequence[CompletionCriterion] = (),
     ) -> str:
         """The text of ``default_place``, not yet escaped, for a label of another
         form (``with_cells``)."""
@@ -131,7 +134,9 @@ class NodeLabel:
             pairs.append((token, (firing,), f"the token firing {firing} took from"))
             kept.append(keys)
         type_name = TypeNames.of(node.type)
-        limits = "".join(f"\n{each}" for each in NodeLabel.limit_lines(node))
+        limits = "".join(
+            f"\n{each}" for each in (*NodeLabel.limit_lines(node), *(NodeLabel.criterion_line(each, node) for each in criteria))
+        )
         if filter is None:
             label = f"{node.name}\n({type_name}){limits}"
             value_strings = [line(*each) for each in pairs]
@@ -167,7 +172,24 @@ class NodeLabel:
         return lines
 
     @staticmethod
-    def quantitative_place(node: QuantitativePlace, exposed: bool = False) -> dict[str, str]:
+    def criterion_line(criterion: CompletionCriterion, node: Union[Place, QuantitativePlace]) -> str:
+        """What ``criterion`` declares of ``node``, the place it names, as the label of that place writes
+        it: ``completed: at least 4``, with both limits ``completed: at least 2, at most 5``, and with a
+        filter ``completed: at most 0 where mark = "lost"`` (``filter_label``)."""
+        def text(limit: Any) -> str:
+            return QuantityKinds.text(node.kind, QuantityKinds.settled(node.kind, limit)) if isinstance(node, QuantitativePlace) else str(limit)
+
+        limits = [
+            f"{words} {text(limit)}" for words, limit in (("at least", criterion.at_least), ("at most", criterion.at_most))
+            if limit is not None
+        ]
+        where = "" if criterion.filter is None else f" where {NodeLabel.filter_label(criterion.filter)}"
+        return f"completed: {', '.join(limits)}{where}"
+
+    @staticmethod
+    def quantitative_place(
+        node: QuantitativePlace, exposed: bool = False, criteria: Sequence[CompletionCriterion] = (),
+    ) -> dict[str, str]:
         """The Graphviz attributes of a quantitative place, of a net declared ``exposed`` or
         not: a circle labelled with its lines (``quantity_lines``). Where it declares a
         capacity it fills from the bottom as a level, by the part of the way from its minimum
@@ -175,7 +197,7 @@ class NodeLabel:
         none, its number alone telling. A port is dotted and any other place of an exposed
         net dashed, as a token place is."""
         attrs = {
-            "label": NodeLabel.escape_quoted("\n".join([node.name, *NodeLabel.quantity_lines(node)])),
+            "label": NodeLabel.escape_quoted("\n".join([node.name, *NodeLabel.quantity_lines(node, criteria=criteria)])),
             "style": "filled",
             "shape": "circle",
             **NodeLabel.level_fill(node),
@@ -187,11 +209,13 @@ class NodeLabel:
         return attrs
 
     @staticmethod
-    def quantity_lines(node: QuantitativePlace, limits: bool = True) -> list[str]:
+    def quantity_lines(
+        node: QuantitativePlace, limits: bool = True, criteria: Sequence[CompletionCriterion] = (),
+    ) -> list[str]:
         """What a quantitative place's label says under its name, a line each: its kind,
         ``whole`` or ``real``; with ``limits``, ``capacity 2.0`` and ``keeps 0.5``, each only where
         declared, and ``absolute tolerance 0.01`` and ``relative tolerance 1e-06``, each only where it is
-        other than its default; and the number present, or, at a place with a capacity where firings
+        other than its default; each of the completion ``criteria`` that name it (``criterion_line``); and the number present, or, at a place with a capacity where firings
         hold some out or have room coming, ``1.2 here, 0.5 out, 0.3 coming``, a part that is
         0 left out. A real is written as Python's ``repr`` writes it."""
         def text(number: Any) -> str:
@@ -207,6 +231,7 @@ class NodeLabel:
             tolerance = getattr(node, name)
             if tolerance != default:
                 lines.append(f"{name.replace('_', ' ')} {text(tolerance)}")
+        lines.extend(NodeLabel.criterion_line(each, node) for each in criteria)
         if node.capacity is not None and (level.out or level.coming):
             parts = [(level.amount, "here"), (level.out, "out"), (level.coming, "coming")]
             lines.append(", ".join(f"{text(number)} {word}" for number, word in parts if number))
@@ -513,13 +538,17 @@ class NodeLabel:
         return "{" + NodeLabel.record_text(text) + "|{" + cells + "}}"
 
     @staticmethod
-    def subnet_place(node: SubnetPlace, reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None) -> str:
+    def subnet_place(
+        node: SubnetPlace, reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
+        criteria: Sequence[CompletionCriterion] = (),
+    ) -> str:
         """An encapsulated subnet place's record label, for ``shape=Mrecord`` (a box with
         rounded corners): its name as the title, the template that built its
         subnet below it when there is one, as a place shows its type, and the
         subnet's caption line below that when it has one (``net_caption``), then one
         cell per port, in the subnet's order, with the port's name and its count, or, of a
-        quantitative place, its kind and its number (``quantity_lines``). An
+        quantitative place, its kind and its number (``quantity_lines``), and between the two the
+        completion ``criteria`` of the net drawn that name the port. An
         arc ends at a port's cell through the cell's field (``port_cells``). A port
         whose tokens carry nets that a reach names (``reached``, as
         ``reached_places`` gives it) holds a cell for each of those places under
@@ -530,7 +559,10 @@ class NodeLabel:
             title = f"{title}\n{caption}"
         each = []
         for index, port in enumerate(node.ports):
-            held = [str(len(port.tokens))] if isinstance(port, Place) else NodeLabel.quantity_lines(port, limits=False)
+            named = [each for each in criteria if each.place == Port(node.name, port.name)]
+            held = NodeLabel.quantity_lines(port, limits=False, criteria=named) if isinstance(port, QuantitativePlace) else [
+                *(NodeLabel.criterion_line(each, port) for each in named), str(len(port.tokens)),
+            ]
             words = NodeLabel.record_text("\n".join([port.name, *held]))
             inner = (reached or {}).get(Port(node.name, port.name), ())
             if inner:
@@ -964,6 +996,9 @@ class RustworkxToGraphviz:
         and shows its number alone where it declares none
         (``NodeLabel.quantitative_place``); a ``filter`` hides no number.
 
+        A place that a completion criterion of the net names says what each declares, under its
+        limits (``NodeLabel.criterion_line``), a port of a subnet place in its cell.
+
         A subnet place is drawn closed, as one box with rounded corners holding a cell per
         port with the port's name and count (``NodeLabel.subnet_place``); an arc on a port
         ends at the port's cell, and the box is outlined when the last firing touched one of
@@ -1010,6 +1045,9 @@ class RustworkxToGraphviz:
             magenta_outlined_places |= {arc.place for arc in fired.outputs}
         cells = NodeLabel.port_cells(net.places)
         reached = NodeLabel.reached_places(net.transitions)
+        criteria: dict[PlaceKey, list[CompletionCriterion]] = {}
+        for criterion in net.completion_criteria:
+            criteria.setdefault(criterion.place, []).append(criterion)
         # The transitions with a firing reserved, and each token a reservation took, with
         # its place, to be drawn in that place.
         reservations = NetOperations.firings_reserved(net)
@@ -1034,6 +1072,7 @@ class RustworkxToGraphviz:
             if isinstance(node, Place):
                 text = NodeLabel.place_text(
                     node, token_summariser, filter, net.params, held(node), reserved_taken.get(node.name, ()),
+                    criteria.get(node.name, ()),
                 )
                 inner = reached.get(node.name, ())
                 attrs = {
@@ -1057,10 +1096,10 @@ class RustworkxToGraphviz:
                     attrs['penwidth'] = '2'
                 return attrs
             elif isinstance(node, QuantitativePlace):
-                return {**NodeLabel.quantitative_place(node, net.exposed), "color": "black", "penwidth": "1"}
+                return {**NodeLabel.quantitative_place(node, net.exposed, criteria.get(node.name, ())), "color": "black", "penwidth": "1"}
             elif isinstance(node, SubnetPlace):
                 attrs = {
-                    "label": NodeLabel.subnet_place(node, reached),
+                    "label": NodeLabel.subnet_place(node, reached, net.completion_criteria),
                     'fillcolor': 'lightskyblue',
                     'style': 'filled',
                     'shape': 'Mrecord',

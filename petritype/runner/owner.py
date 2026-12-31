@@ -209,7 +209,7 @@ from petritype.core.net_components import (
     Within,
 )
 from petritype.core.keys import Filtering, Keys, Query
-from petritype.core.quiescence import Quiescence
+from petritype.core.net_keys import NetKeys
 from petritype.core.quantities import WrittenAmounts
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
 from petritype.core.serialisation import JsonForm
@@ -381,7 +381,7 @@ class _PlaceView:
     key: Optional[PlaceKey] = None
     loaded: Optional[Net] = None
     keys: list[Optional[dict]] = field(default_factory=list)
-    piece: int = 0  # the piece of work that reads the place, for the key ``quiescent``
+    piece: int = 0  # the piece of work that reads the place, for the library's keys
     _kept: Optional[list[int]] = None
 
     @property
@@ -482,7 +482,7 @@ class _NetRecord:
     # The connection's projection of this net (§13.4), and the ids it has been shown.
     filter: Optional[ConnectionFilter] = None
     visible: set[int] = field(default_factory=set)
-    quiescent: dict[int, bool] = field(default_factory=dict)  # the key ``quiescent`` of each token, as last looked at
+    net_keys: dict[int, dict[str, bool]] = field(default_factory=dict)  # the library's keys of each token, as last looked at
     # What each firing in flight in this net listed under the filter in its
     # ``launched``, by firing, which its ``failed`` lists too (§13.4).
     launched_shown: dict[int, set[tuple[PlaceKey, int]]] = field(default_factory=dict)
@@ -2156,8 +2156,9 @@ class Owner:
         for name, failure in found.items():
             path, nested_id = where(failure.path)
             told[name] = wire.FailureInside(
-                **_where(failure.place), token=str(failure.token), path=path, nested_id=nested_id,
-                transition=failure.transition, error_type=type(failure.error).__name__, message=self._said(failure.error),
+                key=failure.key, **_where(failure.place), token=str(failure.token), path=path, nested_id=nested_id,
+                transition=failure.transition,
+                criterion=None if failure.criterion is None else wire.CriterionPlace(**_where(failure.criterion)), error_type=type(failure.error).__name__, message=self._said(failure.error),
             )
         return told
 
@@ -2339,15 +2340,15 @@ class Owner:
         ``added`` for a token now kept that it did not have, ``removed`` for one
         it had that is kept no more. The token events of a batch keep ``visible``
         in step as they go, so what is left here is what no token event told of:
-        a net parameter a filter names has changed (§13.4). A token whose key ``quiescent``,
-        which the filter names, has turned is not told of: no line tells of that. Only the
+        a net parameter a filter names has changed (§13.4). A token one of the library's keys of
+        which, that the filter names, has turned is not told of: no line tells of that. Only the
         net's own places, its ports among them: a subnet's ports are its subnet's to project."""
         if record.filter is None:
-            record.visible, record.quiescent = set(), {}
+            record.visible, record.net_keys = set(), {}
             return
         visible: dict[int, tuple[str, Any]] = {}
-        reads_quiescent = record.filter.filter is not None and record.filter.filter.names_quiescent
-        quiescent: dict[int, bool] = {}
+        named = () if record.filter.filter is None else record.filter.filter.net_keys
+        net_keys: dict[int, dict[str, bool]] = {}
         turned: set[int] = set()
         for place in record.net.places:
             if not isinstance(place, Place) or not record.filter.covers(place.name):
@@ -2358,10 +2359,10 @@ class Owner:
                     place, token, record.net.params, kept=Keys.kept_at(place, index, token), piece=record.net._piece,
                 ):
                     visible[ids[index]] = (place.name, token)
-                if reads_quiescent and place.nested and index < len(ids):
+                if named and place.nested and index < len(ids):
                     token_id = ids[index]
-                    quiescent[token_id] = Quiescence.value(place, token, record.net._piece)
-                    if record.quiescent.get(token_id, quiescent[token_id]) != quiescent[token_id]:
+                    net_keys[token_id] = NetKeys.values(named, place, token, record.net._piece)
+                    if record.net_keys.get(token_id, net_keys[token_id]) != net_keys[token_id]:
                         turned.add(token_id)
         if out is not None:
             stamp = {"marking_stamp": record.marking_stamp, **self._run_told()}
@@ -2372,7 +2373,7 @@ class Owner:
             for token_id in sorted(set(visible) - record.visible - turned):
                 place_name, token = visible[token_id]
                 self._emit(record, self._added(record, place_name, token_id, token, stamp), out, (place_name,))
-        record.visible, record.quiescent = set(visible), quiescent
+        record.visible, record.net_keys = set(visible), net_keys
 
     def _stamp_of(self, net_id: int) -> int:
         """The ``marking_stamp`` a net a token carries stands at, by its id: 0, where each
@@ -2403,7 +2404,7 @@ class Owner:
             net=record.net,
             key=key,
             loaded=self._loaded.outer.net,
-            piece=Quiescence.new_piece() if piece is None else piece,
+            piece=NetKeys.new_piece() if piece is None else piece,
         )
 
     def _subnet_entry(self, record: _NetRecord, place: SubnetPlace, views: dict[PlaceKey, _PlaceView]) -> wire.SubnetEntry:
@@ -2497,6 +2498,7 @@ class Owner:
                 held_back=held_back.get(transition.name),
                 waiting_for_work_inside=inside.get(transition.name),
                 failure_inside=failures.get(transition.name),
+                no_completion_criteria=_lacking(status),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4367,7 +4369,7 @@ class Owner:
         its waiting for a free token, whether it is firable, whether it waits for a
         thread, what outranks it, why a place's limit holds it back, what work inside a
         token it waits for, which function that failed in a net inside made its filter refuse a
-        token, whether its guard
+        token, which token its filter refused for want of completion criteria, whether its guard
         or a filter failed, whether its binding function failed, whether its priority
         function failed, since when it has been enabled, when it is due or whether its
         timing failed, changed since
@@ -4390,6 +4392,7 @@ class Owner:
                 held_back=held_back.get(name),
                 waiting_for_work_inside=inside.get(name),
                 failure_inside=failures.get(name),
+                no_completion_criteria=_lacking(status),
                 enabling_failed=True if status.enabling_failed else None,
                 binding_failed=True if status.binding_failed else None,
                 priority_failed=True if status.priority_failed else None,
@@ -4816,14 +4819,21 @@ def _waiting_token(token: WaitingToken) -> wire.WaitingToken:
 def _told(status: TransitionStatus, waiting_for_thread: bool) -> tuple:
     """What ``enabled`` tells of a transition (§7.2): its enabling degree, whether it
     waits for a free token, whether it is firable, whether it waits for a thread, what
-    outranks it, whether its guard or a filter failed, whether its binding function
+    outranks it, which token its filter refused for want of completion criteria, whether its guard or
+    a filter failed, whether its binding function
     failed, whether its priority function failed, since when it has been enabled,
     when it is due and whether its timing failed."""
     return (
         status.enabling.enabling_degree, status.enabling.waiting_for_free_token, status.firable,
-        waiting_for_thread, status.outranked_by, status.enabling_failed, status.binding_failed,
+        waiting_for_thread, status.outranked_by, status.no_completion_criteria, status.enabling_failed, status.binding_failed,
         status.priority_failed, status.enabled_since, status.due, status.timing_failed,
     )
+
+
+def _lacking(status: TransitionStatus) -> Optional[wire.WaitingToken]:
+    """The token whose nets declare no completion criteria, as a transition's entry tells it (§5.2)."""
+    token = status.no_completion_criteria
+    return None if token is None else _waiting_token(token)
 
 
 def _wire_counts(counts: Counts) -> wire.Counts:

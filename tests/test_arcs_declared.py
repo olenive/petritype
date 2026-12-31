@@ -141,7 +141,7 @@ class TestWhatOneArcMayDeclare:
 class TestTheBuildRefuses:
 
     def test_an_arc_beside_the_places_and_transitions(self):
-        with pytest.raises(ValueError, match="built of places and transitions, not InputArc"):
+        with pytest.raises(ValueError, match="built of places, transitions and completion criteria, not InputArc"):
             NetOperations.build([Place("In", int), Transition("T", one), Arcs.take("x", "In")])  # type: ignore[list-item]
 
     @pytest.mark.parametrize("direction", ["input", "output"])

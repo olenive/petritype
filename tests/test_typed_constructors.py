@@ -144,7 +144,7 @@ def test_the_classes_are_found():
         name for name in petritype.__all__
         if isinstance(getattr(petritype, name), type) and issubclass(getattr(petritype, name), PositionalArgsBaseModel)
     }
-    assert public == {"Key", "Place", "SubnetPlace", "Transition"}
+    assert public == {"CompletionCriterion", "Key", "Place", "SubnetPlace", "Transition"}
     assert public <= names
 
 

@@ -45,9 +45,9 @@ from petritype.core.characters import Characters, JsonWords
 from petritype.core.events import PlaceKey, Port
 from petritype.core.finite_numbers import FiniteNumbers
 from petritype.core.filters import (
-    COMPARISONS, EQUALITIES, NOTHING_IN_FLIGHT_INSIDE, ORDERS, QUIESCENT, STANDARD, Filter, KeyValue,
+    COMPARISONS, COMPLETED, EQUALITIES, NET_KEYS, NOTHING_IN_FLIGHT_INSIDE, ORDERS, QUIESCENT, STANDARD, Filter, KeyValue,
 )
-from petritype.core.quiescence import Quiescence
+from petritype.core.net_keys import NetKeys, Taken
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, PetritypeError, Place,
     MapPlaceNames, Questions, _QuantitativePlaces, _place_words,
@@ -117,13 +117,14 @@ class Keys:
         when given, asking no key function; otherwise as the place works them out
         now, each checked against its kind (``checked``), a key the token has no
         value for left out, the functions asked as one question (``Questions``):
-        one that asks to change a net is refused with ``ReadOnlyError``. After them the key
-        ``quiescent``, where the state of ``net``, or without it of the place's own net, shows it
-        (``Quiescence.shown``), read in the piece of work numbered ``piece``, or without one in a
+        one that asks to change a net is refused with ``ReadOnlyError``. After them each of the library's
+        keys that the state of ``net``, or without it of the place's own net, shows there
+        (``NetKeys.shown``), one that is absent left out, read in the piece of work numbered ``piece``, or without one in a
         piece of work of its own."""
         keys = dict(Keys._as_kept(place, token, kept)) if kept is not None else Keys._now(place, token)
-        if place.nested and Quiescence.shown(net or _NETS_BY_ID.get(place._net or 0), place):
-            keys[QUIESCENT] = Quiescence.value(place, token, Quiescence.new_piece() if piece is None else piece)
+        shown = NetKeys.shown(net or _NETS_BY_ID.get(place._net or 0), place) if place.nested else ()
+        if shown:
+            keys.update(NetKeys.values(shown, place, token, NetKeys.new_piece() if piece is None else piece))
         return keys
 
     @staticmethod
@@ -444,35 +445,48 @@ def _compares(function: str, value: Any, target: Any) -> bool:
     return a >= b  # at_least
 
 
-class WithQuiescent(Mapping[str, KeyValue]):
-    """The keys of a token at a place that holds nets, ``declared`` those the place declares, and
-    the key ``quiescent``. ``passes``, handed true or false, says whether the key is that, and
-    works it out: it is asked only where a filter comes to a part that takes one of the two and
-    refuses the other (``accepted_by``)."""
+class WithNetKeys(Mapping[str, KeyValue]):
+    """The keys of a token at a place that holds nets: ``declared``, those the place declares, and
+    the library's own (``NET_KEYS``). ``passes``, handed the name of one of these and which of its values
+    are taken, ``None`` standing for its absence, says whether it has such a value, and works it out:
+    it is asked only where a filter comes to a part that takes some of them and refuses the
+    others (``accepted_by``)."""
 
     __slots__ = ("_declared", "_passes")
 
-    def __init__(self, declared: Mapping[str, KeyValue], passes: Callable[[bool], bool]) -> None:
+    def __init__(self, declared: Mapping[str, KeyValue], passes: Callable[[str, Taken], bool]) -> None:
         self._declared = declared
         self._passes = passes
 
     def accepted_by(self, part: Filter, params: Mapping[str, Any]) -> bool:
-        """Whether ``part``, a standard filter that names the key, accepts the token."""
-        of_true, of_false = [Filtering.accepts(part, None, {QUIESCENT: value}, params) for value in (True, False)]
-        return of_true if of_true == of_false else self._passes(of_true)
+        """Whether ``part``, a standard filter that names one of the library's keys, accepts the token."""
+        name = _key(part)
+        takes: dict[Optional[bool], bool] = {
+            value: Filtering.accepts(part, None, {name: value}, params) for value in (True, False)
+        }
+        if name == COMPLETED:  # which may be absent
+            takes[None] = Filtering.accepts(part, None, {}, params)
+        answers = set(takes.values())
+        return answers.pop() if len(answers) == 1 else self._passes(name, takes)
 
     def __getitem__(self, name: str) -> KeyValue:
-        return self._passes(True) if name == QUIESCENT else self._declared[name]
+        if name not in NET_KEYS:
+            return self._declared[name]
+        if name not in self:
+            raise KeyError(name)
+        return self._passes(name, {True: True, False: False, None: False})
 
     def __contains__(self, name: object) -> bool:
+        if name == COMPLETED:
+            return self._passes(COMPLETED, {True: True, False: True, None: False})
         return name == QUIESCENT or name in self._declared
 
     def __iter__(self) -> Iterator[str]:
         yield from self._declared
-        yield QUIESCENT
+        yield from (name for name in NET_KEYS if name in self)
 
     def __len__(self) -> int:
-        return len(self._declared) + 1
+        return len(list(iter(self)))
 
 
 class Filtering:
@@ -504,7 +518,7 @@ class Filtering:
         it raises fails whatever asked. A part that asks for nothing in flight inside is asked
         last, and ``inside``, given, is called where that alone refuses the token. A filter
         over all is not asked of one token: ``ValueError``."""
-        if type(keys) is WithQuiescent and filter.key == QUIESCENT:
+        if type(keys) is WithNetKeys and filter.key in NET_KEYS:
             return keys.accepted_by(filter, params)
         function = filter.function
         if function in COMPARISONS:
@@ -540,31 +554,31 @@ class Filtering:
     @staticmethod
     def declared_by(filter: Filter, place: Place) -> bool:
         """Whether ``place`` has every key ``filter`` names, declared by it or, at a place that
-        holds nets, ``quiescent``: a place that does not keeps no token through it, whichever
+        holds nets, one of the library's (``NET_KEYS``): a place that does not keeps no token through it, whichever
         standard filter names the key."""
         names = filter.keys_named
-        if place.nested and filter.names_quiescent:
-            names = names - {QUIESCENT}
+        if place.nested and filter.net_keys:
+            names = names - filter.net_keys
         return not names or (place.keys is not None and names <= place.keys.keys())
 
     @staticmethod
     def kinds(place: Place) -> dict[str, type]:
         """The kind of each key that a filter may name at ``place``: those it declares, and
-        ``quiescent``, true or false, where it holds nets."""
-        return {**place.key_kinds, QUIESCENT: bool} if place.nested else place.key_kinds
+        the library's, true or false, where it holds nets."""
+        return {**place.key_kinds, **dict.fromkeys(NET_KEYS, bool)} if place.nested else place.key_kinds
 
     @staticmethod
     def keeps(
         filter: Filter, place: Place, token: Any, params: Mapping[str, Any],
         kept: Optional[Mapping[str, KeyValue]] = None, ask: Optional[Callable[[Filter, Any], Any]] = None,
-        inside: Optional[Callable[[], None]] = None, quiescent: Optional[Callable[[bool], bool]] = None,
+        inside: Optional[Callable[[], None]] = None, net_key: Optional[Callable[[str, Taken], bool]] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, passes ``filter``
         (``accepts``, which asks by ``ask`` and calls ``inside``), with ``params`` the net's parameters, its keys ``kept`` when
         given (``Keys.of``); never when the place does not have a key the filter
-        names (``declared_by``). At a place that holds nets, ``quiescent`` says whether the key of
-        that name is what a part of the filter takes (``WithQuiescent``); without it, the key is
-        worked out in a piece of work of its own (``Quiescence.new_piece``)."""
+        names (``declared_by``). At a place that holds nets, ``net_key`` says whether one of the
+        library's keys is what a part of the filter takes (``WithNetKeys``); without it, the key is
+        worked out in a piece of work of its own (``NetKeys.new_piece``)."""
         if not Filtering.declared_by(filter, place):
             return False
         if not filter.keys_named:
@@ -573,10 +587,8 @@ class Filtering:
             keys = Keys._as_kept(place, token, kept)
         else:
             keys = Keys._now(place, token)
-        if place.nested and filter.names_quiescent:
-            keys = WithQuiescent(
-                keys, quiescent or functools.partial(Quiescence.passes, place, token, Quiescence.new_piece()),
-            )
+        if place.nested and filter.net_keys:
+            keys = WithNetKeys(keys, net_key or functools.partial(NetKeys.passes, place, token, NetKeys.new_piece()))
         return Filtering.accepts(filter, token, keys, params, ask, inside)
 
     @staticmethod
@@ -779,7 +791,7 @@ class Query:
         EncapsulatedNets.ensure_may_read(net, "reading the tokens a filter keeps")
         Query._ensure_of_tokens(net, places)
         found: list[Match] = []
-        piece = Quiescence.new_piece()  # the reading of the key ``quiescent``, one for the whole query
+        piece = NetKeys.new_piece()  # the reading of the library's keys, one for the whole query
         for key, place in MapPlaceNames.to_places(net).items():
             if not Query.covers(key, places, prefix) or not Query.ensure_askable(filter, place, net.params, key):
                 continue
@@ -787,8 +799,8 @@ class Query:
             for index, token in enumerate(place.tokens):
                 keys = Keys.of(place, token, Keys.kept_at(place, index, token), piece, net)
                 given: Mapping[str, KeyValue] = keys
-                if filter is not None and filter.names_quiescent and place.nested:
-                    given = WithQuiescent(keys, functools.partial(Quiescence.passes, place, token, piece))
+                if filter is not None and filter.net_keys and place.nested:
+                    given = WithNetKeys(keys, functools.partial(NetKeys.passes, place, token, piece))
                 if filter is None or Filtering.accepts(filter, token, given, net.params):
                     found.append(Match(key, ids[index] if index < len(ids) else -1, keys, token))
         return found
@@ -801,17 +813,17 @@ class Query:
         place declares gives ``[]``."""
         EncapsulatedNets.ensure_may_read(net, "reading the values of a key")
         Query._ensure_of_tokens(net, places)
-        piece = Quiescence.new_piece()
+        piece = NetKeys.new_piece()
         seen: list[KeyValue] = []
         seen_typed: set[tuple[type, KeyValue]] = set()
         for place_key, place in MapPlaceNames.to_places(net).items():
             if places is not None and place_key not in places:
                 continue
-            inside = place.nested and key == QUIESCENT
+            inside = place.nested and key in NET_KEYS
             if not inside and (not place.keys or key not in place.keys):
                 continue
             for index, token in enumerate(place.tokens):
-                value = Quiescence.value(place, token, piece) if inside \
+                value = NetKeys.value(key, place, token, piece) if inside \
                     else Keys.one(place, token, key, Keys.kept_at(place, index, token))
                 if value is None:
                     continue

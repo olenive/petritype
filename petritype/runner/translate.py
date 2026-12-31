@@ -29,15 +29,15 @@ from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunctions, Level
 from petritype.core.characters import Characters
 from petritype.core.net_components import (
-    Arcs, AsManyAs, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
+    Arcs, AsManyAs, CompletionCriterion, ExternalState, InputArc, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
     QuantitativePlace, SubnetPlace, Transition, _QuantitativePlaces, _Refusals,
 )
-from petritype.core.filters import NOTHING_IN_FLIGHT_INSIDE, QUIESCENT, STANDARD, Filter, FilterJson, GuardJson, Parameter
+from petritype.core.filters import COMPLETED, NOTHING_IN_FLIGHT_INSIDE, STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
 from petritype.core.quantities import Quantity, QuantityKind, WrittenAmounts
 from petritype.core.timings import Timing
 from petritype.core.keys import Filtering, Keys, Query
-from petritype.core.quiescence import Quiescence
+from petritype.core.net_keys import NetKeys
 from petritype.core.serialisation import JsonForm
 from petritype.core.type_names import TypeNames
 from petritype.runner import protocol as wire
@@ -255,18 +255,18 @@ class Tokens:
 
     @staticmethod
     def keys(net: Net, place: Place, token: Any, kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None) -> Optional[dict]:
-        """The token's keys when its place declares some or the state of ``net`` shows ``quiescent``
+        """The token's keys when its place declares some or the state of ``net`` shows one of the library's
         there, else ``None``: ``kept``, those its place keeps for it, when given (``Keys.of``); keys that cannot be
         worked out are sent as none rather than failing the read. ``piece`` is the piece of
         work that reads them, the last of ``net`` where it is left out."""
-        shown = Quiescence.shown(net, place)
+        shown = NetKeys.shown(net, place)
         piece = net._piece if piece is None else piece
         if not place.keys and not shown:
             return None
         try:
             return Keys.of(place, token, kept, piece, net)
         except Exception:
-            return {QUIESCENT: Quiescence.value(place, token, piece)} if shown else {}
+            return dict(NetKeys.values(shown, place, token, piece))
 
     @staticmethod
     def nets(
@@ -499,7 +499,7 @@ class ConnectionFilter:
         kept: Optional[Mapping[str, Any]] = None, piece: Optional[int] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, is kept, its keys ``kept`` when
-        given (``Filtering.keeps``), and ``quiescent`` read in the piece of work ``piece``; ``key``
+        given (``Filtering.keeps``), and the library's read in the piece of work ``piece``; ``key``
         is how the net names the place when that is not its own name: a port, by its pair."""
         if not self.covers(place.name if key is None else key):
             return False
@@ -507,7 +507,7 @@ class ConnectionFilter:
             return True
         return Filtering.parameters_serve(self.filter, Filtering.kinds(place), params) and Filtering.keeps(
             self.filter, place, token, params, kept,
-            quiescent=None if piece is None else functools.partial(Quiescence.passes, place, token, piece),
+            net_key=None if piece is None else functools.partial(NetKeys.passes, place, token, piece),
         )
 
 
@@ -785,7 +785,7 @@ class Topologies:
     @staticmethod
     def place(net: Net, place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
         """One place as the topology of ``net`` lists it, with its keys and their kinds in
-        declared order, ``quiescent`` last where that net shows it (``Quiescence.shown``),
+        declared order, last those of the library's that net shows there (``NetKeys.shown``),
         ``optional`` on a key that may be absent; ``capacity`` where it
         declares one and ``minimum`` where it declares one above 0, a port listed in
         its subnet place's ``ports`` too; ``port`` for a port place in its own net's topology, and
@@ -803,7 +803,10 @@ class Topologies:
             keys=[
                 wire.TopologyKey(name=name, kind=KEY_KIND_WORDS[key.kind], optional=True if key.optional else None)
                 for name, key in (place.keys or {}).items()
-            ] + ([wire.TopologyKey(name=QUIESCENT, kind=KEY_KIND_WORDS[bool])] if Quiescence.shown(net, place) else []) or None,
+            ] + [
+                wire.TopologyKey(name=name, kind=KEY_KIND_WORDS[bool], optional=True if name == COMPLETED else None)
+                for name in NetKeys.shown(net, place)
+            ] or None,
             group=group,
         )
 
@@ -822,6 +825,20 @@ class Topologies:
             name=place.name, quantity=place.kind, port=True if port else None, capacity=number(place.capacity),
             minimum=number(place.minimum or None), absolute_tolerance=number(place.absolute_tolerance),
             relative_tolerance=number(place.relative_tolerance), group=group,
+        )
+
+    @staticmethod
+    def criterion(net: Net, criterion: CompletionCriterion) -> wire.TopologyCriterion:
+        """A completion criterion of ``net`` as the topology lists it (§5.1), its limits at a quantitative
+        place in numbers of its kind."""
+        node, (place, port) = net.place_named(criterion.place), Places.split(criterion.place)
+
+        def number(limit: Optional[Quantity]) -> Optional[Quantity]:
+            return limit if limit is None or not isinstance(node, QuantitativePlace) else WrittenAmounts.written(node.kind, limit)
+
+        return wire.TopologyCriterion(
+            place=place, port=port, at_least=number(criterion.at_least), at_most=number(criterion.at_most),
+            filter=None if criterion.filter is None else WireFilters.to_wire(criterion.filter),
         )
 
     @staticmethod
@@ -1091,5 +1108,6 @@ class Topologies:
             exposed=True if net.exposed else None,
             tie_break=net.tie_break,
             selector=net.transition_selector.function if net.transition_selector is not None else None,
+            completion_criteria=[Topologies.criterion(net, criterion) for criterion in net.completion_criteria] or None,
         )
 

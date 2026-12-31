@@ -42,7 +42,7 @@ async def test_why_a_transition_is_not_enabled_names_a_failure_inside(depth: int
     status = TransitionStatuses.of(yard, "Crush")
     told = status.failure_inside
     assert told == FailureInside(
-        place="Cars", token=1, path=(PathStep("Cars", 1, ""), *[PathStep("Hitch", 1, "")] * depth), transition="Drain oil", error=BROKEN,
+        key="quiescent", place="Cars", token=1, path=(PathStep("Cars", 1, ""), *[PathStep("Hitch", 1, "")] * depth), transition="Drain oil", error=BROKEN,
     )
     assert TransitionStatuses.of_net(yard)["Crush"].failure_inside == told
     assert not status.enabling_failed and status.waiting_for_work_inside is None and status.held_back is None
@@ -446,7 +446,7 @@ async def test_an_inhibitor_arc_that_a_failure_inside_closes_names_it(count: int
     told = status.failure_inside
     assert not status.enabling.enabled and not status.enabling_failed
     assert told == (None if named is None else FailureInside(
-        place="Cars", token=named, path=(PathStep("Cars", named, ""),), transition="Drain oil", error=BROKEN,
+        key="quiescent", place="Cars", token=named, path=(PathStep("Cars", named, ""),), transition="Drain oil", error=BROKEN,
     ))
     assert TransitionStatuses.of_net(yard)["Close yard"].failure_inside == told
     with pytest.raises(NotEnabledError) as refused:
@@ -504,7 +504,7 @@ async def test_the_wire_names_a_failure_inside_that_closes_an_inhibitor_arc():
     state = result(await harness.send("get_state"))
     [car] = state["marking"]["places"]["Cars"]["tokens"][0]["nets"]
     assert state["transitions"]["Close yard"]["failure_inside"] == {
-        "place": "Cars", "token": "1", "path": [{"place": "Cars", "token": "1", "net": ""}], "nested_id": car["nested_id"],
+        "key": "quiescent", "place": "Cars", "token": "1", "path": [{"place": "Cars", "token": "1", "net": ""}], "nested_id": car["nested_id"],
         "transition": "Drain oil", "error_type": "ValueError", "message": "the clock on the wall is broken",
     }
     [refused] = await harness.send("fire", {"transition": "Close yard"})
@@ -544,15 +544,15 @@ async def test_the_wire_names_a_failure_inside():
     assert hitched["nested_id"] != car["nested_id"]
     error = {"transition": "Drain oil", "error_type": "ValueError", "message": "the clock on the wall is broken"}
     assert state["transitions"]["Crush"]["failure_inside"] == {
-        "place": "Cars", "token": "1", "path": [*down, {"place": "Hitch", "token": "1", "net": ""}], "nested_id": car["nested_id"], **error,
+        "key": "quiescent", "place": "Cars", "token": "1", "path": [*down, {"place": "Hitch", "token": "1", "net": ""}], "nested_id": car["nested_id"], **error,
     }
     [bay] = state["marking"]["places"]["Garage"]["ports"]["Bay"]["tokens"][0]["nets"]
     told = state["transitions"]["Crush in the bay"]["failure_inside"]
     assert told == {
-        "place": "Garage", "port": "Bay", "token": "1", "path": [{"place": "Garage"}, {"place": "Bay", "token": "1", "net": ""}],
+        "key": "quiescent", "place": "Garage", "port": "Bay", "token": "1", "path": [{"place": "Garage"}, {"place": "Bay", "token": "1", "net": ""}],
         "nested_id": bay["nested_id"], **error,
     }
-    assert list(told) == ["place", "port", "token", "path", "nested_id", "transition", "error_type", "message"]
+    assert list(told) == ["key", "place", "port", "token", "path", "nested_id", "transition", "error_type", "message"]
     [refused] = await harness.send("fire", {"transition": "Crush"})
     assert refused["error"]["code"] == "not_enabled"
     assert refused["error"]["message"].endswith(WORDS.format(token=1, place="place 'Cars'").split("; ")[1])

@@ -320,7 +320,7 @@ class Waits:
     def begin(net: Net, begun: Iterable[Net] = ()) -> None:
         """Begin a reading of ``net`` and of every net inside it, at any depth
         (``KeptAnswers._every``), but those in ``begun``, whose reading or choice a
-        caller began already, and those that a look at the key ``quiescent`` asked in the
+        caller began already, and those that a look at one of the library's keys asked in the
         same piece of work (``Net._piece``), so that it asks them nothing again."""
         started = list(begun)
         first = started[0].__pydantic_private__ if started else None
