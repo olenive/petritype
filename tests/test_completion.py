@@ -137,13 +137,38 @@ async def test_what_is_coming_is_the_most_that_a_firing_may_put(way: str, arc: d
 
 @UNDER_WAY
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("orders", "during"), [(2, True), (3, False)])
+async def test_a_batch_firing_brings_what_each_of_its_times_may_put(way: str, orders: int, during: bool):
+    """The numbers that an output arc of a batch transition declares are for one time."""
+    held = Held(way, [Parcel()] * (2 * orders))
+
+    def collect(orders: list[int]) -> list[Parcel]:
+        return held(orders)
+
+    van = Vans.van(0, 0, 0, Place("Orders", int, [*range(orders)]), Transition(
+        "Collect", collect, batch=True, inputs=[Arcs.take("orders", "Orders", list_of=1)],
+        outputs=[Arcs.output("returned", "Returned", count=2)], **held.declares,
+    ), criteria=(CompletionCriterion("Returned", at_most=5),))
+    depot = Vans.depot(van)
+    assert completed(van) is True
+    firing = await held.begin(van, "Collect")
+    try:
+        assert completed(van) is during and Vans.keys(depot) == [during]
+    finally:
+        await held.end(van, firing, depot)
+    assert completed(van) is during
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filter", [None, Filters.equal("mark", "lost")], ids=["no filter", "a filter"])
 @pytest.mark.parametrize(("reach", "during"), [
     (Arcs.reach("Returned"), False), (Arcs.reach("Returned", at_least=0, at_most=1), False), (Arcs.reach("Returned", removes_at_most=1), True),
     (Arcs.reach("Delivered", at_least=0, at_most=1), True),
 ], ids=["any number", "one", "a removal alone", "another place"])
-async def test_what_a_firing_around_may_put_into_the_net_it_took_is_coming(way: str, reach: Reach, during: bool):
+async def test_what_a_firing_around_may_put_into_the_net_it_took_is_coming(way: str, reach: Reach, during: bool, filter: Any):
     held = Held(way, 1)
-    van = Vans.van(0, 4, criteria=(*CRITERIA, CompletionCriterion("Returned", at_most=0)))
+    van = Vans.van(0, 4, criteria=(*CRITERIA, CompletionCriterion("Returned", at_most=0, filter=filter)))
     depot = Vans.depot(van, more=[Transition(
         "Load", held, inputs=[Arcs.take("parcel", "Vans", reaches=[reach])], outputs=[Arcs.output("parked", "Parked")], **held.declares,
     )])
@@ -154,6 +179,39 @@ async def test_what_a_firing_around_may_put_into_the_net_it_took_is_coming(way: 
     finally:
         await held.end(depot, firing, depot)
     assert completed(van) is True, "nothing was put"
+
+
+def sorting_depot(held: Held, van: Net) -> Net:
+    """A depot whose ``Sort`` takes a van, removes a parcel from its ``Returned`` and may put one there. It puts none."""
+    def sort(van: Net) -> int:
+        held(van)
+        NestedNets.take(van, "Returned")
+        return 1
+
+    return Vans.depot(van, more=[Transition(
+        "Sort", sort, inputs=[Arcs.take("van", "Vans", reaches=[Arcs.reach("Returned", at_least=0, at_most=1, removes=1)])],
+        outputs=[Arcs.output("parked", "Parked")], **held.declares,
+    )])
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("most", "filter", "during"), [(1, None, True), (1, LOST, True), (0, LOST, False)])
+async def test_what_a_firing_around_must_remove_makes_up_for_what_it_may_put_but_for_a_filter(
+    way: str, most: int, filter: Any, during: bool,
+):
+    """There is no more after ``Sort`` than there was. For a filter, ``Sort`` may exchange a parcel that is not lost for
+    one that is."""
+    held = Held(way)
+    van = Vans.van(0, 0, [Parcel(mark="refused")], criteria=(CompletionCriterion("Returned", at_most=most, filter=filter),))
+    depot = sorting_depot(held, van)
+    assert completed(van) is True
+    firing = await held.begin(depot, "Sort")
+    try:
+        assert completed(van) is during
+    finally:
+        await held.end(depot, firing, depot)
+    assert completed(van) is True
 
 
 @UNDER_WAY
@@ -292,6 +350,93 @@ async def test_a_firing_that_passes_one_parcel_on_and_exchanges_another_counts_t
 
 @UNDER_WAY
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("does", "marks", "most", "during"), [
+    ("passes one of two on", ("lost", ""), 1, True), ("passes one of two on", ("lost", "lost"), 1, False),
+    ("passes one of two on", ("lost", "lost"), 2, True),
+    # The third parcel, which the filter refuses, stays, so the counts alone do not decide.
+    ("puts one in place of the other", ("lost", "lost", ""), 2, True), ("puts one in place of the other", ("lost", "lost", ""), 1, False),
+    ("puts one beside it", ("",), 1, True), ("puts one beside it", ("lost",), 1, False), ("puts one beside it", ("lost",), 2, True),
+])
+async def test_a_firing_that_passes_some_on_and_puts_others_counts_the_most_it_may_come_to(
+    way: str, does: str, marks: tuple[str, ...], most: int, during: bool,
+):
+    """Of a firing, the larger of what it took and what it may put is counted, as far as the filter accepts either."""
+    held = Held(way)
+
+    def pick(parcels: list[Parcel]) -> PassOn[Parcel]:
+        return PassOn(held(parcels)[0])
+
+    def swap(parcels: list[Parcel]) -> Results:
+        return Results(returned=PassOn(held(parcels)[0]), new=Parcel())
+
+    def split(parcel: Parcel) -> Results:
+        return Results(returned=PassOn(held(parcel)), new=Parcel())
+
+    two, new = Arcs.take("parcels", "Returned", list_of=2), Arcs.output("new", "Returned")
+    one_of_two = Arcs.output("returned", "Returned", passes_on="parcels", count=1)
+    function, taken, put = {
+        "passes one of two on": (pick, two, [one_of_two]), "puts one in place of the other": (swap, two, [one_of_two, new]),
+        "puts one beside it": (split, Arcs.take("parcel", "Returned"), [Arcs.output("returned", "Returned", passes_on="parcel"), new]),
+    }[does]
+    van = Vans.van(
+        0, 0, [Parcel(mark=mark) for mark in marks], Transition("Sort", function, inputs=[taken], outputs=put, **held.declares),
+        criteria=(CompletionCriterion("Returned", at_most=most, filter=LOST),),
+    )
+    depot = Vans.depot(van)
+    firing = await held.begin(van, "Sort")
+    try:
+        assert completed(van) is during and Vans.keys(depot) == [during]
+    finally:
+        await held.end(van, firing, depot)
+
+
+@pytest.mark.parametrize(("marks", "answer"), [
+    (("lost", "refused"), True), (("lost", "lost"), True), (("refused", "refused"), False), (("lost", "refused", "refused"), True),
+    (("lost", "lost", "lost"), False), (("lost", "smudged"), True), (("smudged", "refused"), False),
+])
+def test_if_all_the_tokens_there_can_be_are_no_more_than_at_most_it_is_met(marks: tuple[str, ...], answer: bool):
+    """At least 1 lost parcel and at most 2. With 2 parcels in all, ``at_most`` is met whatever the filter says, also where
+    the filter fails. ``at_least`` still asks it."""
+    goal = CompletionCriterion("Returned", at_least=1, at_most=2, filter=Filters.function(unreadable, name="is lost"))
+    van = Vans.van(0, 0, [Parcel(mark=mark) for mark in marks], criteria=(goal,))
+    assert completed(van) is answer and Vans.keys(Vans.depot(van)) == [answer]
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filter", ["reads the mark", "fails for what is smudged"])
+@pytest.mark.parametrize(("does", "marks", "most", "during"), [
+    ("exchanges one", ("refused", "lost"), 2, True), ("exchanges one", ("refused", "lost"), 1, False),
+    ("exchanges one", ("refused", "refused"), 2, False), ("exchanges one", ("refused", "lost", "refused"), 2, True),
+    ("brings one", ("lost", "refused"), 3, True), ("brings one", ("lost", "refused"), 1, False),
+    ("removes one and may put one", ("lost", "refused"), 2, True), ("removes one and may put one", ("lost", "refused"), 1, False),
+    ("removes one and may put one", ("lost", "lost"), 2, True), ("removes one and may put one", ("lost", "lost", "refused"), 2, False),
+])
+async def test_if_all_the_tokens_there_can_be_once_a_firing_has_ended_are_no_more_than_at_most_it_is_met(
+    way: str, does: str, marks: tuple[str, ...], most: int, during: bool, filter: str,
+):
+    """At least 1 lost parcel present, and at most ``most`` of those present, out and coming. A firing takes the first
+    parcel and puts one back, brings one, or takes the whole van."""
+    held = Held(way, Parcel(mark="lost") if does != "removes one and may put one" else None)
+    goal = CompletionCriterion(
+        "Returned", at_least=1, at_most=most, filter=LOST if filter == "reads the mark" else Filters.function(unreadable, name="is lost"),
+    )
+    inputs = [Arcs.take("parcel", "Returned" if does == "exchanges one" else "Orders")]
+    van = Vans.van(0, 0, [Parcel(mark=mark) for mark in marks], Place("Orders", int, [1]), Vans.job(
+        "Collect", held, inputs, [Arcs.output("returned", "Returned")],
+    ), criteria=(goal,))
+    around = does == "removes one and may put one"
+    depot = sorting_depot(held, van) if around else Vans.depot(van)
+    owner = depot if around else van
+    firing = await held.begin(owner, "Sort" if around else "Collect")
+    try:
+        assert completed(van) is during
+    finally:
+        await held.end(owner, firing, depot)
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("reaches", "during"), [((), True), (("Boxes",), False)], ids=["no reach", "a reach"])
 async def test_a_token_passed_back_counts_as_unchanged_only_where_no_reach_could_change_it(way: str, reaches: tuple[str, ...], during: bool):
     """A garage is completed while no van in it is loaded. ``Wash`` takes an empty van and passes it back, and with
@@ -397,27 +542,61 @@ async def test_a_criterion_can_name_a_port_of_a_subnet(way: str, side: str):
 
 @UNDER_WAY
 @pytest.mark.asyncio
-async def test_a_criterion_of_the_subnet_counts_what_firings_around_it_bring(way: str):
-    """The port has no capacity, and the firing takes nothing there: only what is coming tells of it."""
+@pytest.mark.parametrize("filter", [None, LOST], ids=["no filter", "a filter"])
+@pytest.mark.parametrize("side", ["the trailer's", "the van's"])
+async def test_a_criterion_counts_what_firings_across_a_port_bring(way: str, side: str, filter: Any):
+    """The port has no capacity, and the firing takes nothing there: only what is coming tells of it. ``side`` says whose
+    criterion it is; the firing is on the other side."""
     held = Held(way, Parcel())
-    trailer = NetOperations.build([Place("Hold", Parcel, port=True), CompletionCriterion("Hold", at_most=0)], exposed=True)
-    van = Vans.van(0, 4, 0, SubnetPlace("Trailer", trailer), Place("Orders", int, [1]), Vans.job(
-        "Load", held, [Arcs.take("parcel", "Orders")], [Arcs.output("hold", Port("Trailer", "Hold"))],
+
+    def load(place: Any) -> tuple[Any, Any]:
+        return Place("Orders", int, [1]), Vans.job("Load", held, [Arcs.take("parcel", "Orders")], [Arcs.output("hold", place)])
+
+    goal = {"at_most": 0, "filter": filter}
+    within = side == "the trailer's"
+    trailer = NetOperations.build([
+        Place("Hold", Parcel, port=True, keys=("mark",)), *([CompletionCriterion("Hold", **goal)] if within else load("Hold")),
+    ], exposed=True)
+    hold = Port("Trailer", "Hold")
+    van = Vans.van(
+        0, 4, 0, SubnetPlace("Trailer", trailer), *(load(hold) if within else ()),
+        criteria=CRITERIA if within else (*CRITERIA, CompletionCriterion(hold, **goal)),
+    )
+    depot = Vans.depot(van)
+    judged, owner = (trailer, van) if within else (van, trailer)
+    assert completed(judged) is True
+    if way != "in flight":
+        firing = await held.begin(owner, "Load")
+        assert completed(judged) is False
+        await NetOperations.cancel(owner, firing=firing.id)
+        assert completed(judged) is True
+        held.calls = 0
+    firing = await held.begin(owner, "Load")
+    try:
+        assert completed(judged) is False
+    finally:
+        await held.end(owner, firing, depot)
+    assert completed(judged) is (filter is not None)
+    NestedNets.take(van, hold)
+    assert completed(judged) is True
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
+async def test_a_criterion_of_a_subnet_counts_what_firings_around_it_take(way: str):
+    """A parcel that a firing of the van took from the port counts for the trailer's ``at_most`` until it lands."""
+    held = Held(way)
+    trailer = NetOperations.build([Place("Hold", Parcel, [Parcel()], port=True), CompletionCriterion("Hold", at_most=0)], exposed=True)
+    van = Vans.van(0, 4, 0, SubnetPlace("Trailer", trailer), Place("Road", Parcel), Vans.job(
+        "Load", held, [Arcs.take("parcel", Port("Trailer", "Hold"))], [Arcs.output("road", "Road")],
     ))
     depot = Vans.depot(van)
-    assert completed(trailer) is True
-    if way != "in flight":
-        firing = await held.begin(van, "Load")
-        assert completed(trailer) is False
-        await NetOperations.cancel(van, firing=firing.id)
-        assert completed(trailer) is True
-        held.calls = 0
+    assert completed(trailer) is False
     firing = await held.begin(van, "Load")
     try:
         assert completed(trailer) is False
     finally:
         await held.end(van, firing, depot)
-    NestedNets.take(van, Port("Trailer", "Hold"))
     assert completed(trailer) is True
 
 
@@ -691,6 +870,26 @@ def test_a_failure_deeper_down_that_changes_nothing_is_not_named():
 
 
 @pytest.mark.asyncio
+async def test_a_failure_in_a_port_of_a_subnet_is_named_by_the_way_through_it():
+    """The way down to a net in a port of a subnet goes into the subnet and then through the port."""
+    parked = Vans.van(0, 4, [Parcel(mark="smudged")], criteria=(SMUDGED,))
+    trailer = NetOperations.build([Place("Bay", Net, [parked], nested=True, port=True)], exposed=True)
+    asks = CompletionCriterion(Port("Trailer", "Bay"), at_least=1, filter=COMPLETED)
+    depot = Vans.depot(Vans.van(0, 4, 0, SubnetPlace("Trailer", trailer), criteria=(*CRITERIA, asks)))
+    told = TransitionStatuses.of(depot, "Park").failure_inside
+    assert told is not None and told.error is BROKEN and told.criterion == "Returned"
+    assert [(step.place, step.token) for step in told.path] == [("Vans", 1), ("Trailer", None), ("Bay", 1)]
+
+    # The filter of a criterion on a port, which fails itself, is named by the port.
+    failing = van_with_a_hold([Parcel(mark="smudged")], at_most=0, filter=Filters.function(unreadable, name="is lost"))
+    depot = Vans.depot(failing)
+    told = TransitionStatuses.of(depot, "Park").failure_inside
+    assert told is not None and told.criterion == Port("Trailer", "Hold")
+    with pytest.raises(NotEnabledError, match="because the completion criterion on port 'Hold' of 'Trailer' in its net"):
+        await NetOperations.fire(depot, "Park")
+
+
+@pytest.mark.asyncio
 async def test_a_failure_in_a_net_that_a_firing_took_is_named_at_the_criterion():
     """No place holds the trailer while a firing of the van has it, so no way down leads to it."""
     held = Held("reserved")
@@ -769,6 +968,20 @@ def test_a_change_that_no_criterion_reads_has_no_filter_asked_again():
     NetOperations.switch_off(van, "Deliver")
     assert completed(van) is True and asked.asked() == 0
     NestedNets.put(van, "Returned", [Parcel()])
+    assert completed(van) is True and asked.asked() == 2
+
+
+@pytest.mark.counts_calls
+@pytest.mark.asyncio
+async def test_a_filter_is_not_asked_where_the_counts_decide():
+    """What is coming is more than the most by itself, also of a firing that took as many as it may put."""
+    asked, held = Counted(False), Held("reserved", Parcel())
+    van = Vans.van(0, 0, 2, Vans.job(
+        "Sort", held, [Arcs.take("parcel", "Returned")], [Arcs.output("returned", "Returned")],
+    ), criteria=(CompletionCriterion("Returned", at_most=0, filter=Filters.function(lambda parcel: asked(1), name="is lost")),))
+    firing = await held.begin(van, "Sort")
+    assert completed(van) is False and asked.asked() == 0
+    await NetOperations.cancel(van, firing=firing.id)
     assert completed(van) is True and asked.asked() == 2
 
 
