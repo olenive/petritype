@@ -2770,10 +2770,13 @@ the list counted from 0.
   is one firing chosen by `N`'s own selector among its firable transitions that
   can launch (§6.3); the turn of a net inside is a deep step of that net, by its
   own round. A member that can launch and reserve nothing is passed over and
-  keeps its place. If `N` can launch nothing and its offer lets go of nets that
-  were passed over because `N` held them still, they have their turns next, in
-  the order of the round, before the members behind `N`. A firing in flight in
-  `N` or in a net below it holds no turn back.
+  keeps its place. If `N` can launch nothing and its offer lets go of nets, at
+  any depth, that were passed over because `N` held them still, the round comes
+  back to them next: each member that was held itself, or in whose round such a
+  net was passed over, has a turn for those nets alone, in the order of the
+  round, before the members behind `N`. A net that was asked and had nothing to
+  launch is not asked again. A firing in flight in `N` or in a net below it holds
+  no turn back.
 
   The round resumes after the member that last took a turn, which each net
   keeps in memory only. A member has taken its turn once a firing was launched

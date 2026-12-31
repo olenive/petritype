@@ -398,18 +398,12 @@ class Waits:
         holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
 
         def held(each: Net) -> bool:
-            inner, seen = each, set()
-            while id(inner) not in seen:
-                seen.add(id(inner))
-                outer = Containment.around(inner)
-                if outer is None:
-                    return False
+            for outer, by in Firable.outward(each):
                 nets = holds.get(id(outer))
                 if nets is None:
                     nets = frozenset(chain.from_iterable(outer._holding.values()))
-                if inner.net_id in nets:
+                if not nets.isdisjoint(by):
                     return True
-                inner = outer
             return False
 
         launches = False

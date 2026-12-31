@@ -4,7 +4,7 @@ import contextvars
 import copy
 from copy import deepcopy
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Container
 import dataclasses
 from dataclasses import dataclass, field
 import datetime
@@ -14173,17 +14173,49 @@ class Firable:
         carrying it or a net it is inside. The hold is the nets' own state, whoever
         drives them."""
         EncapsulatedNets.ensure_may_read(net, "reading who holds it")
-        inner, seen = net, set()
+        if net._inside is None:
+            return None
+        for outer, by in Firable.outward(net):
+            for name, nets in outer._holding.items():
+                if not nets.isdisjoint(by):
+                    return name, outer
+        return None
+
+    @staticmethod
+    def outward(net: Net) -> Iterator[tuple[Net, tuple[int, ...]]]:
+        """Each net that ``net`` is inside, innermost first, with the ``net_id`` of each net by which a
+        hold of it would hold ``net`` still: the one directly inside it on the way down to ``net`` and, where
+        that is a subnet, the one inside that, which a token at a port of the subnet may carry."""
+        inner, below, seen = net, None, set()
         while id(inner) not in seen:
             seen.add(id(inner))
             outer = Containment.around(inner)
             if outer is None:
-                return None
-            for name, nets in outer._holding.items():
-                if inner.net_id in nets:
-                    return name, outer
-            inner = outer
-        return None
+                return
+            if below is not None and Firable._is_subnet(inner, outer):
+                yield outer, (inner.net_id, below.net_id)
+            else:
+                yield outer, (inner.net_id,)
+            inner, below = outer, inner
+
+    @staticmethod
+    def _is_subnet(inner: Net, outer: Net) -> bool:
+        """Whether ``inner``, a net directly inside ``outer``, is the subnet of a subnet place there."""
+        inside = inner._inside
+        return inside is not None and isinstance(outer.place_named(inside[1]), SubnetPlace)
+
+    @staticmethod
+    def held_by(net: Net, ended: Container[int] = ()) -> AbstractSet[int]:
+        """The ``net_id`` of each net one level inside ``net`` that is held still now (``outward``): by ``net``,
+        or, ``net`` being a subnet, by the net around it, through a port. The holds of a net whose ``id`` is in
+        ``ended`` count as ended."""
+        found: frozenset[int] = frozenset()
+        if net._holding and id(net) not in ended:
+            found = found.union(*net._holding.values())
+        outer = None if net._inside is None else Containment.around(net)
+        if outer is not None and outer._holding and id(outer) not in ended and Firable._is_subnet(net, outer):
+            found = found.union(*outer._holding.values())
+        return found
 
 
 class TransitionStatuses:
@@ -20715,6 +20747,16 @@ class Member:
     net: "Net"
 
 
+@dataclass(frozen=True)
+class Visit:
+    """A member of a round, as a deep step comes to it: for its whole turn, or, one that has had
+    it in this step and launched nothing, only for the turns in ``again``, those of the nets inside it that
+    were passed over there because a net around held them still."""
+
+    member: Member
+    again: Optional[tuple["Visit", ...]] = None
+
+
 class NestedNets:
     """Functions over the nets a net holds in its places: the nets carried by
     tokens (nets as tokens) and the subnets of subnet places.
@@ -20752,9 +20794,10 @@ class NestedNets:
     (PROTOCOL.md §12.3). It goes round the members once and stops at the first firing, or
     failure, it comes to. The net's own turn is one firing chosen by its own selector or
     tie-break; the turn of a net inside is a deep step of that net, by its own round. A member
-    that can launch and reserve nothing is passed over. A net inside that was
+    that can launch and reserve nothing is passed over. A net inside, at any depth, that was
     passed over because the net held it still has its turn after all where the net's own offer lets
-    go of it and the net has nothing to launch: before the members that come after the net itself.
+    go of it and the net has nothing to launch: its member of the round is visited again, before the
+    members that come after the net itself, and only for the turns that were passed over (``Visit``).
 
     The round resumes after the member that last took a turn, which each net keeps
     (``Net._last_turn``): the one whose turn last launched or reserved a firing, one that failed
@@ -21172,7 +21215,9 @@ class NestedNets:
         EncapsulatedNets.ensure_not_driven(net, "a turn")
         launched: list[Any] = []
         try:
-            handle = await Launching.turn(net, NestedNets.turns(net, part), ThreadLimits.of_net(net), into=launched)
+            handle = await Launching.turn(
+                net, [*map(Visit, NestedNets.turns(net, part))], ThreadLimits.of_net(net), into=launched,
+            )
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise

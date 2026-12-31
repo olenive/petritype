@@ -16,8 +16,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetOperations, PassOn, Place, QuantitativePlace,
-    Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
+    Arcs, Clock, ExecutionMode, ExternalState, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetHeldError, NetOperations, PassOn, Place,
+    Port, QuantitativePlace, Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.events import Reserved, TryLaunched
 from petritype.core.net_components import Firable
@@ -415,6 +415,242 @@ def test_a_fire_asks_no_net_twice_though_its_offer_lets_another_go():
 
     assert asyncio.run(main()) is None
     assert asked == ["van 1", "van 2"]
+
+
+# --- a net let go two levels down ----------------------------------------------------------------
+
+
+def yard_of(vans: dict[str, Net], held: str, papers: int, *in_the_yard: Any) -> tuple[Net, Net]:
+    """A depot whose subnet ``Yard`` has ``vans`` at its port ``Bays``, and the yard. ``Scrap``, of the
+    depot, waits for the van named ``held``."""
+    yard = NetOperations.build([
+        Place("Bays", Net, list(vans.values()), nested=True, port=True), *in_the_yard,
+    ], exposed=True)
+    return NetOperations.build([
+        SubnetPlace("Yard", yard), Place("Papers", int, list(range(papers))),
+        Transition("Check in", sinks, inline=True, inputs=[Arcs.take("box", "Papers")]),
+        Transition("Scrap", lambda van: None, inline=True, inputs=[
+            Arcs.take("van", Port("Yard", "Bays"), filter=Filters.function(lambda van: van is vans[held], name="is the one")),
+        ]),
+    ], exposed=True), yard
+
+
+@pytest.mark.parametrize("way", ["fires", "a run", "a concurrent run"])
+def test_a_transition_that_waits_for_a_net_at_a_port_holds_that_net_still(way: str):
+    """``Scrap`` waits for the van at the port of the yard, and nothing else is left to launch but ``Load``
+    in that van, which would load for ever: each round of the yard comes to it."""
+    van_1, gate = refuelling()
+    net, _yard = yard_of({"van 1": van_1}, "van 1", 1)
+
+    async def main() -> list[str]:
+        refuel = await NetOperations.fire(van_1, "Refuel")
+        assert refuel is not None
+        heard = listening(net, {"van 1": van_1})
+        await NetOperations.fire(net)
+        with pytest.raises(NetHeldError, match="'Scrap'"):
+            await NetOperations.fire(van_1)
+        assert await NetOperations.fire(net) is None
+        gate.set()
+        await NetOperations.wait(net, [refuel])
+        if way == "a concurrent run":
+            await together(net, 1)
+        else:
+            await one_at_a_time(net, way, 1)
+        return heard
+
+    assert asyncio.run(main()) == ["Depot", "Depot"]
+
+
+async def _yard_in_the_library(way: str) -> list[str]:
+    van_1, gate = refuelling()
+    vans = {"van 1": van_1, "van 2": carrying(0)}
+    net, yard = yard_of(vans, "van 1", 1)
+    await let_go(net, van_1, gate, 1)
+    heard = listening(net, {**vans, "Yard": yard})
+    await one_at_a_time(net, way, 1)
+    NestedNets.put(net, "Papers", [2])
+    NestedNets.put(vans["van 2"], "Boxes", [1])
+    await one_at_a_time(net, way, 3)
+    return heard
+
+
+async def _yard_in_the_runner() -> list[str]:
+    """The requests fire ``Check in``, ``Refuel`` and ``Check in`` first (``_in_the_runner``)."""
+    van_1, gate = refuelling(first=True)
+    vans = {"van 1": van_1, "van 2": carrying(0)}
+    net, _yard = yard_of(vans, "van 1", 2)
+    ids = {str(token): name for token, name in zip(net.place(Port("Yard", "Bays")).token_ids, vans)}
+
+    @petri_net(name="depot")
+    def factory() -> Net:
+        return net
+
+    owner = Owner(Registry.from_factories([factory]))
+    heard: list[str] = []
+
+    async def ask(method: str, **params: Any) -> Any:
+        out = await owner.handle({"id": "1", "method": method, "params": params})
+        [answer] = [line for line in out.lines if "id" in line]
+        assert "result" in answer, answer
+        if method == "fire" and not params:
+            for firing in answer["result"]["firings"]:
+                heard.append(ids[firing["path"][1]["token"]] if firing.get("path") else "Depot")
+        return out
+
+    await ask("load", net="depot")
+    await ask("switch_off", transition="Scrap")
+    await ask("fire")
+    [refuel] = (await ask("fire")).launches
+    await ask("switch_on", transition="Scrap")
+    await ask("fire")
+    assert heard == ["Depot", "van 1", "Depot"] and Firable.holder(van_1) is not None
+    heard.clear()
+    gate.set()
+    await owner.completed(await refuel.coroutine)
+    await ask("switch_off", transition="Scrap")
+    await ask("fire")
+    await ask("inject", place="Papers", token=2)
+    NestedNets.put(vans["van 2"], "Boxes", [1])
+    for _ in range(3):
+        await ask("fire")
+    return heard
+
+
+@pytest.mark.parametrize("told", [
+    lambda: _yard_in_the_library("fires"), lambda: _yard_in_the_library("a run"), _yard_in_the_runner,
+], ids=["a fire", "a run", "the runner"])
+def test_a_fire_launches_in_a_net_two_levels_down_that_its_offer_let_go(told: Callable):
+    """The yard comes before the depot in the round, and passes van 1 over in its own round. The
+    turn is the yard's in the depot's round, so the depot has the next one, and van 1's in the yard's, so
+    van 2 comes after it there."""
+    assert asyncio.run(told()) == ["van 1", "Depot", "van 2", "van 1"]
+
+
+@ONE_AT_A_TIME
+def test_nets_let_go_at_both_levels_launch_in_the_order_of_the_round(way: str):
+    """``Yard``, ``Vans`` and ``Lorries`` come in that order. The offer of the depot lets go of van 1, in
+    the yard, and of the van in ``Vans``, and the lorry comes after the depot, since it had the last turn."""
+    van_1, gate = refuelling()
+    van_2, other_gate = refuelling()
+    lorry = carrying()
+    names = {"van 1": van_1, "van 2": van_2, "lorry 1": lorry}
+    yard = NetOperations.build([Place("Bays", Net, [van_1], nested=True, port=True)], exposed=True)
+    net = NetOperations.build([
+        SubnetPlace("Yard", yard), Place("Vans", Net, [van_2], nested=True), Place("Lorries", Net, [lorry], nested=True),
+        Place("Papers", int, [1]),
+        Transition("Check in", sinks, inline=True, inputs=[Arcs.take("box", "Papers")]),
+        Transition("Scrap", lambda van: None, inline=True, inputs=[Arcs.take("van", Port("Yard", "Bays"))]),
+        Transition("Tow", lambda van: None, inline=True, inputs=[Arcs.take("van", "Vans")]),
+    ], exposed=True)
+
+    async def main() -> list[str]:
+        refuel = await NetOperations.fire(van_2, "Refuel")
+        await let_go(net, van_1, gate, 2)
+        other_gate.set()
+        await NetOperations.wait(net, [refuel])
+        NetOperations.switch_off(net, "Tow")
+        heard = listening(net, names)
+        await one_at_a_time(net, way, 3)
+        return heard
+
+    assert asyncio.run(main()) == ["van 1", "van 2", "lorry 1"]
+
+
+def test_a_net_two_levels_down_that_is_still_held_is_passed_over_again():
+    """The depot's offer ends the hold on van 1, in which nothing is left to load, and not that on van
+    2, for which ``Tow`` waits. Van 2 launches once ``Tow`` is switched off."""
+    van_1, gate = refuelling(0)
+    van_2, other_gate = refuelling()
+    vans = {"van 1": van_1, "van 2": van_2}
+    yard = NetOperations.build([Place("Bays", Net, list(vans.values()), nested=True, port=True)], exposed=True)
+    net = NetOperations.build([
+        SubnetPlace("Yard", yard), Place("Papers", int, [1]),
+        Transition("Check in", sinks, inline=True, inputs=[Arcs.take("box", "Papers")]),
+        *[Transition(name, lambda van: None, inline=True, inputs=[
+            Arcs.take("van", Port("Yard", "Bays"), filter=Filters.function(lambda van, on=on: van is vans[on], name=f"is {on}")),
+        ]) for name, on in (("Scrap", "van 1"), ("Tow", "van 2"))],
+    ], exposed=True)
+
+    async def main() -> None:
+        refuel = await NetOperations.fire(van_2, "Refuel")
+        await let_go(net, van_1, gate, 1)
+        heard = listening(net, vans)
+        assert await NetOperations.fire(net) is None
+        assert Firable.holder(van_1) is None and Firable.holder(van_2) is not None
+        other_gate.set()
+        await NetOperations.wait(net, [refuel])
+        NetOperations.switch_off(net, "Tow")
+        assert await NetOperations.fire(net) is not None
+        assert heard == ["van 2"]
+
+    asyncio.run(main())
+
+
+def test_a_net_that_a_net_further_out_holds_is_let_go_by_that_net_alone():
+    """The depot is in a region, whose ``Close`` waits for a van in the depot's yard, through no arc of the
+    depot. So neither the yard's offer nor the depot's ends the hold on the depot, which a fire of the
+    region ends."""
+    van_1, gate = refuelling()
+    net, _yard = yard_of({"van 1": van_1}, "van 1", 0)
+    region = NetOperations.build([
+        Place("Depots", Net, [net], nested=True), Place("Stamps", int, [1]),
+        Transition("Stamp", sinks, inline=True, inputs=[Arcs.take("box", "Stamps")]),
+        Transition("Close", lambda depot: None, inline=True, inputs=[Arcs.take("depot", "Depots")]),
+    ], exposed=True)
+    NetOperations.switch_off(net, "Scrap")
+
+    async def main() -> None:
+        refuel = await NetOperations.fire(van_1, "Refuel")
+        await NetOperations.fire(region)
+        assert Firable.holder(net) is not None
+        gate.set()
+        await NetOperations.wait(region, [refuel])
+        NetOperations.switch_off(region, "Close")
+        heard = listening(region, {"van 1": van_1})
+        assert await NetOperations.fire(region) is not None
+        assert heard == ["van 1"]
+
+    asyncio.run(main())
+
+
+def test_a_fire_asks_no_net_twice_though_a_net_two_levels_down_is_let_go():
+    """``Load`` of every van and ``Sweep`` of the yard read outside state, so the library keeps no answer of
+    their filters. None of them can launch, and van 3 stays held."""
+    asked: list[str] = []
+
+    def loading(name: str) -> dict[str, Any]:
+        return {"reads_external_state": ExternalState(what="the weather"), "filter": Filters.function(
+            lambda box: asked.append(name) is not None, name=f"the weather allows {name}",
+        )}
+
+    van_2, gate = refuelling(1, **loading("van 2"))
+    van_3, other_gate = refuelling(1, **loading("van 3"))
+    vans = {"van 1": carrying(1, **loading("van 1")), "van 2": van_2, "van 3": van_3}
+    sweep = loading("the yard")
+    yard = NetOperations.build([
+        Place("Bays", Net, list(vans.values()), nested=True, port=True), Place("Leaves", int, [1]),
+        Transition("Sweep", sinks, inline=True, reads_external_state=sweep["reads_external_state"],
+                   inputs=[Arcs.take("box", "Leaves", filter=sweep["filter"])]),
+    ], exposed=True)
+    net = NetOperations.build([
+        SubnetPlace("Yard", yard), Place("Papers", int, [1]),
+        Transition("Check in", sinks, inline=True, inputs=[Arcs.take("box", "Papers")]),
+        *[Transition(name, lambda van: None, inline=True, inputs=[
+            Arcs.take("van", Port("Yard", "Bays"), filter=Filters.function(lambda van, on=on: van is vans[on], name=f"is {on}")),
+        ]) for name, on in (("Scrap", "van 2"), ("Tow", "van 3"))],
+    ], exposed=True)
+
+    async def main() -> Optional[Any]:
+        refuel = await NetOperations.fire(van_3, "Refuel")
+        await let_go(net, van_2, gate, 1)
+        asked.clear()
+        found = await NetOperations.fire(net)
+        other_gate.set()
+        await NetOperations.wait(net, [refuel])
+        return found
+
+    assert asyncio.run(main()) is None
+    assert asked == ["the yard", "van 1", "van 2"]
 
 
 # --- where a round resumes ----------------------------------------------------------------------
