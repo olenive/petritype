@@ -573,7 +573,7 @@ holds it back.
 | `clock` | An instant when something is due, or a firing that holds the net where it's due already | `NetOperations.advance` a simulated clock, or wait for that firing |
 | `thread` | A thread that a firing outside this net is using | Run the net again once that firing ends |
 | `switch` | A transition, switched off while its firing is between tries | `switch_on` the transition or `cancel` the firing |
-| `free_token` | A token that another firing is using | Wait for that firing. If it's reserved or between tries, you can `cancel` it |
+| `free_token` | A token, or a whole subnet, that another firing is using | Wait for that firing. If it's reserved or between tries, you can `cancel` it |
 | `held` | A firing that holds a token whose net has work to do, or that holds the net you asked | The same |
 
 ### Testing a net

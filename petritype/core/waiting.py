@@ -9,7 +9,6 @@ reads the kind, the instant and the names from fields and never from the sentenc
 
 import datetime
 from dataclasses import dataclass, field
-from itertools import chain
 from typing import TYPE_CHECKING, Annotated, Any, Callable, Iterable, Iterator, Literal, Optional, Union, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
@@ -400,22 +399,12 @@ class Waits:
         ``None`` and 0: with ``every``, each of them though something would launch, else those
         met before it."""
         from petritype.core.firings import Flights
-        holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
-
-        def held(each: Net) -> bool:
-            for outer, by in Firable.outward(each):
-                nets = holds.get(id(outer))
-                if nets is None:
-                    nets = frozenset(chain.from_iterable(outer._holding.values()))
-                if not nets.isdisjoint(by):
-                    return True
-            return False
-
+        holds: dict[int, dict[str, frozenset[int]]] = {}  # by a net the run fires in, what its next step holds still
         launches = False
         stack = [net]
         while stack:
             current = stack.pop()
-            if held(current):
+            if Firable.holding_it(current, holds) is not None:
                 continue
             offer = Firable._offer(current, NetOperations.maps(current), thread_limit=thread_limit, held_still=False)
             if offer.offered:
@@ -424,7 +413,7 @@ class Waits:
                 launches = True
             if waiting is not None:
                 waiting.extend((current, transition, None, 0) for transition in offer.waiting_for_thread)
-            holds[id(current)] = frozenset(chain.from_iterable(Firable._hold(current, offer, record=False).values()))
+            holds[id(current)] = Firable._hold(current, offer, record=False)
             if NestedNets.any_nested(current):
                 stack.extend(
                     member.net for member in reversed(NestedNets.members(current)) if not KeptAnswers.quiet(member.net)
@@ -437,7 +426,7 @@ class Waits:
                 and flight.firing_ids.wait_failure is None and not NetTimeDeadlines.passed(flight.firing_ids)
             ]
             if due and not (
-                held(each) or EncapsulatedNets.held_at_a_port(each) is not None
+                Firable.holding_it(each, holds) is not None or EncapsulatedNets.held_at_a_port(each) is not None
                 or HeldTokens.held_still(each) is not None
             ):
                 fits = [each for each in due if ThreadLimits.fits_function(thread_limit, each[1])]

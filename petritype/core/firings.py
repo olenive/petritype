@@ -67,7 +67,7 @@ import logging
 import math
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence, Union, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -86,6 +86,7 @@ from petritype.core.net_components import (
     HeldTokens,
     KeptAnswers,
     LaterFailure,
+    Member,
     NestedNets,
     Net,
     NetEvents,
@@ -3104,8 +3105,8 @@ class Launching:
         goes_on: Optional[Callable[[int], bool]] = None,
         due_by: Optional[int] = None,
         in_a_run: bool = False,
-        again: Optional[Sequence[Visit]] = None,
-        passed_over: Optional[list[Visit]] = None,
+        again: Optional[Sequence[Union[Member, Visit]]] = None,
+        passed_over: Optional[list[Union[Member, Visit]]] = None,
     ) -> Optional[_Flight | Firing]:
         """One deep step of ``net``: the members of its round in turn, from where the round
         resumes (``NestedNets.round_of``), until one launches: the turns ahead of its own, its own
@@ -3146,9 +3147,9 @@ class Launching:
         rest = again
         if again is None:
             deep = NestedNets.any_nested(net)
-            ahead: list[Visit] = []
+            ahead: list[Union[Member, Visit]] = []
             if deep:
-                found = await Launching.turn(net, [*map(Visit, NestedNets.turns(net, "ahead"))], thread_limit,
+                found = await Launching.turn(net, NestedNets.turns(net, "ahead"), thread_limit,
                                              passed_over=ahead, before_launch=before_launch, begun=begun,
                                              into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
                 if found is not None:
@@ -3158,7 +3159,7 @@ class Launching:
             )
             if own is not None:
                 return own
-            rest = [*ahead, *map(Visit, NestedNets.turns(net, "behind"))] if deep else ()
+            rest = [*ahead, *NestedNets.turns(net, "behind")] if deep else ()
         if rest:
             found = await Launching.turn(net, rest, thread_limit, passed_over=passed_over,
                                          before_launch=before_launch, begun=begun,
@@ -3230,10 +3231,10 @@ class Launching:
     @staticmethod
     async def turn(
         net: Net,
-        visits: Sequence[Visit],
+        visits: Sequence[Union[Member, Visit]],
         thread_limit: ThreadLimit,
         *,
-        passed_over: Optional[list[Visit]] = None,
+        passed_over: Optional[list[Union[Member, Visit]]] = None,
         before_launch: Optional[Callable[[Net, Transition], None]] = None,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
@@ -3257,7 +3258,7 @@ class Launching:
         launched: list[_Flight] = [] if into is None else into
         still = Firable.held_by(net)
         for visit in visits:
-            member = visit.member
+            member, again = (visit, None) if isinstance(visit, Member) else (visit.member, visit.again)
             if KeptAnswers.quiet(member.net):
                 continue
             if member.net.net_id in still:
@@ -3265,9 +3266,9 @@ class Launching:
                     passed_over.append(visit)
                 continue
             before = len(launched)
-            inside: list[Visit] = []
+            inside: list[Union[Member, Visit]] = []
             try:
-                found = await Launching._member(visit, thread_limit, before_launch=before_launch, begun=begun,
+                found = await Launching._member(member, again, thread_limit, before_launch=before_launch, begun=begun,
                                                 into=launched, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run,
                                                 passed_over=inside)
             except BaseException as error:
@@ -3290,7 +3291,8 @@ class Launching:
 
     @staticmethod
     async def _member(
-        visit: Visit,
+        member: Member,
+        again: Optional[Sequence[Union[Member, Visit]]],
         thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Net, Transition], None]],
@@ -3299,11 +3301,11 @@ class Launching:
         goes_on: Optional[Callable[[int], bool]],
         due_by: Optional[int],
         in_a_run: bool,
-        passed_over: list[Visit],
+        passed_over: list[Union[Member, Visit]],
     ) -> Optional[Firing]:
         found = await Launching.choice(
-            visit.member.net, thread_limit, before_launch=before_launch, begun=begun, into=into, goes_on=goes_on,
-            due_by=due_by, in_a_run=in_a_run, again=visit.again, passed_over=passed_over,
+            member.net, thread_limit, before_launch=before_launch, begun=begun, into=into, goes_on=goes_on,
+            due_by=due_by, in_a_run=in_a_run, again=again, passed_over=passed_over,
         )
         if found is None or isinstance(found, Firing):
             return found

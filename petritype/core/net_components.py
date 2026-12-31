@@ -9506,7 +9506,8 @@ class WholeSubnets:
       the search, a guard, a filter and a binding function find it at a place of nets with that one token
       (``as_place``). That place is the engine's own, kept with the net's maps and not among its places.
     - **What the firing holds.** The subnet, from outside, as a firing with an arc on one of its ports does
-      (``NestedNets.held_subnets``). And nothing there, at any depth, lands or fails until it ends (``is_read``).
+      (``NestedNets.held_subnets``). Besides, no firing between tries there, at any depth, fails until it ends
+      (``is_read``). None is in flight there, since the firing that reads waits for it.
     - **What it waits for.** A firing in flight in the subnet, as for a token that carries a net
       (``HeldTokens.in_use``), and a firing of another transition, or another of its own, that takes from a port of
       the subnet or puts into one. Such a firing waits for each that reads the subnet, in the same way
@@ -9545,9 +9546,9 @@ class WholeSubnets:
     def at(net: Net, place: Any) -> Any:
         """``place`` of ``net``, or, where it is a subnet place that an arc reads whole, the subnet as that
         arc finds it."""
-        if not isinstance(place, SubnetPlace) or place.name not in KeptAnswers.index(net).read_whole:
+        if not isinstance(place, SubnetPlace):
             return place
-        return NetOperations.maps(net)[0][place.name]
+        return NetOperations.maps(net)[0][place.name] if place.name in KeptAnswers.index(net).read_whole else place
 
     @staticmethod
     def reading(net: Net) -> dict[str, tuple[str, ...]]:
@@ -9600,10 +9601,8 @@ class WholeSubnets:
     def waits(net: Net, transition: Transition) -> bool:
         """Whether a firing of ``net`` under way keeps ``transition`` from a subnet that one of them reads
         whole, and whose ports the other takes from or puts into."""
-        apart = (net._index or KeptAnswers.index(net)).apart
-        if not apart:
-            return False
-        return any([FiringCounts.unended(net, name) > 0 for names in apart.get(transition.name, {}).values() for name in names])
+        apart = KeptAnswers.index(net).apart.get(transition.name, {})
+        return any([FiringCounts.unended(net, name) > 0 for names in apart.values() for name in names])
 
     @staticmethod
     def waited_for(net: Net, transition: Transition, reserved: bool = True) -> Optional[tuple[str, FiringTokenIds]]:
@@ -9625,16 +9624,16 @@ class WholeSubnets:
 
     @staticmethod
     def is_read(net: Net) -> bool:
-        """Whether a firing under way reads whole a subnet that ``net`` is, or is inside at any depth: nothing
-        in ``net`` lands or fails until each such firing has ended."""
+        """Whether a firing under way reads whole a subnet that ``net`` is, or is inside at any depth: no firing
+        between tries in ``net`` fails by its deadline until each such firing has ended."""
         inner, seen = net, {id(net)}
-        while inner._inside is not None:
-            outer = _NETS_BY_ID.get(inner._inside[0])
+        while (inside := inner._inside) is not None:
+            outer = _NETS_BY_ID.get(inside[0])
             if outer is None or id(outer) in seen:
                 return False
             index = outer._index
-            readers = () if index is None or not index.read_whole else index.read_whole.get(inner._inside[1], ())
-            if readers and outer.subnet(inner._inside[1]) is inner and any(
+            readers = () if index is None else index.read_whole.get(inside[1], ())
+            if readers and outer.subnet(inside[1]) is inner and any(
                 [FiringCounts.unended(outer, name) > 0 for name in readers]
             ):
                 return True
@@ -10311,9 +10310,8 @@ class HeldTokens:
         carries it, or a net it is inside, or its abandoned function keeps it
         (``net_holds``). A function that ran there as the token was taken runs on, and
         what it came to, or the limit it passed, is found by the first call that lands once
-        the token is let go (``rules/nets-inside-nets.md`` 20). Nor while a firing reads whole a
-        subnet it is, or is inside (``WholeSubnets.is_read``)."""
-        return net._inside is not None and (bool(HeldTokens.net_holds(net)) or WholeSubnets.is_read(net))
+        the token is let go (``rules/nets-inside-nets.md`` 20)."""
+        return net._inside is not None and bool(HeldTokens.net_holds(net))
 
     @staticmethod
     def keeping(net: "Net") -> list[AbandonedFunction]:
@@ -13473,16 +13471,17 @@ class WorkInsideTokens:
         """What ``transition`` of ``net`` waits for, ``work``, in the words a refusal to fire
         it gives, each net named by ``name``."""
         place = NetOperations.maps(net)[0][work.token.place]
-        token = place._tokens[place._token_ids.index(work.token.id)]
+        subnet = work.token.id is None
+        token = place._tokens[0 if subnet else place._token_ids.index(work.token.id)]
         found = Containment.busy_firing(token, False)
-        what = "work inside a token to end"
+        what = f"work in the subnet of {work.token.place!r} to end" if subnet else "work inside a token to end"
         if found is None:
             return f"it waits for {what}"
         carried, inner, firing, _reserved = found
         within = "" if inner is carried else f", a net inside {name(carried)}"
+        carries = "" if subnet else f" which token {work.token.id} at {_place_words(work.token.place)} carries,"
         return (
-            f"it waits for {what}: a firing of transition {firing!r} is in flight in {name(inner)}{within}, which "
-            f"token {work.token.id} at {_place_words(work.token.place)} carries, until it lands"
+            f"it waits for {what}: a firing of transition {firing!r} is in flight in {name(inner)}{within},{carries} until it lands"
         )
 
 
@@ -13559,7 +13558,11 @@ class EnablingDegrees:
             return Batches._oldest(net, transition, maps, held, notes)
         place_nodes, incoming, read = maps
         before = net._gen
-        kept_apart = WholeSubnets.waits(net, transition)  # from a subnet, whatever tokens it finds
+        # From a subnet, whatever tokens it finds. No firing is under way in a net that has no index yet.
+        private = net.__pydantic_private__  # read once, since most searches come here
+        assert private is not None
+        index = private["_index"]
+        kept_apart = index is not None and bool(index.apart) and WholeSubnets.waits(net, transition)
         binding = None if kept_apart else NetOperations.bind_stage_1(
             transition=transition,
             transition_names_to_incoming_arcs=incoming,
@@ -13722,7 +13725,8 @@ class Batches:
         place_nodes, incoming, read = maps
         least = Batches.least(transition)
         before = net._gen
-        kept_apart = WholeSubnets.waits(net, transition)  # from a subnet, whatever tokens it finds
+        index = net._index
+        kept_apart = index is not None and bool(index.apart) and WholeSubnets.waits(net, transition)
         first = None if kept_apart else NetOperations.bind_stage_1(
             transition, incoming, place_nodes, read, net.params, held, net=net, answers=notes,
         )
@@ -14452,37 +14456,34 @@ class Firable:
         return f"transition {name!r} of {label} is firable and waits"
 
     @staticmethod
-    def holding_it(net: Net) -> Optional[tuple[str, Net]]:
+    def holding_it(net: Net, holds: Optional[Mapping[int, Mapping[str, AbstractSet[int]]]] = None) -> Optional[tuple[str, Net]]:
         """The transition that holds ``net`` still now (``hold``) and the net it is
         in, or ``None``: a firable transition that waits, of a net it is inside, at
         any depth, whose binding, or a filter over all of an arc that takes all, has a token
         carrying it or a net it is inside, or whose read arc reads such a net whole, a subnet. The hold is the nets' own state, whoever
-        drives them."""
-        EncapsulatedNets.ensure_may_read(net, "reading who holds it")
-        if net._inside is None:
-            return None
-        for outer, by in Firable.outward(net):
-            for name, nets in outer._holding.items():
-                if not nets.isdisjoint(by):
-                    return name, outer
-        return None
-
-    @staticmethod
-    def outward(net: Net) -> Iterator[tuple[Net, tuple[int, ...]]]:
-        """Each net that ``net`` is inside, innermost first, with the ``net_id`` of each net by which a
-        hold of it would hold ``net`` still: the one directly inside it on the way down to ``net`` and, where
-        that is a subnet, the one inside that, which a token at a port of the subnet may carry."""
+        drives them; or, of a net whose ``id`` is in ``holds``, what that says in its place. A net holds the one directly
+        inside it on the way down to ``net`` or, where that is a subnet, the one inside that, which a token at
+        a port of the subnet may carry."""
+        if holds is None:  # else the library asks, for the end of a run
+            EncapsulatedNets.ensure_may_read(net, "reading who holds it")
+        private = net.__pydantic_private__
+        assert private is not None
+        if private["_inside"] is None:
+            return None  # as most nets a run is on, at no further call
         inner, below, seen = net, None, set()
         while id(inner) not in seen:
             seen.add(id(inner))
             outer = Containment.around(inner)
             if outer is None:
-                return
-            if below is not None and Firable._is_subnet(inner, outer):
-                yield outer, (inner.net_id, below.net_id)
-            else:
-                yield outer, (inner.net_id,)
+                return None
+            holding = outer._holding if holds is None else holds.get(id(outer), outer._holding)
+            if holding:
+                by = {inner.net_id} if below is None or not Firable._is_subnet(inner, outer) else {inner.net_id, below.net_id}
+                for name, nets in holding.items():
+                    if not by.isdisjoint(nets):
+                        return name, outer
             inner, below = outer, inner
+        return None
 
     @staticmethod
     def _is_subnet(inner: Net, outer: Net) -> bool:
@@ -14492,15 +14493,19 @@ class Firable:
 
     @staticmethod
     def held_by(net: Net, ended: Container[int] = ()) -> AbstractSet[int]:
-        """The ``net_id`` of each net one level inside ``net`` that is held still now (``outward``): by ``net``,
+        """The ``net_id`` of each net one level inside ``net`` that is held still now (``holding_it``): by ``net``,
         or, ``net`` being a subnet, by the net around it, through a port. The holds of a net whose ``id`` is in
         ``ended`` count as ended."""
         found: frozenset[int] = frozenset()
-        if net._holding and id(net) not in ended:
-            found = found.union(*net._holding.values())
-        outer = None if net._inside is None else Containment.around(net)
-        if outer is not None and outer._holding and id(outer) not in ended and Firable._is_subnet(net, outer):
-            found = found.union(*outer._holding.values())
+        private = net.__pydantic_private__  # read once, since each turn of a net with nets inside comes here
+        assert private is not None
+        if private["_holding"] and id(net) not in ended:
+            found = found.union(*private["_holding"].values())
+        outer = None if private["_inside"] is None else Containment.around(net)
+        if outer is not None and id(outer) not in ended:
+            holding = outer._holding
+            if holding and Firable._is_subnet(net, outer):
+                found = found.union(*holding.values())
         return found
 
 
@@ -15292,7 +15297,7 @@ class KeptAnswers:
                 break
             seen.add(id(outer))
             place = outer.place_named(inside[1])
-            if outer._index is not None and outer._index.read_whole:
+            if isinstance(place, SubnetPlace) and (index := outer.__pydantic_private__["_index"]) is not None and index.read_whole:
                 place = WholeSubnets.at(outer, place)
             if isinstance(place, Place):
                 carriers.append(place)
@@ -15786,7 +15791,8 @@ class KeptAnswers:
         place_nodes, incoming, read = maps if maps is not None else NetOperations.maps(net)
         if held is None:
             held = HeldTokens.by_place(net, place_nodes)
-        room = 1 if net._index is not None and net._index.apart and WholeSubnets.one_at_a_time(net, transition) \
+        index = net._index
+        room = 1 if index is not None and index.apart and WholeSubnets.one_at_a_time(net, transition) \
             else EnablingDegrees.room(net, transition)
         degree = 1
         binding: Optional[Stage1Binding] = first
@@ -20962,7 +20968,7 @@ class EncapsulatedNets:
         ``ReadOnlyError``, as it is every change to a net."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_not_by_its_holder(net, act, why)
-        if not EncapsulatedNets.held_with_a_token(net):
+        if not net._holds:
             return
         firing, transition, between = EncapsulatedNets._first_holder(net)
         refusal = _Refusals.held_by_firing(
@@ -21073,12 +21079,12 @@ class Member:
 
 @dataclass(frozen=True)
 class Visit:
-    """A member of a round, as a deep step comes to it: for its whole turn, or, one that has had
-    it in this step and launched nothing, only for the turns in ``again``, those of the nets inside it that
-    were passed over there because a net around held them still."""
+    """A further visit to a member of a round that had its turn in this deep step and launched nothing: only
+    for the turns in ``again``, those of the nets inside it that were passed over there because a net
+    around held them still, each for its whole turn or for such a visit."""
 
     member: Member
-    again: Optional[tuple["Visit", ...]] = None
+    again: tuple[Union[Member, "Visit"], ...]
 
 
 class NestedNets:
@@ -21491,34 +21497,35 @@ class NestedNets:
         seen = {id(net)}
         offered: set[int] = set()
 
-        def enter(visits: Iterable[Visit], current: Net) -> list[Visit]:
+        def enter(visits: Iterable[Union[Member, Visit]], current: Net) -> list[Union[Member, Visit]]:
             """Comes to ``visits`` of the round of ``current``, and hands back those it passed over."""
             still = Firable.held_by(current, offered)
-            passed_over: list[Visit] = []
+            passed_over: list[Union[Member, Visit]] = []
             for visit in visits:
-                inner = visit.member.net
+                member, again = (visit, None) if isinstance(visit, Member) else (visit.member, visit.again)
+                inner = member.net
                 if inner.net_id in still:
                     passed_over.append(visit)
                     continue
-                if visit.again is None:
+                if again is None:
                     if id(inner) in seen or not enters(inner):
                         continue
                     seen.add(id(inner))
-                below = come_to(inner, visit.again)
+                below = come_to(inner, again)
                 if below:
-                    passed_over.append(Visit(visit.member, tuple(below)))
+                    passed_over.append(Visit(member, tuple(below)))
             return passed_over
 
-        def come_to(current: Net, again: Optional[Sequence[Visit]] = None) -> list[Visit]:
+        def come_to(current: Net, again: Optional[Sequence[Union[Member, Visit]]] = None) -> list[Union[Member, Visit]]:
             if again is not None:
                 return enter(again, current)
             if not NestedNets.any_nested(current):
                 order.append(current)
                 return []
-            passed_over = enter(map(Visit, NestedNets.turns(current, "ahead")), current)
+            passed_over = enter(NestedNets.turns(current, "ahead"), current)
             order.append(current)
             offered.add(id(current))
-            return enter([*passed_over, *map(Visit, NestedNets.turns(current, "behind"))], current)
+            return enter([*passed_over, *NestedNets.turns(current, "behind")], current)
 
         come_to(net)
         return order
@@ -21557,9 +21564,7 @@ class NestedNets:
         EncapsulatedNets.ensure_not_driven(net, "a turn")
         launched: list[Any] = []
         try:
-            handle = await Launching.turn(
-                net, [*map(Visit, NestedNets.turns(net, part))], ThreadLimits.of_net(net), into=launched,
-            )
+            handle = await Launching.turn(net, NestedNets.turns(net, part), ThreadLimits.of_net(net), into=launched)
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise

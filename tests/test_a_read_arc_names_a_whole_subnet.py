@@ -25,7 +25,7 @@ from petritype.plotting.rustworkx_graph import RustworkxGraph
 from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 from delivery_van import WAYS, Held
-from harbour import COMPLETED, HATCH, QUAY, QUIESCENT, STOWED, Harbour, same
+from harbour import COMPLETED, HATCH, NINE, QUAY, QUIESCENT, STOWED, Harbour, same
 from tests.test_a_subnet_is_held_still_by_a_firing_on_its_port import ACTS, ASKED, called, standing, worker
 from tests.test_nets_launch_in_turn import listening
 from tests.test_runner_owner import Harness, result
@@ -1051,6 +1051,57 @@ async def test_a_cancel_of_everything_ends_the_firings_of_a_subnet_that_is_read_
         told.append([(firing.transition, firing.ended) for firing in ended])
         assert list(inner.place("Ropes").tokens) == [1] and NetOperations.firings_reserved(inner) == ()
     assert told[0] == told[1]
+
+
+@pytest.mark.asyncio
+async def test_a_filter_for_nothing_in_flight_inside_waits_for_the_work_in_the_subnet():
+    """The transition is then not enabled, and holds nothing still."""
+    held = Held("in flight")
+    hold = Harbour.hold(hatch=["tea"], stow=moving(held), inline=False)
+    harbour = Harbour.harbour(hold, Harbour.sail(Filters.nothing_in_flight_inside()))
+    stows = await begun(hold, "Stow")
+    status = TransitionStatuses.of(harbour, "Sail")
+    work = status.waiting_for_work_inside
+    assert not status.enabling.enabled and work is not None
+    assert (work.token, work.holder.firing, work.holder.path) == (THE_HOLD, stows.id, (PathStep("Hold"),))
+    with pytest.raises(NotEnabledError) as refusal:
+        await NetOperations.fire(harbour, "Sail")
+    assert "it waits for work in the subnet of 'Hold' to end: a firing of transition 'Stow' is in flight in net" in str(refusal.value)
+    await held.end(harbour, stows, harbour)
+    assert firable(harbour)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+async def test_a_timed_transition_is_noted_as_the_subnet_that_it_reads_changes(mode: ExecutionMode):
+    """``Sail`` is due a minute after the hold has come to rest, which it does at its last crate."""
+    hold = Harbour.hold(hatch=["tea"], timing=Timings.after(HALF))
+    harbour = Harbour.harbour(hold, Harbour.sail(QUIESCENT, timing=Timings.after(MINUTE)))
+    waiting = NetOperations.waiting(harbour)
+    assert isinstance(waiting, ClockWaiting) and waiting.transition == "Stow"
+    await Runner.run(RunContext(harbour, mode=mode), until=NINE + MINUTE)
+    waiting = NetOperations.waiting(harbour)
+    assert isinstance(waiting, ClockWaiting) and (waiting.transition, waiting.at) == ("Sail", NINE + HALF + MINUTE)
+    await Runner.run(RunContext(harbour, mode=mode), until=NINE + 2 * MINUTE)
+    assert not harbour.place("Orders").tokens
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("act", ["a press", "a parameter", "a fire by name"])
+async def test_a_transition_function_of_another_tree_is_refused_in_the_same_words(act: str):
+    held, met = Held("reserved"), []
+    work = worker()
+    harbour = Harbour.harbour(work, Harbour.sail(function=sailing(held), **held.declares))
+    sails = await begun(harbour, "Sail")
+
+    async def tries(order: int) -> None:
+        with pytest.raises(SubnetHeldError) as refusal:
+            await called(ACTS[act], work)
+        met.append(str(refusal.value))
+
+    other = NetOperations.build([Place("Orders", int, [1]), Transition("Try", tries, inputs=[Arcs.take("order", "Orders")])])
+    await NetOperations.fire(other, "Try", wait=True)
+    assert len(met) == 1 and f"firing {sails.id} of transition 'Sail', which reads the whole subnet, is reserved" in met[0]
 
 
 def test_a_copy_and_a_pickle_read_their_own_subnet():

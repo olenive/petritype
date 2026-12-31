@@ -292,6 +292,34 @@ async def test_a_firing_that_passes_one_parcel_on_and_exchanges_another_counts_t
 
 @UNDER_WAY
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reaches", "during"), [((), True), (("Boxes",), False)], ids=["no reach", "a reach"])
+async def test_a_token_passed_back_counts_as_unchanged_only_where_no_reach_could_change_it(way: str, reaches: tuple[str, ...], during: bool):
+    """A garage is completed while no van in it is loaded. ``Wash`` takes an empty van and passes it back, and with
+    a reach it may have loaded it."""
+    held = Held(way)
+
+    def wash(parcel: Net) -> PassOn[Net]:
+        held(parcel)
+        return PassOn(parcel)
+
+    van = NetOperations.build([Place("Boxes", str, port=True)], exposed=True)
+    garage = NetOperations.build([
+        Place("Vans", Net, [van], nested=True),
+        Transition("Wash", wash, inputs=[Arcs.take("parcel", "Vans", reaches=[Arcs.reach(name, at_least=0, at_most=1) for name in reaches])],
+                   outputs=[Arcs.output("van", "Vans", passes_on="parcel")], **held.declares),
+        CompletionCriterion("Vans", at_most=0, filter=Filters.function(lambda van: bool(van.place("Boxes").tokens), name="is loaded")),
+    ], exposed=True, clock=Clock.simulated(NINE))
+    assert completed(garage) is True
+    firing = await held.begin(garage, "Wash")
+    try:
+        assert completed(garage) is during
+    finally:
+        await held.end(garage, firing, garage)
+    assert completed(garage) is True
+
+
+@UNDER_WAY
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("marks", "during"), [(("refused", "refused"), False), (("lost", "refused"), False), (("lost", "lost"), True)])
 async def test_what_a_firing_around_removes_makes_up_only_for_a_parcel_that_the_filter_accepts(
     way: str, marks: tuple[str, str], during: bool,
