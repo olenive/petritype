@@ -707,6 +707,8 @@ class _Loaded:
     # The nets each firing holds through a token it took or read, by the ``net_id`` of the
     # firing's net and the firing's id, from its take until it lets them go (``_Holding``).
     holding: dict[tuple[int, int], list[_Holding]] = field(default_factory=dict)
+    # Those of them that are between tries, as the events have told so far.
+    holding_between_tries: set[tuple[int, int]] = field(default_factory=set)
     # The places of the subnets that the abandoned function of a firing keeps, by the same key, until it returns.
     kept_subnets: dict[tuple[int, int], tuple[str, ...]] = field(default_factory=dict)
     # The ``held`` lines of each event, by the event's ``id``, kept with the event until
@@ -4060,7 +4062,9 @@ class Owner:
         holds them (``_holdings``); the launch of its reservation drops ``reserved``
         from its holders; its ``landed`` or ``failed`` lets them go, with the room it
         held, unless its function runs on, abandoned, when only the room comes back and
-        the function's ``function_returned`` lets them go. Nothing is told of a net gone
+        the function's ``function_returned`` lets them go. If the firing was between tries, a line is told
+        for every net, since the firing is between tries no more. The ``function_returned`` of a firing that
+        is between tries tells nothing: the firing itself holds the nets still. Nothing is told of a net gone
         with its token. A subnet that the firing read whole is told so from the moment its function is
         abandoned until that returns (``WholeSubnets.kept``). And at each event, what its line tells as it stands then
         (``_note_at_event``)."""
@@ -4076,13 +4080,24 @@ class Owner:
             loaded.holding[key] = holdings
             notes = [self._held_note(holding.net, _held_at(holding, path), holding.room) for holding in holdings]
         else:
-            holdings = loaded.holding.get(key, [])
+            holdings, waiting = loaded.holding.get(key, []), loaded.holding_between_tries
             if isinstance(event, (core_events.Launched, core_events.TryFailed, core_events.TryLaunched)):
                 # Who holds the net changes, how is told apart (§12.3); the room it holds does not.
                 notes = [self._held_note(holding.net, _held_at(holding, path), ()) for holding in holdings]
+                if holdings and isinstance(event, core_events.TryFailed):
+                    waiting.add(key)
+                else:
+                    waiting.discard(key)
             elif isinstance(event, core_events.Failed) and event.abandoned:
-                notes = [self._held_note(holding.net, _held_at(holding, path), holding.room) for holding in holdings if holding.room]
+                notes = [
+                    self._held_note(holding.net, _held_at(holding, path), holding.room) for holding in holdings
+                    if holding.room or key in waiting
+                ]
+                waiting.discard(key)
+            elif isinstance(event, core_events.FunctionReturned) and key in waiting:
+                notes = []
             else:
+                waiting.discard(key)
                 loaded.holding.pop(key, None)
                 returned = isinstance(event, core_events.FunctionReturned)
                 notes = []

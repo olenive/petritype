@@ -2893,10 +2893,14 @@ the list counted from 0.
     of who holds a net that a token carries directly, and of the room its
     holder reserved in it, is one `held` line (§7.1), `nested`-wrapped, raising
     that net's stamp: when a firing takes or reads the token, at its
-    `reserved` or `launched`; when its reservation is launched; and when it
-    lets the net go, at its `landed` or `failed`, or, for a function
-    abandoned, at its `function_returned`, the room alone coming back at its
-    `failed`. A `held` follows the line of its moment and the `nested` lines
+    `reserved` or `launched`; when its reservation is launched; when a try of it
+    fails and when its next try launches, at its `try_failed` and `try_launched`;
+    and when it lets the net go, at its `landed` or `failed`, or, for a function
+    abandoned, at its `function_returned`. In that last case its `failed` is
+    followed by a `held` if room comes back, or if the firing was between tries,
+    since `held_by` then names it without `between_tries`. The
+    `function_returned` of a firing that is between tries brings no `held`: the
+    firing holds the net itself. A `held` follows the line of its moment and the `nested` lines
     of what the transition function wrote, one per net, in the order of the firing's tokens
     and of the nets in a token, and comes before every `enabled`. Its path is
     where the token is once that line is applied; for a token taken, where it
