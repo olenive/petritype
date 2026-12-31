@@ -21155,30 +21155,45 @@ class NestedNets:
     @staticmethod
     def in_step_order(net: Net, enters: Callable[[Net], bool]) -> list[Net]:
         """``net`` and the nets inside it a deep step enters (``members``), at any depth,
-        in the order a deep step comes to them: the turns ahead of its own (``turns``),
-        each with the nets inside it, the net itself, then the turns behind, each with
+        in the order a deep step comes to them where each net's own offer ends every hold of it:
+        the turns ahead of its own (``turns``), each with the nets inside it, the net itself, the
+        nets passed over that it held still, then the turns behind, each with
         the nets inside it. A net ``enters`` turns away is left out with the nets inside
-        it; a net met twice is taken once."""
+        it, and so is one that a net around ``net`` holds still; a net met twice is taken once."""
         order: list[Net] = []
         seen = {id(net)}
+        offered: set[int] = set()
 
-        def enter(inner: Net) -> None:
-            if id(inner) not in seen and enters(inner):
-                seen.add(id(inner))
-                visit(inner)
+        def enter(visits: Iterable[Visit], current: Net) -> list[Visit]:
+            """Comes to ``visits`` of the round of ``current``, and hands back those it passed over."""
+            still = Firable.held_by(current, offered)
+            passed_over: list[Visit] = []
+            for visit in visits:
+                inner = visit.member.net
+                if inner.net_id in still:
+                    passed_over.append(visit)
+                    continue
+                if visit.again is None:
+                    if id(inner) in seen or not enters(inner):
+                        continue
+                    seen.add(id(inner))
+                below = come_to(inner, visit.again)
+                if below:
+                    passed_over.append(Visit(visit.member, tuple(below)))
+            return passed_over
 
-        def visit(current: Net) -> None:
-            ahead: list[Member] = []
-            behind: list[Member] = []
-            if NestedNets.any_nested(current):
-                ahead, behind = NestedNets.turns(current, "ahead"), NestedNets.turns(current, "behind")
-            for member in ahead:
-                enter(member.net)
+        def come_to(current: Net, again: Optional[Sequence[Visit]] = None) -> list[Visit]:
+            if again is not None:
+                return enter(again, current)
+            if not NestedNets.any_nested(current):
+                order.append(current)
+                return []
+            passed_over = enter(map(Visit, NestedNets.turns(current, "ahead")), current)
             order.append(current)
-            for member in behind:
-                enter(member.net)
+            offered.add(id(current))
+            return enter([*passed_over, *map(Visit, NestedNets.turns(current, "behind"))], current)
 
-        visit(net)
+        come_to(net)
         return order
 
     @staticmethod

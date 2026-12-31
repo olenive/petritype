@@ -16,7 +16,7 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetHeldError, NetOperations, PassOn, Place,
+    Arcs, Clock, ClockWaiting, ExecutionMode, ExternalState, Failed, Filters, FiringCounts, Launched, NestedNets, Net, NetHeldError, NetOperations, PassOn, Place,
     Port, QuantitativePlace, Results, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.events import Reserved, TryLaunched
@@ -415,6 +415,37 @@ def test_a_fire_asks_no_net_twice_though_its_offer_lets_another_go():
 
     assert asyncio.run(main()) is None
     assert asked == ["van 1", "van 2"]
+
+
+@ONE_AT_A_TIME
+@pytest.mark.parametrize("closes", [False, True])
+def test_a_net_waits_first_for_what_is_due_in_the_net_that_its_next_offer_lets_go(way: str, closes: bool):
+    """Van 1 had the last turn, and ``Load`` is due in both vans at one instant. The next offer of the
+    depot lets go of van 2, whose turn then comes before van 1's. So the depot waits for van 2's
+    ``Load``, or for ``Close``, its own, where that is due then too."""
+    timing = Timings.after(MINUTE)
+    van_2, gate = refuelling(timing=timing)
+    van_1 = carrying(MANY, Place("Horn", int, [1]), Transition(
+        "Hoot", sinks, inline=True, inputs=[Arcs.take("box", "Horn")],
+    ), timing=timing)
+    names = {"van 1": van_1, "van 2": van_2}
+    close = [Place("Door", int, [1]), Transition(
+        "Close", sinks, inline=True, timing=timing, inputs=[Arcs.take("box", "Door")],
+    )] if closes else []
+    net = held_by_scrap(names, "van 2", 1, *close)
+
+    async def main() -> tuple[Any, list[str]]:
+        await let_go(net, van_2, gate, 2)
+        waits = NetOperations.waiting(net)
+        NetOperations.advance(net, by=MINUTE)
+        heard = listening(net, names)
+        await one_at_a_time(net, way, 1)
+        return waits, heard
+
+    waits, heard = asyncio.run(main())
+    assert isinstance(waits, ClockWaiting)
+    assert (waits.transition, heard) == (("Close", ["Depot"]) if closes else ("Load", ["van 2"]))
+    assert [step.token for step in waits.path] == ([] if closes else [net.place("Vans").token_ids[1]])
 
 
 # --- a net let go two levels down ----------------------------------------------------------------
